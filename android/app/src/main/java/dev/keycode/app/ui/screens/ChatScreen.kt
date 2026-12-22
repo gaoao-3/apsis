@@ -314,14 +314,9 @@ fun ChatScreen(
     var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
     var showCheckpointsSheet by remember { mutableStateOf(false) }
-    var checkpoints by remember(threadId) { mutableStateOf<List<TurnCheckpointItem>>(emptyList()) }
-    var checkpointsLoading by remember(threadId) { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
     var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
-    var worktreeHandoffBusy by remember(threadId) { mutableStateOf(false) }
-    var chatGitStatusResp by remember(threadId) { mutableStateOf<GitStatusResponse?>(null) }
-    var chatWorktreesResp by remember(threadId) { mutableStateOf<GitWorktreesResponse?>(null) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
     val activeCredsForPreview = store.currentCreds()
     LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken) {
@@ -1038,558 +1033,75 @@ fun ChatScreen(
                         ),
                 )
             }
-            val folioStageShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
-            val folioStageAlpha = ((activeThemePack?.effectiveCardAlpha ?: 0.90f) * 0.94f).coerceIn(0.76f, 0.96f)
-            val insetStageShape = RoundedCornerShape((chatDslStage?.cornerDp ?: 24).dp)
-            val isDarkChatCanvas = palette.canvas.luminance() < 0.18f
-            val insetStageFill = (
-                if (isDarkChatCanvas) chatDslStage?.darkFillArgb ?: chatDslStage?.fillArgb
-                else chatDslStage?.fillArgb ?: chatDslStage?.darkFillArgb
-                )?.let(::Color) ?: palette.cardAlt
-            Box(
-                modifier = when {
-                    isInsetChatStage && chatDslStage != null -> Modifier
-                        .fillMaxSize()
-                        .layout { measurable, constraints ->
-                            val topPx = (topBarHeightDp + 2.dp).roundToPx().coerceAtLeast(0)
-                            val sidePx = chatDslStage.insetHorizontalDp.dp.roundToPx()
-                            val bottomPx = (if (chatDslStage.wrapComposer) 8.dp else bottomBarHeightDp + 4.dp).roundToPx().coerceAtLeast(0)
-                            val innerMaxW = (constraints.maxWidth - sidePx * 2).coerceAtLeast(0)
-                            val innerMaxH = (constraints.maxHeight - topPx - bottomPx).coerceAtLeast(0)
-                            val placeable = measurable.measure(
-                                constraints.copy(
-                                    minWidth = constraints.minWidth.coerceAtMost(innerMaxW),
-                                    maxWidth = innerMaxW,
-                                    minHeight = constraints.minHeight.coerceAtMost(innerMaxH),
-                                    maxHeight = innerMaxH,
-                                ),
-                            )
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.placeRelative(sidePx, topPx)
-                            }
-                        }
-                        .clip(insetStageShape)
-                        .background(insetStageFill.copy(alpha = chatDslStage.fillAlpha))
-                        .then(
-                            if (chatDslStage.borderAlpha > 0.005f) {
-                                Modifier.border(0.75.dp, palette.border.copy(alpha = chatDslStage.borderAlpha), insetStageShape)
-                            } else {
-                                Modifier
-                            },
-                        )
-                    isFolioStage -> Modifier
-                        .fillMaxSize()
-                        .layout { measurable, constraints ->
-                            val topPx = (topBarHeightDp + animatedFolioTopSafeState.value).roundToPx().coerceAtLeast(0)
-                            val sidePx = 8.dp.roundToPx()
-                            val innerMaxW = (constraints.maxWidth - sidePx * 2).coerceAtLeast(0)
-                            val innerMaxH = (constraints.maxHeight - topPx).coerceAtLeast(0)
-                            val placeable = measurable.measure(
-                                constraints.copy(
-                                    minWidth = constraints.minWidth.coerceAtMost(innerMaxW),
-                                    maxWidth = innerMaxW,
-                                    minHeight = constraints.minHeight.coerceAtMost(innerMaxH),
-                                    maxHeight = innerMaxH,
-                                ),
-                            )
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.placeRelative(sidePx, topPx)
-                            }
-                        }
-                        .clip(folioStageShape)
-                        .background(palette.card.copy(alpha = folioStageAlpha))
-                        .border(0.9.dp, palette.border.copy(alpha = 0.72f), folioStageShape)
-                    else -> Modifier.fillMaxSize()
+            ChatMessageStage(
+                store = store,
+                state = state,
+                threadId = threadId,
+                thread = thread,
+                detail = detail,
+                messages = messages,
+                liveStream = liveStream,
+                timelineItems = timelineItems,
+                listState = listState,
+                inputText = inputText,
+                isPreloading = isPreloading,
+                loadingError = loadingError,
+                contentRevealState = contentRevealState,
+                animatedFolioTopSafeState = animatedFolioTopSafeState,
+                activeThemePack = activeThemePack,
+                chatLayoutTokens = chatLayoutTokens,
+                chatDsl = chatDsl,
+                chatDslStage = chatDslStage,
+                chatDslWatermark = chatDslWatermark,
+                hasChatPackWallpaper = hasChatPackWallpaper,
+                isInsetChatStage = isInsetChatStage,
+                isFolioStage = isFolioStage,
+                isRightThumbRail = isRightThumbRail,
+                rightRailCollapsed = rightRailCollapsed,
+                hasCollapsibleCanopy = hasCollapsibleCanopy,
+                canopyNestedScroll = canopyNestedScroll,
+                imeVisible = imeVisible,
+                topBarHeightDp = topBarHeightDp,
+                bottomBarHeightDp = bottomBarHeightDp,
+                isAgyThread = isAgyThread,
+                currentDriver = currentDriver,
+                workspaceCwd = workspaceCwd,
+                hasMoreHistory = hasMoreHistory,
+                remainingHistory = remainingHistory,
+                isLoadingOlder = isLoadingOlder,
+                liveSubagentsById = liveSubagentsById,
+                runCodeOnHost = runCodeOnHost,
+                openSubagentSheet = openSubagentSheet,
+                addCitationChip = addCitationChip,
+                loadOlder = loadOlder,
+                onRetryLoading = {
+                    loadingError = null
+                    store.reconnectNow(threadId)
+                    reloadNonce++
                 },
-            ) {
-            if (chatDslWatermark?.enabled == true && activeThemePack != null) {
-                dev.keycode.app.ui.components.ThemePackChatWatermarkLayer(
-                    spec = chatDslWatermark,
-                    activePack = activeThemePack,
-                    imeVisible = imeVisible,
-                    modifier = Modifier.padding(
-                        top = if (isInsetChatStage || isFolioStage) 0.dp else topBarHeightDp,
-                        bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 0.dp else bottomBarHeightDp,
-                    ),
-                )
-            }
-            if (isPreloading) {
-                // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
-            } else if (loadingError != null && detail == null) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .padding(
-                                top = if (isFolioStage || isInsetChatStage) 18.dp else topBarHeightDp,
-                                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 18.dp else bottomBarHeightDp,
-                            )
-                            .graphicsLayer { alpha = contentRevealState.value }
-                            .padding(horizontal = 28.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = loadingError!!,
-                            color = palette.danger,
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                        Button(
-                            onClick = {
-                                loadingError = null
-                                store.reconnectNow(threadId)
-                                reloadNonce++
-                            },
-                            shape = CircleShape,
-                        ) {
-                            Text("重新连接并加载")
-                        }
+                onOpenArtifact = { id -> openArtifactId = id },
+                onPreviewAttachment = { att -> previewingAttachment = att },
+                onQuoteText = { md -> quoteSourceMarkdown = md },
+                onOpenFilePreview = { target -> quickPreviewFile = target },
+                onOpenGit = onOpenGit,
+                onOpenCheckpoints = { showCheckpointsSheet = true },
+                onOpenContextSheet = { showContextSheet = true },
+                onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
+                onTriggerScrollToBottom = {
+                    stickToBottom = true
+                    forceScrollTrigger = SystemClock.uptimeMillis()
+                },
+                onDismissAttachDrawer = { dismissAttachDrawerNonce++ },
+                onDismissOverlays = {
+                    if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
+                        expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
                     }
-                }
-            } else if (messages.isEmpty() && liveStream == null) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .padding(
-                                top = if (isFolioStage || isInsetChatStage) 18.dp else topBarHeightDp,
-                                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 18.dp else bottomBarHeightDp,
-                            )
-                            .graphicsLayer { alpha = contentRevealState.value }
-                            .padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val wtPath = thread?.worktreePath?.takeIf { it.isNotBlank() }
-                        if (wtPath != null) {
-                            val wtLabel = thread?.branch?.takeIf { it.isNotBlank() }
-                                ?: formatWorktreeFolderName(wtPath)
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(palette.accentSoft)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountTree,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = "Worktree · $wtLabel",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Text(
-                            text = "开始新的对话",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryText,
-                            textAlign = TextAlign.Center,
-                        )
-                        val starterHaptic = LocalHapticFeedback.current
-                        val starters = remember(wtPath != null) {
-                            listOf(
-                                "检查 Git 变更" to "检查当前工作区 Git 变更并总结核心改动",
-                                "梳理项目结构" to "梳理当前项目目录结构与核心模块职责",
-                                "运行测试排查" to "运行相关测试并排查潜在报错或回归",
-                                "总结最近提交" to "查看最近几次 Git 提交并概括开发进度",
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            starters.forEach { (chipLabel, prompt) ->
-                                Box(
-                                    modifier = Modifier
-                                        .springPress(targetScale = 0.96f)
-                                        .clip(CircleShape)
-                                        .background(palette.cardAlt.copy(alpha = 0.85f))
-                                        .border(0.75.dp, palette.separator, CircleShape)
-                                        .clickable {
-                                            starterHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            inputText.value = prompt
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                ) {
-                                    Text(
-                                        text = chipLabel,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.foreground,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
+                    if (showWorkspaceMenu) {
+                        showWorkspaceMenu = false
                     }
-                }
-            } else {
-                val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
-                    ?.takeIf { !it.isStreaming && thread?.status != "running" && thread?.status != "waiting" }
-                val nextStepSuggestions = remember(
-                    lastCompletedTurn?.id,
-                    lastCompletedTurn?.finalAnswerText,
-                    lastCompletedTurn?.totalToolCalls,
-                    lastCompletedTurn?.failedToolCount,
-                ) {
-                    if (lastCompletedTurn == null) {
-                        emptyList()
-                    } else {
-                        NextStepExtractor.extractContextual(
-                            finalAnswerText = lastCompletedTurn.finalAnswerText,
-                            toolCalls = lastCompletedTurn.steps.flatMap { it.toolCalls },
-                            failedToolCount = lastCompletedTurn.failedToolCount,
-                        )
-                    }
-                }
-
-                // 标准无壁纸模式上方已由 TopChromeEdgeMask 做柔和遮罩，无需为整屏 LazyColumn 开启昂贵的
-                // CompositingStrategy.Offscreen + BlendMode.DstIn 离屏 FBO，显著降低 120Hz 滚动 GPU 带宽。
-                val needsOffscreenTopFade = hasChatPackWallpaper || isFolioStage || isInsetChatStage
-                val stableOnRetryMessage = remember(threadId) {
-                    { messageId: String ->
-                        store.retryLocalMessage(threadId, messageId) { err ->
-                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                val stableOnOpenArtifact = remember { { id: String -> openArtifactId = id } }
-                val stableOnPreviewAttachment = remember { { att: AttachmentRef -> previewingAttachment = att } }
-                val stableOnQuoteText = remember { { md: String -> quoteSourceMarkdown = md } }
-                val stableOnDirectQuote = remember(threadId) { { excerpt: String -> addCitationChip(excerpt) } }
-                val stableOnInsertToInput = remember(threadId) {
-                    { text: String ->
-                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
-                    }
-                }
-                val stableOnOpenFilePreview = remember { { target: HostFileLinkTarget -> quickPreviewFile = target } }
-                val stableOnOpenGitDiff = remember(threadId, onOpenGit) { { onOpenGit(threadId) } }
-                val stableOnOpenCheckpoints = remember { { showCheckpointsSheet = true } }
-                val stableOnForkFromMessage = remember { { msgId: String?, preview: String -> forkTarget = msgId to preview } }
-
-                CompositionLocalProvider(
-                    dev.keycode.app.ui.components.LocalLiveSubagentsById provides liveSubagentsById,
-                ) {
-                LazyColumn(
-                    state = listState,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val r = contentRevealState.value
-                                alpha = r
-                                translationY = (1f - r) * 6.dp.toPx()
-                                if (needsOffscreenTopFade) {
-                                    compositingStrategy = CompositingStrategy.Offscreen
-                                }
-                            }
-                            .then(
-                                if (needsOffscreenTopFade) {
-                                    Modifier.drawWithCache {
-                                        val fadeEndPx = when {
-                                            isFolioStage || isInsetChatStage -> 20.dp.toPx()
-                                            hasCollapsibleCanopy -> (topBarHeightDp + 12.dp).toPx().coerceAtMost(size.height * 0.42f)
-                                            else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
-                                        }
-                                        val fadeStartPx = when {
-                                            isFolioStage || isInsetChatStage -> 4.dp.toPx()
-                                            hasCollapsibleCanopy -> (topBarHeightDp - 1.dp).coerceAtLeast(0.dp).toPx()
-                                            else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
-                                        }
-                                        val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.85f
-                                        val stop = if (fadeEndPx > 1f) (fadeStartPx / fadeEndPx).coerceIn(0f, maxStop) else 0f
-                                        val topFadeBrush = if (fadeEndPx > 1f) {
-                                            Brush.verticalGradient(
-                                                colorStops = arrayOf(
-                                                    0f to Color.Transparent,
-                                                    stop to Color.Transparent,
-                                                    1f to Color.Black,
-                                                ),
-                                                startY = 0f,
-                                                endY = fadeEndPx,
-                                            )
-                                        } else {
-                                            null
-                                        }
-                                        onDrawWithContent {
-                                            drawContent()
-                                            if (topFadeBrush != null) {
-                                                drawRect(
-                                                    brush = topFadeBrush,
-                                                    size = Size(size.width, fadeEndPx),
-                                                    blendMode = BlendMode.DstIn,
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
-                            .overscroll(rememberOverscrollEffect())
-                            .pointerInput(Unit) {
-                                // 使用 Initial 阶段无侵入监听轻点，确保点在消息正文/SelectionContainer 上也能收起浮层附件抽屉
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(
-                                        requireUnconsumed = false,
-                                        pass = PointerEventPass.Initial,
-                                    )
-                                    val slop = viewConfiguration.touchSlop
-                                    var moved = false
-                                    while (true) {
-                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if ((change.position - down.position).getDistance() > slop) {
-                                            moved = true
-                                        }
-                                        if (!change.pressed) {
-                                            if (!moved) {
-                                                dismissAttachDrawerNonce++
-                                            }
-                                            break
-                                        }
-                                    }
-                                }
-                            }
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onTap = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
-                                            expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
-                                        }
-                                        if (showWorkspaceMenu) {
-                                            showWorkspaceMenu = false
-                                        }
-                                        dismissAttachDrawerNonce++
-                                    },
-                                )
-                            },
-                    contentPadding =
-                        PaddingValues(
-                            start = if (isInsetChatStage) 12.dp else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14).dp,
-                            top = if (isFolioStage || isInsetChatStage) 16.dp else topBarHeightDp + 10.dp,
-                            end = (
-                                (if (isInsetChatStage) 12 else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14)) +
-                                    if (isRightThumbRail && !rightRailCollapsed && !isFolioStage && !isInsetChatStage) 52 else 0
-                                ).dp,
-                            bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 14.dp else bottomBarHeightDp + 10.dp,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(
-                        (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,
-                    ),
-                ) {
-                    if (chatDsl?.chat?.headerStage?.kind == dev.keycode.app.ui.theme.DslChatHeaderStageKind.SCROLL_AWAY_HERO && activeThemePack != null) {
-                        item(key = "dsl-chat-scroll-hero") {
-                            DslChatHeaderStage(
-                                spec = chatDsl.chat.headerStage,
-                                activePack = activeThemePack,
-                                collapsed = false,
-                                onToggleCollapse = {},
-                            )
-                        }
-                    }
-                    if (!isFolioStage && chatDsl == null && hasChatPackWallpaper && activeThemePack.effectiveScaledTopSafeDp > 0) {
-                        item(key = "theme-pack-top-safe-window") {
-                            Spacer(Modifier.height(activeThemePack.effectiveScaledTopSafeDp.dp))
-                        }
-                    }
-                    if (hasMoreHistory) {
-                        item(key = "load-more-history") {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = palette.groupedCard,
-                                    border = BorderStroke(0.5.dp, palette.separator),
-                                    modifier =
-                                        Modifier
-                                            .springPress(targetScale = 0.97f)
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                loadOlder()
-                                            },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.History,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text =
-                                                if (isLoadingOlder) {
-                                                    "正在加载更早的历史…"
-                                                } else {
-                                                    "加载更早的 ${remainingHistory.coerceAtLeast(1)} 条历史消息"
-                                                },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = palette.accent,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // 不对消息项加 Modifier.animateItem：Compose 1.9 的 LazyLayoutItemAnimator 与
-                    // scrollToItem/scrollBy 自动跟底及历史前插冲突（b/455884472），会残留 placementDelta 导致气泡重叠。
-                    items(
-                        items = timelineItems,
-                        key = { it.stableKey },
-                        contentType = { item ->
-                            when (item) {
-                                is ChatTimelineItem.UserMessage -> "user"
-                                is ChatTimelineItem.SystemMessage -> "system"
-                                is ChatTimelineItem.AssistantTurn -> "assistant_turn"
-                            }
-                        },
-                    ) { item ->
-                        when (item) {
-                            is ChatTimelineItem.UserMessage -> {
-                                MessageItem(
-                                    message = item.message,
-                                    toolDisplayMode = state.preferences.toolDisplayMode,
-                                    showThinking = state.preferences.showThinking,
-                                    chatFontSize = state.preferences.chatFontSize,
-                                    codeBlockWrap = state.preferences.codeBlockWrap,
-                                    modelName = thread?.modelId,
-                                    driver = currentDriver,
-                                    onRunCode = runCodeOnHost,
-                                    onRetryMessage = stableOnRetryMessage,
-                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = stableOnOpenArtifact,
-                                    onPreviewAttachment = stableOnPreviewAttachment,
-                                    onQuoteText = stableOnQuoteText,
-                                    onDirectQuote = stableOnDirectQuote,
-                                    onInsertToInput = stableOnInsertToInput,
-                                )
-                            }
-
-                            is ChatTimelineItem.SystemMessage -> {
-                                MessageItem(
-                                    message = item.message,
-                                    toolDisplayMode = state.preferences.toolDisplayMode,
-                                    showThinking = state.preferences.showThinking,
-                                    chatFontSize = state.preferences.chatFontSize,
-                                    codeBlockWrap = state.preferences.codeBlockWrap,
-                                    modelName = thread?.modelId,
-                                    driver = currentDriver,
-                                    onRunCode = runCodeOnHost,
-                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = stableOnOpenArtifact,
-                                    onPreviewAttachment = stableOnPreviewAttachment,
-                                    onQuoteText = stableOnQuoteText,
-                                    onDirectQuote = stableOnDirectQuote,
-                                    onInsertToInput = stableOnInsertToInput,
-                                )
-                            }
-
-                            is ChatTimelineItem.AssistantTurn -> {
-                                AssistantTurnItem(
-                                    turn = item,
-                                    toolDisplayMode = state.preferences.toolDisplayMode,
-                                    showThinking = state.preferences.showThinking,
-                                    chatFontSize = state.preferences.chatFontSize,
-                                    codeBlockWrap = state.preferences.codeBlockWrap,
-                                    modelName = thread?.modelId,
-                                    driver = currentDriver,
-                                    onRunCode = runCodeOnHost,
-                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = stableOnOpenArtifact,
-                                    workspaceRoot = workspaceCwd,
-                                    onOpenFilePreview = stableOnOpenFilePreview,
-                                    onOpenGitDiff = stableOnOpenGitDiff,
-                                    onOpenCheckpoints = stableOnOpenCheckpoints,
-                                    onQuoteText = stableOnQuoteText,
-                                    onDirectQuote = stableOnDirectQuote,
-                                    onInsertToInput = stableOnInsertToInput,
-                                    onForkFromMessage = stableOnForkFromMessage,
-                                )
-                            }
-                        }
-                    }
-
-                    // 正在自动压缩上下文时，在时间线末尾呈现 t3code 风格极简灰字细线微光行
-                    if (thread?.isCompacting == true) {
-                        item(key = "live-compaction-row", contentType = "compaction_live") {
-                            LiveCompactionTimelineRow(
-                                contextStats = detail?.contextStats,
-                                onClick = { showContextSheet = true },
-                            )
-                        }
-                    }
-
-                    // 单手「下一步建议胶囊」：仅在最新一条是已完成的 AI 回合且当前空闲时出现
-                    if (lastCompletedTurn != null && nextStepSuggestions.isNotEmpty()) {
-                        item(key = "next-step-suggestions:${lastCompletedTurn.id}", contentType = "next_suggestions") {
-                            NextStepSuggestionStrip(
-                                suggestions = nextStepSuggestions,
-                                visible = true,
-                                onSendSuggestion = { prompt ->
-                                    stickToBottom = true
-                                    forceScrollTrigger = SystemClock.uptimeMillis()
-                                    store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onFillSuggestion = { prompt ->
-                                    inputText.value = prompt
-                                    Toast.makeText(context, "已填入输入框，可修改后发送", Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                        }
-                    }
-                }
-                } // end CompositionLocalProvider(LocalLiveSubagentsById)
-            }
-            if (isFolioStage) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 7.dp)
-                        .width(36.dp)
-                        .height(3.5.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent.copy(alpha = 0.45f)),
-                )
-            }
-            }
+                    dismissAttachDrawerNonce++
+                },
+            )
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isPreloading,
@@ -1673,333 +1185,30 @@ fun ChatScreen(
                         },
             )
 
-            Column(
-                modifier =
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth(),
-            ) {
-                val dark = palette.canvas.luminance() < 0.18f
-                val activeModelsList = when {
-                    isAgyThread -> agyModels
-                    isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
-                    else -> state.models
-                }
-                val activeModelObj = remember(thread?.provider, thread?.modelId, activeModelsList) {
-                    activeModelsList.find { it.provider == thread?.provider && it.id == thread?.modelId }
-                        ?: activeModelsList.find { it.id == thread?.modelId }
-                }
-                val topModelLabel = remember(activeModelObj, thread?.modelId, currentDriver) {
-                    val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
-                        ?: thread?.modelId?.takeIf { it.isNotBlank() }
-                    raw?.let { formatCleanModelName(it, thread?.modelId) }
-                }
-                val fallbackEngineLabel = when (currentDriver) {
-                    "agy" -> "Antigravity"
-                    "claude" -> "Claude Code"
-                    "codex" -> "OpenAI Codex"
-                    else -> "Pi Coding Agent"
-                }
-                val topBarTitleDisplay = remember(thread?.title, topModelLabel, fallbackEngineLabel) {
-                    resolveChatTopBarTitleDisplay(
-                        threadTitle = thread?.title,
-                        modelLabel = topModelLabel,
-                        fallbackEngineLabel = fallbackEngineLabel,
-                    )
-                }
-                val topProject = thread?.projectName?.takeIf { it.isNotBlank() }
-                val topBranch = thread?.branch?.takeIf { it.isNotBlank() }
-                val isTopWt = !thread?.worktreePath.isNullOrBlank()
-                val hasTopSubline = topProject != null || topBranch != null
-
-                // 主顶栏（测量给 topBarHeightPx，避免下方轻工具条收起时引发列表跳动）
-                val topBarTokens = activeThemePack?.layoutTokens
-                val topBarOrbShape = dev.keycode.app.ui.components.resolveThemePackTopBarOrbShape(activeThemePack, CircleShape)
-                val topBarCapsuleShape = dev.keycode.app.ui.components.resolveThemePackTopBarCapsuleShape(activeThemePack, CircleShape)
-                val topBarHorizontalPad = (topBarTokens?.topBarHorizontalPaddingDp ?: 12).dp
-                val hasPackAvatar = activeThemePack?.effectiveAvatarModel != null
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { topBarHeightPx = it.height },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(start = topBarHorizontalPad, end = topBarHorizontalPad, top = 8.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val dslTop = chatDsl?.topBar
-                        val topBarControlSize = when {
-                            dslTop != null -> dslTop.heightDp.dp
-                            isBentoStudio -> 38.dp
-                            else -> 44.dp
-                        }
-                        val topBarBezel = dslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeThemePack, dark) }
-                            ?: bentoPrimaryBezelColor(dark, palette.border)
-                        // Left Menu / Back Button
-                        val bareTopBtn = dslTop?.bareButtons == true
-                        Box(
-                            modifier = Modifier
-                                .size(topBarControlSize)
-                                .springPress(0.90f)
-                                .then(
-                                    when {
-                                        bareTopBtn -> Modifier.clip(CircleShape)
-                                        dslTop != null -> Modifier.dslSurface(
-                                            kind = dslTop.surface,
-                                            cornerDp = dslTop.cornerDp.dp,
-                                            bgColor = palette.card,
-                                            borderColor = topBarBezel,
-                                            innerBezelColor = palette.accent.copy(alpha = 0.36f),
-                                            dark = dark,
-                                        )
-                                        isBentoStudio -> Modifier.bentoHardSurface(
-                                            shape = topBarOrbShape,
-                                            bgColor = palette.card,
-                                            borderColor = topBarBezel,
-                                            borderWidthDp = 1.5.dp,
-                                        )
-                                        else -> Modifier.liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
-                                    },
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isDrawerRoot && onOpenDrawer != null) {
-                                KcIcon(resId = R.drawable.ic_kc_menu, size = if (bareTopBtn) 28.dp else 19.dp, tint = palette.foreground)
-                                if (attentionCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(9.dp)
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.warning),
-                                    )
-                                }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = palette.foreground,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        // Center Floating Model & Context Capsule
-                        val bareTopTitle = dslTop?.bareTitle == true
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(topBarControlSize)
-                                .springPress(0.97f)
-                                .then(
-                                    when {
-                                        bareTopTitle -> Modifier.clip(RoundedCornerShape(12.dp))
-                                        dslTop != null -> Modifier.dslSurface(
-                                            kind = dslTop.surface,
-                                            cornerDp = dslTop.cornerDp.dp,
-                                            bgColor = palette.card,
-                                            borderColor = topBarBezel,
-                                            innerBezelColor = palette.accent.copy(alpha = 0.36f),
-                                            dark = dark,
-                                        )
-                                        isBentoStudio -> Modifier.bentoHardSurface(
-                                            shape = topBarCapsuleShape,
-                                            bgColor = palette.card,
-                                            borderColor = topBarBezel,
-                                            borderWidthDp = 1.5.dp,
-                                        )
-                                        else -> Modifier.liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
-                                    },
-                                )
-                                .then(
-                                    if (topBarTokens?.topBarAccentHairline == true) {
-                                        Modifier.drawWithContent {
-                                            drawContent()
-                                            val h = 1.6.dp.toPx()
-                                            val inset = (size.width * 0.16f).coerceAtMost(36.dp.toPx())
-                                            drawLine(
-                                                brush = Brush.horizontalGradient(
-                                                    colorStops = arrayOf(
-                                                        0f to Color.Transparent,
-                                                        0.5f to palette.accent.copy(alpha = 0.65f),
-                                                        1f to Color.Transparent,
-                                                    ),
-                                                    startX = inset,
-                                                    endX = size.width - inset,
-                                                ),
-                                                start = androidx.compose.ui.geometry.Offset(inset, size.height - h * 0.6f),
-                                                end = androidx.compose.ui.geometry.Offset(size.width - inset, size.height - h * 0.6f),
-                                                strokeWidth = h,
-                                            )
-                                        }
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showModelPicker = true
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (!isBentoStudio && dslTop == null) {
-                                dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                                    shape = topBarCapsuleShape,
-                                    modifier = Modifier.matchParentSize(),
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                if (hasPackAvatar) {
-                                    dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 26.dp) {}
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Column(
-                                    modifier = if (hasPackAvatar) Modifier.weight(1f) else Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = topBarTitleDisplay.primaryTitle,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.5.sp,
-                                                lineHeight = 16.sp,
-                                            ),
-                                            color = palette.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                    }
-                                    if (hasTopSubline) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            if (topProject != null) {
-                                                Text(
-                                                    text = topProject,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.5.sp,
-                                                        lineHeight = 12.5.sp,
-                                                    ),
-                                                    color = palette.mutedText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            if (topBranch != null) {
-                                                if (topProject != null) {
-                                                    Text(
-                                                        text = "·",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = palette.mutedText.copy(alpha = 0.7f),
-                                                    )
-                                                }
-                                                if (isTopWt) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .weight(1f, fill = false)
-                                                            .clip(RoundedCornerShape(5.dp))
-                                                            .background(palette.accentSoft)
-                                                            .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.AccountTree,
-                                                            contentDescription = null,
-                                                            tint = palette.accent,
-                                                            modifier = Modifier.size(9.5.dp),
-                                                        )
-                                                        Text(
-                                                            text = topBranch,
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                                fontSize = 9.5.sp,
-                                                                lineHeight = 11.5.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                            ),
-                                                            color = palette.accent,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false),
-                                                        )
-                                                    }
-                                                } else {
-                                                    Text(
-                                                        text = topBranch,
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                            fontSize = 10.sp,
-                                                            lineHeight = 12.5.sp,
-                                                        ),
-                                                        color = palette.mutedText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Right 38dp Workspace Extensions Orb（右侧竖栏模式隐藏顶栏右球，将工具收拢到右缘拇指区）
-                        if (!isRightThumbRail) {
-                            ChatTopRightExtensionOrb(
-                                expanded = showWorkspaceMenu,
-                                dark = dark,
-                                hasArtifacts = workspaceArtifacts.isNotEmpty(),
-                                onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
-                                shape = topBarOrbShape,
-                                useBentoHardBezel = isBentoStudio,
-                                dslTopBar = dslTop,
-                                dslBezelColor = if (dslTop != null) topBarBezel else null,
-                            )
-                        }
-                    }
-
-                    if (chatDsl?.chat?.headerStage?.kind == dev.keycode.app.ui.theme.DslChatHeaderStageKind.COLLAPSIBLE_CANOPY && activeThemePack != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = chatDsl.railDp.dp, end = chatDsl.railDp.dp, top = 4.dp, bottom = 6.dp),
-                        ) {
-                            DslChatHeaderStage(
-                                spec = chatDsl.chat.headerStage,
-                                activePack = activeThemePack,
-                                collapsed = canopyCollapsed,
-                                onToggleCollapse = {
-                                    canopyCollapsed = !canopyCollapsed
-                                },
-                            )
-                        }
-                    }
-
-                }
-            }
+            ChatTopChromeBar(
+                state = state,
+                thread = thread,
+                agyModels = agyModels,
+                isAgyThread = isAgyThread,
+                isCliHarnessThread = isCliHarnessThread,
+                currentDriver = currentDriver,
+                activeThemePack = activeThemePack,
+                chatDsl = chatDsl,
+                isBentoStudio = isBentoStudio,
+                isRightThumbRail = isRightThumbRail,
+                isDrawerRoot = isDrawerRoot,
+                attentionCount = attentionCount,
+                workspaceArtifactsCount = workspaceArtifacts.size,
+                showWorkspaceMenu = showWorkspaceMenu,
+                canopyCollapsed = canopyCollapsed,
+                onTopBarHeightChanged = { topBarHeightPx = it },
+                onOpenDrawer = onOpenDrawer,
+                onBack = onBack,
+                onShowModelPicker = { showModelPicker = true },
+                onToggleWorkspaceMenu = { showWorkspaceMenu = !showWorkspaceMenu },
+                onToggleCanopyCollapsed = { canopyCollapsed = !canopyCollapsed },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
 
             val toolSubagentEntries = remember(messages, liveStream?.toolCalls, isAgyThread) {
                 if (isAgyThread) {
@@ -2156,7 +1365,15 @@ fun ChatScreen(
 
             // 右侧竖栏骨架（ATELIER_RAIL）：右缘拇指黄金区可折叠竖排快捷条
             if (isRightThumbRail) {
-                Box(
+                ChatRightAtelierRail(
+                    collapsed = rightRailCollapsed,
+                    chromeDark = chromeDark,
+                    onExpand = { rightRailCollapsed = false },
+                    onCollapse = { rightRailCollapsed = true },
+                    onToggleWorkspaceMenu = { showWorkspaceMenu = !showWorkspaceMenu },
+                    onOpenFiles = { onOpenFiles(threadId) },
+                    onOpenGit = { onOpenGit(threadId) },
+                    onOpenTerminal = { showBashSheet = true },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .zIndex(3f)
@@ -2165,717 +1382,89 @@ fun ChatScreen(
                             end = if (rightRailCollapsed) 0.dp else 8.dp,
                             bottom = bottomBarHeightDp + 12.dp,
                         ),
-                ) {
-                    if (rightRailCollapsed) {
-                        val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassPill(shape = pillShape, dark = chromeDark, baseColor = palette.card)
-                                .border(0.75.dp, palette.border, pillShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    rightRailCollapsed = false
-                                }
-                                .padding(horizontal = 4.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = "展开右侧竖栏",
-                                tint = palette.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    } else {
-                        val railShape = RoundedCornerShape(18.dp)
-                        Column(
-                            modifier = Modifier
-                                .liquidGlassPopover(shape = railShape, dark = chromeDark, baseColor = palette.card)
-                                .border(0.8.dp, palette.border, railShape)
-                                .padding(5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            val items = listOf(
-                                Triple(Icons.Rounded.Apps, "工作区工具") { showWorkspaceMenu = !showWorkspaceMenu },
-                                Triple(Icons.Rounded.FolderOpen, "文件") { onOpenFiles(threadId) },
-                                Triple(Icons.Rounded.AccountTree, "Git") { onOpenGit(threadId) },
-                                Triple(Icons.Rounded.Terminal, "终端") { showBashSheet = true },
-                            )
-                            items.forEachIndexed { idx, (icon, desc, action) ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .springPress(0.90f)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(if (idx == 0) palette.accentSoft else Color.Transparent)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            action()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = desc,
-                                        tint = if (idx == 0) palette.accent else palette.foreground,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
-                            }
-                            HorizontalDivider(
-                                color = palette.separator.copy(alpha = 0.55f),
-                                thickness = 0.6.dp,
-                                modifier = Modifier.width(22.dp),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        rightRailCollapsed = true
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "收起右侧竖栏",
-                                    tint = palette.mutedText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                )
             }
 
-            Column(
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
-            ) {
-                // 悬浮液态玻璃抽屉（Todo / 子代理 / 待发队列 / 双组配额）：不参与 bottomBarHeightPx 测量，
-                // 展开时直接浮于对话上方，彻底解决展开抽屉把聊天内容抬高的问题。
-                ComposerExpandedDrawerHost(
-                    expandedDrawer = expandedCapsuleDrawer,
-                    onCollapse = { expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE },
-                    todos = todos,
-                    subagents = subagentEntries,
-                    queuedMessages = queuedForThread,
-                    onOpenSubagent = openSubagentSheet,
-                    onSendQueuedNow = { item ->
-                        stickToBottom = true
-                        forceScrollTrigger = SystemClock.uptimeMillis()
-                        store.sendQueuedNow(threadId, item.id, isRunning = isThreadBusy) { err ->
-                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onEditQueued = { item ->
-                        store.removeQueuedMessage(threadId, item.id)
-                        inputText.value = if (inputText.value.isBlank()) item.text else "${inputText.value}\n${item.text}"
-                        if (item.attachments.isNotEmpty()) {
-                            pendingAttachments.addAll(item.attachments)
-                        }
-                    },
-                    onRemoveQueued = { item ->
-                        store.removeQueuedMessage(threadId, item.id)
-                    },
-                    onClearQueue = {
-                        store.clearQueuedMessages(threadId)
-                    },
-                    agyAccountInfo = agyAccountInfo,
-                    activeModelId = thread?.modelId,
-                    agyQuotaRefreshing =
-                        state.agyQuotaRefreshingAll ||
-                            (agyAccountInfo?.id?.let { it in state.agyQuotaRefreshingIds } == true),
-                    onRefreshAgyQuota = {
-                        scope.launch {
-                            store.loadAgyQuotas(accountId = agyAccountInfo?.id ?: thread?.agyAccount, force = true)
-                                .onFailure {
-                                    Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
-                                }
-                        }
-                    },
-                    onOpenFullQuotaSheet = {
-                        expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
-                        showAgyQuotaSheet = true
-                    },
-                    processReport = hostProcessReport,
-                    recyclingProcesses = recyclingProcesses,
-                    onRefreshProcesses = refreshHostProcesses,
-                    onRecycleIdleProcesses = recycleIdleHostProcesses,
-                )
-
-                // 常驻底部 Dock（胶囊行 + 扒栏挂件同层并排 + 待审批条 + 输入框）：
-                // 扣除附件弹出层带来的额外高度，确保弹出附件时直接浮于对话上方、不抬高聊天窗口。
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                val baseHeightPx = (coords.size.height - attachOverlayExtraHeightPx[0]).coerceAtLeast(0)
-                                if (baseHeightPx > 0 && bottomBarHeightPx != baseHeightPx) {
-                                    bottomBarHeightPx = baseHeightPx
-                                }
-                            },
-                ) {
-                    val hasComposerPeek = activeThemePack?.effectiveComposerPeekModel != null
-                    val hasFloatingCapsules = queuedForThread.isNotEmpty()
-                    if (hasFloatingCapsules || hasComposerPeek) {
-                        Box(modifier = Modifier.fillMaxWidth().zIndex(2f)) {
-                            if (hasFloatingCapsules) {
-                                ComposerFloatingCapsulesRow(
-                                    expandedDrawer = expandedCapsuleDrawer,
-                                    onChangeDrawer = { expandedCapsuleDrawer = it },
-                                    todos = todos,
-                                    subagents = subagentEntries,
-                                    queuedMessages = queuedForThread,
-                                    onOpenSubagent = openSubagentSheet,
-                                    endReservedDp = if (hasComposerPeek) 92.dp else 0.dp,
-                                    modifier = Modifier.align(Alignment.BottomStart),
-                                )
-                            }
-                            if (hasComposerPeek) {
-                                dev.keycode.app.ui.components.ThemePackComposerPeekSticker(
-                                    modifier = Modifier.align(Alignment.BottomEnd),
-                                )
-                            }
-                        }
+            ChatBottomDockContainer(
+                store = store,
+                state = state,
+                scope = scope,
+                threadId = threadId,
+                thread = thread,
+                detail = detail,
+                messagesSize = messages.size,
+                inputText = inputText,
+                pendingAttachments = pendingAttachments,
+                pendingCitations = pendingCitations,
+                stagedImageBytes = stagedImageBytes,
+                todos = todos,
+                subagentEntries = subagentEntries,
+                queuedForThread = queuedForThread,
+                daemonQueueItems = daemonQueueItems,
+                onDaemonQueueItemsChange = { daemonQueueItems = it },
+                expandedCapsuleDrawer = expandedCapsuleDrawer,
+                onExpandedCapsuleDrawerChange = { expandedCapsuleDrawer = it },
+                freshSessionArmed = freshSessionArmed,
+                onFreshSessionArmedChange = { freshSessionArmed = it },
+                compactBeforeSendArmed = compactBeforeSendArmed,
+                onCompactBeforeSendArmedChange = { compactBeforeSendArmed = it },
+                agyAccountInfo = agyAccountInfo,
+                agyModels = agyModels,
+                onAgyModelsChange = { agyModels = it },
+                agyModes = agyModes,
+                agySandboxAvailable = agySandboxAvailable,
+                isAgyThread = isAgyThread,
+                isCliHarnessThread = isCliHarnessThread,
+                supportsHarnessModes = supportsHarnessModes,
+                canCompact = canCompact,
+                currentChannel = currentChannel,
+                currentDriver = currentDriver,
+                isThreadBusy = isThreadBusy,
+                activeThemePack = activeThemePack,
+                chatActivePack = chatActivePack,
+                chatEnvController = chatEnvController,
+                chatDslStage = chatDslStage,
+                isInsetChatStage = isInsetChatStage,
+                attachOverlayExtraHeightPx = attachOverlayExtraHeightPx,
+                dismissAttachDrawerNonce = dismissAttachDrawerNonce,
+                hostProcessReport = hostProcessReport,
+                recyclingProcesses = recyclingProcesses,
+                stashedDrafts = stashedDrafts,
+                onStashedDraftsChange = { stashedDrafts = it },
+                onSentHistoryChange = { sentHistory = it },
+                onBottomBarHeightChanged = { baseHeightPx ->
+                    if (bottomBarHeightPx != baseHeightPx) {
+                        bottomBarHeightPx = baseHeightPx
                     }
-
-                    var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
-                    var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
-                    val composerModes =
-                        if (!supportsHarnessModes) {
-                            emptyList()
-                        } else if (isAgyThread) {
-                            dev.keycode.app.ui.components.normalizeUnifiedAgyModes(agyModes)
-                        } else {
-                            agyModes
-                        }
-                    val resolvedComposerMode =
-                        if (isAgyThread) {
-                            dev.keycode.app.ui.components.resolveUnifiedAgyModeId(
-                                agyMode = thread?.agyMode,
-                                agyPermission = thread?.agyPermission,
-                                modes = composerModes,
-                            )
-                        } else {
-                            thread?.agyMode
-                        }
-                    LaunchedEffect(resolvedComposerMode) {
-                        if (pendingAgyMode != null && resolvedComposerMode == pendingAgyMode) pendingAgyMode = null
-                    }
-                    LaunchedEffect(thread?.agyPermission) {
-                        if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
-                    }
-                    LaunchedEffect(threadId, thread?.status, messages.size) {
-                        val creds = store.currentCreds() ?: return@LaunchedEffect
-                        runCatching { store.api.listQueuedMessages(creds, threadId) }
-                            .onSuccess { daemonQueueItems = it }
-                    }
-
-                    val threadOutboxItems = remember(state.offlineOutbox, threadId) {
-                        state.offlineOutbox.filter { it.threadId == threadId }
-                    }
-                    val pendingRequest = thread?.pendingRequest
-                    val attachedDrawerEntries = buildList {
-                        if (state.connectionState != ConnectionState.CONNECTED) {
-                            add(
-                                ComposerDrawerEntry(
-                                    id = "connection",
-                                    group = ComposerDrawerGroup.ENVIRONMENT,
-                                    tone = if (state.connectionState == ConnectionState.CONNECTING) {
-                                        ComposerDrawerTone.DEFAULT
-                                    } else {
-                                        ComposerDrawerTone.DANGER
-                                    },
-                                ) {
-                                    ConnectionStatusDrawerRow(
-                                        connectionState = state.connectionState,
-                                        connectionError = state.connectionError,
-                                        onRetry = {
-                                            loadingError = null
-                                            store.reconnectNow(threadId)
-                                            reloadNonce++
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                        if (threadOutboxItems.isNotEmpty()) {
-                            add(
-                                ComposerDrawerEntry(
-                                    id = "offline-outbox",
-                                    group = ComposerDrawerGroup.ENVIRONMENT,
-                                    tone = ComposerDrawerTone.WARNING,
-                                ) {
-                                    OfflineOutboxDrawerRow(
-                                        items = threadOutboxItems,
-                                        isConnected = state.connectionState == ConnectionState.CONNECTED,
-                                        onRetryAll = { store.drainOfflineOutbox() },
-                                        onRemove = { store.removeOfflineOutboxItem(it) },
-                                        onClear = { store.clearOfflineOutbox(threadId) },
-                                    )
-                                },
-                            )
-                        }
-                        if (freshSessionArmed) {
-                            add(
-                                ComposerDrawerEntry(
-                                    id = "fresh-session-armed",
-                                    group = ComposerDrawerGroup.ATTENTION,
-                                    tone = ComposerDrawerTone.DEFAULT,
-                                ) {
-                                    FreshSessionArmedDrawerRow(
-                                        onDismiss = { freshSessionArmed = false },
-                                    )
-                                },
-                            )
-                        }
-                        if (daemonQueueItems.isNotEmpty()) {
-                            add(
-                                ComposerDrawerEntry(
-                                    id = "daemon-queue",
-                                    group = ComposerDrawerGroup.ATTENTION,
-                                    tone = ComposerDrawerTone.DEFAULT,
-                                ) {
-                                    QueuedMessagesDrawerRow(
-                                        items = daemonQueueItems,
-                                        onSendNow = { itemId ->
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching { store.api.sendQueuedMessageNow(creds, threadId, itemId) }
-                                                    .onSuccess { updated ->
-                                                        daemonQueueItems = updated
-                                                        store.openThread(threadId)
-                                                    }
-                                                    .onFailure { Toast.makeText(context, it.message ?: "插队发送失败", Toast.LENGTH_SHORT).show() }
-                                            }
-                                        },
-                                        onRemove = { itemId ->
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching { store.api.removeQueuedMessage(creds, threadId, itemId) }
-                                                    .onSuccess { daemonQueueItems = it }
-                                                    .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
-                                            }
-                                        },
-                                        onClearAll = {
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching { store.api.clearQueuedMessages(creds, threadId) }
-                                                    .onSuccess { daemonQueueItems = it }
-                                                    .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
-                                            }
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                        if (pendingRequest != null) {
-                            add(
-                                ComposerDrawerEntry(
-                                    id = "pending-request:${pendingRequest.id}",
-                                    group = ComposerDrawerGroup.ATTENTION,
-                                    tone = resolvePendingRequestDrawerTone(pendingRequest),
-                                ) {
-                                    PendingRequestBanner(
-                                        request = pendingRequest,
-                                        attached = true,
-                                        onRespond = { value, confirmed, cancelled ->
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching {
-                                                    store.api.respondUiRequest(
-                                                        creds = creds,
-                                                        threadId = threadId,
-                                                        requestId = pendingRequest.id,
-                                                        value = value,
-                                                        confirmed = confirmed,
-                                                        cancelled = cancelled,
-                                                    )
-                                                }.onFailure {
-                                                    Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    ThreeTierComposer(
-                    attachOverlayExtraHeightOut = attachOverlayExtraHeightPx,
-                    dismissAttachDrawerNonce = dismissAttachDrawerNonce,
-                    attachedTopContent = if (attachedDrawerEntries.isNotEmpty()) {
-                        {
-                            ComposerAttachedDrawerStack(
-                                entries = attachedDrawerEntries,
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    showPeekSticker = false,
-                    horizontalMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
-                        (chatDslStage.insetHorizontalDp + 10).dp
-                    } else {
-                        null
-                    },
-                    bottomMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
-                        16.dp
-                    } else {
-                        null
-                    },
-                    textState = inputText,
-                    onTextChange = { inputText.value = it },
-                    isRunning = thread?.status == "running" || thread?.status == "waiting",
-                    isCompacting = thread?.isCompacting == true,
-                    provider = thread?.provider,
-                    modelId = thread?.modelId,
-                    thinkingLevel = thread?.thinkingLevel ?: "medium",
-                    availableThinkingLevels = detail?.availableThinkingLevels.orEmpty(),
-                    models = when {
-                        isAgyThread -> agyModels
-                        isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
-                        else -> state.models
-                    },
-                    commands = if (isAgyThread && state.agyCommands.isNotEmpty()) state.agyCommands else state.commands,
-                    agyModes = composerModes,
-                    agySandboxAvailable = agySandboxAvailable,
-                    agyMode = resolvedComposerMode,
-                    pendingAgyMode = pendingAgyMode,
-                    onSelectAgyMode = { modeId ->
-                        pendingAgyMode = modeId
-                        scope.launch {
-                            val creds = store.currentCreds() ?: run {
-                                pendingAgyMode = null
-                                return@launch
-                            }
-                            runCatching {
-                                if (isAgyThread) {
-                                    if (modeId == "yolo") {
-                                        val modeRes = runCatching { store.api.updateAgyMode(creds, threadId, "yolo") }
-                                        if (modeRes.isFailure) {
-                                            // 兼容未重启前的旧 daemon：不支持直接切 yolo 时走 permission=auto
-                                            store.api.updateAgyPermission(creds, threadId, "auto")
-                                        }
-                                    } else {
-                                        store.api.updateAgyMode(creds, threadId, modeId)
-                                        val desiredPerm = if (modeId == "default") "ask" else "follow"
-                                        if (thread?.agyPermission != desiredPerm) {
-                                            runCatching { store.api.updateAgyPermission(creds, threadId, desiredPerm) }
-                                        }
-                                    }
-                                } else {
-                                    store.api.updateAgyMode(creds, threadId, modeId)
-                                }
-                            }
-                                .onSuccess { store.openThread(threadId) }
-                                .onFailure {
-                                    pendingAgyMode = null
-                                    Toast.makeText(context, it.message ?: "切换模式失败", Toast.LENGTH_SHORT).show()
-                                }
-                        }
-                    },
-                    agyPermission = thread?.agyPermission ?: "follow",
-                    pendingAgyPermission = pendingAgyPermission,
-                    onSelectAgyPermission = null,
-                    driver = currentDriver,
-                    supportsSteering = currentChannel?.capabilities?.steering ?: !isCliHarnessThread,
-                    agyQuota = agyAccountInfo?.quota,
-                    onOpenAgyQuota =
-                        if (isAgyThread && agyAccountInfo != null) {
-                            {
-                                val next =
-                                    if (expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA) {
-                                        ExpandedCapsuleDrawer.NONE
-                                    } else {
-                                        ExpandedCapsuleDrawer.QUOTA
-                                    }
-                                expandedCapsuleDrawer = next
-                                if (next == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo.quota == null) {
-                                    scope.launch {
-                                        store.loadAgyQuotas(accountId = agyAccountInfo.id, force = false)
-                                    }
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                    quotaDrawerExpanded = expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA,
-                    canCompact = canCompact,
-                    compactBeforeSendArmed = compactBeforeSendArmed,
-                    onToggleCompactBeforeSend = { compactBeforeSendArmed = !compactBeforeSendArmed },
-                    contextStats =
-                        detail?.contextStats ?: dev.keycode.app.data
-                            .ContextStats(),
-                    pendingAttachments = pendingAttachments.toList(),
-                    pendingCitations = pendingCitations.toList(),
-                    onRemoveCitation = { citeId -> pendingCitations.removeAll { it.id == citeId } },
-                    onUpdateCitation = { updated ->
-                        val idx = pendingCitations.indexOfFirst { it.id == updated.id }
-                        if (idx >= 0) pendingCitations[idx] = updated
-                    },
-                    onUploadAttachment = { name, mime, b64 ->
-                        val creds = store.currentCreds() ?: return@ThreeTierComposer null
-                        runCatching { store.api.uploadAttachment(creds, name, mime, b64) }
-                            .onSuccess { uploaded ->
-                                if (mime.startsWith("image/", ignoreCase = true) && !mime.equals("image/svg+xml", ignoreCase = true)) {
-                                    val decoded = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull()
-                                    }
-                                    if (decoded != null) stagedImageBytes[uploaded.id] = decoded
-                                }
-                            }
-                            .getOrNull()
-                    },
-                    onAddAttachment = { pendingAttachments.add(it) },
-                    onRemoveAttachment = { id ->
-                        pendingAttachments.removeAll { it.id == id }
-                        stagedImageBytes.remove(id)
-                    },
-                    onAnnotateAttachment = { att -> annotatingAttachment = att },
-                    onPreviewAttachment = { att -> previewingAttachment = att },
-                    onSelectModel = { m ->
-                        scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
-                            runCatching {
-                                store.api.updateModelAndThinking(
-                                    creds = creds,
-                                    threadId = threadId,
-                                    provider = m.provider,
-                                    modelId = m.id,
-                                )
-                            }.onSuccess {
-                                store.openThread(threadId)
-                            }.onFailure {
-                                Toast.makeText(context, it.message ?: "切换模型失败", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onSelectThinking = { lv ->
-                        scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
-                            runCatching {
-                                store.api.updateModelAndThinking(
-                                    creds = creds,
-                                    threadId = threadId,
-                                    thinkingLevel = lv,
-                                )
-                            }.onFailure {
-                                Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onOpenContextSheet = { showContextSheet = true },
-                    onSearchFiles = { q ->
-                        val creds = store.currentCreds() ?: return@ThreeTierComposer emptyList()
-                        runCatching { store.api.searchWorkspaceFiles(creds, threadId, q) }.getOrDefault(emptyList())
-                    },
-                    onSend = { mode ->
-                        val rawOutgoing = inputText.value.trim()
-                        val baseOutgoing = if (rawOutgoing.startsWith("／")) "/${rawOutgoing.drop(1)}" else rawOutgoing
-                        val pendingAttachmentsSnapshot = pendingAttachments.toList()
-                        val pendingCitationsSnapshot = pendingCitations.toList()
-                        val isInstantSlash = pendingCitationsSnapshot.isEmpty() && (
-                            baseOutgoing == "/compact" ||
-                                baseOutgoing == "/git" ||
-                                baseOutgoing == "/search" ||
-                                baseOutgoing == "/clear" ||
-                                baseOutgoing == "/parse" ||
-                                baseOutgoing.startsWith("/parse ") ||
-                                baseOutgoing.startsWith("/parse\n")
-                            )
-                        val outgoing = if (isInstantSlash) {
-                            baseOutgoing
-                        } else {
-                            composeMessageWithCitations(baseOutgoing, pendingCitationsSnapshot)
-                        }
-                        if (outgoing == "/compact") {
-                            inputText.value = ""
-                            if (!canCompact) {
-                                Toast.makeText(
-                                    context,
-                                    "当前渠道不支持上下文压缩，可用 /clear 重开上下文",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                                return@ThreeTierComposer
-                            }
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                Toast.makeText(context, "正在压缩历史上下文…", Toast.LENGTH_SHORT).show()
-                                runCatching { store.api.compactThread(creds, threadId) }
-                                    .onSuccess { msg ->
-                                        Toast.makeText(context, msg ?: "上下文已压缩", Toast.LENGTH_SHORT).show()
-                                        store.openThread(threadId)
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "压缩失败", Toast.LENGTH_SHORT).show() }
-                            }
-                            return@ThreeTierComposer
-                        }
-                        if (outgoing == "/git") {
-                            inputText.value = ""
-                            onOpenGit(threadId)
-                            return@ThreeTierComposer
-                        }
-                        if (outgoing == "/search") {
-                            inputText.value = ""
-                            onOpenFiles(threadId)
-                            return@ThreeTierComposer
-                        }
-                        if (outgoing == "/clear") {
-                            inputText.value = ""
-                            if (!freshSessionArmed) {
-                                freshSessionArmed = true
-                                Toast.makeText(context, "已武装新上下文：发送下一条消息时清空（再输 /clear 立即清空）", Toast.LENGTH_SHORT).show()
-                            } else {
-                                freshSessionArmed = false
-                                scope.launch {
-                                    val creds = store.currentCreds() ?: return@launch
-                                    runCatching { store.api.clearThreadContext(creds, threadId) }
-                                        .onSuccess { Toast.makeText(context, "已立即清空上下文", Toast.LENGTH_SHORT).show() }
-                                        .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
-                                }
-                            }
-                            return@ThreeTierComposer
-                        }
-                        if (outgoing == "/parse") {
-                            inputText.value = ""
-                            webParseUrlPrefill = ""
-                            showWebParseUrlDialog = true
-                            return@ThreeTierComposer
-                        }
-                        if (outgoing.startsWith("/parse ") || outgoing.startsWith("/parse\n")) {
-                            val parsedTarget = parseSlashParseCommandUrl(outgoing)
-                            if (parsedTarget != null) {
-                                inputText.value = ""
-                                launchWebParse(parsedTarget)
-                            } else {
-                                Toast.makeText(context, "请输入有效链接，例如：/parse https://example.com", Toast.LENGTH_SHORT).show()
-                            }
-                            return@ThreeTierComposer
-                        }
-
-                        val runClearBeforeSend = freshSessionArmed
-                        val runCompactBeforeSend = !runClearBeforeSend && compactBeforeSendArmed && canCompact
-                        freshSessionArmed = false
-                        compactBeforeSendArmed = false
-                        inputText.value = ""
-                        pendingAttachments.clear()
-                        pendingCitations.clear()
-                        if (outgoing.isNotBlank() && !outgoing.startsWith("/")) {
-                            sentHistory = PromptStashStore.recordHistory(context, outgoing)
-                            chatEnvController?.onUserMessageSent(outgoing, chatActivePack?.pack?.manifest)
-                        }
-                        val shouldQueueLocally =
-                            (thread?.status == "running" || thread?.status == "waiting") &&
-                                (mode == "follow_up" || (supportsHarnessModes && mode != "steer"))
-                        if (shouldQueueLocally) {
-                            val creds = store.currentCreds()
-                            if (creds != null) {
-                                scope.launch {
-                                    runCatching {
-                                        store.api.enqueueMessage(
-                                            creds = creds,
-                                            threadId = threadId,
-                                            text = outgoing,
-                                            mode = mode,
-                                            attachmentIds = pendingAttachmentsSnapshot.map { it.id },
-                                        )
-                                    }.onSuccess { res ->
-                                        daemonQueueItems = res.items
-                                        Toast.makeText(context, "已持久化加入宿主机待发队列（${res.items.size} 条）", Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        // 兼容旧版未支持 /queue 的守护进程
-                                        store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
-                                        Toast.makeText(context, "已加入本地待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            } else {
-                                store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
-                                Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
-                            }
-                        } else if (runClearBeforeSend || runCompactBeforeSend) {
-                            scope.launch {
-                                val creds = store.currentCreds()
-                                if (creds != null) {
-                                    if (runClearBeforeSend) {
-                                        runCatching { store.api.clearThreadContext(creds, threadId) }
-                                    } else {
-                                        Toast.makeText(context, "正在先压缩上下文再发送…", Toast.LENGTH_SHORT).show()
-                                        runCatching { store.api.compactThread(creds, threadId) }
-                                    }
-                                }
-                                stickToBottom = true
-                                forceScrollTrigger = SystemClock.uptimeMillis()
-                                store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
-                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        } else {
-                            stickToBottom = true
-                            forceScrollTrigger = SystemClock.uptimeMillis()
-                            store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
-                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onAbort = {
-                        scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
-                            runCatching { store.api.abortThread(creds, threadId) }
-                        }
-                    },
-                    onRefreshModels = {
-                        if (isAgyThread) {
-                            val creds = store.currentCreds()
-                            if (creds == null) {
-                                Result.failure(IllegalStateException("未连接"))
-                            } else {
-                                runCatching {
-                                    val models = store.api.fetchAgyModels(creds, force = true)
-                                    agyModels = models.map { it.toModelDescriptor() }
-                                    models.size
-                                }
-                            }
-                        } else if (isCliHarnessThread) {
-                            runCatching {
-                                store.refreshBootstrap()
-                                store.state.value.harnessModels[currentDriver].orEmpty().size
-                            }
-                        } else {
-                            store.refreshCatalog().map { it.models.size }
-                        }
-                    },
-                    enterBehavior = state.preferences.composerEnterBehavior,
-                    voiceConfig = state.preferences.toVoiceConfig(),
-                    stashedDraftCount = stashedDrafts.size,
-                    onStashCurrentDraft = {
-                        val current = inputText.value.trim()
-                        if (current.isNotEmpty()) {
-                            stashedDrafts = PromptStashStore.stashDraft(context, current)
-                            inputText.value = ""
-                            Toast.makeText(context, "草稿已暂存（共 ${stashedDrafts.size} 条）", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onOpenStashSheet = {
-                        stashedDrafts = PromptStashStore.loadStashed(context)
-                        sentHistory = PromptStashStore.loadHistory(context)
-                        showPromptStashSheet = true
-                    },
-                    onOpenWebParse = { prefill ->
-                        webParseUrlPrefill = prefill.orEmpty()
-                        showWebParseUrlDialog = true
-                    },
-                )
-                }
-            }
+                },
+                onTriggerScrollToBottom = {
+                    stickToBottom = true
+                    forceScrollTrigger = SystemClock.uptimeMillis()
+                },
+                onRetryLoading = {
+                    loadingError = null
+                    store.reconnectNow(threadId)
+                    reloadNonce++
+                },
+                onOpenSubagent = openSubagentSheet,
+                onShowAgyQuotaSheet = { showAgyQuotaSheet = true },
+                onShowContextSheet = { showContextSheet = true },
+                onShowPromptStashSheet = { showPromptStashSheet = true },
+                onAnnotateAttachment = { att -> annotatingAttachment = att },
+                onPreviewAttachment = { att -> previewingAttachment = att },
+                onOpenGit = onOpenGit,
+                onOpenFiles = onOpenFiles,
+                onOpenWebParse = { prefill ->
+                    webParseUrlPrefill = prefill.orEmpty()
+                    showWebParseUrlDialog = true
+                },
+                onLaunchWebParse = { url -> launchWebParse(url) },
+                onRefreshProcesses = refreshHostProcesses,
+                onRecycleIdleProcesses = recycleIdleHostProcesses,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+            )
 
             // 右上角工作区拓展悬浮菜单（位于顶层 Z 轴，承接产物 / 文件 / Git / 终端 / 浏览器 / 快照 / 分叉 / 能力 / 返回主页）
             ChatWorkspaceExtensionOverlay(
@@ -2917,648 +1506,95 @@ fun ChatScreen(
     }
 
 
-    if (showModelPicker) {
-        ModelPickerSheet(
-            models = when {
-                isAgyThread -> agyModels
-                isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
-                else -> state.models
-            },
-            selectedProvider = thread?.provider,
-            selectedModelId = thread?.modelId,
-            onPick = { m ->
-                showModelPicker = false
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.updateModelAndThinking(
-                            creds = creds,
-                            threadId = threadId,
-                            provider = m.provider,
-                            modelId = m.id,
-                        )
-                    }.onSuccess {
-                        store.openThread(threadId)
-                    }.onFailure {
-                        Toast.makeText(context, it.message ?: "切换模型失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { showModelPicker = false },
-            onRefreshModels = {
-                if (isAgyThread) {
-                    val creds = store.currentCreds()
-                    if (creds == null) {
-                        Result.failure(IllegalStateException("未连接"))
-                    } else {
-                        runCatching {
-                            val models = store.api.fetchAgyModels(creds, force = true)
-                            agyModels = models.map { it.toModelDescriptor() }
-                            models.size
-                        }
-                    }
-                } else if (isCliHarnessThread) {
-                    runCatching {
-                        store.refreshBootstrap()
-                        store.state.value.harnessModels[currentDriver].orEmpty().size
-                    }
-                } else {
-                    store.refreshCatalog().map { it.models.size }
-                }
-            },
-            driver = currentDriver,
-            thinkingLevel = thread?.thinkingLevel ?: "medium",
-            thinkingLevels = detail?.availableThinkingLevels.orEmpty(),
-            onSelectThinking = { lv ->
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.updateModelAndThinking(
-                            creds = creds,
-                            threadId = threadId,
-                            thinkingLevel = lv,
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onSwitchChannel = {
-                showModelPicker = false
-                showEngineSheet = true
-            },
-        )
-    }
-
-    openSubagent?.let { (childId, label) ->
-        val mergedForSheet = remember(messages, liveStream?.toolCalls, liveSubagents, isAgyThread) {
-            if (isAgyThread) {
-                dev.keycode.app.ui.components.mergeSubagentEntries(
-                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty()),
-                    liveSubagents,
-                )
-            } else {
-                emptyList()
-            }
-        }
-        SubagentTranscriptSheet(
-            store = store,
-            threadId = threadId,
-            childId = childId,
-            title = label,
-            allSubagents = mergedForSheet,
-            onSwitchSubagent = { nextId, nextTitle -> openSubagent = nextId to nextTitle },
-            onDismiss = { openSubagent = null },
-        )
-    }
-    if (showContextSheet && detail != null) {
-        ContextDetailsSheet(
-            stats = detail.contextStats,
-            modelLabel = "${thread?.provider ?: "默认"} / ${thread?.modelId ?: "自动"}",
-            isCompacting = thread?.isCompacting == true,
-            isBusy = thread?.status == "running",
-            canCompact = canCompact,
-            onDismiss = { showContextSheet = false },
-            onCompact = {
-                if (!canCompact) {
-                    Toast.makeText(context, "当前渠道不支持上下文压缩", Toast.LENGTH_SHORT).show()
-                } else {
-                    showContextSheet = false
-                    scope.launch {
-                        val creds = store.currentCreds() ?: return@launch
-                        Toast.makeText(context, "正在压缩历史上下文…", Toast.LENGTH_SHORT).show()
-                        runCatching { store.api.compactThread(creds, threadId) }
-                            .onSuccess { msg ->
-                                Toast.makeText(context, msg ?: "上下文已压缩", Toast.LENGTH_SHORT).show()
-                                store.openThread(threadId)
-                            }
-                            .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "压缩失败", Toast.LENGTH_SHORT).show()
-                            }
-                    }
-                }
-            },
-            onClear = {
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching { store.api.clearThreadContext(creds, threadId) }
-                }
-            },
-        )
-    }
-
-    if (showAgyCapabilitiesSheet) {
-        AntigravityCapabilitiesSheet(
-            store = store,
-            threadId = threadId,
-            onDismiss = { showAgyCapabilitiesSheet = false },
-        )
-    }
-
-    if (showEngineSheet) {
-        EngineSwitchSheet(
-            channels = state.channels,
-            currentChannelId = thread?.channelId,
-            currentEngine = thread?.engine ?: "pi",
-            isBusy = thread?.status == "running",
-            onDismiss = { showEngineSheet = false },
-            onSwitch = { channelId, engine, carry ->
-                showEngineSheet = false
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.switchThreadChannel(
-                            creds = creds,
-                            threadId = threadId,
-                            channelId = channelId,
-                            engine = engine,
-                            agyAccount = null,
-                            carryHistory = carry,
-                        )
-                    }
-                        .onSuccess {
-                            store.openThread(threadId)
-                            store.refreshBootstrap()
-                        }
-                        .onFailure {
-                            Toast.makeText(
-                                context,
-                                it.message ?: "切换渠道失败",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                }
-            },
-        )
-    }
-
-    if (showAgyQuotaSheet) {
-        AgyQuotaSheet(
-            accounts = state.agyAccounts,
-            focusedAccountId = thread?.agyAccount,
-            isRefreshingAll = state.agyQuotaRefreshingAll,
-            refreshingIds = state.agyQuotaRefreshingIds,
-            onAutoLoad = {
-                scope.launch { store.loadAgyQuotas(force = false) }
-            },
-            onRefreshAll = {
-                scope.launch {
-                    store.loadAgyQuotas(force = true).onFailure {
-                        Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onRefreshAccount = { accountId ->
-                scope.launch {
-                    store.loadAgyQuotas(accountId = accountId, force = true).onFailure {
-                        Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { showAgyQuotaSheet = false },
-        )
-    }
-    if (showBashSheet) {
-        QuickBashSheet(
-            workspaceLabel = thread?.worktreePath ?: thread?.cwd.orEmpty(),
-            onDismiss = { showBashSheet = false },
-            onRun = { cmd ->
-                val creds = store.currentCreds() ?: error("未连接")
-                store.api.runBash(creds, threadId, cmd)
-            },
-            onSendToAgent = { snippet ->
-                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
-            },
-            onOpenUrl = { url ->
-                browserSession.openUrl(url, PreviewBrowserDisplayMode.FULLSCREEN)
-            },
-            onLoadProjectActions = {
-                val creds = store.currentCreds() ?: return@QuickBashSheet emptyList()
-                store.api.listProjectActions(creds, threadId)
-            },
-            pty = PtyTerminalCallbacks(
-                onOpen = { restart ->
-                    val creds = store.currentCreds() ?: error("未连接")
-                    store.api.openTerminal(creds, threadId, restart = restart)
-                },
-                onPoll = { sinceSeq ->
-                    val creds = store.currentCreds() ?: error("未连接")
-                    store.api.pollTerminal(creds, threadId, sinceSeq = sinceSeq)
-                },
-                onWrite = { data ->
-                    val creds = store.currentCreds() ?: error("未连接")
-                    store.api.writeTerminalInput(creds, threadId, data)
-                },
-                onSignal = { sig ->
-                    val creds = store.currentCreds() ?: error("未连接")
-                    store.api.sendTerminalSignal(creds, threadId, sig)
-                },
-                onClear = {
-                    val creds = store.currentCreds() ?: error("未连接")
-                    store.api.clearTerminal(creds, threadId)
-                },
-            ),
-        )
-    }
-
-    if (browserSession.displayMode == PreviewBrowserDisplayMode.FULLSCREEN) {
-        val creds = store.currentCreds()
-        PreviewBrowserDialog(
-            session = browserSession,
-            daemonBaseUrl = creds?.baseUrl,
-            accessToken = scopedPreviewToken ?: creds?.accessToken,
-            onFetchLocalServers = {
-                val activeCreds = store.currentCreds() ?: return@PreviewBrowserDialog emptyList()
-                store.api.fetchPreviewPorts(activeCreds)
-            },
-            onSendToAgent = { snippet ->
-                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
-            },
-            onAttachScreenshot = { fileName, base64Png, pageUrl ->
-                val activeCreds = store.currentCreds()
-                    ?: return@PreviewBrowserDialog Result.failure(IllegalStateException("尚未连接主机"))
-                runCatching {
-                    val uploaded = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        store.api.uploadAttachment(activeCreds, fileName, "image/png", base64Png)
-                    }
-                    pendingAttachments.add(uploaded)
-                    if (inputText.value.isBlank()) {
-                        inputText.value = "请查看这张浏览器截图（$pageUrl）："
-                    }
-                }
-            },
-            onParseWebPage = { url, renderedHtml ->
-                val activeCreds = store.currentCreds()
-                    ?: return@PreviewBrowserDialog Result.failure(IllegalStateException("尚未连接主机"))
-                runCatching { store.api.parseWebPage(activeCreds, url, renderedHtml) }
-            },
-            onAttachParsedWebPage = { page ->
-                attachParsedWebPage(page)
-            },
-        )
-    }
-
-    if (showWebParseUrlDialog) {
-        WebParseUrlDialog(
-            initialUrl = webParseUrlPrefill,
-            onDismiss = { showWebParseUrlDialog = false },
-            onSubmit = { targetUrl ->
-                showWebParseUrlDialog = false
-                launchWebParse(targetUrl)
-            },
-        )
-    }
-
-    webParseActiveUrl?.let { targetUrl ->
-        WebPageParserDialog(
-            targetUrl = targetUrl,
-            loading = webParseLoading,
-            page = webParseResult,
-            errorMessage = webParseError,
-            onDismiss = {
-                webParseActiveUrl = null
-                webParseLoading = false
-                webParseResult = null
-                webParseError = null
-            },
-            onRetry = { launchWebParse(targetUrl) },
-            onOpenInBrowser = { url ->
-                browserSession.openUrl(url, PreviewBrowserDisplayMode.FULLSCREEN)
-            },
-            onAttachMarkdown = { page -> attachParsedWebPage(page) },
-            onInsertToComposer = { page ->
-                val snippet = buildParsedWebInlinePrompt(page)
-                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n\n$snippet"
-                Toast.makeText(context, "已填入网页正文到输入框", Toast.LENGTH_SHORT).show()
-            },
-        )
-    }
-
-    openArtifactId?.let { artId ->
-        ArtifactViewerDialog(
-            artifactId = artId,
-            fetchArtifact = { id, version -> store.fetchArtifact(id, version) },
-            onRestoreVersion = { id, version -> store.restoreArtifactVersion(id, version) },
-            onSendFeedback = { prompt ->
-                stickToBottom = true
-                forceScrollTrigger = SystemClock.uptimeMillis()
-                store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
-                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                }
-            },
-            onOpenArtifact = { targetId -> openArtifactId = targetId },
-            onActivateThemePack = { pack ->
-                scope.launch {
-                    store.prefs.activateThemePack(
-                        packId = pack.id,
-                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                    )
-                }
-            },
-            onDismiss = { openArtifactId = null },
-        )
-    }
-
-    if (showArtifactLibrary) {
-        val workspaceName = workspaceCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "当前工作区"
-        ArtifactLibrarySheet(
-            artifacts = workspaceArtifacts,
-            workspaceLabel = workspaceName,
-            loading = artifactsLoading,
-            onRefresh = {
-                scope.launch {
-                    artifactsLoading = true
-                    store.loadArtifacts(workspaceCwd = workspaceCwd)
-                    artifactsLoading = false
-                }
-            },
-            onOpenArtifact = { id -> openArtifactId = id },
-            onDeleteArtifact = { id ->
-                scope.launch {
-                    store.deleteArtifact(id).onFailure {
-                        Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { showArtifactLibrary = false },
-        )
-    }
-
-    quickPreviewFile?.let { target ->
-        WorkspaceFileQuickPreviewDialog(
-            target = target,
-            onReadFile = { relPath ->
-                val creds = store.currentCreds() ?: error("尚未连接主机")
-                store.api.readFilePreview(creds, threadId, relPath)
-            },
-            onQuoteCodeToAgent = { snippet ->
-                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
-            },
-            onDownloadRawBytes = { relPath ->
-                val creds = store.currentCreds() ?: error("尚未连接主机")
-                store.api.downloadWorkspaceFileBytes(creds, threadId, relPath)
-            },
-            onActivateThemePack = { pack ->
-                scope.launch {
-                    store.prefs.activateThemePack(
-                        packId = pack.id,
-                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                    )
-                }
-            },
-            onDismiss = { quickPreviewFile = null },
-        )
-    }
-
-    if (showPromptStashSheet) {
-        PromptStashSheet(
-            stashedDrafts = stashedDrafts,
-            sentHistory = sentHistory,
-            onPickItem = { item, fromStash ->
-                val current = inputText.value.trim()
-                if (current.isNotEmpty() && current != item.text) {
-                    stashedDrafts = PromptStashStore.stashDraft(context, current)
-                }
-                if (fromStash) {
-                    stashedDrafts = PromptStashStore.removeStashed(context, item.id)
-                }
-                inputText.value = item.text
-            },
-            onDeleteStash = { id ->
-                stashedDrafts = PromptStashStore.removeStashed(context, id)
-            },
-            onClearHistory = {
-                sentHistory = PromptStashStore.clearHistory(context)
-            },
-            onDismiss = { showPromptStashSheet = false },
-        )
-    }
-
-    quoteSourceMarkdown?.let { md ->
-        AssistantQuotePickerSheet(
-            sourceMarkdown = md,
-            onConfirmQuote = { excerpt ->
-                addCitationChip(excerpt)
-            },
-            onDismiss = { quoteSourceMarkdown = null },
-        )
-    }
-
-    if (showCheckpointsSheet) {
-        CheckpointsSheet(
-            checkpoints = checkpoints,
-            loading = checkpointsLoading,
-            onRefresh = {
-                val creds = store.currentCreds() ?: return@CheckpointsSheet
-                checkpointsLoading = true
-                scope.launch {
-                    runCatching { store.api.listCheckpoints(creds, threadId) }
-                        .onSuccess { checkpoints = it }
-                        .onFailure { Toast.makeText(context, it.message ?: "读取检查点失败", Toast.LENGTH_SHORT).show() }
-                    checkpointsLoading = false
-                }
-            },
-            onCaptureManual = { label ->
-                val creds = store.currentCreds()
-                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
-                runCatching {
-                    val res = store.api.createCheckpoint(creds, threadId, label)
-                    checkpoints = res.checkpoints
-                    res.checkpoint
-                }
-            },
-            onLoadDiff = { chkId ->
-                val creds = store.currentCreds()
-                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
-                runCatching { store.api.getCheckpointDiff(creds, threadId, chkId) }
-            },
-            onRestore = { chkId ->
-                val creds = store.currentCreds()
-                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
-                runCatching {
-                    val res = store.api.restoreCheckpoint(creds, threadId, chkId)
-                    checkpoints = res.checkpoints
-                    res
-                }
-            },
-            onDismiss = { showCheckpointsSheet = false },
-        )
-    }
-
-    LaunchedEffect(showWorktreeHandoffDialog, threadId) {
-        if (showWorktreeHandoffDialog) {
-            val creds = store.currentCreds() ?: return@LaunchedEffect
-            val status = runCatching { store.api.getGitStatus(creds, threadId) }.getOrNull()
-            val wts = runCatching { store.api.listGitWorktrees(creds, threadId) }.getOrNull()
-            chatGitStatusResp = status
-            chatWorktreesResp = wts
-            if (status != null && !status.status.isRepo) {
-                showWorktreeHandoffDialog = false
-                Toast.makeText(context, "当前会话目录不是 Git 仓库", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    if (showWorktreeHandoffDialog) {
-        WorktreeHandoffDialog(
-            threadTitle = thread?.title ?: "当前会话",
-            currentBranch = chatGitStatusResp?.status?.branch ?: thread?.branch,
-            branches = chatGitStatusResp?.branches?.takeIf { it.isNotEmpty() }
-                ?: chatWorktreesResp?.branches.orEmpty(),
-            existingWorktrees = chatWorktreesResp?.worktrees.orEmpty(),
-            dirtyCount = chatGitStatusResp?.status?.files?.size ?: 0,
-            hasSetupScript = chatWorktreesResp?.hasSetupScript == true,
-            setupScriptPreview = chatWorktreesResp?.setupScriptPreview,
-            preferences = state.preferences,
-            busy = worktreeHandoffBusy,
-            onDismiss = { if (!worktreeHandoffBusy) showWorktreeHandoffDialog = false },
-            onCreateAndSwitch = { branchName, options ->
-                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
-                worktreeHandoffBusy = true
-                scope.launch {
-                    runCatching {
-                        store.api.createOrAttachWorktree(
-                            creds = creds,
-                            threadId = threadId,
-                            branchName = branchName,
-                            worktreeOptions = options,
-                        )
-                    }.onSuccess { res ->
-                        showWorktreeHandoffDialog = false
-                        val summary = summarizeWorktreeMetaFeedback(res.worktreeMeta)
-                        val msg = buildString {
-                            append("已切换到 Worktree: ${res.thread.branch ?: ""}")
-                            if (!summary.isNullOrBlank()) append(" ($summary)")
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        store.refreshBootstrap()
-                        store.openThread(threadId)
-                    }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "切换 Worktree 失败", Toast.LENGTH_LONG).show()
-                    }
-                    worktreeHandoffBusy = false
-                }
-            },
-            onAttachExisting = { targetPath ->
-                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
-                worktreeHandoffBusy = true
-                scope.launch {
-                    runCatching {
-                        store.api.createOrAttachWorktree(
-                            creds = creds,
-                            threadId = threadId,
-                            attachWorktreePath = targetPath,
-                        )
-                    }.onSuccess { res ->
-                        showWorktreeHandoffDialog = false
-                        Toast.makeText(
-                            context,
-                            "已切换到 ${res.thread.branch ?: "工作区"}",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        store.refreshBootstrap()
-                        store.openThread(threadId)
-                    }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "切换失败", Toast.LENGTH_LONG).show()
-                    }
-                    worktreeHandoffBusy = false
-                }
-            },
-        )
-    }
-
-    forkTarget?.let { (upToMsgId, preview) ->
-        ForkThreadDialog(
-            sourceTitle = thread?.title ?: "当前会话",
-            upToMessagePreview = preview.takeIf { it.isNotBlank() },
-            onConfirm = { newTitle, createWorktree, branchName ->
-                forkTarget = null
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.forkThread(
-                            creds = creds,
-                            threadId = threadId,
-                            upToMessageId = upToMsgId,
-                            title = newTitle,
-                            createWorktree = createWorktree,
-                            branchName = branchName,
-                            worktreeOptions = state.preferences.toWorktreeCreateOptions(),
-                        )
-                    }.onSuccess { res ->
-                        Toast.makeText(
-                            context,
-                            "已分叉新会话（复制 ${res.copiedMessages} 条消息）",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        store.refreshBootstrap()
-                        onOpenThread?.invoke(res.thread.id) ?: store.openThread(res.thread.id)
-                    }.onFailure { e ->
-                        Toast.makeText(context, e.message ?: "分叉会话失败", Toast.LENGTH_LONG).show()
-                    }
-                }
-            },
-            onDismiss = { forkTarget = null },
-        )
-    }
-
-    previewingAttachment?.let { targetAtt ->
-        dev.keycode.app.ui.components.AttachmentPreviewSheet(
-            attachment = targetAtt,
-            initialBytes = stagedImageBytes[targetAtt.id],
-            onLoadBytes = { att ->
-                val creds = store.currentCreds() ?: return@AttachmentPreviewSheet null
-                runCatching { store.api.downloadAttachmentBytes(creds, att.id) }.getOrNull()
-            },
-            onCopyPath = {
-                Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
-            },
-            onActivateThemePack = { pack ->
-                scope.launch {
-                    store.prefs.activateThemePack(
-                        packId = pack.id,
-                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                    )
-                }
-            },
-            onDismiss = { previewingAttachment = null },
-        )
-    }
-
-    annotatingAttachment?.let { targetAtt ->
-        dev.keycode.app.ui.components.ImageMarkupDialog(
-            attachment = targetAtt,
-            initialBytes = stagedImageBytes[targetAtt.id],
-            loadAttachmentBytes = {
-                val creds = store.currentCreds() ?: return@ImageMarkupDialog null
-                runCatching { store.api.downloadAttachmentBytes(creds, targetAtt.id) }.getOrNull()
-            },
-            onDismiss = { annotatingAttachment = null },
-            onSaveAnnotated = { name, mime, base64, previewBytes ->
-                val creds = store.currentCreds() ?: return@ImageMarkupDialog
-                runCatching { store.api.uploadAttachment(creds, name, mime, base64) }
-                    .onSuccess { uploaded ->
-                        val idx = pendingAttachments.indexOfFirst { it.id == targetAtt.id }
-                        if (idx >= 0) {
-                            pendingAttachments[idx] = uploaded
-                        } else {
-                            pendingAttachments.add(uploaded)
-                        }
-                        stagedImageBytes.remove(targetAtt.id)
-                        stagedImageBytes[uploaded.id] = previewBytes
-                        annotatingAttachment = null
-                        Toast.makeText(context, "已完成截图圈注", Toast.LENGTH_SHORT).show()
-                    }
-                    .onFailure { e ->
-                        Toast.makeText(context, e.message ?: "上传标注图失败", Toast.LENGTH_LONG).show()
-                    }
-            },
-        )
-    }
+    ChatScreenModalsHost(
+        store = store,
+        state = state,
+        scope = scope,
+        threadId = threadId,
+        thread = thread,
+        detail = detail,
+        messages = messages,
+        liveStream = liveStream,
+        liveSubagents = liveSubagents,
+        agyModels = agyModels,
+        onAgyModelsChange = { agyModels = it },
+        isAgyThread = isAgyThread,
+        isCliHarnessThread = isCliHarnessThread,
+        canCompact = canCompact,
+        currentDriver = currentDriver,
+        workspaceCwd = workspaceCwd,
+        workspaceArtifacts = workspaceArtifacts,
+        artifactsLoading = artifactsLoading,
+        onArtifactsLoadingChange = { artifactsLoading = it },
+        scopedPreviewToken = scopedPreviewToken,
+        browserSession = browserSession,
+        inputText = inputText,
+        pendingAttachments = pendingAttachments,
+        stagedImageBytes = stagedImageBytes,
+        showModelPicker = showModelPicker,
+        onShowModelPickerChange = { showModelPicker = it },
+        openSubagent = openSubagent,
+        onOpenSubagentChange = { openSubagent = it },
+        showContextSheet = showContextSheet,
+        onShowContextSheetChange = { showContextSheet = it },
+        showAgyCapabilitiesSheet = showAgyCapabilitiesSheet,
+        onShowAgyCapabilitiesSheetChange = { showAgyCapabilitiesSheet = it },
+        showEngineSheet = showEngineSheet,
+        onShowEngineSheetChange = { showEngineSheet = it },
+        showAgyQuotaSheet = showAgyQuotaSheet,
+        onShowAgyQuotaSheetChange = { showAgyQuotaSheet = it },
+        showBashSheet = showBashSheet,
+        onShowBashSheetChange = { showBashSheet = it },
+        showWebParseUrlDialog = showWebParseUrlDialog,
+        onShowWebParseUrlDialogChange = { showWebParseUrlDialog = it },
+        webParseUrlPrefill = webParseUrlPrefill,
+        webParseActiveUrl = webParseActiveUrl,
+        webParseLoading = webParseLoading,
+        webParseResult = webParseResult,
+        webParseError = webParseError,
+        onDismissWebParseDialog = {
+            webParseActiveUrl = null
+            webParseLoading = false
+            webParseResult = null
+            webParseError = null
+        },
+        onLaunchWebParse = { url -> launchWebParse(url) },
+        onAttachParsedWebPage = { page -> attachParsedWebPage(page) },
+        openArtifactId = openArtifactId,
+        onOpenArtifactIdChange = { openArtifactId = it },
+        showArtifactLibrary = showArtifactLibrary,
+        onShowArtifactLibraryChange = { showArtifactLibrary = it },
+        quickPreviewFile = quickPreviewFile,
+        onQuickPreviewFileChange = { quickPreviewFile = it },
+        showPromptStashSheet = showPromptStashSheet,
+        onShowPromptStashSheetChange = { showPromptStashSheet = it },
+        stashedDrafts = stashedDrafts,
+        onStashedDraftsChange = { stashedDrafts = it },
+        sentHistory = sentHistory,
+        onSentHistoryChange = { sentHistory = it },
+        quoteSourceMarkdown = quoteSourceMarkdown,
+        onQuoteSourceMarkdownChange = { quoteSourceMarkdown = it },
+        onAddCitationChip = addCitationChip,
+        showCheckpointsSheet = showCheckpointsSheet,
+        onShowCheckpointsSheetChange = { showCheckpointsSheet = it },
+        showWorktreeHandoffDialog = showWorktreeHandoffDialog,
+        onShowWorktreeHandoffDialogChange = { showWorktreeHandoffDialog = it },
+        forkTarget = forkTarget,
+        onForkTargetChange = { forkTarget = it },
+        previewingAttachment = previewingAttachment,
+        onPreviewingAttachmentChange = { previewingAttachment = it },
+        annotatingAttachment = annotatingAttachment,
+        onAnnotatingAttachmentChange = { annotatingAttachment = it },
+        onOpenThread = onOpenThread,
+        onTriggerScrollToBottom = {
+            stickToBottom = true
+            forceScrollTrigger = SystemClock.uptimeMillis()
+        },
+    )
     }
 }
 
-private fun AgyModelInfo.toModelDescriptor(): ModelDescriptor {
+internal fun AgyModelInfo.toModelDescriptor(): ModelDescriptor {
     val effectiveWindow =
         contextWindow.takeIf { it > 0 }
             ?: if (modelId.lowercase().startsWith("claude-opus-5") || modelId.lowercase().startsWith("claude-sonnet-5")) {

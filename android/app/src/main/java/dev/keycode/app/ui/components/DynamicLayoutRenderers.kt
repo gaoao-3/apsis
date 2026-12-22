@@ -320,509 +320,614 @@ private fun RenderHomeNode(
             )
         }
 
-        is DslHomeNode.KpiCard -> {
-            val valColor = resolveDslToneColor(node.valueTone, palette, activePack, dark)
-            val dotColor = if (data.minQuotaPct != null && data.minQuotaPct < 25) palette.warning else valColor
-            val cardBorder = if (dark && (node.surface == DslSurfaceKind.HARD_BEZEL || node.surface == DslSurfaceKind.DOUBLE_BEZEL)) {
-                Color.White.copy(alpha = 0.28f)
-            } else {
-                palette.border
-            }
-            Column(
-                modifier = modifier
-                    .then(if (inRow && parentHasFixedHeight) Modifier.fillMaxHeight() else Modifier)
-                    .springPress(0.97f)
-                    .dslSurface(
-                        kind = node.surface,
-                        cornerDp = node.cornerDp.dp,
-                        bgColor = palette.card,
-                        borderColor = cardBorder,
-                        innerBezelColor = palette.accent.copy(alpha = 0.40f),
-                        dark = dark,
-                    )
-                    .clickable(onClick = actions.onOpenUsage)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "用量与额度",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.mutedText,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                }
-                Text(
-                    text = data.usageHeadline,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = LocalCodeFontFamily.current,
-                    ),
-                    color = valColor,
-                    maxLines = 1,
-                )
-                Text(
-                    text = data.usageSubtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (data.minQuotaPct != null && data.minQuotaPct < 25) palette.warning else palette.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        is DslHomeNode.KpiCard -> DslHomeKpiCard(
+            node = node,
+            activePack = activePack,
+            data = data,
+            actions = actions,
+            inRow = inRow,
+            parentHasFixedHeight = parentHasFixedHeight,
+            modifier = modifier,
+        )
 
-        is DslHomeNode.HostCard -> {
-            val cardBorder = if (dark && (node.surface == DslSurfaceKind.HARD_BEZEL || node.surface == DslSurfaceKind.DOUBLE_BEZEL)) {
-                Color.White.copy(alpha = 0.28f)
-            } else {
-                palette.border
-            }
-            Column(
-                modifier = modifier
-                    .then(if (inRow && parentHasFixedHeight) Modifier.fillMaxHeight() else Modifier)
-                    .springPress(0.97f)
-                    .dslSurface(
-                        kind = node.surface,
-                        cornerDp = node.cornerDp.dp,
-                        bgColor = palette.card,
-                        borderColor = cardBorder,
-                        innerBezelColor = palette.accent.copy(alpha = 0.40f),
-                        dark = dark,
-                    )
-                    .clickable(onClick = actions.onOpenHost)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (data.hostOnline) data.hostBadgeColor else palette.warning),
-                        )
-                        Text(
-                            text = "开发主机",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.mutedText,
-                        )
-                    }
-                    Text(
-                        text = if (data.hostCount > 1) "切换(${data.hostCount})" else "切换",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = palette.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accentSoft)
-                            .clickable(onClick = actions.onSwitchHost)
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                    )
-                }
-                Text(
-                    text = data.hostLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = data.hostSubtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
-                    color = palette.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        is DslHomeNode.HostCard -> DslHomeHostCard(
+            node = node,
+            data = data,
+            actions = actions,
+            inRow = inRow,
+            parentHasFixedHeight = parentHasFixedHeight,
+            modifier = modifier,
+        )
 
-        is DslHomeNode.TelemetryStrip -> {
-            val kpiTone = activePack.effectiveAccent2Color ?: palette.accent
+        is DslHomeNode.TelemetryStrip -> DslHomeTelemetryStrip(
+            node = node,
+            activePack = activePack,
+            data = data,
+            actions = actions,
+            modifier = modifier,
+        )
+
+        is DslHomeNode.QuickDock -> DslHomeQuickDock(
+            node = node,
+            actions = actions,
+            modifier = modifier,
+        )
+
+        is DslHomeNode.RecentThreads -> DslHomeRecentThreads(
+            node = node,
+            activePack = activePack,
+            data = data,
+            actions = actions,
+            modifier = modifier,
+        )
+
+        is DslHomeNode.PromptChips -> DslHomePromptChips(
+            node = node,
+            activePack = activePack,
+            actions = actions,
+            modifier = modifier,
+        )
+
+        is DslHomeNode.Spacer -> Spacer(Modifier.height(node.heightDp.dp))
+    }
+}
+
+@Composable
+private fun DslHomeKpiCard(
+    node: DslHomeNode.KpiCard,
+    activePack: ActiveThemePackState,
+    data: DslHomeRenderData,
+    actions: DslHomeRenderActions,
+    inRow: Boolean,
+    parentHasFixedHeight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val valColor = resolveDslToneColor(node.valueTone, palette, activePack, dark)
+    val dotColor = if (data.minQuotaPct != null && data.minQuotaPct < 25) palette.warning else valColor
+    val cardBorder = if (dark && (node.surface == DslSurfaceKind.HARD_BEZEL || node.surface == DslSurfaceKind.DOUBLE_BEZEL)) {
+        Color.White.copy(alpha = 0.28f)
+    } else {
+        palette.border
+    }
+    Column(
+        modifier = modifier
+            .then(if (inRow && parentHasFixedHeight) Modifier.fillMaxHeight() else Modifier)
+            .springPress(0.97f)
+            .dslSurface(
+                kind = node.surface,
+                cornerDp = node.cornerDp.dp,
+                bgColor = palette.card,
+                borderColor = cardBorder,
+                innerBezelColor = palette.accent.copy(alpha = 0.40f),
+                dark = dark,
+            )
+            .clickable(onClick = actions.onOpenUsage)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "用量与额度",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.mutedText,
+            )
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+        Text(
+            text = data.usageHeadline,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = LocalCodeFontFamily.current,
+            ),
+            color = valColor,
+            maxLines = 1,
+        )
+        Text(
+            text = data.usageSubtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (data.minQuotaPct != null && data.minQuotaPct < 25) palette.warning else palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DslHomeHostCard(
+    node: DslHomeNode.HostCard,
+    data: DslHomeRenderData,
+    actions: DslHomeRenderActions,
+    inRow: Boolean,
+    parentHasFixedHeight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val cardBorder = if (dark && (node.surface == DslSurfaceKind.HARD_BEZEL || node.surface == DslSurfaceKind.DOUBLE_BEZEL)) {
+        Color.White.copy(alpha = 0.28f)
+    } else {
+        palette.border
+    }
+    Column(
+        modifier = modifier
+            .then(if (inRow && parentHasFixedHeight) Modifier.fillMaxHeight() else Modifier)
+            .springPress(0.97f)
+            .dslSurface(
+                kind = node.surface,
+                cornerDp = node.cornerDp.dp,
+                bgColor = palette.card,
+                borderColor = cardBorder,
+                innerBezelColor = palette.accent.copy(alpha = 0.40f),
+                dark = dark,
+            )
+            .clickable(onClick = actions.onOpenHost)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .springPress(0.98f)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (data.hostOnline) data.hostBadgeColor else palette.warning),
+                )
+                Text(
+                    text = "开发主机",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.mutedText,
+                )
+            }
+            Text(
+                text = if (data.hostCount > 1) "切换(${data.hostCount})" else "切换",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.accentSoft)
+                    .clickable(onClick = actions.onSwitchHost)
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+            )
+        }
+        Text(
+            text = data.hostLabel,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = data.hostSubtitle,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+            color = palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DslHomeTelemetryStrip(
+    node: DslHomeNode.TelemetryStrip,
+    activePack: ActiveThemePackState,
+    data: DslHomeRenderData,
+    actions: DslHomeRenderActions,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val kpiTone = activePack.effectiveAccent2Color ?: palette.accent
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .springPress(0.98f)
+            .dslSurface(
+                kind = node.surface,
+                cornerDp = node.cornerDp.dp,
+                bgColor = palette.card,
+                borderColor = palette.border,
+                innerBezelColor = palette.accent.copy(alpha = 0.35f),
+                dark = dark,
+            )
+            .clickable(onClick = actions.onOpenUsage)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (data.hostOnline) kpiTone else palette.warning),
+            )
+            Text(
+                text = if (data.minQuotaPct != null) "额度 ${data.minQuotaPct}%" else data.usageHeadline,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = LocalCodeFontFamily.current,
+                ),
+                color = kpiTone,
+                maxLines = 1,
+            )
+        }
+        Text("·", color = palette.mutedText, style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = buildString {
+                append(data.hostLabel)
+                data.latencyMs?.let { append(" ${it}ms") }
+            },
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = LocalCodeFontFamily.current,
+            ),
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text("·", color = palette.mutedText, style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = "${data.projectCount} 项目",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DslHomeQuickDock(
+    node: DslHomeNode.QuickDock,
+    actions: DslHomeRenderActions,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        node.actions.forEachIndexed { idx, actionId ->
+            val (label, iconRes, vector, onClick) = resolveQuickAction(actionId, actions)
+            val iconTint = if (node.accentIcons || idx == 0) palette.accent else palette.foreground
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(node.heightDp.dp)
+                    .springPress(0.95f)
                     .dslSurface(
                         kind = node.surface,
                         cornerDp = node.cornerDp.dp,
                         bgColor = palette.card,
-                        borderColor = palette.border,
+                        borderColor = if (idx == 0) palette.accent.copy(alpha = 0.55f) else palette.border,
                         innerBezelColor = palette.accent.copy(alpha = 0.35f),
                         dark = dark,
                     )
-                    .clickable(onClick = actions.onOpenUsage)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (data.hostOnline) kpiTone else palette.warning),
-                    )
-                    Text(
-                        text = if (data.minQuotaPct != null) "额度 ${data.minQuotaPct}%" else data.usageHeadline,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = LocalCodeFontFamily.current,
-                        ),
-                        color = kpiTone,
-                        maxLines = 1,
-                    )
-                }
-                Text("·", color = palette.mutedText, style = MaterialTheme.typography.labelSmall)
-                Text(
-                    text = buildString {
-                        append(data.hostLabel)
-                        data.latencyMs?.let { append(" ${it}ms") }
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
                     },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                if (iconRes != null) {
+                    KcIcon(resId = iconRes, size = 15.dp, tint = iconTint)
+                } else if (vector != null) {
+                    Icon(imageVector = vector, contentDescription = label, tint = iconTint, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = label,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = LocalCodeFontFamily.current,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
                     ),
                     color = palette.foreground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text("·", color = palette.mutedText, style = MaterialTheme.typography.labelSmall)
-                Text(
-                    text = "${data.projectCount} 项目",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
-                    maxLines = 1,
                 )
             }
         }
+    }
+}
 
-        is DslHomeNode.QuickDock -> {
-            Row(
-                modifier = modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                node.actions.forEachIndexed { idx, actionId ->
-                    val (label, iconRes, vector, onClick) = resolveQuickAction(actionId, actions)
-                    val iconTint = if (node.accentIcons || idx == 0) palette.accent else palette.foreground
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(node.heightDp.dp)
-                            .springPress(0.95f)
-                            .dslSurface(
-                                kind = node.surface,
-                                cornerDp = node.cornerDp.dp,
-                                bgColor = palette.card,
-                                borderColor = if (idx == 0) palette.accent.copy(alpha = 0.55f) else palette.border,
-                                innerBezelColor = palette.accent.copy(alpha = 0.35f),
-                                dark = dark,
+@Composable
+private fun DslHomeRecentThreads(
+    node: DslHomeNode.RecentThreads,
+    activePack: ActiveThemePackState,
+    data: DslHomeRenderData,
+    actions: DslHomeRenderActions,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    val items = data.recentThreads.take(node.limit)
+    if (items.isNotEmpty()) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val heading = node.title ?: when (node.style) {
+                DslRecentStyle.INDEX_LIST -> "INDEX // 最近会话"
+                else -> "继续最近会话"
+            }
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = if (node.style == DslRecentStyle.INDEX_LIST) LocalCodeFontFamily.current else MaterialTheme.typography.labelMedium.fontFamily,
+                ),
+                color = palette.mutedText,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+            when (node.style) {
+                DslRecentStyle.SPLIT_RAIL_CARDS -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items.forEach { item ->
+                            BentoRecentThreadCard(
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                hasWorktree = item.hasWorktree,
+                                onClick = { actions.onOpenThread(item.id) },
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onClick()
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                    ) {
-                        if (iconRes != null) {
-                            KcIcon(resId = iconRes, size = 15.dp, tint = iconTint)
-                        } else if (vector != null) {
-                            Icon(imageVector = vector, contentDescription = label, tint = iconTint, modifier = Modifier.size(15.dp))
                         }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.5.sp,
-                            ),
-                            color = palette.foreground,
-                            maxLines = 1,
-                        )
                     }
                 }
-            }
-        }
 
-        is DslHomeNode.RecentThreads -> {
-            val items = data.recentThreads.take(node.limit)
-            if (items.isNotEmpty()) {
-                Column(
-                    modifier = modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val heading = node.title ?: when (node.style) {
-                        DslRecentStyle.INDEX_LIST -> "INDEX // 最近会话"
-                        else -> "继续最近会话"
-                    }
-                    Text(
-                        text = heading,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = if (node.style == DslRecentStyle.INDEX_LIST) LocalCodeFontFamily.current else MaterialTheme.typography.labelMedium.fontFamily,
-                        ),
-                        color = palette.mutedText,
-                        modifier = Modifier.padding(start = 2.dp),
-                    )
-                    when (node.style) {
-                        DslRecentStyle.SPLIT_RAIL_CARDS -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items.forEach { item ->
-                                    BentoRecentThreadCard(
-                                        title = item.title,
-                                        subtitle = item.subtitle,
-                                        hasWorktree = item.hasWorktree,
-                                        onClick = { actions.onOpenThread(item.id) },
+                DslRecentStyle.SOFT_PILL_CARDS -> {
+                    val pillShape = RoundedCornerShape(node.cornerDp.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items.forEachIndexed { idx, item ->
+                            val tintBg = if (idx % 2 == 0) palette.card else palette.cardAlt
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .springPress(0.98f)
+                                    .clip(pillShape)
+                                    .background(tintBg.copy(alpha = if (dark) 0.88f else 0.94f))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        actions.onOpenThread(item.id)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (idx == 0) palette.accent.copy(alpha = if (dark) 0.24f else 0.16f)
+                                            else (activePack.effectiveAccent2Color ?: palette.accent).copy(alpha = if (dark) 0.22f else 0.15f),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (idx == 0) palette.accent
+                                                else (activePack.effectiveAccent2Color ?: palette.accent),
+                                            ),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                        ),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = item.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (item.relTime.isNotBlank()) {
+                                    Text(
+                                        text = item.relTime,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = palette.mutedText.copy(alpha = 0.85f),
                                     )
                                 }
                             }
                         }
+                    }
+                }
 
-                        DslRecentStyle.SOFT_PILL_CARDS -> {
-                            val pillShape = RoundedCornerShape(node.cornerDp.dp)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items.forEachIndexed { idx, item ->
-                                    val tintBg = if (idx % 2 == 0) palette.card else palette.cardAlt
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .springPress(0.98f)
-                                            .clip(pillShape)
-                                            .background(tintBg.copy(alpha = if (dark) 0.88f else 0.94f))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                actions.onOpenThread(item.id)
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (idx == 0) palette.accent.copy(alpha = if (dark) 0.24f else 0.16f)
-                                                    else (activePack.effectiveAccent2Color ?: palette.accent).copy(alpha = if (dark) 0.22f else 0.15f),
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (idx == 0) palette.accent
-                                                        else (activePack.effectiveAccent2Color ?: palette.accent),
-                                                    ),
-                                            )
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.5.sp,
-                                                ),
-                                                color = palette.foreground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = item.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (item.relTime.isNotBlank()) {
-                                            Text(
-                                                text = item.relTime,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                                color = palette.mutedText.copy(alpha = 0.85f),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        DslRecentStyle.SINGLE_CARD -> {
-                            Column(
+                DslRecentStyle.SINGLE_CARD -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bentoHardSurface(
+                                shape = RoundedCornerShape(node.cornerDp.dp),
+                                bgColor = palette.card,
+                                borderColor = palette.border,
+                                borderWidthDp = 1.dp,
+                            ),
+                    ) {
+                        items.forEachIndexed { idx, item ->
+                            if (idx > 0) EditorialHairline(startIndent = 14.dp, endIndent = 14.dp)
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .bentoHardSurface(
-                                        shape = RoundedCornerShape(node.cornerDp.dp),
-                                        bgColor = palette.card,
-                                        borderColor = palette.border,
-                                        borderWidthDp = 1.dp,
-                                    ),
+                                    .clickable { actions.onOpenThread(item.id) }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                items.forEachIndexed { idx, item ->
-                                    if (idx > 0) EditorialHairline(startIndent = 14.dp, endIndent = 14.dp)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { actions.onOpenThread(item.id) }
-                                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.foreground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = item.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
-                                            tint = palette.mutedText,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = item.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
                         }
+                    }
+                }
 
-                        DslRecentStyle.INDEX_LIST -> {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                items.forEachIndexed { idx, item ->
-                                    if (idx > 0) EditorialHairline()
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { actions.onOpenThread(item.id) }
-                                            .padding(horizontal = 2.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = String.format(java.util.Locale.US, "%02d", idx + 1),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = LocalCodeFontFamily.current,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = palette.accent,
-                                        )
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = palette.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = item.relTime.ifBlank { "最近" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                        )
-                                    }
-                                }
+                DslRecentStyle.INDEX_LIST -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        items.forEachIndexed { idx, item ->
+                            if (idx > 0) EditorialHairline()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { actions.onOpenThread(item.id) }
+                                    .padding(horizontal = 2.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%02d", idx + 1),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = LocalCodeFontFamily.current,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = palette.accent,
+                                )
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = item.relTime.ifBlank { "最近" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedText,
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        is DslHomeNode.PromptChips -> {
-            val flushGrid = node.prompts.size in 2..3 && node.prompts.all { it.length <= 8 }
-            Column(
-                modifier = modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (!node.title.isNullOrBlank()) {
+@Composable
+private fun DslHomePromptChips(
+    node: DslHomeNode.PromptChips,
+    activePack: ActiveThemePackState,
+    actions: DslHomeRenderActions,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    val flushGrid = node.prompts.size in 2..3 && node.prompts.all { it.length <= 8 }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!node.title.isNullOrBlank()) {
+            Text(
+                text = node.title,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.mutedText,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+        }
+        Row(
+            modifier = if (flushGrid) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            },
+            horizontalArrangement = Arrangement.spacedBy(if (flushGrid) 8.dp else 7.dp),
+        ) {
+            node.prompts.forEach { prompt ->
+                val shape = RoundedCornerShape(node.cornerDp.dp)
+                val chipSurface = if (activePack.layoutDsl?.topBar?.surface == DslSurfaceKind.SOFT_TINT) {
+                    DslSurfaceKind.SOFT_TINT
+                } else {
+                    DslSurfaceKind.SOLID_CARD
+                }
+                Box(
+                    modifier = Modifier
+                        .then(if (flushGrid) Modifier.weight(1f).height(34.dp) else Modifier)
+                        .springPress(0.95f)
+                        .dslSurface(
+                            kind = chipSurface,
+                            cornerDp = node.cornerDp.dp,
+                            bgColor = palette.card,
+                            borderColor = palette.border,
+                            innerBezelColor = palette.accent.copy(alpha = 0.30f),
+                            dark = dark,
+                            borderWidthDp = 1.dp,
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            actions.onLaunchPrompt(prompt)
+                        }
+                        .padding(horizontal = if (flushGrid) 8.dp else 11.dp, vertical = if (flushGrid) 0.dp else 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = node.title,
+                        text = prompt,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.mutedText,
-                        modifier = Modifier.padding(start = 2.dp),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    modifier = if (flushGrid) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                    },
-                    horizontalArrangement = Arrangement.spacedBy(if (flushGrid) 8.dp else 7.dp),
-                ) {
-                    node.prompts.forEach { prompt ->
-                        val shape = RoundedCornerShape(node.cornerDp.dp)
-                        val chipSurface = if (activePack.layoutDsl?.topBar?.surface == DslSurfaceKind.SOFT_TINT) {
-                            DslSurfaceKind.SOFT_TINT
-                        } else {
-                            DslSurfaceKind.SOLID_CARD
-                        }
-                        Box(
-                            modifier = Modifier
-                                .then(if (flushGrid) Modifier.weight(1f).height(34.dp) else Modifier)
-                                .springPress(0.95f)
-                                .dslSurface(
-                                    kind = chipSurface,
-                                    cornerDp = node.cornerDp.dp,
-                                    bgColor = palette.card,
-                                    borderColor = palette.border,
-                                    innerBezelColor = palette.accent.copy(alpha = 0.30f),
-                                    dark = dark,
-                                    borderWidthDp = 1.dp,
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    actions.onLaunchPrompt(prompt)
-                                }
-                                .padding(horizontal = if (flushGrid) 8.dp else 11.dp, vertical = if (flushGrid) 0.dp else 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = prompt,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
             }
         }
-
-        is DslHomeNode.Spacer -> Spacer(Modifier.height(node.heightDp.dp))
     }
 }
 

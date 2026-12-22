@@ -278,181 +278,20 @@ fun ThemePackWorkshopSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Card A: 子主题包画廊、导入/打包/导出与冷启动轮换
-        WorkshopSectionCard(
-            title = "子主题包",
-            trailingLabel = if (packs.isNotEmpty()) "${packs.size} 套可用" else null,
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "内置深浅二合一昼夜主题包，随系统自动切换昼夜壁纸、配色与图标；亦支持导入 .zip / .png 图种或相册图片。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.mutedText,
-                )
-
-                // 横向主题包画廊（本地导入包优先展示，方便直接看到刚导入与当前激活的包）
-                val orderedPacks = remember(packs, prefs.activeThemePackId) {
-                    packs.sortedWith(
-                        compareByDescending<ResolvedThemePack> { it.id == prefs.activeThemePackId }
-                            .thenBy { it.isBuiltIn },
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ThemePackDisableCard(
-                        selected = prefs.activeThemePackId.isBlank(),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.clearThemePack() }
-                        },
-                    )
-
-                    orderedPacks.forEach { pack ->
-                        val isSelected = prefs.activeThemePackId == pack.id
-                        val isFavorite = pack.id in prefs.favoriteThemePackIds
-                        ThemePackGalleryCard(
-                            pack = pack,
-                            isDark = isDark,
-                            selected = isSelected,
-                            favorite = isFavorite,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activatePack(pack)
-                            },
-                            onToggleFavorite = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.prefs.toggleFavoriteThemePack(pack.id) }
-                            },
-                            onDelete = if (!pack.isBuiltIn) {
-                                { pendingDeletePack = pack }
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                }
-
-                // 操作栏：导入主题 / 打包编辑 / 图种卡
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "image/*", "*/*"))
-                        },
-                        enabled = !busy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier.weight(1.15f),
-                    ) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (busy) "处理中…" else if (activePack != null) "导入主题" else "导入主题包 / 相册",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (activePack != null) {
-                        OutlinedButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showStudioDialog = true
-                            },
-                            enabled = !busy,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("打包器", maxLines = 1)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                exportPng(activePack)
-                            },
-                            enabled = !busy,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(0.95f),
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("图种卡", maxLines = 1)
-                        }
-                    }
-                }
-
-                // 收藏夹随机轮换栏（Kmeer 经典玩法）
-                val starredCount = remember(packs, prefs.favoriteThemePackIds) {
-                    packs.count { it.id in prefs.favoriteThemePackIds }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.72f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "冷启动随机轮换收藏（已收藏 $starredCount 套）",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = "点击卡片右上角 ♥ 收藏，重启 App 自动随机切换",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                        )
-                    }
-                    if (starredCount >= 1) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val next = pickNextRotatedThemePack(packs, prefs.favoriteThemePackIds, prefs.activeThemePackId)
-                                if (next != null) {
-                                    activatePack(next)
-                                    Toast.makeText(context, "随机切换至：${next.manifest.name}", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(Icons.Rounded.Shuffle, contentDescription = "立即随机换一套", tint = palette.accent, modifier = Modifier.size(19.dp))
-                        }
-                    }
-                    Switch(
-                        checked = prefs.themePackAutoRotateOnLaunch,
-                        onCheckedChange = { enabled ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (enabled && starredCount == 0 && activePack != null) {
-                                scope.launch {
-                                    store.prefs.toggleFavoriteThemePack(activePack.id)
-                                    store.prefs.setThemePackAutoRotateOnLaunch(true)
-                                }
-                            } else {
-                                scope.launch { store.prefs.setThemePackAutoRotateOnLaunch(enabled) }
-                            }
-                        },
-                    )
-                }
-            }
-        }
+        ThemePackGallerySectionCard(
+            packs = packs,
+            activePack = activePack,
+            prefs = prefs,
+            isDark = isDark,
+            busy = busy,
+            scope = scope,
+            store = store,
+            onActivatePack = ::activatePack,
+            onImportPack = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "image/*", "*/*")) },
+            onOpenStudio = { showStudioDialog = true },
+            onExportPng = ::exportPng,
+            onRequestDeletePack = { pendingDeletePack = it },
+        )
 
         // Card B: 仅在已激活子主题包时以紧凑 2 分区卡片展示「主题联动 / 壁纸图标」；
         // 布局骨架、顶部留白、护眼遮罩、气泡圆角、不透明度与底栏可见度均严格绑定于主题包 manifest。
@@ -513,478 +352,43 @@ fun ThemePackWorkshopSection(
 
                     when (activeSubTab) {
                         0 -> {
-                            // Tab 0: 主题联动开关 + 互动氛围 + 绑定骨架与内置参数铭牌
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("同步主题包色板", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                                    Text("关闭后恢复基础浅/深色或动态取色，保留当前壁纸与图标", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                }
-                                Switch(
-                                    checked = prefs.themePackApplyPalette,
-                                    onCheckedChange = { enabled ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { store.prefs.setThemePackApplyPalette(enabled) }
-                                    },
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("同步主题包字体与排版", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                                    Text(activePack.typographySummary(), style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                }
-                                Switch(
-                                    checked = prefs.themePackApplyTypography,
-                                    onCheckedChange = { enabled ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { store.prefs.setThemePackApplyTypography(enabled) }
-                                    },
-                                )
-                            }
-
-                            if (activePack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("显示底栏扒栏挂件", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                                        Text("在输入框上沿展示主题包自带的透明角色/装饰挂件", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                    }
-                                    Switch(
-                                        checked = prefs.themePackShowComposerPeek,
-                                        onCheckedChange = { enabled ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch { store.prefs.setThemePackShowComposerPeek(enabled) }
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (activePack.hasAltAvatar) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("切换备选头像", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                                        Text("此主题包包含第二套头像（如 Q 版/彩蛋立绘）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                    }
-                                    Switch(
-                                        checked = prefs.themePackUseAltAvatar,
-                                        onCheckedChange = { enabled ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch { store.prefs.setThemePackUseAltAvatar(enabled) }
-                                        },
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
-
-                            val currentEnvLevel = ThemePackEnvironmentLevel.fromKey(prefs.themePackEnvironmentLevel)
-                            val packAtmo = activePack.manifest.environment.atmosphereFor(isDark).let {
-                                if (it != ThemePackAtmosphereKind.NONE) it
-                                else if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "互动氛围 · ${packAtmo.label}",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.foreground,
-                                    )
-                                    Text(
-                                        text = "触控风场 + 彩蛋联动",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.mutedText,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ThemePackEnvironmentLevel.entries.forEach { lvl ->
-                                        FilterChip(
-                                            selected = currentEnvLevel == lvl,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                scope.launch { store.prefs.setThemePackEnvironmentLevel(lvl.key) }
-                                            },
-                                            label = { Text(lvl.label, maxLines = 1) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("2.5D 陀螺仪视差", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                                    Text("倾斜手机时壁纸与挂件产生立体景深微动（息屏自动停止）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                }
-                                Switch(
-                                    checked = prefs.themePackParallaxEnabled,
-                                    onCheckedChange = { enabled ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { store.prefs.setThemePackParallaxEnabled(enabled) }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
-
-                            // 主题绑定骨架与内置参数铭牌（只读，由主题包 manifest 统一定义）
-                            val stageSpec = activePack.manifest.stage
-                            val bubbleSpec = activePack.manifest.bubble
-                            val composerSpec = activePack.manifest.composer
-                            val boundMaterial = dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(activePack.manifest.materialStyle)
-                                ?: if (ThemePackComposerStyle.fromKeyOrNull(composerSpec.style) == ThemePackComposerStyle.Y2K_WINDOW) {
-                                    dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
-                                } else {
-                                    dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
-                                }
-                            val boundComposer = ThemePackComposerStyle.fromKeyOrNull(composerSpec.style)
-                                ?: if (boundMaterial == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {
-                                    ThemePackComposerStyle.Y2K_WINDOW
-                                } else {
-                                    ThemePackComposerStyle.DEFAULT
-                                }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.cardAlt.copy(alpha = 0.62f))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = "绑定骨架：${boundLayout.label} · ${boundLayout.subtitle}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.foreground,
-                                )
-                                Text(
-                                    text = "材质与输入框：${boundMaterial.label} · ${boundComposer.label}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.accent,
-                                )
-                                Text(
-                                    text = buildString {
-                                        append("内置参数：留白 ${stageSpec.topSafeDp}dp · 遮罩 ${(stageSpec.scrimAlpha * 100).roundToInt()}%")
-                                        append(" · 卡片 ${(stageSpec.cardAlpha * 100).roundToInt()}% · 圆角 ${bubbleSpec.cornerDp}dp")
-                                        if (activePack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark) != null) {
-                                            append(" · 底栏 ${(composerSpec.bgAlpha * 100).roundToInt()}%")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedText,
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    busy = true
-                                    scope.launch {
-                                        val res = ThemePackRepository.duplicatePack(context, activePack)
-                                        busy = false
-                                        res.onSuccess { copied ->
-                                            activatePack(copied)
-                                            Toast.makeText(context, "已创建副本：${copied.manifest.name}", Toast.LENGTH_SHORT).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "复制主题包失败", Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                },
-                                enabled = !busy,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("复制当前主题为本地副本", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            }
+                            ThemePackLinkageTabContent(
+                                activePack = activePack,
+                                boundLayout = boundLayout,
+                                prefs = prefs,
+                                isDark = isDark,
+                                busy = busy,
+                                scope = scope,
+                                store = store,
+                                onBusyChange = { busy = it },
+                                onActivatePack = ::activatePack,
+                            )
                         }
 
                         else -> {
-                            // Tab 1: 壁纸与图标定制
-                            Text(
-                                text = "壁纸与挂件槽位（点选换图）",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = palette.foreground,
+                            ThemePackAssetsTabContent(
+                                activePack = activePack,
+                                prefs = prefs,
+                                isDark = isDark,
+                                busy = busy,
+                                scope = scope,
+                                store = store,
+                                onBusyChange = { busy = it },
+                                onPickSlotImage = { slot ->
+                                    pendingSlotReplace = slot
+                                    slotImageLauncher.launch("image/*")
+                                },
+                                onPickIconSlot = { slot ->
+                                    pendingAppIconReplace = false
+                                    pendingIconSlotReplace = slot
+                                    iconFileLauncher.launch(arrayOf("image/svg+xml", "image/png", "image/webp", "image/*", "*/*"))
+                                },
+                                onPickAppIcon = {
+                                    pendingIconSlotReplace = null
+                                    pendingAppIconReplace = true
+                                    iconFileLauncher.launch(arrayOf("image/*"))
+                                },
                             )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ThemePackSlot.entries.forEach { slot ->
-                                    val hasSlotImage = activePack.modelFor(slot, isDark = isDark) != null
-                                    FilterChip(
-                                        selected = hasSlotImage && slot.optional,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            pendingSlotReplace = slot
-                                            slotImageLauncher.launch("image/*")
-                                        },
-                                        leadingIcon = {
-                                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        },
-                                        trailingIcon = if (slot.optional && hasSlotImage) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "清除${slot.label}",
-                                                    modifier = Modifier
-                                                        .size(15.dp)
-                                                        .clickable {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            busy = true
-                                                            scope.launch {
-                                                                val res = ThemePackRepository.clearSlotImage(context, activePack, slot, forDark = isDark)
-                                                                busy = false
-                                                                res.onSuccess { updated ->
-                                                                    if (updated.id != prefs.activeThemePackId) {
-                                                                        store.prefs.activateThemePack(
-                                                                            packId = updated.id,
-                                                                            suggestedMode = null,
-                                                                        )
-                                                                    }
-                                                                    Toast.makeText(context, "已移除${slot.label}", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                            }
-                                                        },
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        label = {
-                                            val shortLabel = when (slot) {
-                                                ThemePackSlot.HOME_BG -> "主界面"
-                                                ThemePackSlot.CHAT_BG -> "聊天"
-                                                ThemePackSlot.CHAT_FG -> "水印"
-                                                ThemePackSlot.DRAWER_BG -> "侧栏"
-                                                ThemePackSlot.TOPBAR_BG -> "顶栏"
-                                                ThemePackSlot.USER_BUBBLE_BG -> "气泡"
-                                                ThemePackSlot.BUBBLE_CREST -> "角标"
-                                                ThemePackSlot.COMPOSER_BG -> "底栏"
-                                                ThemePackSlot.COMPOSER_PEEK -> "挂件"
-                                                ThemePackSlot.AI_AVATAR -> "头像"
-                                            }
-                                            Text(shortLabel)
-                                        },
-                                    )
-                                }
-                            }
-
-                            val customIconCount = activePack.customIconCountFor(isDark = isDark)
-                            val effectiveTintMode = activePack.manifest.iconTintModeFor(isDark = isDark)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "界面图标定制（$customIconCount / ${ThemePackIconSlot.entries.size}）",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.foreground,
-                                    )
-                                    Text(
-                                        text = "支持 SVG / PNG / WebP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.mutedText,
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    ThemePackIconSlot.entries.forEach { slot ->
-                                        val customModel = activePack.iconModelFor(slot, isDark = isDark)
-                                        val isCustomized = customModel != null
-                                        ThemePackIconSlotTile(
-                                            slot = slot,
-                                            customModel = customModel,
-                                            tintMode = effectiveTintMode,
-                                            onPick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                pendingAppIconReplace = false
-                                                pendingIconSlotReplace = slot
-                                                iconFileLauncher.launch(arrayOf("image/svg+xml", "image/png", "image/webp", "image/*", "*/*"))
-                                            },
-                                            onClear = if (isCustomized) {
-                                                {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    busy = true
-                                                    scope.launch {
-                                                        val res = ThemePackRepository.clearIconImage(context, activePack, slot, forDark = isDark)
-                                                        busy = false
-                                                        res.onSuccess { updated ->
-                                                            if (updated.id != prefs.activeThemePackId) {
-                                                                store.prefs.activateThemePack(
-                                                                    packId = updated.id,
-                                                                    suggestedMode = null,
-                                                                )
-                                                            }
-                                                            Toast.makeText(context, "已恢复默认${slot.label}", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                        )
-                                    }
-                                }
-
-                                if (customIconCount > 0) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ThemePackIconTintMode.entries.forEach { mode ->
-                                            FilterChip(
-                                                selected = effectiveTintMode == mode,
-                                                onClick = {
-                                                    if (effectiveTintMode == mode || busy) return@FilterChip
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    busy = true
-                                                    scope.launch {
-                                                        val res = ThemePackRepository.updateIconTintMode(context, activePack, mode, forDark = isDark)
-                                                        busy = false
-                                                        res.onSuccess { updated ->
-                                                            if (updated.id != prefs.activeThemePackId) {
-                                                                store.prefs.activateThemePack(
-                                                                    packId = updated.id,
-                                                                    suggestedMode = null,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                label = { Text(mode.label, maxLines = 1) },
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                    }
-                                }
-
-                                val appIconModel = activePack.appIconModelFor(isDark = isDark)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(palette.cardAlt.copy(alpha = 0.65f))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(palette.card)
-                                            .border(0.75.dp, palette.border, RoundedCornerShape(9.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (appIconModel != null) {
-                                            if (isSvgIconModel(appIconModel)) {
-                                                ThemePackIconModelView(
-                                                    model = appIconModel,
-                                                    size = 28.dp,
-                                                    tint = palette.accent,
-                                                    tintMode = ThemePackIconTintMode.ORIGINAL,
-                                                    contentDescription = "桌面图标预览",
-                                                )
-                                            } else {
-                                                AsyncImage(
-                                                    model = rememberThemePackImageRequest(appIconModel, crossfadeMs = 140),
-                                                    contentDescription = "桌面图标预览",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AppShortcut,
-                                                contentDescription = null,
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "主题桌面图标",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = palette.foreground,
-                                        )
-                                        Text(
-                                            text = if (activePack.hasExplicitAppIcon(isDark)) "已配置专属图标，可一键固定至桌面" else "默认沿用包内头像，亦可单独替换",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            pendingIconSlotReplace = null
-                                            pendingAppIconReplace = true
-                                            iconFileLauncher.launch(arrayOf("image/*"))
-                                        },
-                                        enabled = !busy,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("换图", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch {
-                                                val res = pinThemePackDesktopShortcut(context, activePack, isDark = isDark)
-                                                res.onSuccess {
-                                                    Toast.makeText(context, "已请求固定主题桌面图标", Toast.LENGTH_SHORT).show()
-                                                }.onFailure { err ->
-                                                    Toast.makeText(context, err.message ?: "固定桌面图标失败", Toast.LENGTH_LONG).show()
-                                                }
-                                            }
-                                        },
-                                        enabled = !busy && appIconModel != null,
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("固定桌面", fontSize = 12.sp)
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1046,6 +450,701 @@ fun ThemePackWorkshopSection(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ThemePackGallerySectionCard(
+    packs: List<ResolvedThemePack>,
+    activePack: ResolvedThemePack?,
+    prefs: AppPreferences,
+    isDark: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+    onActivatePack: (ResolvedThemePack) -> Unit,
+    onImportPack: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onExportPng: (ResolvedThemePack) -> Unit,
+    onRequestDeletePack: (ResolvedThemePack) -> Unit,
+) {
+    val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // Card A: 子主题包画廊、导入/打包/导出与冷启动轮换
+    WorkshopSectionCard(
+        title = "子主题包",
+        trailingLabel = if (packs.isNotEmpty()) "${packs.size} 套可用" else null,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "内置深浅二合一昼夜主题包，随系统自动切换昼夜壁纸、配色与图标；亦支持导入 .zip / .png 图种或相册图片。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+
+            // 横向主题包画廊（本地导入包优先展示，方便直接看到刚导入与当前激活的包）
+            val orderedPacks = remember(packs, prefs.activeThemePackId) {
+                packs.sortedWith(
+                    compareByDescending<ResolvedThemePack> { it.id == prefs.activeThemePackId }
+                        .thenBy { it.isBuiltIn },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ThemePackDisableCard(
+                    selected = prefs.activeThemePackId.isBlank(),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { store.prefs.clearThemePack() }
+                    },
+                )
+
+                orderedPacks.forEach { pack ->
+                    val isSelected = prefs.activeThemePackId == pack.id
+                    val isFavorite = pack.id in prefs.favoriteThemePackIds
+                    ThemePackGalleryCard(
+                        pack = pack,
+                        isDark = isDark,
+                        selected = isSelected,
+                        favorite = isFavorite,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onActivatePack(pack)
+                        },
+                        onToggleFavorite = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.toggleFavoriteThemePack(pack.id) }
+                        },
+                        onDelete = if (!pack.isBuiltIn) {
+                            { onRequestDeletePack(pack) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+
+            // 操作栏：导入主题 / 打包编辑 / 图种卡
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onImportPack()
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1.15f),
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (busy) "处理中…" else if (activePack != null) "导入主题" else "导入主题包 / 相册",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (activePack != null) {
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenStudio()
+                        },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("打包器", maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onExportPng(activePack)
+                        },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(0.95f),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("图种卡", maxLines = 1)
+                    }
+                }
+            }
+
+            // 收藏夹随机轮换栏（Kmeer 经典玩法）
+            val starredCount = remember(packs, prefs.favoriteThemePackIds) {
+                packs.count { it.id in prefs.favoriteThemePackIds }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardAlt.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "冷启动随机轮换收藏（已收藏 $starredCount 套）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "点击卡片右上角 ♥ 收藏，重启 App 自动随机切换",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                }
+                if (starredCount >= 1) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val next = pickNextRotatedThemePack(packs, prefs.favoriteThemePackIds, prefs.activeThemePackId)
+                            if (next != null) {
+                                onActivatePack(next)
+                                Toast.makeText(context, "随机切换至：${next.manifest.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "立即随机换一套", tint = palette.accent, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Switch(
+                    checked = prefs.themePackAutoRotateOnLaunch,
+                    onCheckedChange = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (enabled && starredCount == 0 && activePack != null) {
+                            scope.launch {
+                                store.prefs.toggleFavoriteThemePack(activePack.id)
+                                store.prefs.setThemePackAutoRotateOnLaunch(true)
+                            }
+                        } else {
+                            scope.launch { store.prefs.setThemePackAutoRotateOnLaunch(enabled) }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun ThemePackLinkageTabContent(
+    activePack: ResolvedThemePack,
+    boundLayout: dev.keycode.app.ui.theme.ThemePackLayoutArchetype,
+    prefs: AppPreferences,
+    isDark: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+    onBusyChange: (Boolean) -> Unit,
+    onActivatePack: (ResolvedThemePack) -> Unit,
+) {
+    val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // Tab 0: 主题联动开关 + 互动氛围 + 绑定骨架与内置参数铭牌
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("同步主题包色板", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+            Text("关闭后恢复基础浅/深色或动态取色，保留当前壁纸与图标", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+        }
+        Switch(
+            checked = prefs.themePackApplyPalette,
+            onCheckedChange = { enabled ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch { store.prefs.setThemePackApplyPalette(enabled) }
+            },
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("同步主题包字体与排版", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+            Text(activePack.typographySummary(), style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+        }
+        Switch(
+            checked = prefs.themePackApplyTypography,
+            onCheckedChange = { enabled ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch { store.prefs.setThemePackApplyTypography(enabled) }
+            },
+        )
+    }
+
+    if (activePack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("显示底栏扒栏挂件", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                Text("在输入框上沿展示主题包自带的透明角色/装饰挂件", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+            }
+            Switch(
+                checked = prefs.themePackShowComposerPeek,
+                onCheckedChange = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch { store.prefs.setThemePackShowComposerPeek(enabled) }
+                },
+            )
+        }
+    }
+
+    if (activePack.hasAltAvatar) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("切换备选头像", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                Text("此主题包包含第二套头像（如 Q 版/彩蛋立绘）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+            }
+            Switch(
+                checked = prefs.themePackUseAltAvatar,
+                onCheckedChange = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch { store.prefs.setThemePackUseAltAvatar(enabled) }
+                },
+            )
+        }
+    }
+
+    HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
+
+    val currentEnvLevel = ThemePackEnvironmentLevel.fromKey(prefs.themePackEnvironmentLevel)
+    val packAtmo = activePack.manifest.environment.atmosphereFor(isDark).let {
+        if (it != ThemePackAtmosphereKind.NONE) it
+        else if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "互动氛围 · ${packAtmo.label}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = palette.foreground,
+            )
+            Text(
+                text = "触控风场 + 彩蛋联动",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ThemePackEnvironmentLevel.entries.forEach { lvl ->
+                FilterChip(
+                    selected = currentEnvLevel == lvl,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { store.prefs.setThemePackEnvironmentLevel(lvl.key) }
+                    },
+                    label = { Text(lvl.label, maxLines = 1) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("2.5D 陀螺仪视差", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+            Text("倾斜手机时壁纸与挂件产生立体景深微动（息屏自动停止）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+        }
+        Switch(
+            checked = prefs.themePackParallaxEnabled,
+            onCheckedChange = { enabled ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch { store.prefs.setThemePackParallaxEnabled(enabled) }
+            },
+        )
+    }
+
+    HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
+
+    // 主题绑定骨架与内置参数铭牌（只读，由主题包 manifest 统一定义）
+    val stageSpec = activePack.manifest.stage
+    val bubbleSpec = activePack.manifest.bubble
+    val composerSpec = activePack.manifest.composer
+    val boundMaterial = dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(activePack.manifest.materialStyle)
+        ?: if (ThemePackComposerStyle.fromKeyOrNull(composerSpec.style) == ThemePackComposerStyle.Y2K_WINDOW) {
+            dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
+        } else {
+            dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+        }
+    val boundComposer = ThemePackComposerStyle.fromKeyOrNull(composerSpec.style)
+        ?: if (boundMaterial == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {
+            ThemePackComposerStyle.Y2K_WINDOW
+        } else {
+            ThemePackComposerStyle.DEFAULT
+        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardAlt.copy(alpha = 0.62f))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "绑定骨架：${boundLayout.label} · ${boundLayout.subtitle}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = palette.foreground,
+        )
+        Text(
+            text = "材质与输入框：${boundMaterial.label} · ${boundComposer.label}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = palette.accent,
+        )
+        Text(
+            text = buildString {
+                append("内置参数：留白 ${stageSpec.topSafeDp}dp · 遮罩 ${(stageSpec.scrimAlpha * 100).roundToInt()}%")
+                append(" · 卡片 ${(stageSpec.cardAlpha * 100).roundToInt()}% · 圆角 ${bubbleSpec.cornerDp}dp")
+                if (activePack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark) != null) {
+                    append(" · 底栏 ${(composerSpec.bgAlpha * 100).roundToInt()}%")
+                }
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+        )
+    }
+
+    OutlinedButton(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onBusyChange(true)
+            scope.launch {
+                val res = ThemePackRepository.duplicatePack(context, activePack)
+                onBusyChange(false)
+                res.onSuccess { copied ->
+                    onActivatePack(copied)
+                    Toast.makeText(context, "已创建副本：${copied.manifest.name}", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "复制主题包失败", Toast.LENGTH_LONG).show()
+                }
+            }
+        },
+        enabled = !busy,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text("复制当前主题为本地副本", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun ThemePackAssetsTabContent(
+    activePack: ResolvedThemePack,
+    prefs: AppPreferences,
+    isDark: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+    onBusyChange: (Boolean) -> Unit,
+    onPickSlotImage: (ThemePackSlot) -> Unit,
+    onPickIconSlot: (ThemePackIconSlot) -> Unit,
+    onPickAppIcon: () -> Unit,
+) {
+    val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // Tab 1: 壁纸与图标定制
+    Text(
+        text = "壁纸与挂件槽位（点选换图）",
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = palette.foreground,
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ThemePackSlot.entries.forEach { slot ->
+            val hasSlotImage = activePack.modelFor(slot, isDark = isDark) != null
+            FilterChip(
+                selected = hasSlotImage && slot.optional,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPickSlotImage(slot)
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                },
+                trailingIcon = if (slot.optional && hasSlotImage) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除${slot.label}",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onBusyChange(true)
+                                    scope.launch {
+                                        val res = ThemePackRepository.clearSlotImage(context, activePack, slot, forDark = isDark)
+                                        onBusyChange(false)
+                                        res.onSuccess { updated ->
+                                            if (updated.id != prefs.activeThemePackId) {
+                                                store.prefs.activateThemePack(
+                                                    packId = updated.id,
+                                                    suggestedMode = null,
+                                                )
+                                            }
+                                            Toast.makeText(context, "已移除${slot.label}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                        )
+                    }
+                } else {
+                    null
+                },
+                label = {
+                    val shortLabel = when (slot) {
+                        ThemePackSlot.HOME_BG -> "主界面"
+                        ThemePackSlot.CHAT_BG -> "聊天"
+                        ThemePackSlot.CHAT_FG -> "水印"
+                        ThemePackSlot.DRAWER_BG -> "侧栏"
+                        ThemePackSlot.TOPBAR_BG -> "顶栏"
+                        ThemePackSlot.USER_BUBBLE_BG -> "气泡"
+                        ThemePackSlot.BUBBLE_CREST -> "角标"
+                        ThemePackSlot.COMPOSER_BG -> "底栏"
+                        ThemePackSlot.COMPOSER_PEEK -> "挂件"
+                        ThemePackSlot.AI_AVATAR -> "头像"
+                    }
+                    Text(shortLabel)
+                },
+            )
+        }
+    }
+
+    val customIconCount = activePack.customIconCountFor(isDark = isDark)
+    val effectiveTintMode = activePack.manifest.iconTintModeFor(isDark = isDark)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "界面图标定制（$customIconCount / ${ThemePackIconSlot.entries.size}）",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = palette.foreground,
+            )
+            Text(
+                text = "支持 SVG / PNG / WebP",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ThemePackIconSlot.entries.forEach { slot ->
+                val customModel = activePack.iconModelFor(slot, isDark = isDark)
+                val isCustomized = customModel != null
+                ThemePackIconSlotTile(
+                    slot = slot,
+                    customModel = customModel,
+                    tintMode = effectiveTintMode,
+                    onPick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPickIconSlot(slot)
+                    },
+                    onClear = if (isCustomized) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBusyChange(true)
+                            scope.launch {
+                                val res = ThemePackRepository.clearIconImage(context, activePack, slot, forDark = isDark)
+                                onBusyChange(false)
+                                res.onSuccess { updated ->
+                                    if (updated.id != prefs.activeThemePackId) {
+                                        store.prefs.activateThemePack(
+                                            packId = updated.id,
+                                            suggestedMode = null,
+                                        )
+                                    }
+                                    Toast.makeText(context, "已恢复默认${slot.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
+        if (customIconCount > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ThemePackIconTintMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = effectiveTintMode == mode,
+                        onClick = {
+                            if (effectiveTintMode == mode || busy) return@FilterChip
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBusyChange(true)
+                            scope.launch {
+                                val res = ThemePackRepository.updateIconTintMode(context, activePack, mode, forDark = isDark)
+                                onBusyChange(false)
+                                res.onSuccess { updated ->
+                                    if (updated.id != prefs.activeThemePackId) {
+                                        store.prefs.activateThemePack(
+                                            packId = updated.id,
+                                            suggestedMode = null,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text(mode.label, maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        val appIconModel = activePack.appIconModelFor(isDark = isDark)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.cardAlt.copy(alpha = 0.65f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (appIconModel != null) {
+                    if (isSvgIconModel(appIconModel)) {
+                        ThemePackIconModelView(
+                            model = appIconModel,
+                            size = 28.dp,
+                            tint = palette.accent,
+                            tintMode = ThemePackIconTintMode.ORIGINAL,
+                            contentDescription = "桌面图标预览",
+                        )
+                    } else {
+                        AsyncImage(
+                            model = rememberThemePackImageRequest(appIconModel, crossfadeMs = 140),
+                            contentDescription = "桌面图标预览",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AppShortcut,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "主题桌面图标",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = palette.foreground,
+                )
+                Text(
+                    text = if (activePack.hasExplicitAppIcon(isDark)) "已配置专属图标，可一键固定至桌面" else "默认沿用包内头像，亦可单独替换",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPickAppIcon()
+                },
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("换图", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch {
+                        val res = pinThemePackDesktopShortcut(context, activePack, isDark = isDark)
+                        res.onSuccess {
+                            Toast.makeText(context, "已请求固定主题桌面图标", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "固定桌面图标失败", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                enabled = !busy && appIconModel != null,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text("固定桌面", fontSize = 12.sp)
+            }
+        }
     }
 }
 

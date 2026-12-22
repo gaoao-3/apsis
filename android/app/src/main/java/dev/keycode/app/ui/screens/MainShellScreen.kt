@@ -1044,120 +1044,17 @@ private fun GeminiFloatingDrawerContent(
                             .background(palette.accent.copy(alpha = 0.45f)),
                     )
                 }
-                // Header: BENTO_STUDIO 使用紧凑隔离头图模块，其余骨架保持品牌标 + 添加项目 + 「新对话」胶囊
-                if (isBentoDrawer || (drawerDsl != null && drawerDsl.bannerEnabled)) {
-                    BentoDrawerBannerCard(
-                        activePack = activeDrawerPack,
-                        onAddProject = onAddProject,
-                        onNewChat = onStartNewChat,
-                        modifier = if (drawerDsl != null) Modifier.height(drawerDsl.bannerHeightDp.dp) else Modifier,
-                    )
-                } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isSplitOrbitDrawer) {
-                                Modifier
-                                    .clip(drawerIslandShape)
-                                    .background(palette.card.copy(alpha = drawerIslandAlpha))
-                                    .border(0.8.dp, palette.border, drawerIslandShape)
-                                    .padding(horizontal = 11.dp, vertical = 9.dp)
-                            } else {
-                                Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            },
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val brandText = activeDrawerPack?.effectiveDrawerBrand ?: "Apsis"
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onStartNewChat()
-                            }
-                            .padding(horizontal = 4.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 28.dp) {
-                            KcIcon(
-                                resId = R.drawable.ic_apsis_mark,
-                                size = 24.dp,
-                                tint = Color.Unspecified,
-                            )
-                        }
-                        Text(
-                            text = brandText,
-                            style = (if (brandText.length > 10) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium).copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.2).sp,
-                            ),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
-                                .border(0.75.dp, palette.border, CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onAddProject()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CreateNewFolder,
-                                contentDescription = "添加项目",
-                                tint = palette.secondaryText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .springPress(0.94f)
-                                .clip(CircleShape)
-                                .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
-                                .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStartNewChat()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            KcIcon(
-                                resId = R.drawable.ic_kc_new_chat,
-                                size = 14.dp,
-                                tint = palette.accent,
-                            )
-                            Text(
-                                text = "新对话",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = palette.accent,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-                }
+                DrawerHeaderBar(
+                    isBentoDrawer = isBentoDrawer,
+                    drawerDsl = drawerDsl,
+                    activeDrawerPack = activeDrawerPack,
+                    isSplitOrbitDrawer = isSplitOrbitDrawer,
+                    drawerIslandShape = drawerIslandShape,
+                    drawerIslandAlpha = drawerIslandAlpha,
+                    dark = dark,
+                    onAddProject = onAddProject,
+                    onStartNewChat = onStartNewChat,
+                )
 
                 // 中段主区：在三拼浮岛骨架下聚合成独立会话卡片（搜索 + 待审批 + 会话树）
                 Column(
@@ -1177,101 +1074,18 @@ private fun GeminiFloatingDrawerContent(
                 if (isZenDrawer) {
                     EditorialHairline()
                 }
-                // 搜索框：带聚焦高亮描边与一键清除按钮
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(drawerCardShape)
-                        .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
-                        .border(0.75.dp, searchBorderColor, drawerCardShape)
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    KcIcon(
-                        resId = R.drawable.ic_kc_search,
-                        size = 15.dp,
-                        tint = if (searchFocused) palette.accent else palette.mutedText,
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "搜索会话、项目或模型…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedText,
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { searchFocused = it.isFocused },
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = searchQuery.isNotEmpty(),
-                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.8f),
-                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.8f),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(palette.mutedText.copy(alpha = 0.18f))
-                                .clickable { onSearchChange("") },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "清除搜索",
-                                tint = palette.secondaryText,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                    }
-                }
-
-                // 待审批提醒胶囊
-                if (attentionCount > 0) {
-                    val waitingThread = threads.firstOrNull { it.status == "waiting" }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .springPress(0.97f)
-                            .clip(drawerCardShape)
-                            .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
-                            .border(0.75.dp, palette.warning.copy(alpha = 0.30f), drawerCardShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                waitingThread?.let { onSelectThread(it.id) }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusDot(palette.warning)
-                        Text(
-                            text = "$attentionCount 个会话等待确认权限",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = palette.warning,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.warning,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
+                DrawerSearchAndAttentionHeader(
+                    searchQuery = searchQuery,
+                    onSearchChange = onSearchChange,
+                    searchFocused = searchFocused,
+                    onSearchFocusChange = { searchFocused = it },
+                    searchBorderColor = searchBorderColor,
+                    drawerCardShape = drawerCardShape,
+                    dark = dark,
+                    attentionCount = attentionCount,
+                    threads = threads,
+                    onSelectThread = onSelectThread,
+                )
 
                 // 按项目树状分组的会话列表
                 val railColor = palette.secondaryText.copy(alpha = if (dark) 0.18f else 0.22f)
@@ -1657,442 +1471,746 @@ private fun GeminiFloatingDrawerContent(
                     )
                 }
 
-                // 原地无弹窗撤销归档灰字条（对齐 t3code SidebarThreadUndoNotice）
-                AnimatedVisibility(
-                    visible = lastArchivedUndo != null,
-                    enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
-                    exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
-                ) {
-                    val undoPair = lastArchivedUndo
-                    if (undoPair != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.88f))
-                                .border(0.65.dp, palette.separator.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "已归档「${undoPair.second}」",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                color = palette.secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "撤销",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = palette.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val restoreId = undoPair.first
-                                        lastArchivedUndo = null
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.patchThread(creds, restoreId, archived = false) }
-                                                .onSuccess { store.refreshBootstrap() }
-                                        }
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                DrawerUndoArchiveBanner(
+                    lastArchivedUndo = lastArchivedUndo,
+                    drawerCardShape = drawerCardShape,
+                    dark = dark,
+                    onUndo = { restoreId ->
+                        lastArchivedUndo = null
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching { store.api.patchThread(creds, restoreId, archived = false) }
+                                .onSuccess { store.refreshBootstrap() }
                         }
-                    }
-                }
+                    },
+                )
 
-                // 统一内凹托盘式底部工具坞：主机状态行 + 功能栏（三拼模式下呈独立底岛）
-                val connColor = when (connectionState) {
-                    ConnectionState.CONNECTED -> palette.success
-                    ConnectionState.CONNECTING -> palette.warning
-                    else -> palette.danger
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (useGridDrawerDock) {
-                                Modifier.bentoHardSurface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    bgColor = palette.card,
-                                    borderColor = palette.border,
-                                    borderWidthDp = 1.25.dp,
-                                )
-                            } else {
-                                val dockShape = if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp)
-                                Modifier
-                                    .clip(dockShape)
-                                    .background(
-                                        if (isSplitOrbitDrawer) {
-                                            palette.card.copy(alpha = drawerIslandAlpha)
-                                        } else {
-                                            palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
-                                        },
-                                    )
-                                    .border(0.75.dp, palette.border, dockShape)
-                            },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .springPress(0.98f)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenHost()
-                            }
-                            .padding(horizontal = 11.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(connColor.copy(alpha = if (dark) 0.16f else 0.12f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            KcIcon(
-                                resId = R.drawable.ic_kc_host,
-                                size = 14.5.dp,
-                                tint = connColor,
-                            )
-                        }
-                        Text(
-                            text = hostname,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(connColor.copy(alpha = if (dark) 0.15f else 0.11f))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            StatusDot(connColor)
-                            Text(
-                                text = when {
-                                    connectionState == ConnectionState.CONNECTED && latencyMs != null -> "${latencyMs}ms"
-                                    connectionState == ConnectionState.CONNECTED -> "在线"
-                                    connectionState == ConnectionState.CONNECTING -> "连接中"
-                                    else -> "离线"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = connColor,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-
-                    if (useGridDrawerDock) {
-                        val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
-                        @Composable
-                        fun DockBadge(bgHex: Long, content: @Composable () -> Unit) {
-                            if (isSoftDock) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(bgHex)),
-                                    contentAlignment = Alignment.Center,
-                                ) { content() }
-                            } else {
-                                content()
-                            }
-                        }
-                        val dockGlyphTint = if (isSoftDock) Color.White else palette.accent
-                        val dockGlyphSize = if (isSoftDock) 12.dp else 14.dp
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        DockBadge(if (dark) 0xFFD978A0 else 0xFFF49FC0) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MoveToInbox,
-                                                contentDescription = "电脑接力",
-                                                tint = dockGlyphTint,
-                                                modifier = Modifier.size(dockGlyphSize),
-                                            )
-                                        }
-                                    },
-                                    label = "接力",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenExternalSessions()
-                                    },
-                                )
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        DockBadge(if (dark) 0xFFDC996C else 0xFFF5B98C) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Schedule,
-                                                contentDescription = "定时巡检",
-                                                tint = dockGlyphTint,
-                                                modifier = Modifier.size(dockGlyphSize),
-                                            )
-                                        }
-                                    },
-                                    label = "巡检",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenScheduledTasks()
-                                    },
-                                )
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        DockBadge(if (dark) 0xFF9885DF else 0xFFB7A5F6) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoAwesome,
-                                                contentDescription = "能力中心",
-                                                tint = dockGlyphTint,
-                                                modifier = Modifier.size(dockGlyphSize),
-                                            )
-                                        }
-                                    },
-                                    label = "能力",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenAgyCapabilities()
-                                    },
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        DockBadge(if (dark) 0xFF66BEA2 else 0xFF86D8BE) {
-                                            KcIcon(resId = R.drawable.ic_kc_usage, size = dockGlyphSize, tint = dockGlyphTint)
-                                        }
-                                    },
-                                    label = "用量",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenUsage()
-                                    },
-                                )
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        DockBadge(if (dark) 0xFF6BADE6 else 0xFF8CC8F8) {
-                                            KcIcon(resId = R.drawable.ic_kc_globe, size = dockGlyphSize, tint = dockGlyphTint)
-                                        }
-                                    },
-                                    label = "浏览",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenBrowser()
-                                    },
-                                )
-                                BentoDrawerDockKey(
-                                    softTint = isSoftDock,
-                                    icon = {
-                                        ThemePackIconOrFallback(
-                                            slot = ThemePackIconSlot.SETTINGS,
-                                            size = if (isSoftDock) 20.dp else 14.dp,
-                                            tint = palette.accent,
-                                            contentDescription = "设置",
-                                        ) {
-                                            DockBadge(if (dark) 0xFF7C98E4 else 0xFF9BB4F8) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Tune,
-                                                    contentDescription = "设置",
-                                                    tint = dockGlyphTint,
-                                                    modifier = Modifier.size(dockGlyphSize),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    label = "设置",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenSettings()
-                                    },
-                                )
-                            }
-                        }
-                    } else {
-                    EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DrawerDockActionTile(
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoveToInbox,
-                                    contentDescription = "电脑接力",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                            label = "电脑接力",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenExternalSessions()
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(18.dp)
-                                .background(palette.border),
-                        )
-                        DrawerDockActionTile(
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = "定时巡检",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                            label = "定时巡检",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenScheduledTasks()
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(18.dp)
-                                .background(palette.border),
-                        )
-                        DrawerDockActionTile(
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "能力中心",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                            label = "能力中心",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenAgyCapabilities()
-                            },
-                        )
-                    }
-
-                    EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DrawerDockActionTile(
-                            icon = { KcIcon(resId = R.drawable.ic_kc_usage, size = 15.dp, tint = palette.secondaryText) },
-                            label = "用量",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenUsage()
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(18.dp)
-                                .background(palette.border),
-                        )
-                        DrawerDockActionTile(
-                            icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 15.dp, tint = palette.secondaryText) },
-                            label = "浏览器",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenBrowser()
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(18.dp)
-                                .background(palette.border),
-                        )
-                        DrawerDockActionTile(
-                            icon = {
-                                ThemePackIconOrFallback(
-                                    slot = ThemePackIconSlot.SETTINGS,
-                                    size = 15.dp,
-                                    tint = palette.secondaryText,
-                                    contentDescription = "设置",
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = "设置",
-                                        tint = palette.secondaryText,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            },
-                            label = "设置",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenSettings()
-                            },
-                        )
-                    }
-                    }
-                }
+                DrawerBottomToolsDock(
+                    connectionState = connectionState,
+                    hostname = hostname,
+                    latencyMs = latencyMs,
+                    useGridDrawerDock = useGridDrawerDock,
+                    isSplitOrbitDrawer = isSplitOrbitDrawer,
+                    drawerIslandShape = drawerIslandShape,
+                    drawerIslandAlpha = drawerIslandAlpha,
+                    activeDrawerPack = activeDrawerPack,
+                    dark = dark,
+                    onOpenHost = onOpenHost,
+                    onOpenExternalSessions = onOpenExternalSessions,
+                    onOpenScheduledTasks = onOpenScheduledTasks,
+                    onOpenAgyCapabilities = onOpenAgyCapabilities,
+                    onOpenUsage = onOpenUsage,
+                    onOpenBrowser = onOpenBrowser,
+                    onOpenSettings = onOpenSettings,
+                )
             }
             }
         }
         }
     }
+
+@Composable
+private fun DrawerHeaderBar(
+    isBentoDrawer: Boolean,
+    drawerDsl: dev.keycode.app.ui.theme.DslDrawerSpec?,
+    activeDrawerPack: dev.keycode.app.ui.theme.ActiveThemePackState?,
+    isSplitOrbitDrawer: Boolean,
+    drawerIslandShape: RoundedCornerShape,
+    drawerIslandAlpha: Float,
+    dark: Boolean,
+    onAddProject: () -> Unit,
+    onStartNewChat: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // Header: BENTO_STUDIO 使用紧凑隔离头图模块，其余骨架保持品牌标 + 添加项目 + 「新对话」胶囊
+    if (isBentoDrawer || (drawerDsl != null && drawerDsl.bannerEnabled)) {
+        BentoDrawerBannerCard(
+            activePack = activeDrawerPack,
+            onAddProject = onAddProject,
+            onNewChat = onStartNewChat,
+            modifier = if (drawerDsl != null) Modifier.height(drawerDsl.bannerHeightDp.dp) else Modifier,
+        )
+    } else {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isSplitOrbitDrawer) {
+                    Modifier
+                        .clip(drawerIslandShape)
+                        .background(palette.card.copy(alpha = drawerIslandAlpha))
+                        .border(0.8.dp, palette.border, drawerIslandShape)
+                        .padding(horizontal = 11.dp, vertical = 9.dp)
+                } else {
+                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val brandText = activeDrawerPack?.effectiveDrawerBrand ?: "Apsis"
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onStartNewChat()
+                }
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 28.dp) {
+                KcIcon(
+                    resId = R.drawable.ic_apsis_mark,
+                    size = 24.dp,
+                    tint = Color.Unspecified,
+                )
+            }
+            Text(
+                text = brandText,
+                style = (if (brandText.length > 10) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium).copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .springPress(0.90f)
+                    .clip(CircleShape)
+                    .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
+                    .border(0.75.dp, palette.border, CircleShape)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddProject()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = "添加项目",
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .springPress(0.94f)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
+                    .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onStartNewChat()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                KcIcon(
+                    resId = R.drawable.ic_kc_new_chat,
+                    size = 14.dp,
+                    tint = palette.accent,
+                )
+                Text(
+                    text = "新对话",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = palette.accent,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+    }
+
+}
+
+@Composable
+private fun DrawerSearchAndAttentionHeader(
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    searchFocused: Boolean,
+    onSearchFocusChange: (Boolean) -> Unit,
+    searchBorderColor: Color,
+    drawerCardShape: RoundedCornerShape,
+    dark: Boolean,
+    attentionCount: Int,
+    threads: List<ThreadSummary>,
+    onSelectThread: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // 搜索框：带聚焦高亮描边与一键清除按钮
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(drawerCardShape)
+            .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
+            .border(0.75.dp, searchBorderColor, drawerCardShape)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KcIcon(
+            resId = R.drawable.ic_kc_search,
+            size = 15.dp,
+            tint = if (searchFocused) palette.accent else palette.mutedText,
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            if (searchQuery.isEmpty()) {
+                Text(
+                    text = "搜索会话、项目或模型…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+            BasicTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { onSearchFocusChange(it.isFocused) },
+            )
+        }
+        AnimatedVisibility(
+            visible = searchQuery.isNotEmpty(),
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.8f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.8f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(palette.mutedText.copy(alpha = 0.18f))
+                    .clickable { onSearchChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "清除搜索",
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+
+    // 待审批提醒胶囊
+    if (attentionCount > 0) {
+        val waitingThread = threads.firstOrNull { it.status == "waiting" }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .springPress(0.97f)
+                .clip(drawerCardShape)
+                .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
+                .border(0.75.dp, palette.warning.copy(alpha = 0.30f), drawerCardShape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    waitingThread?.let { onSelectThread(it.id) }
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StatusDot(palette.warning)
+            Text(
+                text = "$attentionCount 个会话等待确认权限",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.warning,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = palette.warning,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun DrawerUndoArchiveBanner(
+    lastArchivedUndo: Pair<String, String>?,
+    drawerCardShape: RoundedCornerShape,
+    dark: Boolean,
+    onUndo: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // 原地无弹窗撤销归档灰字条（对齐 t3code SidebarThreadUndoNotice）
+    AnimatedVisibility(
+        visible = lastArchivedUndo != null,
+        enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
+        exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+    ) {
+        val undoPair = lastArchivedUndo
+        if (undoPair != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.88f))
+                    .border(0.65.dp, palette.separator.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "已归档「${undoPair.second}」",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    color = palette.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "撤销",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUndo(undoPair.first)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun DrawerBottomToolsDock(
+    connectionState: ConnectionState,
+    hostname: String,
+    latencyMs: Long?,
+    useGridDrawerDock: Boolean,
+    isSplitOrbitDrawer: Boolean,
+    drawerIslandShape: RoundedCornerShape,
+    drawerIslandAlpha: Float,
+    activeDrawerPack: dev.keycode.app.ui.theme.ActiveThemePackState?,
+    dark: Boolean,
+    onOpenHost: () -> Unit,
+    onOpenExternalSessions: () -> Unit,
+    onOpenScheduledTasks: () -> Unit,
+    onOpenAgyCapabilities: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    // 统一内凹托盘式底部工具坞：主机状态行 + 功能栏（三拼模式下呈独立底岛）
+    val connColor = when (connectionState) {
+        ConnectionState.CONNECTED -> palette.success
+        ConnectionState.CONNECTING -> palette.warning
+        else -> palette.danger
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (useGridDrawerDock) {
+                    Modifier.bentoHardSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        bgColor = palette.card,
+                        borderColor = palette.border,
+                        borderWidthDp = 1.25.dp,
+                    )
+                } else {
+                    val dockShape = if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp)
+                    Modifier
+                        .clip(dockShape)
+                        .background(
+                            if (isSplitOrbitDrawer) {
+                                palette.card.copy(alpha = drawerIslandAlpha)
+                            } else {
+                                palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                            },
+                        )
+                        .border(0.75.dp, palette.border, dockShape)
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .springPress(0.98f)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenHost()
+                }
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(connColor.copy(alpha = if (dark) 0.16f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                KcIcon(
+                    resId = R.drawable.ic_kc_host,
+                    size = 14.5.dp,
+                    tint = connColor,
+                )
+            }
+            Text(
+                text = hostname,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(connColor.copy(alpha = if (dark) 0.15f else 0.11f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                StatusDot(connColor)
+                Text(
+                    text = when {
+                        connectionState == ConnectionState.CONNECTED && latencyMs != null -> "${latencyMs}ms"
+                        connectionState == ConnectionState.CONNECTED -> "在线"
+                        connectionState == ConnectionState.CONNECTING -> "连接中"
+                        else -> "离线"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = connColor,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = palette.mutedText,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+
+        if (useGridDrawerDock) {
+            val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
+            @Composable
+            fun DockBadge(bgHex: Long, content: @Composable () -> Unit) {
+                if (isSoftDock) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(bgHex)),
+                        contentAlignment = Alignment.Center,
+                    ) { content() }
+                } else {
+                    content()
+                }
+            }
+            val dockGlyphTint = if (isSoftDock) Color.White else palette.accent
+            val dockGlyphSize = if (isSoftDock) 12.dp else 14.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            DockBadge(if (dark) 0xFFD978A0 else 0xFFF49FC0) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoveToInbox,
+                                    contentDescription = "电脑接力",
+                                    tint = dockGlyphTint,
+                                    modifier = Modifier.size(dockGlyphSize),
+                                )
+                            }
+                        },
+                        label = "接力",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenExternalSessions()
+                        },
+                    )
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            DockBadge(if (dark) 0xFFDC996C else 0xFFF5B98C) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "定时巡检",
+                                    tint = dockGlyphTint,
+                                    modifier = Modifier.size(dockGlyphSize),
+                                )
+                            }
+                        },
+                        label = "巡检",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenScheduledTasks()
+                        },
+                    )
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            DockBadge(if (dark) 0xFF9885DF else 0xFFB7A5F6) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "能力中心",
+                                    tint = dockGlyphTint,
+                                    modifier = Modifier.size(dockGlyphSize),
+                                )
+                            }
+                        },
+                        label = "能力",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenAgyCapabilities()
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            DockBadge(if (dark) 0xFF66BEA2 else 0xFF86D8BE) {
+                                KcIcon(resId = R.drawable.ic_kc_usage, size = dockGlyphSize, tint = dockGlyphTint)
+                            }
+                        },
+                        label = "用量",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenUsage()
+                        },
+                    )
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            DockBadge(if (dark) 0xFF6BADE6 else 0xFF8CC8F8) {
+                                KcIcon(resId = R.drawable.ic_kc_globe, size = dockGlyphSize, tint = dockGlyphTint)
+                            }
+                        },
+                        label = "浏览",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenBrowser()
+                        },
+                    )
+                    BentoDrawerDockKey(
+                        softTint = isSoftDock,
+                        icon = {
+                            ThemePackIconOrFallback(
+                                slot = ThemePackIconSlot.SETTINGS,
+                                size = if (isSoftDock) 20.dp else 14.dp,
+                                tint = palette.accent,
+                                contentDescription = "设置",
+                            ) {
+                                DockBadge(if (dark) 0xFF7C98E4 else 0xFF9BB4F8) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "设置",
+                                        tint = dockGlyphTint,
+                                        modifier = Modifier.size(dockGlyphSize),
+                                    )
+                                }
+                            }
+                        },
+                        label = "设置",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenSettings()
+                        },
+                    )
+                }
+            }
+        } else {
+        EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawerDockActionTile(
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.MoveToInbox,
+                        contentDescription = "电脑接力",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                label = "电脑接力",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenExternalSessions()
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .width(0.5.dp)
+                    .height(18.dp)
+                    .background(palette.border),
+            )
+            DrawerDockActionTile(
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = "定时巡检",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                label = "定时巡检",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenScheduledTasks()
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .width(0.5.dp)
+                    .height(18.dp)
+                    .background(palette.border),
+            )
+            DrawerDockActionTile(
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "能力中心",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                label = "能力中心",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenAgyCapabilities()
+                },
+            )
+        }
+
+        EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawerDockActionTile(
+                icon = { KcIcon(resId = R.drawable.ic_kc_usage, size = 15.dp, tint = palette.secondaryText) },
+                label = "用量",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenUsage()
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .width(0.5.dp)
+                    .height(18.dp)
+                    .background(palette.border),
+            )
+            DrawerDockActionTile(
+                icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 15.dp, tint = palette.secondaryText) },
+                label = "浏览器",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenBrowser()
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .width(0.5.dp)
+                    .height(18.dp)
+                    .background(palette.border),
+            )
+            DrawerDockActionTile(
+                icon = {
+                    ThemePackIconOrFallback(
+                        slot = ThemePackIconSlot.SETTINGS,
+                        size = 15.dp,
+                        tint = palette.secondaryText,
+                        contentDescription = "设置",
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "设置",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                },
+                label = "设置",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenSettings()
+                },
+            )
+        }
+        }
+    }
+}
 
 @Composable
 private fun DrawerThreadRow(

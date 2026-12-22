@@ -115,8 +115,9 @@ export class EngineRouter {
 
     const sameEngine = summary.engine === targetEngine;
     const sameChannel = (summary.channelId ?? summary.engine) === targetChannelId;
+    const useManagedAgy = this.agy.managedRuntime.resolveInstallation() !== null;
     const nextAgyAccount =
-      targetEngine === "agy"
+      targetEngine === "agy" && !useManagedAgy
         ? (input.agyAccount?.trim() ||
           (sameEngine ? summary.agyAccount : null) ||
           resolvedChannel?.config.defaultAccountId ||
@@ -162,7 +163,9 @@ export class EngineRouter {
             agyMode: targetSupportsModes ? (resolvedChannel?.config.defaultMode ?? null) : null,
             piSessionFile: null,
           }
-        : {}),
+        : !sameChannel && targetSupportsModes && resolvedChannel?.config.defaultMode
+          ? { agyMode: resolvedChannel.config.defaultMode }
+          : {}),
       ...(targetSupportsModes && !sameChannel && resolvedChannel?.config.defaultPermission
         ? { agyPermission: resolvedChannel.config.defaultPermission }
         : {}),

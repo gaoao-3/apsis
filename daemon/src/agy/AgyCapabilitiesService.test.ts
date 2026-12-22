@@ -308,6 +308,47 @@ test("AgyCapabilitiesService 区分 plugin/builtin 只读域、安全读写规�
     });
     assert.equal(wroteCfgRule.ok, true);
     assert.equal(fs.readFileSync(newCfgRule, "utf8"), "# New Global Config Rule\n");
+
+    // 8. compactConversations({ profileDir }) 通过临时 HOME 软链指向 <profileDir>/antigravity-acp 且完成后清理不伤原数据
+    const markerFile = path.join(acpConv, "keep.txt");
+    fs.writeFileSync(markerFile, "stay-intact", "utf8");
+    let capturedCompactHome: string | null = null;
+    let sawLinkedTarget = false;
+    const compactSvc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async (args, opts) => {
+        capturedCompactHome = opts?.homePath ?? null;
+        if (capturedCompactHome && args[0] === "conversations" && args[1] === "compact") {
+          const linked = path.join(capturedCompactHome, ".gemini", "antigravity-cli");
+          sawLinkedTarget = fs.existsSync(path.join(linked, "conversations", "keep.txt"));
+        }
+        return { stdout: "compacted", stderr: "" };
+      },
+    });
+    const compactRes = await compactSvc.compactConversations({ profileDir: managedProfile, dryRun: true });
+    assert.equal(compactRes.ok, true);
+    assert.equal(sawLinkedTarget, true);
+    assert.ok(capturedCompactHome && capturedCompactHome !== home);
+    assert.equal(fs.existsSync(capturedCompactHome!), false);
+    assert.equal(fs.readFileSync(markerFile, "utf8"), "stay-intact");
+
+    // 9. toggleMcpServer 在 profile/config/mcp_config.json 为真实文件时镜像宿主机配置
+    const hostMcpPath = path.join(home, ".gemini", "config", "mcp_config.json");
+    const profileMcpPath = path.join(managedProfile, "config", "mcp_config.json");
+    fs.mkdirSync(path.dirname(hostMcpPath), { recursive: true });
+    fs.writeFileSync(hostMcpPath, JSON.stringify({ mcpServers: { demo: { command: "npx" } } }), "utf8");
+    fs.writeFileSync(profileMcpPath, JSON.stringify({ mcpServers: {} }), "utf8");
+    const mcpSvc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async () => {
+        fs.writeFileSync(hostMcpPath, JSON.stringify({ mcpServers: { demo: { command: "npx", disabled: true } } }), "utf8");
+        return { stdout: "", stderr: "" };
+      },
+    });
+    await mcpSvc.toggleMcpServer("demo", false, { profileDir: managedProfile });
+    assert.deepEqual(JSON.parse(fs.readFileSync(profileMcpPath, "utf8")), {
+      mcpServers: { demo: { command: "npx", disabled: true } },
+    });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

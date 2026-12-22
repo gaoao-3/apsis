@@ -2505,8 +2505,14 @@ export class AgySessionManager {
     let agyVersion: string | null = null;
 
     if (useManagedRuntime) {
+      const channel = this.channels?.resolveChannel(input.channelId ?? null, "agy");
+      const channelRuntime = channel && this.channels ? this.channels.resolveRuntime(channel) : null;
       probeCwd = fs.mkdtempSync(path.join(this.managedRuntime.tempDir, "title-cwd-"));
-      managedSpec = this.managedRuntime.prepareSpawnSpec(probeCwd);
+      managedSpec = this.managedRuntime.prepareSpawnSpec(
+        probeCwd,
+        channelRuntime?.env,
+        { extraArgs: channelRuntime?.extraArgs },
+      );
       binPath = managedSpec.bin;
       agyVersion =
         managedSpec.version ??
@@ -2818,13 +2824,15 @@ export class AgySessionManager {
     // worktree 场景下 cwd 是 worktree 路径，主仓根目录要显式声明成额外工作区根。
     const additionalDirectories = this.resolveAdditionalDirectories(summary, cwd);
     const existing = this.sessions.get(threadId);
+    const managedInstallation = this.managedRuntime.resolveInstallation();
+    const useManagedRuntime = managedInstallation !== null;
     const sandboxNow = isAgySandboxAvailable();
     if (
       existing &&
       !existing.proc.isClosed &&
       existing.channelId === channelId &&
       existing.cwd === cwd &&
-      (!summary.agyAccount || existing.accountId === summary.agyAccount) &&
+      (useManagedRuntime || !summary.agyAccount || existing.accountId === summary.agyAccount) &&
       (existing.activeTurn !== null || existing.sandboxAvailableAtStart === sandboxNow)
     ) {
       existing.lastActivityAt = Date.now();
@@ -2834,13 +2842,15 @@ export class AgySessionManager {
       await this.killSessionResources(existing);
     }
 
-    const managedInstallation = this.managedRuntime.resolveInstallation();
-    const useManagedRuntime = managedInstallation !== null;
+    const channelRuntime = channel && this.channels ? this.channels.resolveRuntime(channel) : null;
     const managedSpec = useManagedRuntime
       ? this.managedRuntime.prepareSpawnSpec(
           cwd,
-          buildArtifactProcessEnv(this.config, threadId, cwd, {}),
-          { processPerSession: this.config.agyProcessPerSession },
+          buildArtifactProcessEnv(this.config, threadId, cwd, channelRuntime?.env ?? {}),
+          {
+            processPerSession: this.config.agyProcessPerSession,
+            extraArgs: channelRuntime?.extraArgs,
+          },
         )
       : null;
 
@@ -3148,7 +3158,12 @@ export class AgySessionManager {
   /** 冷恢复会把 model / thought_level / mode 拨回默认值，这里按库里存的重新应用一遍。 */
   private async applySavedSelections(
     managed: ManagedAgySession,
-    summary: { readonly modelId: string | null; readonly thinkingLevel: ThinkingLevel; readonly agyMode: string | null },
+    summary: {
+      readonly modelId: string | null;
+      readonly thinkingLevel: ThinkingLevel;
+      readonly agyMode: string | null;
+      readonly agyPermission?: "follow" | "auto" | "ask" | null;
+    },
   ): Promise<void> {
     if (!summary.modelId && managed.modelId) {
       this.db.updateThread(managed.threadId, { modelId: managed.modelId, provider: "agy" });
@@ -3195,10 +3210,13 @@ export class AgySessionManager {
     if (savedMode && savedMode !== "plan") {
       const hasMode = (id: string) => managed.availableModes.some((candidate) => candidate.id === id);
       if (savedMode === "yolo") {
-        managed.permission = "auto";
-        const cliTarget = hasMode("yolo") ? "yolo" : hasMode("default") ? "default" : null;
-        if (cliTarget && managed.currentModeId !== cliTarget) {
-          await this.setSessionMode(managed, cliTarget).catch(() => {});
+        // 若用户已显式保存 permission="ask"，冷启动恢复时不得静默覆写回 auto
+        if (summary.agyPermission !== "ask") {
+          managed.permission = "auto";
+          const cliTarget = hasMode("yolo") ? "yolo" : hasMode("default") ? "default" : null;
+          if (cliTarget && managed.currentModeId !== cliTarget) {
+            await this.setSessionMode(managed, cliTarget).catch(() => {});
+          }
         }
       } else {
         const resolvedMode = hasMode(savedMode)
@@ -3290,8 +3308,17 @@ export class AgySessionManager {
 
   async updatePermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
     const managed = await this.ensureSession(threadId);
+    const cur = this.db.getThreadSummary(threadId);
     managed.permission = permission;
-    this.db.updateThread(threadId, { agyPermission: permission });
+    if (permission !== "auto" && cur?.agyMode === "yolo") {
+      const nextMode = permission === "ask" ? "default" : "accept-edits";
+      this.db.updateThread(threadId, { agyPermission: permission, agyMode: nextMode });
+      if (managed.currentModeId === "yolo") {
+        await this.setSessionMode(managed, nextMode).catch(() => {});
+      }
+    } else {
+      this.db.updateThread(threadId, { agyPermission: permission });
+    }
     this.broadcastShellSnapshot();
   }
 

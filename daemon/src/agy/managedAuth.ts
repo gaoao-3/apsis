@@ -402,8 +402,8 @@ export class AntigravityManagedAuthService {
     const tokenBackups = forceRelogin && usesBrowser ? this.backupExistingTokens(flowId) : [];
 
     try {
-      // 1.5.x 单二进制 `oauth-personal` 走 `--login` 授权码流（浏览器直出授权码，无需不可达的 127.0.0.1 死页）
-      if (spec.isCli && spec.authMethod === "oauth-personal") {
+      // 1.5.x 单二进制 `oauth-personal` / `oauth-business` 均走 `--login` 授权码流（避免不可达的 127.0.0.1 回调）
+      if (spec.isCli && (spec.authMethod === "oauth-personal" || spec.authMethod === "oauth-business")) {
         return await this.startCliCodeLoginFlow(spec, setupCwd, flowId, expiresAt, tokenBackups);
       }
 

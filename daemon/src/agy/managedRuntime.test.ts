@@ -20,6 +20,7 @@ import {
   isAgyCliBinaryName,
   parseAntigravityCliRelease,
   resolveEffectiveAgyAuthMethod,
+  validateAntigravityAuthConfig,
 } from "./managedRuntime.ts";
 
 function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
@@ -733,7 +734,98 @@ test("updateConfig 持久化 orchestrator 编排并保留 settings.json 已有�
     const afterReset = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     assert.equal("orchestrator" in afterReset, false);
     assert.equal(afterReset.customFlag, "keep");
+
+    // 外部手动写入 settings.json 的 orchestrator 字段，在未显式修改 orchestrator 时必须保留
+    const externalOrch = { planner: "gemini-4-carbon-high", executor: "gemini-helium-medium" };
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        ...afterReset,
+        orchestrator: externalOrch,
+      }),
+    );
+    await svc.updateConfig({ gcpProject: "demo-proj" });
+    const afterUnrelatedUpdate = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    assert.deepEqual(afterUnrelatedUpdate.orchestrator, externalOrch);
+    assert.equal(afterUnrelatedUpdate.customFlag, "keep");
   } finally {
+    cleanup();
+  }
+});
+
+test("oauth-business 与 agent-platform 认证对齐单二进制 CLI，并桥接 config/hooks.json", async () => {
+  const { dir, cleanup } = makeTempDir();
+  const prevAdc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  try {
+    const userHome = path.join(dir, "home");
+    const hooksDir = path.join(userHome, ".gemini", "config");
+    fs.mkdirSync(hooksDir, { recursive: true });
+    fs.writeFileSync(path.join(hooksDir, "hooks.json"), '{"preToolUse":[]}', "utf8");
+
+    const fakeBinDir = path.join(dir, "bin");
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakeBin = path.join(fakeBinDir, "antigravity");
+    fs.writeFileSync(fakeBin, "#!/bin/sh\necho 1.6.1\n", { mode: 0o755 });
+
+    const svc = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      userHome,
+      discoverPathCli: () => ({ executablePath: fakeBin, version: "1.6.1" }),
+    });
+
+    // 1. agent-platform 校验要求 gcpProject + gcpLocation（拒绝纯 API Key）
+    assert.match(
+      validateAntigravityAuthConfig(
+        {
+          binaryPath: "",
+          authMethod: "agent-platform",
+          gcpProject: "",
+          gcpLocation: "",
+          orchestrator: { planner: "", executor: "" },
+        },
+        "AIza-only",
+      ) ?? "",
+      /GCP Project/,
+    );
+    await svc.updateConfig({
+      authMethod: "agent-platform",
+      gcpProject: "my-gcp",
+      gcpLocation: "us-central1",
+    });
+    assert.equal(svc.hasSavedCredentials(), true);
+
+    // 宿主机 ADC 环境变量在 agent-platform 无 API Key 时必须保留
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/fake-adc.json";
+    const adcSpec = svc.prepareSpawnSpec(dir);
+    assert.equal(adcSpec.env.GOOGLE_APPLICATION_CREDENTIALS, "/tmp/fake-adc.json");
+    if (canCreateFileSymlink()) {
+      assert.equal(fs.lstatSync(path.join(svc.profileDir, "config", "hooks.json")).isSymbolicLink(), true);
+    }
+
+    // clearCredentials 必须同步清除 settings.json 中的 gcp
+    svc.clearCredentials();
+    const afterClear = JSON.parse(
+      fs.readFileSync(path.join(svc.acpDir, "settings.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.equal("gcp" in afterClear, false);
+
+    // 2. oauth-business 在单二进制 CLI 下识别 cliTokenPath 并设置 SSH_CONNECTION
+    await svc.updateConfig({
+      authMethod: "oauth-business",
+      gcpProject: "biz-proj",
+      gcpLocation: "global",
+    });
+    fs.mkdirSync(path.dirname(svc.cliTokenPath), { recursive: true });
+    fs.writeFileSync(svc.cliTokenPath, JSON.stringify({ email: "biz@example.com" }), "utf8");
+    assert.equal(svc.hasSavedCredentials(), true);
+    assert.equal(svc.readSignedInEmail(), "biz@example.com");
+    const bizSpec = svc.prepareSpawnSpec(dir);
+    assert.ok(Boolean(bizSpec.env.SSH_CONNECTION));
+  } finally {
+    if (prevAdc === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevAdc;
     cleanup();
   }
 });

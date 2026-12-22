@@ -5,7 +5,23 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
+import { createDirectoryLinkSync, removeLinkSync } from "../platform.ts";
 import { setHostPluginEnabledInGeminiDir } from "./shadowHome.ts";
+
+function syncMcpConfigToProfile(hostHome: string, profileDir?: string | null): void {
+  const cleanProfile = profileDir?.trim();
+  if (!cleanProfile) return;
+  const target = path.join(cleanProfile, "config", "mcp_config.json");
+  try {
+    const stat = fs.lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) return;
+  } catch {
+    return;
+  }
+  const hostFile = path.join(hostHome, ".gemini", "config", "mcp_config.json");
+  const content = fs.existsSync(hostFile) ? fs.readFileSync(hostFile) : Buffer.from("{}", "utf8");
+  fs.writeFileSync(target, content);
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -793,7 +809,10 @@ export class AgyCapabilitiesService {
     return { ok: true, path: absTarget, sizeBytes: contentBuf.byteLength };
   }
 
-  async addMcpServer(input: AddAgyMcpServerInput): Promise<void> {
+  async addMcpServer(
+    input: AddAgyMcpServerInput,
+    opts?: { readonly profileDir?: string | null },
+  ): Promise<void> {
     const name = validateSafeAgyIdentifier(input.name, "MCP 名称");
     const cmdOrUrl = input.commandOrUrl.trim();
     if (!cmdOrUrl) throw new Error("缺少命令或 URL");
@@ -814,18 +833,28 @@ export class AgyCapabilitiesService {
       }
     }
     await this.runCli(cliArgs, { homePath: this.hostHome });
+    syncMcpConfigToProfile(this.hostHome, opts?.profileDir);
     this.pluginsCache = null;
   }
 
-  async toggleMcpServer(name: string, enabled: boolean): Promise<void> {
+  async toggleMcpServer(
+    name: string,
+    enabled: boolean,
+    opts?: { readonly profileDir?: string | null },
+  ): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "MCP 名称");
     await this.runCli(["mcp", enabled ? "enable" : "disable", safe], { homePath: this.hostHome });
+    syncMcpConfigToProfile(this.hostHome, opts?.profileDir);
     this.pluginsCache = null;
   }
 
-  async removeMcpServer(name: string): Promise<void> {
+  async removeMcpServer(
+    name: string,
+    opts?: { readonly profileDir?: string | null },
+  ): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "MCP 名称");
     await this.runCli(["mcp", "remove", safe], { homePath: this.hostHome });
+    syncMcpConfigToProfile(this.hostHome, opts?.profileDir);
     this.pluginsCache = null;
   }
 
@@ -844,6 +873,7 @@ export class AgyCapabilitiesService {
 
   async compactConversations(opts?: {
     readonly homePath?: string;
+    readonly profileDir?: string | null;
     readonly sessionIds?: readonly string[];
     readonly dryRun?: boolean;
     readonly undo?: boolean;
@@ -858,10 +888,42 @@ export class AgyCapabilitiesService {
       }
       cliArgs.push(clean);
     }
-    const { stdout, stderr } = await this.runCli(cliArgs, {
-      homePath: opts?.homePath ?? this.hostHome,
-      timeoutMs: 30_000,
-    });
+
+    const managedAcpDir = opts?.profileDir?.trim()
+      ? path.join(opts.profileDir.trim(), "antigravity-acp")
+      : null;
+    let stdout = "";
+    let stderr = "";
+    if (managedAcpDir && fs.existsSync(managedAcpDir)) {
+      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-agy-compact-"));
+      const tmpGemini = path.join(tmpHome, ".gemini");
+      const linkPath = path.join(tmpGemini, "antigravity-cli");
+      try {
+        fs.mkdirSync(tmpGemini, { recursive: true });
+        createDirectoryLinkSync(managedAcpDir, linkPath);
+        const res = await this.runCli(cliArgs, {
+          homePath: tmpHome,
+          timeoutMs: 30_000,
+        });
+        stdout = res.stdout;
+        stderr = res.stderr;
+      } finally {
+        // 务必先摘除软链再删临时 HOME，避免误伤真实托管会话目录
+        try {
+          removeLinkSync(linkPath);
+        } catch {
+          /* ignore */
+        }
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+      }
+    } else {
+      const res = await this.runCli(cliArgs, {
+        homePath: opts?.homePath ?? this.hostHome,
+        timeoutMs: 30_000,
+      });
+      stdout = res.stdout;
+      stderr = res.stderr;
+    }
     const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "压缩任务已执行";
     return {
       ok: true,

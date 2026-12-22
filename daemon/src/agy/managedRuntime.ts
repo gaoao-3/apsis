@@ -368,9 +368,9 @@ export function validateAntigravityAuthConfig(
     case "gemini-api-key":
       return apiKey ? null : "Gemini API Key 认证需要先保存 API Key。";
     case "agent-platform":
-      return apiKey || (config.gcpProject && config.gcpLocation)
+      return config.gcpProject && config.gcpLocation
         ? null
-        : "Agent Platform / Vertex AI 认证需要填写 API Key，或同时填写 GCP Project 与 Location。";
+        : "Agent Platform / Vertex AI 认证需要同时填写 GCP Project 与 Location（使用 Gemini API Key 请改选 Gemini API Key 方式）。";
   }
 }
 
@@ -563,7 +563,9 @@ export class AntigravityManagedRuntimeService {
 
     fs.mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
     writeJsonAtomicSync(this.configPath, next, this.platform);
-    this.syncProfileSettingsFile(next);
+    this.syncProfileSettingsFile(next, {
+      clearOrchestrator: patch.orchestrator !== undefined,
+    });
 
     if (patch.apiKey !== undefined) {
       const cleanedKey = (patch.apiKey ?? "").trim();
@@ -581,14 +583,12 @@ export class AntigravityManagedRuntimeService {
     fs.rmSync(this.tokenPath, { force: true });
     fs.rmSync(this.cliTokenPath, { force: true });
     fs.rmSync(this.secretPath, { force: true });
-    // agent-platform（Vertex AI）若仅靠 GCP Project/Location 视为已凭据配置，登出时同步清空避免仍报告 signedIn=true
+    // agent-platform（Vertex AI）若仅靠 GCP Project/Location 视为已凭据配置，登出时同步清空 config.json 与 settings.json
     const cfg = this.getConfig();
     if (cfg.authMethod === "agent-platform" && (cfg.gcpProject || cfg.gcpLocation)) {
-      writeJsonAtomicSync(
-        this.configPath,
-        { ...cfg, gcpProject: "", gcpLocation: "" },
-        this.platform,
-      );
+      const clearedCfg: AntigravityManagedConfig = { ...cfg, gcpProject: "", gcpLocation: "" };
+      writeJsonAtomicSync(this.configPath, clearedCfg, this.platform);
+      this.syncProfileSettingsFile(clearedCfg);
     }
   }
 
@@ -597,14 +597,15 @@ export class AntigravityManagedRuntimeService {
     const apiKey = this.getApiKey();
     if (config.authMethod === "gemini-api-key") return apiKey.length > 0;
     if (config.authMethod === "agent-platform") {
-      return apiKey.length > 0 || (config.gcpProject.length > 0 && config.gcpLocation.length > 0);
+      return config.gcpProject.length > 0 && config.gcpLocation.length > 0;
     }
     const active = this.resolveInstallation();
     const pathsToCheck =
       active === null
         ? this.tokenPaths
-        : active.harnessPath === null && config.authMethod === "oauth-personal"
-          ? [this.cliTokenPath]
+        : active.harnessPath === null &&
+            (config.authMethod === "oauth-personal" || config.authMethod === "oauth-business")
+          ? [this.cliTokenPath, this.tokenPath]
           : [this.tokenPath];
     for (const file of pathsToCheck) {
       try {
@@ -627,8 +628,9 @@ export class AntigravityManagedRuntimeService {
     const pathsToCheck =
       active === null
         ? this.tokenPaths
-        : active.harnessPath === null && config.authMethod === "oauth-personal"
-          ? [this.cliTokenPath]
+        : active.harnessPath === null &&
+            (config.authMethod === "oauth-personal" || config.authMethod === "oauth-business")
+          ? [this.cliTokenPath, this.tokenPath]
           : [this.tokenPath];
     for (const file of pathsToCheck) {
       try {
@@ -1161,7 +1163,10 @@ export class AntigravityManagedRuntimeService {
     }
   }
 
-  private syncProfileSettingsFile(config: AntigravityManagedConfig): void {
+  private syncProfileSettingsFile(
+    config: AntigravityManagedConfig,
+    options?: { readonly clearOrchestrator?: boolean },
+  ): void {
     for (const dir of [this.profileDir, this.acpDir]) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (this.platform !== "win32") {
@@ -1200,7 +1205,7 @@ export class AntigravityManagedRuntimeService {
         planner: config.orchestrator.planner,
         executor: config.orchestrator.executor,
       };
-    } else {
+    } else if (options?.clearOrchestrator) {
       delete existingSettings.orchestrator;
     }
     writeJsonAtomicSync(settingsPath, existingSettings, this.platform);
@@ -1213,7 +1218,7 @@ export class AntigravityManagedRuntimeService {
   prepareSpawnSpec(
     cwd: string,
     extraEnv?: Readonly<Record<string, string>>,
-    options?: { readonly processPerSession?: boolean },
+    options?: { readonly processPerSession?: boolean; readonly extraArgs?: readonly string[] },
   ): AntigravitySpawnSpec {
     const installation = this.resolveInstallation();
     if (!installation) {
@@ -1246,12 +1251,15 @@ export class AntigravityManagedRuntimeService {
     this.linkUserConfigIntoProfile();
 
     const baseClean = stripAgyHostAuthEnv(process.env);
+    const hostAdcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ?? "";
     const credentialEnv: Record<string, string> =
       config.authMethod === "gemini-api-key" && apiKey
         ? { GEMINI_API_KEY: apiKey }
-        : config.authMethod === "agent-platform" && apiKey
-          ? { GOOGLE_API_KEY: apiKey }
-          : {};
+        : config.authMethod === "agent-platform" && !apiKey && hostAdcPath
+          ? { GOOGLE_APPLICATION_CREDENTIALS: hostAdcPath }
+          : config.authMethod === "agent-platform" && apiKey
+            ? { GOOGLE_API_KEY: apiKey }
+            : {};
 
     const caBundlePath = this.detectLinuxCaBundle(baseClean);
     const helperExec =
@@ -1284,7 +1292,7 @@ export class AntigravityManagedRuntimeService {
         : {}),
       // 1.5.x CLI 遇到 oauth-personal 时，仅在存在 SSH_CONNECTION 或 FORCE_FILE_TOKEN_STORAGE 时把 token 存成独立文件，
       // 避免污染或争抢宿主机 OS Keyring。
-      ...(isCli && config.authMethod === "oauth-personal"
+      ...(isCli && (config.authMethod === "oauth-personal" || config.authMethod === "oauth-business")
         ? { SSH_CONNECTION: baseClean.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
         : {}),
       GEMINI_HOME: this.profileDir,
@@ -1311,10 +1319,11 @@ export class AntigravityManagedRuntimeService {
           "--app-data-dir",
           "antigravity-acp",
           ...(options?.processPerSession ? ["--process-per-session"] : []),
+          ...(options?.extraArgs ?? []),
         ]
       : this.platform === "linux"
-        ? ["--uid="]
-        : [];
+        ? ["--uid=", ...(options?.extraArgs ?? [])]
+        : [...(options?.extraArgs ?? [])];
 
     return {
       source: installation.source,
@@ -1430,7 +1439,7 @@ export class AntigravityManagedRuntimeService {
       [path.join(this.profileDir, "antigravity-acp", "rules"), path.join(userGemini, "antigravity-cli", "rules")],
     ] as const;
 
-    const dirKind = process.platform === "win32" ? "junction" : "dir";
+    const dirKind = this.platform === "win32" ? "junction" : "dir";
     for (const [linkPath, targetPath] of dirPairs) {
       this.syncSymlink(linkPath, targetPath, dirKind);
     }
@@ -1439,6 +1448,7 @@ export class AntigravityManagedRuntimeService {
       [path.join(this.profileDir, "GEMINI.md"), path.join(userGemini, "GEMINI.md")],
       [path.join(this.profileDir, "AGENTS.md"), path.join(userGemini, "AGENTS.md")],
       [path.join(this.profileDir, "config", "skills.json"), path.join(userGemini, "config", "skills.json")],
+      [path.join(this.profileDir, "config", "hooks.json"), path.join(userGemini, "config", "hooks.json")],
       [path.join(this.profileDir, "config", "mcp_config.json"), path.join(userGemini, "config", "mcp_config.json")],
     ] as const;
 

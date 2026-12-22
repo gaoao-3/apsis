@@ -109,7 +109,6 @@ private sealed interface PiPendingForceAction {
     data class RemoveOne(val pkg: PiPackageInfo, val runningCount: Int) : PiPendingForceAction
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PiPackagesSection(
     store: KeyCodeStore,
@@ -122,8 +121,6 @@ fun PiPackagesSection(
     title: String = "Pi 插件与扩展",
 ) {
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val codeFont = LocalCodeFontFamily.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -306,69 +303,19 @@ fun PiPackagesSection(
         }
 
         // 操作栏：安装插件 + 一键更新全部插件
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showInstallDialog = true
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("安装插件", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            }
-
-            if ((overview?.packages?.isNotEmpty() == true)) {
-                val updatable = overview?.updatableCount ?: 0
-                if (updatable > 0) {
-                    Button(
-                        enabled = !busy,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            runUpdateAll(force = false)
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                        modifier = Modifier.weight(1.2f),
-                    ) {
-                        if (mutatingAll) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        } else {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (mutatingAll) "更新中…" else "更新全部 ($updatable)",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            runUpdateAll(force = false)
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                        modifier = Modifier.weight(1.2f),
-                    ) {
-                        Icon(Icons.Rounded.SystemUpdateAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("pi update 全部", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                }
-            }
-        }
+        PiPackagesActionRow(
+            overview = overview,
+            busy = busy,
+            mutatingAll = mutatingAll,
+            onOpenInstall = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showInstallDialog = true
+            },
+            onUpdateAll = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                runUpdateAll(force = false)
+            },
+        )
 
         if (!error.isNullOrBlank()) {
             Row(
@@ -387,53 +334,11 @@ fun PiPackagesSection(
 
         // 最近一次操作结果与日志折叠
         lastAction?.let { act ->
-            val okColor = if (act.ok) palette.success else palette.danger
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(okColor.copy(alpha = 0.1f))
-                    .clickable { showOutputLog = !showOutputLog }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(
-                        imageVector = if (act.ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = okColor,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = "${act.message} (${formatAgentDurationLabel(act.durationMs)})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = okColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = if (showOutputLog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = palette.mutedText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                AnimatedVisibility(visible = showOutputLog && act.output.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "$ ${act.command}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                            color = palette.secondaryText,
-                        )
-                        Text(
-                            text = act.output,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                            color = palette.mutedText,
-                            maxLines = 12,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+            PiLastActionBanner(
+                act = act,
+                showOutputLog = showOutputLog,
+                onToggleLog = { showOutputLog = !showOutputLog },
+            )
         }
 
         val packages = overview?.packages.orEmpty()
@@ -447,109 +352,16 @@ fun PiPackagesSection(
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 packages.forEach { pkg ->
                     val rowMutating = mutatingAll || pkg.source in mutatingSources
-                    val badgeColor = when {
-                        pkg.updateAvailable -> palette.accent
-                        !pkg.installed -> palette.danger
-                        else -> palette.success
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f))
-                            .border(
-                                width = if (pkg.updateAvailable) 1.dp else 0.75.dp,
-                                color = if (pkg.updateAvailable) palette.accent.copy(alpha = 0.45f) else palette.separator,
-                                shape = RoundedCornerShape(11.dp),
-                            )
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = pkg.name,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = codeFont,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(badgeColor.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                                ) {
-                                    Text(
-                                        text = formatPiPackageVersionBadge(pkg),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = codeFont,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp,
-                                        ),
-                                        color = badgeColor,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            val sub = pkg.description?.takeIf { it.isNotBlank() } ?: pkg.source
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        if (rowMutating) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = palette.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        } else {
-                            if (pkg.updateAvailable || pkg.kind == "git") {
-                                Button(
-                                    enabled = !busy,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        runUpdateOne(pkg, force = false)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(28.dp),
-                                ) {
-                                    Text(
-                                        text = if (pkg.updateAvailable) "更新" else "拉取",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    )
-                                }
-                            }
-                            IconButton(
-                                enabled = !busy,
-                                onClick = { confirmRemovePkg = pkg },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "移除插件",
-                                    tint = palette.mutedText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
+                    PiPackageItemRow(
+                        pkg = pkg,
+                        rowMutating = rowMutating,
+                        busy = busy,
+                        onUpdateOne = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            runUpdateOne(pkg, force = false)
+                        },
+                        onRequestRemove = { confirmRemovePkg = pkg },
+                    )
                 }
             }
         }
@@ -560,104 +372,399 @@ fun PiPackagesSection(
                 (overview?.mcpServers?.isNotEmpty() == true) ||
                 ((overview?.skillsCount ?: 0) > 0)
         if (overview != null && hasExtras) {
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showExtras = !showExtras }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "本地扩展 (${overview.localExtensions.size}) · MCP (${overview.mcpServers.size}) · Skills (${overview.skillsCount})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.secondaryText,
-                )
-                Icon(
-                    imageVector = if (showExtras) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = palette.mutedText,
-                    modifier = Modifier.size(16.dp),
-                )
+            PiLocalExtrasAccordion(
+                overview = overview,
+                showExtras = showExtras,
+                onToggleExtras = { showExtras = !showExtras },
+            )
+        }
+    }
+
+    PiPackagesDialogs(
+        showInstallDialog = showInstallDialog,
+        installSourceInput = installSourceInput,
+        onInstallSourceChange = { installSourceInput = it },
+        installingSource = installingSource,
+        onDismissInstall = { showInstallDialog = false },
+        onConfirmInstall = { runInstall() },
+        confirmRemovePkg = confirmRemovePkg,
+        onDismissRemove = { confirmRemovePkg = null },
+        onConfirmRemove = { target ->
+            confirmRemovePkg = null
+            runRemoveOne(target, force = false)
+        },
+        pendingForce = pendingForce,
+        onDismissForce = { pendingForce = null },
+        onConfirmForce = { action ->
+            pendingForce = null
+            when (action) {
+                is PiPendingForceAction.UpdateAll -> runUpdateAll(force = true)
+                is PiPendingForceAction.UpdateOne -> runUpdateOne(action.pkg, force = true)
+                is PiPendingForceAction.RemoveOne -> runRemoveOne(action.pkg, force = true)
             }
-            AnimatedVisibility(visible = showExtras) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (overview.localExtensions.isNotEmpty()) {
-                        Text("本地扩展文件", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            overview.localExtensions.forEach { ext ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(palette.chrome)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = "${ext.name} (${formatBytesCompact(ext.sizeBytes)})",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                                        color = palette.secondaryText,
-                                    )
-                                }
-                            }
-                        }
+        },
+    )
+}
+
+@Composable
+private fun PiPackagesActionRow(
+    overview: PiPackagesOverview?,
+    busy: Boolean,
+    mutatingAll: Boolean,
+    onOpenInstall: () -> Unit,
+    onUpdateAll: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            enabled = !busy,
+            onClick = onOpenInstall,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("安装插件", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+
+        if (overview?.packages?.isNotEmpty() == true) {
+            val updatable = overview.updatableCount
+            if (updatable > 0) {
+                Button(
+                    enabled = !busy,
+                    onClick = onUpdateAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1.2f),
+                ) {
+                    if (mutatingAll) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
                     }
-                    if (overview.mcpServers.isNotEmpty()) {
-                        Text("Pi MCP 服务 (mcp.json)", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            overview.mcpServers.forEach { mcp ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(palette.chrome)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = "${mcp.name} · ${mcp.command}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                                        color = palette.secondaryText,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (overview.agentDir.isNotBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Pi 配置目录", overview.agentDir))
-                                    Toast.makeText(context, "已复制 Pi 配置目录", Toast.LENGTH_SHORT).show()
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "目录：${overview.agentDir}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(13.dp))
-                        }
-                    }
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (mutatingAll) "更新中…" else "更新全部 ($updatable)",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = onUpdateAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1.2f),
+                ) {
+                    Icon(Icons.Rounded.SystemUpdateAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("pi update 全部", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
         }
     }
+}
 
+@Composable
+private fun PiLastActionBanner(
+    act: PiPackageActionResponse,
+    showOutputLog: Boolean,
+    onToggleLog: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val okColor = if (act.ok) palette.success else palette.danger
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(okColor.copy(alpha = 0.1f))
+            .clickable(onClick = onToggleLog)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(
+                imageVector = if (act.ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = okColor,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "${act.message} (${formatAgentDurationLabel(act.durationMs)})",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = okColor,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (showOutputLog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = palette.mutedText,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        AnimatedVisibility(visible = showOutputLog && act.output.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "$ ${act.command}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                    color = palette.secondaryText,
+                )
+                Text(
+                    text = act.output,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                    color = palette.mutedText,
+                    maxLines = 12,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PiPackageItemRow(
+    pkg: PiPackageInfo,
+    rowMutating: Boolean,
+    busy: Boolean,
+    onUpdateOne: () -> Unit,
+    onRequestRemove: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val codeFont = LocalCodeFontFamily.current
+    val badgeColor = when {
+        pkg.updateAvailable -> palette.accent
+        !pkg.installed -> palette.danger
+        else -> palette.success
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f))
+            .border(
+                width = if (pkg.updateAvailable) 1.dp else 0.75.dp,
+                color = if (pkg.updateAvailable) palette.accent.copy(alpha = 0.45f) else palette.separator,
+                shape = RoundedCornerShape(11.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = pkg.name,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = codeFont,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                ) {
+                    Text(
+                        text = formatPiPackageVersionBadge(pkg),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                        ),
+                        color = badgeColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+            val sub = pkg.description?.takeIf { it.isNotBlank() } ?: pkg.source
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (rowMutating) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = palette.accent,
+                modifier = Modifier.size(16.dp),
+            )
+        } else {
+            if (pkg.updateAvailable || pkg.kind == "git") {
+                Button(
+                    enabled = !busy,
+                    onClick = onUpdateOne,
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.height(28.dp),
+                ) {
+                    Text(
+                        text = if (pkg.updateAvailable) "更新" else "拉取",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+            IconButton(
+                enabled = !busy,
+                onClick = onRequestRemove,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "移除插件",
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PiLocalExtrasAccordion(
+    overview: PiPackagesOverview,
+    showExtras: Boolean,
+    onToggleExtras: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val context = LocalContext.current
+    HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggleExtras)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "本地扩展 (${overview.localExtensions.size}) · MCP (${overview.mcpServers.size}) · Skills (${overview.skillsCount})",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.secondaryText,
+        )
+        Icon(
+            imageVector = if (showExtras) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = palette.mutedText,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+    AnimatedVisibility(visible = showExtras) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (overview.localExtensions.isNotEmpty()) {
+                Text("本地扩展文件", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    overview.localExtensions.forEach { ext ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(palette.chrome)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "${ext.name} (${formatBytesCompact(ext.sizeBytes)})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                color = palette.secondaryText,
+                            )
+                        }
+                    }
+                }
+            }
+            if (overview.mcpServers.isNotEmpty()) {
+                Text("Pi MCP 服务 (mcp.json)", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    overview.mcpServers.forEach { mcp ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(palette.chrome)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "${mcp.name} · ${mcp.command}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                color = palette.secondaryText,
+                            )
+                        }
+                    }
+                }
+            }
+            if (overview.agentDir.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Pi 配置目录", overview.agentDir))
+                            Toast.makeText(context, "已复制 Pi 配置目录", Toast.LENGTH_SHORT).show()
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "目录：${overview.agentDir}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(13.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PiPackagesDialogs(
+    showInstallDialog: Boolean,
+    installSourceInput: String,
+    onInstallSourceChange: (String) -> Unit,
+    installingSource: Boolean,
+    onDismissInstall: () -> Unit,
+    onConfirmInstall: () -> Unit,
+    confirmRemovePkg: PiPackageInfo?,
+    onDismissRemove: () -> Unit,
+    onConfirmRemove: (PiPackageInfo) -> Unit,
+    pendingForce: PiPendingForceAction?,
+    onDismissForce: () -> Unit,
+    onConfirmForce: (PiPendingForceAction) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
     if (showInstallDialog) {
         AlertDialog(
-            onDismissRequest = { if (!installingSource) showInstallDialog = false },
+            onDismissRequest = { if (!installingSource) onDismissInstall() },
             title = { Text("安装 Pi 插件") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -668,7 +775,7 @@ fun PiPackagesSection(
                     )
                     OutlinedTextField(
                         value = installSourceInput,
-                        onValueChange = { installSourceInput = it },
+                        onValueChange = onInstallSourceChange,
                         label = { Text("插件源") },
                         placeholder = { Text("npm:@cortexkit/pi-magic-context") },
                         singleLine = true,
@@ -680,7 +787,7 @@ fun PiPackagesSection(
             confirmButton = {
                 Button(
                     enabled = !installingSource && installSourceInput.isNotBlank(),
-                    onClick = { runInstall() },
+                    onClick = onConfirmInstall,
                 ) {
                     Text(if (installingSource) "安装中…" else "立即安装")
                 }
@@ -688,7 +795,7 @@ fun PiPackagesSection(
             dismissButton = {
                 TextButton(
                     enabled = !installingSource,
-                    onClick = { showInstallDialog = false },
+                    onClick = onDismissInstall,
                 ) {
                     Text("取消")
                 }
@@ -698,7 +805,7 @@ fun PiPackagesSection(
 
     confirmRemovePkg?.let { target ->
         AlertDialog(
-            onDismissRequest = { confirmRemovePkg = null },
+            onDismissRequest = onDismissRemove,
             title = { Text("移除 Pi 插件「${target.name}」？") },
             text = {
                 Text("将执行 `pi remove ${target.source}` 并清理其在 settings.json 中的注册。运行中会话不受影响，新会话生效。")
@@ -706,16 +813,13 @@ fun PiPackagesSection(
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        confirmRemovePkg = null
-                        runRemoveOne(target, force = false)
-                    },
+                    onClick = { onConfirmRemove(target) },
                 ) {
                     Text("确认移除")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemovePkg = null }) {
+                TextButton(onClick = onDismissRemove) {
                     Text("取消")
                 }
             },
@@ -729,27 +833,20 @@ fun PiPackagesSection(
             is PiPendingForceAction.RemoveOne -> "移除 ${action.pkg.name}"
         }
         AlertDialog(
-            onDismissRequest = { pendingForce = null },
+            onDismissRequest = onDismissForce,
             title = { Text("检测到活跃 Pi 会话") },
             text = {
                 Text("当前仍有 Pi 会话正在运行或等待交互。强行继续「$actionLabel」会在完成后自动回收空闲常驻进程，并在下次新建会话生效。确认继续吗？")
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        pendingForce = null
-                        when (action) {
-                            is PiPendingForceAction.UpdateAll -> runUpdateAll(force = true)
-                            is PiPendingForceAction.UpdateOne -> runUpdateOne(action.pkg, force = true)
-                            is PiPendingForceAction.RemoveOne -> runRemoveOne(action.pkg, force = true)
-                        }
-                    },
+                    onClick = { onConfirmForce(action) },
                 ) {
                     Text("确认强制继续")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingForce = null }) {
+                TextButton(onClick = onDismissForce) {
                     Text("先等等")
                 }
             },

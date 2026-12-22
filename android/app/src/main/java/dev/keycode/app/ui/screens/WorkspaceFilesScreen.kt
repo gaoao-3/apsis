@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -374,7 +376,9 @@ fun WorkspaceFilesScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
         ) {
             when {
                 loading -> {
@@ -410,52 +414,10 @@ fun WorkspaceFilesScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         // 3-Mode Tab Switcher: 目录 | 搜文件 | 搜代码
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            WorkspaceFilesMode.entries.forEach { tab ->
-                                val selected = mode == tab
-                                val tabBg = if (selected) palette.accent.copy(alpha = if (dark) 0.22f else 0.14f) else palette.card
-                                val tabFg = if (selected) palette.accent else palette.secondaryText
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(tabBg)
-                                        .border(
-                                            0.75.dp,
-                                            if (selected) palette.accent.copy(alpha = 0.4f) else palette.border,
-                                            RoundedCornerShape(10.dp),
-                                        )
-                                        .clickable { mode = tab }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        val iconRes = when (tab) {
-                                            WorkspaceFilesMode.BROWSE -> R.drawable.ic_kc_folder
-                                            WorkspaceFilesMode.FIND_FILE -> R.drawable.ic_kc_search
-                                            WorkspaceFilesMode.GREP_CODE -> R.drawable.ic_kc_file_code
-                                        }
-                                        KcIcon(resId = iconRes, size = 13.dp, tint = tabFg)
-                                        Text(
-                                            text = tab.label,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = tabFg,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        WorkspaceFilesModeTabBar(
+                            mode = mode,
+                            onSelectMode = { mode = it },
+                        )
 
                         // Active Search / Filter Input Well
                         val activeQuery = when (mode) {
@@ -463,376 +425,59 @@ fun WorkspaceFilesScreen(
                             WorkspaceFilesMode.FIND_FILE -> fileSearchQuery
                             WorkspaceFilesMode.GREP_CODE -> codeSearchQuery
                         }
-                        val placeholder = when (mode) {
-                            WorkspaceFilesMode.BROWSE -> "筛选当前目录文件…"
-                            WorkspaceFilesMode.FIND_FILE -> "全局搜索文件名或路径（如 ChatScreen）…"
-                            WorkspaceFilesMode.GREP_CODE -> "全局搜索代码内容（支持多文件跳转行号）…"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            KcIcon(resId = R.drawable.ic_kc_search, size = 16.dp, tint = palette.mutedText)
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (activeQuery.isEmpty()) {
-                                    Text(placeholder, style = MaterialTheme.typography.bodySmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        WorkspaceFilesSearchWell(
+                            mode = mode,
+                            query = activeQuery,
+                            onQueryChange = { v ->
+                                when (mode) {
+                                    WorkspaceFilesMode.BROWSE -> dirFilterQuery = v
+                                    WorkspaceFilesMode.FIND_FILE -> fileSearchQuery = v
+                                    WorkspaceFilesMode.GREP_CODE -> codeSearchQuery = v
                                 }
-                                BasicTextField(
-                                    value = activeQuery,
-                                    onValueChange = { v ->
-                                        when (mode) {
-                                            WorkspaceFilesMode.BROWSE -> dirFilterQuery = v
-                                            WorkspaceFilesMode.FIND_FILE -> fileSearchQuery = v
-                                            WorkspaceFilesMode.GREP_CODE -> codeSearchQuery = v
-                                        }
-                                    },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        color = palette.foreground,
-                                        fontFamily = if (mode == WorkspaceFilesMode.GREP_CODE) codeFont else MaterialTheme.typography.bodySmall.fontFamily,
-                                    ),
-                                    cursorBrush = SolidColor(palette.accent),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            if (mode == WorkspaceFilesMode.GREP_CODE) {
-                                @Composable
-                                fun GrepToggle(label: String, active: Boolean, onToggle: () -> Unit) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(
-                                                if (active) palette.accent.copy(alpha = 0.2f) else palette.cardAlt,
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (active) palette.accent else palette.border,
-                                                RoundedCornerShape(4.dp),
-                                            )
-                                            .clickable(onClick = onToggle)
-                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = codeFont,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp,
-                                            ),
-                                            color = if (active) palette.accent else palette.mutedText,
-                                        )
-                                    }
-                                }
-                                GrepToggle("Aa", caseSensitive) { caseSensitive = !caseSensitive }
-                                GrepToggle(".*", useRegex) { useRegex = !useRegex }
-                            }
-                            if (activeQuery.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.mutedText.copy(alpha = 0.18f))
-                                        .clickable {
-                                            when (mode) {
-                                                WorkspaceFilesMode.BROWSE -> dirFilterQuery = ""
-                                                WorkspaceFilesMode.FIND_FILE -> fileSearchQuery = ""
-                                                WorkspaceFilesMode.GREP_CODE -> codeSearchQuery = ""
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "清除",
-                                        tint = palette.secondaryText,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
-                        }
+                            },
+                            caseSensitive = caseSensitive,
+                            onToggleCaseSensitive = { caseSensitive = !caseSensitive },
+                            useRegex = useRegex,
+                            onToggleUseRegex = { useRegex = !useRegex },
+                        )
 
                         // Mode-specific Body
+                        val tabBodyMod = Modifier.weight(1f).fillMaxWidth()
                         when (mode) {
                             WorkspaceFilesMode.BROWSE -> {
-                                val filteredEntries = remember(entries, dirFilterQuery) {
-                                    val q = dirFilterQuery.trim().lowercase()
-                                    if (q.isEmpty()) entries else entries.filter { it.name.lowercase().contains(q) }
-                                }
-                                val crumbs = remember(currentPath) {
-                                    if (currentPath.isBlank()) emptyList() else currentPath.split('/').filter { it.isNotBlank() }
-                                }
-
-                                // Breadcrumb strip
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    @Composable
-                                    fun CrumbChip(label: String, selected: Boolean, onClick: () -> Unit) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(if (selected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
-                                                .border(
-                                                    0.75.dp,
-                                                    if (selected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
-                                                    CircleShape,
-                                                )
-                                                .clickable(onClick = onClick)
-                                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                ),
-                                                color = if (selected) palette.accent else palette.secondaryText,
-                                            )
-                                        }
-                                    }
-                                    CrumbChip("根目录", crumbs.isEmpty()) { loadTree("") }
-                                    crumbs.forEachIndexed { idx, seg ->
-                                        val targetPath = crumbs.take(idx + 1).joinToString("/")
-                                        CrumbChip(seg, idx == crumbs.lastIndex) { loadTree(targetPath) }
-                                    }
-                                }
-
-                                if (filteredEntries.isEmpty()) {
-                                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = if (entries.isEmpty()) "当前目录为空" else "无匹配项（可切到「搜文件」或「搜代码」查全仓）",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = palette.mutedText,
-                                        )
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .background(palette.card)
-                                            .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
-                                        contentPadding = PaddingValues(vertical = 4.dp),
-                                    ) {
-                                        itemsIndexed(filteredEntries, key = { _, it -> it.relativePath }) { idx, entry ->
-                                            if (idx > 0) EditorialHairline(startIndent = 54.dp)
-                                            val isDir = entry.kind == "directory"
-                                            val badgeTint = if (isDir) folderTint else fileTint
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        if (isDir) loadTree(entry.relativePath) else openFile(entry.relativePath)
-                                                    }
-                                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(badgeTint.copy(alpha = if (dark) 0.16f else 0.12f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    KcIcon(
-                                                        resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_kc_file_code,
-                                                        size = 15.dp,
-                                                        tint = badgeTint,
-                                                    )
-                                                }
-                                                Text(
-                                                    text = entry.name,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal,
-                                                    ),
-                                                    color = palette.foreground,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (isDir) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = palette.mutedText.copy(alpha = 0.65f),
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = formatBytes(entry.sizeBytes),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
-                                                        color = palette.mutedText,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                WorkspaceBrowseTabContent(
+                                    currentPath = currentPath,
+                                    entries = entries,
+                                    dirFilterQuery = dirFilterQuery,
+                                    folderTint = folderTint,
+                                    fileTint = fileTint,
+                                    onLoadTree = ::loadTree,
+                                    onOpenFile = { openFile(it) },
+                                    modifier = tabBodyMod,
+                                )
                             }
 
                             WorkspaceFilesMode.FIND_FILE -> {
-                                when {
-                                    fileSearchQuery.isBlank() -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text("输入文件名片段（支持 12 层深目录全仓检索）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                        }
-                                    }
-                                    fileSearchLoading -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                                        }
-                                    }
-                                    fileSearchError != null -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text(fileSearchError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                    fileSearchResults.isEmpty() -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text("全仓未找到匹配文件", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                        }
-                                    }
-                                    else -> {
-                                        Text(
-                                            text = "■ 找到 ${fileSearchResults.size} 个文件",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
-                                            color = palette.accent,
-                                        )
-                                        LazyColumn(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(palette.card)
-                                                .border(0.75.dp, palette.border, RoundedCornerShape(16.dp)),
-                                            contentPadding = PaddingValues(vertical = 4.dp),
-                                        ) {
-                                            itemsIndexed(fileSearchResults, key = { _, p -> p }) { idx, relPath ->
-                                                if (idx > 0) EditorialHairline(startIndent = 48.dp)
-                                                val fileName = relPath.substringAfterLast('/')
-                                                val dirPart = relPath.substringBeforeLast('/', "")
-                                                val highlightBg = palette.accent.copy(alpha = 0.20f)
-                                                val highlightFg = palette.accent
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { openFile(relPath) }
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(26.dp)
-                                                            .clip(RoundedCornerShape(5.dp))
-                                                            .background(fileTint.copy(alpha = 0.14f)),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        KcIcon(resId = R.drawable.ic_kc_file_code, size = 14.dp, tint = fileTint)
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(
-                                                            text = highlightNeedle(fileName, fileSearchQuery.trim(), highlightFg, highlightBg),
-                                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
-                                                            color = palette.foreground,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        if (dirPart.isNotEmpty()) {
-                                                            Text(
-                                                                text = highlightNeedle(dirPart, fileSearchQuery.trim(), highlightFg, highlightBg),
-                                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                                                                color = palette.mutedText,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                WorkspaceFindFileTabContent(
+                                    query = fileSearchQuery,
+                                    loading = fileSearchLoading,
+                                    error = fileSearchError,
+                                    results = fileSearchResults,
+                                    fileTint = fileTint,
+                                    onOpenFile = { openFile(it) },
+                                    modifier = tabBodyMod,
+                                )
                             }
 
                             WorkspaceFilesMode.GREP_CODE -> {
-                                when {
-                                    codeSearchQuery.isBlank() -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text("输入关键字或正则，跨全仓检索代码并直达行号", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                        }
-                                    }
-                                    codeSearchLoading -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                                        }
-                                    }
-                                    codeSearchError != null -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text(codeSearchError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                    codeSearchResp == null || codeSearchResp!!.matches.isEmpty() -> {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Text("未命中匹配的代码行", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                                        }
-                                    }
-                                    else -> {
-                                        val resp = codeSearchResp!!
-                                        val grouped = remember(resp.matches) {
-                                            resp.matches.groupBy { it.relativePath }.entries.toList()
-                                        }
-                                        // Status Strip
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(palette.card)
-                                                .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(
-                                                text = buildString {
-                                                    append("■ 命中 ${resp.matches.size} 处")
-                                                    if (resp.truncated) append("+")
-                                                    append(" · ${grouped.size} 个文件 · ${resp.engine} · ${resp.durationMs}ms")
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = codeFont,
-                                                    fontWeight = FontWeight.Bold,
-                                                ),
-                                                color = palette.accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-
-                                        LazyColumn(
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            contentPadding = PaddingValues(bottom = 12.dp),
-                                        ) {
-                                            itemsIndexed(grouped, key = { _, e -> e.key }) { _, (relPath, hits) ->
-                                                GrepFileResultCard(
-                                                    relativePath = relPath,
-                                                    hits = hits,
-                                                    onClickMatch = { hit -> openFile(hit.relativePath, highlightLine = hit.line) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                WorkspaceGrepCodeTabContent(
+                                    query = codeSearchQuery,
+                                    loading = codeSearchLoading,
+                                    error = codeSearchError,
+                                    resp = codeSearchResp,
+                                    onOpenMatch = { hit -> openFile(hit.relativePath, highlightLine = hit.line) },
+                                    modifier = tabBodyMod,
+                                )
                             }
                         }
                         Spacer(Modifier.size(8.dp))
@@ -867,6 +512,471 @@ fun WorkspaceFilesScreen(
             },
             onDismiss = { editingPreviewFile = null },
         )
+    }
+}
+
+@Composable
+private fun WorkspaceFilesModeTabBar(
+    mode: WorkspaceFilesMode,
+    onSelectMode: (WorkspaceFilesMode) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        WorkspaceFilesMode.entries.forEach { tab ->
+            val selected = mode == tab
+            val tabBg = if (selected) palette.accent.copy(alpha = if (dark) 0.22f else 0.14f) else palette.card
+            val tabFg = if (selected) palette.accent else palette.secondaryText
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tabBg)
+                    .border(
+                        0.75.dp,
+                        if (selected) palette.accent.copy(alpha = 0.4f) else palette.border,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable { onSelectMode(tab) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val iconRes = when (tab) {
+                        WorkspaceFilesMode.BROWSE -> R.drawable.ic_kc_folder
+                        WorkspaceFilesMode.FIND_FILE -> R.drawable.ic_kc_search
+                        WorkspaceFilesMode.GREP_CODE -> R.drawable.ic_kc_file_code
+                    }
+                    KcIcon(resId = iconRes, size = 13.dp, tint = tabFg)
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = tabFg,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceFilesSearchWell(
+    mode: WorkspaceFilesMode,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    caseSensitive: Boolean,
+    onToggleCaseSensitive: () -> Unit,
+    useRegex: Boolean,
+    onToggleUseRegex: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val placeholder = when (mode) {
+        WorkspaceFilesMode.BROWSE -> "筛选当前目录文件…"
+        WorkspaceFilesMode.FIND_FILE -> "全局搜索文件名或路径（如 ChatScreen）…"
+        WorkspaceFilesMode.GREP_CODE -> "全局搜索代码内容（支持多文件跳转行号）…"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KcIcon(resId = R.drawable.ic_kc_search, size = 16.dp, tint = palette.mutedText)
+        Box(modifier = Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(placeholder, style = MaterialTheme.typography.bodySmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = palette.foreground,
+                    fontFamily = if (mode == WorkspaceFilesMode.GREP_CODE) codeFont else MaterialTheme.typography.bodySmall.fontFamily,
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (mode == WorkspaceFilesMode.GREP_CODE) {
+            @Composable
+            fun GrepToggle(label: String, active: Boolean, onToggle: () -> Unit) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (active) palette.accent.copy(alpha = 0.2f) else palette.cardAlt,
+                        )
+                        .border(
+                            1.dp,
+                            if (active) palette.accent else palette.border,
+                            RoundedCornerShape(4.dp),
+                        )
+                        .clickable(onClick = onToggle)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                        ),
+                        color = if (active) palette.accent else palette.mutedText,
+                    )
+                }
+            }
+            GrepToggle("Aa", caseSensitive, onToggleCaseSensitive)
+            GrepToggle(".*", useRegex, onToggleUseRegex)
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(palette.mutedText.copy(alpha = 0.18f))
+                    .clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "清除",
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceBrowseTabContent(
+    currentPath: String,
+    entries: List<FileEntry>,
+    dirFilterQuery: String,
+    folderTint: Color,
+    fileTint: Color,
+    onLoadTree: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val filteredEntries = remember(entries, dirFilterQuery) {
+        val q = dirFilterQuery.trim().lowercase()
+        if (q.isEmpty()) entries else entries.filter { it.name.lowercase().contains(q) }
+    }
+    val crumbs = remember(currentPath) {
+        if (currentPath.isBlank()) emptyList() else currentPath.split('/').filter { it.isNotBlank() }
+    }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Breadcrumb strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            @Composable
+            fun CrumbChip(label: String, selected: Boolean, onClick: () -> Unit) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
+                        .border(
+                            0.75.dp,
+                            if (selected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
+                            CircleShape,
+                        )
+                        .clickable(onClick = onClick)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = if (selected) palette.accent else palette.secondaryText,
+                    )
+                }
+            }
+            CrumbChip("根目录", crumbs.isEmpty()) { onLoadTree("") }
+            crumbs.forEachIndexed { idx, seg ->
+                val targetPath = crumbs.take(idx + 1).joinToString("/")
+                CrumbChip(seg, idx == crumbs.lastIndex) { onLoadTree(targetPath) }
+            }
+        }
+
+        if (filteredEntries.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (entries.isEmpty()) "当前目录为空" else "无匹配项（可切到「搜文件」或「搜代码」查全仓）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                itemsIndexed(filteredEntries, key = { _, it -> it.relativePath }) { idx, entry ->
+                    if (idx > 0) EditorialHairline(startIndent = 54.dp)
+                    val isDir = entry.kind == "directory"
+                    val badgeTint = if (isDir) folderTint else fileTint
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (isDir) onLoadTree(entry.relativePath) else onOpenFile(entry.relativePath)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(badgeTint.copy(alpha = if (dark) 0.16f else 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(
+                                resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_kc_file_code,
+                                size = 15.dp,
+                                tint = badgeTint,
+                            )
+                        }
+                        Text(
+                            text = entry.name,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isDir) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.mutedText.copy(alpha = 0.65f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Text(
+                                text = formatBytes(entry.sizeBytes),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                                color = palette.mutedText,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceFindFileTabContent(
+    query: String,
+    loading: Boolean,
+    error: String?,
+    results: List<String>,
+    fileTint: Color,
+    onOpenFile: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when {
+            query.isBlank() -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("输入文件名片段（支持 12 层深目录全仓检索）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                }
+            }
+            loading -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+            error != null -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            results.isEmpty() -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("全仓未找到匹配文件", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                }
+            }
+            else -> {
+                Text(
+                    text = "■ 找到 ${results.size} 个文件",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
+                    color = palette.accent,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(16.dp)),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    itemsIndexed(results, key = { _, p -> p }) { idx, relPath ->
+                        if (idx > 0) EditorialHairline(startIndent = 48.dp)
+                        val fileName = relPath.substringAfterLast('/')
+                        val dirPart = relPath.substringBeforeLast('/', "")
+                        val highlightBg = palette.accent.copy(alpha = 0.20f)
+                        val highlightFg = palette.accent
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenFile(relPath) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(fileTint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_file_code, size = 14.dp, tint = fileTint)
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = highlightNeedle(fileName, query.trim(), highlightFg, highlightBg),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (dirPart.isNotEmpty()) {
+                                    Text(
+                                        text = highlightNeedle(dirPart, query.trim(), highlightFg, highlightBg),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceGrepCodeTabContent(
+    query: String,
+    loading: Boolean,
+    error: String?,
+    resp: CodeSearchResponse?,
+    onOpenMatch: (CodeSearchMatch) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when {
+            query.isBlank() -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("输入关键字或正则，跨全仓检索代码并直达行号", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                }
+            }
+            loading -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+            error != null -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            resp == null || resp.matches.isEmpty() -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("未命中匹配的代码行", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                }
+            }
+            else -> {
+                val grouped = remember(resp.matches) {
+                    resp.matches.groupBy { it.relativePath }.entries.toList()
+                }
+                // Status Strip
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = buildString {
+                            append("■ 命中 ${resp.matches.size} 处")
+                            if (resp.truncated) append("+")
+                            append(" · ${grouped.size} 个文件 · ${resp.engine} · ${resp.durationMs}ms")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    itemsIndexed(grouped, key = { _, e -> e.key }) { _, (relPath, hits) ->
+                        GrepFileResultCard(
+                            relativePath = relPath,
+                            hits = hits,
+                            onClickMatch = onOpenMatch,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

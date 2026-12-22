@@ -207,60 +207,12 @@ fun GitHubPrCiPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Repo Header Deck
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .apsisSheetCard(glassCornerRadius = 16.dp)
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = overview?.repo?.nameWithOwner?.ifBlank { "GitHub PR & CI" } ?: "GitHub PR & CI",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = mono,
-                    ),
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val branchLine = buildString {
-                    overview?.currentBranch?.let { append("分支 $it") }
-                    overview?.let { ov ->
-                        if (ov.available) {
-                            if (isNotEmpty()) append(" · ")
-                            append("${ov.prs.size} PR · ${ov.runs.size} CI")
-                        }
-                    }
-                }.ifBlank { "复用宿主机 gh CLI · 零额外配置" }
-                Text(
-                    text = branchLine,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                    color = palette.secondaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (overview?.available == true) {
-                    P3CompactActionBtn(
-                        label = "提 PR",
-                        icon = Icons.Rounded.Add,
-                        primary = true,
-                        onClick = { showCreatePr = true },
-                    )
-                }
-                P3CompactActionBtn(
-                    label = if (loading) "…" else "刷新",
-                    icon = Icons.Rounded.Refresh,
-                    primary = false,
-                    enabled = !loading,
-                    onClick = { reload() },
-                )
-            }
-        }
+        GitHubRepoHeaderDeck(
+            overview = overview,
+            loading = loading,
+            onCreatePr = { showCreatePr = true },
+            onRefresh = { reload() },
+        )
 
         if (loading && overview == null) {
             Box(
@@ -315,99 +267,14 @@ fun GitHubPrCiPanel(
                 )
             } else {
                 ov.runs.forEach { run ->
-                    val concl = run.conclusion.lowercase()
-                    val statusLow = run.status.lowercase()
-                    val isFailed = concl == "failure" || concl == "timed_out" || concl == "cancelled"
-                    val isRunning = statusLow == "in_progress" || statusLow == "queued" || statusLow == "waiting"
-                    val statusColor = when {
-                        isFailed -> palette.danger
-                        isRunning -> palette.warning
-                        concl == "success" -> palette.success
-                        else -> palette.mutedText
-                    }
-                    val statusLabel = when {
-                        isFailed -> "失败"
-                        isRunning -> "运行中"
-                        concl == "success" -> "通过"
-                        else -> run.status.ifBlank { "未知" }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .apsisSheetCard(
-                                glassCornerRadius = 14.dp,
-                                accentBorder = if (isFailed) palette.danger.copy(alpha = 0.65f) else null,
-                            )
-                            .padding(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        isFailed -> Icons.Rounded.ErrorOutline
-                                        isRunning -> Icons.Rounded.Schedule
-                                        else -> Icons.Rounded.CheckCircle
-                                    },
-                                    contentDescription = null,
-                                    tint = statusColor,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = run.displayTitle.ifBlank { run.workflowName },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            QuotaPill(text = statusLabel, bg = statusColor.copy(alpha = 0.14f), fg = statusColor)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${run.headBranch} · ${run.headSha.take(7)} · ${formatRelativeShort(run.updatedAt.ifBlank { run.createdAt })}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (isFailed) {
-                                    P3InlineChip(
-                                        text = "日志 & 修复",
-                                        fg = palette.danger,
-                                        bg = palette.danger.copy(alpha = 0.14f),
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            inspectLogRun = run
-                                        },
-                                    )
-                                }
-                                if (run.url.isNotBlank()) {
-                                    P3InlineChip(
-                                        text = "打开",
-                                        fg = palette.secondaryText,
-                                        bg = palette.cardAlt,
-                                        onClick = { openExternalUrl(context, run.url) },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    GitHubCiRunCard(
+                        run = run,
+                        onInspectFailedLog = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            inspectLogRun = run
+                        },
+                        onOpenUrl = { url -> openExternalUrl(context, url) },
+                    )
                 }
             }
 
@@ -431,85 +298,19 @@ fun GitHubPrCiPanel(
                 }
             } else {
                 ov.prs.forEach { pr ->
-                    val checkColor = when (pr.checks.state) {
-                        "failure" -> palette.danger
-                        "pending" -> palette.warning
-                        "success" -> palette.success
-                        else -> palette.mutedText
-                    }
-                    val checkText = when (pr.checks.state) {
-                        "failure" -> "CI ✗${pr.checks.fail}"
-                        "pending" -> "CI ⋯${pr.checks.pending}"
-                        "success" -> "CI ✓${pr.checks.pass}"
-                        else -> "无 CI"
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .apsisSheetCard(
-                                glassCornerRadius = 14.dp,
-                                accentBorder = if (pr.number == ov.currentBranchPr?.number) palette.accent.copy(alpha = 0.75f) else null,
-                            )
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                text = "#${pr.number}  ${pr.title}",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = palette.foreground,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            QuotaPill(text = checkText, bg = checkColor.copy(alpha = 0.14f), fg = checkColor)
-                        }
-                        Text(
-                            text = "${pr.headRefName} → ${pr.baseRefName}  ·  +${pr.additions}/-${pr.deletions} (${pr.changedFiles} 文件)${if (pr.isDraft) "  ·  Draft" else ""}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                            color = palette.secondaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            P3InlineChip(
-                                text = "AI 审查",
-                                fg = palette.accent,
-                                bg = palette.accentSoft,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSendPromptToChat(buildPrReviewPrompt(pr))
-                                },
-                            )
-                            if (!pr.isDraft) {
-                                P3InlineChip(
-                                    text = "Squash 合并",
-                                    fg = palette.success,
-                                    bg = palette.success.copy(alpha = 0.14f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        mergeTargetPr = pr
-                                    },
-                                )
-                            }
-                            if (pr.url.isNotBlank()) {
-                                P3InlineChip(
-                                    text = "GitHub",
-                                    fg = palette.secondaryText,
-                                    bg = palette.cardAlt,
-                                    onClick = { openExternalUrl(context, pr.url) },
-                                )
-                            }
-                        }
-                    }
+                    GitHubPrCard(
+                        pr = pr,
+                        isCurrentBranchPr = pr.number == ov.currentBranchPr?.number,
+                        onReviewPr = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendPromptToChat(buildPrReviewPrompt(pr))
+                        },
+                        onMergePr = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            mergeTargetPr = pr
+                        },
+                        onOpenUrl = { url -> openExternalUrl(context, url) },
+                    )
                 }
             }
         }
@@ -548,48 +349,314 @@ fun GitHubPrCiPanel(
 
     // Merge PR Confirm Dialog
     mergeTargetPr?.let { pr ->
-        AlertDialog(
-            onDismissRequest = { if (!merging) mergeTargetPr = null },
-            containerColor = palette.card,
-            title = { Text("确认 Squash 合并 PR #${pr.number}", color = palette.foreground) },
-            text = {
-                Text(
-                    text = "将 ${pr.headRefName} 合并至 ${pr.baseRefName}：\n${pr.title}",
-                    color = palette.secondaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            },
-            dismissButton = {
-                TextButton(enabled = !merging, onClick = { mergeTargetPr = null }) {
-                    Text("取消", color = palette.mutedText)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !merging,
-                    onClick = {
-                        val creds = store.currentCreds() ?: return@TextButton
-                        merging = true
-                        scope.launch {
-                            runCatching { store.api.mergeGitHubPr(creds, threadId, pr.number, "squash") }
-                                .onSuccess { res ->
-                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                                    merging = false
-                                    mergeTargetPr = null
-                                    reload()
-                                }
-                                .onFailure { err ->
-                                    Toast.makeText(context, err.message ?: "合并失败", Toast.LENGTH_LONG).show()
-                                    merging = false
-                                }
+        GitHubMergePrConfirmDialog(
+            pr = pr,
+            merging = merging,
+            onConfirmMerge = {
+                val creds = store.currentCreds() ?: return@GitHubMergePrConfirmDialog
+                merging = true
+                scope.launch {
+                    runCatching { store.api.mergeGitHubPr(creds, threadId, pr.number, "squash") }
+                        .onSuccess { res ->
+                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                            merging = false
+                            mergeTargetPr = null
+                            reload()
                         }
-                    },
-                ) {
-                    Text(if (merging) "合并中…" else "确认合并", color = palette.success, fontWeight = FontWeight.Bold)
+                        .onFailure { err ->
+                            Toast.makeText(context, err.message ?: "合并失败", Toast.LENGTH_LONG).show()
+                            merging = false
+                        }
                 }
             },
+            onDismiss = { if (!merging) mergeTargetPr = null },
         )
     }
+}
+
+@Composable
+private fun GitHubRepoHeaderDeck(
+    overview: GitHubOverviewResponse?,
+    loading: Boolean,
+    onCreatePr: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .apsisSheetCard(glassCornerRadius = 16.dp)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = overview?.repo?.nameWithOwner?.ifBlank { "GitHub PR & CI" } ?: "GitHub PR & CI",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = mono,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val branchLine = buildString {
+                overview?.currentBranch?.let { append("分支 $it") }
+                overview?.let { ov ->
+                    if (ov.available) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${ov.prs.size} PR · ${ov.runs.size} CI")
+                    }
+                }
+            }.ifBlank { "复用宿主机 gh CLI · 零额外配置" }
+            Text(
+                text = branchLine,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (overview?.available == true) {
+                P3CompactActionBtn(
+                    label = "提 PR",
+                    icon = Icons.Rounded.Add,
+                    primary = true,
+                    onClick = onCreatePr,
+                )
+            }
+            P3CompactActionBtn(
+                label = if (loading) "…" else "刷新",
+                icon = Icons.Rounded.Refresh,
+                primary = false,
+                enabled = !loading,
+                onClick = onRefresh,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GitHubCiRunCard(
+    run: GitHubWorkflowRunItem,
+    onInspectFailedLog: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val concl = run.conclusion.lowercase()
+    val statusLow = run.status.lowercase()
+    val isFailed = concl == "failure" || concl == "timed_out" || concl == "cancelled"
+    val isRunning = statusLow == "in_progress" || statusLow == "queued" || statusLow == "waiting"
+    val statusColor = when {
+        isFailed -> palette.danger
+        isRunning -> palette.warning
+        concl == "success" -> palette.success
+        else -> palette.mutedText
+    }
+    val statusLabel = when {
+        isFailed -> "失败"
+        isRunning -> "运行中"
+        concl == "success" -> "通过"
+        else -> run.status.ifBlank { "未知" }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .apsisSheetCard(
+                glassCornerRadius = 14.dp,
+                accentBorder = if (isFailed) palette.danger.copy(alpha = 0.65f) else null,
+            )
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = when {
+                        isFailed -> Icons.Rounded.ErrorOutline
+                        isRunning -> Icons.Rounded.Schedule
+                        else -> Icons.Rounded.CheckCircle
+                    },
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = run.displayTitle.ifBlank { run.workflowName },
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            QuotaPill(text = statusLabel, bg = statusColor.copy(alpha = 0.14f), fg = statusColor)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${run.headBranch} · ${run.headSha.take(7)} · ${formatRelativeShort(run.updatedAt.ifBlank { run.createdAt })}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isFailed) {
+                    P3InlineChip(
+                        text = "日志 & 修复",
+                        fg = palette.danger,
+                        bg = palette.danger.copy(alpha = 0.14f),
+                        onClick = onInspectFailedLog,
+                    )
+                }
+                if (run.url.isNotBlank()) {
+                    P3InlineChip(
+                        text = "打开",
+                        fg = palette.secondaryText,
+                        bg = palette.cardAlt,
+                        onClick = { onOpenUrl(run.url) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubPrCard(
+    pr: GitHubPrItem,
+    isCurrentBranchPr: Boolean,
+    onReviewPr: () -> Unit,
+    onMergePr: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val checkColor = when (pr.checks.state) {
+        "failure" -> palette.danger
+        "pending" -> palette.warning
+        "success" -> palette.success
+        else -> palette.mutedText
+    }
+    val checkText = when (pr.checks.state) {
+        "failure" -> "CI ✗${pr.checks.fail}"
+        "pending" -> "CI ⋯${pr.checks.pending}"
+        "success" -> "CI ✓${pr.checks.pass}"
+        else -> "无 CI"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .apsisSheetCard(
+                glassCornerRadius = 14.dp,
+                accentBorder = if (isCurrentBranchPr) palette.accent.copy(alpha = 0.75f) else null,
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                text = "#${pr.number}  ${pr.title}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            QuotaPill(text = checkText, bg = checkColor.copy(alpha = 0.14f), fg = checkColor)
+        }
+        Text(
+            text = "${pr.headRefName} → ${pr.baseRefName}  ·  +${pr.additions}/-${pr.deletions} (${pr.changedFiles} 文件)${if (pr.isDraft) "  ·  Draft" else ""}",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+            color = palette.secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            P3InlineChip(
+                text = "AI 审查",
+                fg = palette.accent,
+                bg = palette.accentSoft,
+                onClick = onReviewPr,
+            )
+            if (!pr.isDraft) {
+                P3InlineChip(
+                    text = "Squash 合并",
+                    fg = palette.success,
+                    bg = palette.success.copy(alpha = 0.14f),
+                    onClick = onMergePr,
+                )
+            }
+            if (pr.url.isNotBlank()) {
+                P3InlineChip(
+                    text = "GitHub",
+                    fg = palette.secondaryText,
+                    bg = palette.cardAlt,
+                    onClick = { onOpenUrl(pr.url) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubMergePrConfirmDialog(
+    pr: GitHubPrItem,
+    merging: Boolean,
+    onConfirmMerge: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = { Text("确认 Squash 合并 PR #${pr.number}", color = palette.foreground) },
+        text = {
+            Text(
+                text = "将 ${pr.headRefName} 合并至 ${pr.baseRefName}：\n${pr.title}",
+                color = palette.secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        },
+        dismissButton = {
+            TextButton(enabled = !merging, onClick = onDismiss) {
+                Text("取消", color = palette.mutedText)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !merging,
+                onClick = onConfirmMerge,
+            ) {
+                Text(if (merging) "合并中…" else "确认合并", color = palette.success, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

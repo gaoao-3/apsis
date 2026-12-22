@@ -9,8 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -217,6 +216,29 @@ internal fun CacheHitRatePill(
             .clip(shape)
             .background(bgColor)
             .border(borderWidth, borderColor, shape)
+            .drawWithContent {
+                drawContent()
+                // 在 Draw 阶段直接绘制底边 1.75dp TTL 进度细条，避免 Box 子节点 fillMaxWidth() 撑满整行
+                if (isWarm) {
+                    val barH = 1.75.dp.toPx()
+                    val topY = (size.height - barH).coerceAtLeast(0f)
+                    val p = ttlProgressState.value.coerceIn(0f, 1f)
+                    drawRect(
+                        color = valueColor.copy(alpha = 0.14f),
+                        topLeft = Offset(0f, topY),
+                        size = Size(size.width, barH),
+                    )
+                    if (p > 0f) {
+                        val fillW = (size.width * p).coerceAtLeast(2.dp.toPx().coerceAtMost(size.width))
+                        drawRoundRect(
+                            color = valueColor.copy(alpha = 0.78f),
+                            topLeft = Offset(0f, topY),
+                            size = Size(fillW, barH),
+                            cornerRadius = CornerRadius(barH * 0.5f, barH * 0.5f),
+                        )
+                    }
+                }
+            }
             .semantics(mergeDescendants = true) {
                 contentDescription = accessibilityDesc
             }
@@ -290,29 +312,6 @@ internal fun CacheHitRatePill(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-        if (isWarm) {
-            Canvas(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(1.75.dp),
-            ) {
-                val p = ttlProgressState.value.coerceIn(0f, 1f)
-                drawRect(
-                    color = valueColor.copy(alpha = 0.14f),
-                    size = size,
-                )
-                if (p > 0f) {
-                    val fillW = (size.width * p).coerceAtLeast(2.dp.toPx().coerceAtMost(size.width))
-                    drawRoundRect(
-                        color = valueColor.copy(alpha = 0.78f),
-                        topLeft = Offset.Zero,
-                        size = Size(fillW, size.height),
-                        cornerRadius = CornerRadius(size.height * 0.5f, size.height * 0.5f),
-                    )
-                }
             }
         }
     }

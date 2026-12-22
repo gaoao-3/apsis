@@ -66,6 +66,7 @@ import kotlinx.coroutines.delay
 fun CodePreviewSheet(
     lang: String,
     code: String,
+    initialWrapLines: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -75,7 +76,7 @@ fun CodePreviewSheet(
     val haptic = LocalHapticFeedback.current
     val codeFont = LocalCodeFontFamily.current
 
-    var wrapLines by remember(code) { mutableStateOf(false) }
+    var wrapLines by remember(code, initialWrapLines) { mutableStateOf(initialWrapLines) }
     var copiedRecently by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copiedRecently) {
         if (copiedRecently) {

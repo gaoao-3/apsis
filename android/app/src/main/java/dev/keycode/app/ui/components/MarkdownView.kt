@@ -2511,6 +2511,11 @@ private fun CodeFenceBox(
     }
 
     if (showPreview) {
-        CodePreviewSheet(lang = lang, code = code, onDismiss = { showPreview = false })
+        CodePreviewSheet(
+            lang = lang,
+            code = code,
+            initialWrapLines = localWrap,
+            onDismiss = { showPreview = false },
+        )
     }
 }

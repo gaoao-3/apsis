@@ -63,6 +63,86 @@ class DisplayFrameRateAndMotionTest {
     }
 
     @Test
+    fun `android 14 and below boost on motion and relax when idle`() {
+        val api34Active = resolveFrameRateDecision(
+            mode = FrameRateMode.Auto,
+            sdkInt = 34,
+            isPowerSaveMode = false,
+            isMotionActive = true,
+            maxRefreshRateHz = 120f,
+        )
+        assertEquals(FrameRateVote.PreferredHz, api34Active.vote)
+        assertEquals(120f, api34Active.preferredRefreshRateHz, 0.01f)
+
+        val api34Idle = resolveFrameRateDecision(
+            mode = FrameRateMode.Auto,
+            sdkInt = 34,
+            isPowerSaveMode = false,
+            isMotionActive = false,
+            maxRefreshRateHz = 120f,
+        )
+        assertEquals(FrameRateVote.SystemDefault, api34Idle.vote)
+        assertEquals(0f, api34Idle.preferredRefreshRateHz, 0.01f)
+
+        val api34System = resolveFrameRateDecision(
+            mode = FrameRateMode.System,
+            sdkInt = 34,
+            isPowerSaveMode = false,
+            isMotionActive = true,
+            maxRefreshRateHz = 120f,
+        )
+        assertEquals(FrameRateVote.SystemDefault, api34System.vote)
+        assertEquals(0f, api34System.preferredRefreshRateHz, 0.01f)
+
+        val api33Active = resolveFrameRateDecision(
+            mode = FrameRateMode.Auto,
+            sdkInt = 33,
+            isPowerSaveMode = false,
+            isMotionActive = true,
+            maxRefreshRateHz = 120f,
+        )
+        assertEquals(FrameRateVote.PreferredHz, api33Active.vote)
+        assertEquals(120f, api33Active.preferredRefreshRateHz, 0.01f)
+
+        val api33Idle = resolveFrameRateDecision(
+            mode = FrameRateMode.Auto,
+            sdkInt = 33,
+            isPowerSaveMode = false,
+            isMotionActive = false,
+            maxRefreshRateHz = 120f,
+        )
+        assertEquals(FrameRateVote.SystemDefault, api33Idle.vote)
+        assertEquals(0f, api33Idle.preferredRefreshRateHz, 0.01f)
+    }
+
+    @Test
+    fun `effective target refresh rate tracks boost, power save and idle display rate`() {
+        val boost = FrameRateDecision(FrameRateVote.HighCategory, 0f, true, true)
+        assertEquals(
+            120f,
+            resolveEffectiveTargetRefreshRateHz(boost, isPowerSaveMode = false, maxRefreshRateHz = 120f, currentDisplayRefreshRateHz = 60f),
+            0.01f,
+        )
+        assertEquals(
+            60f,
+            resolveEffectiveTargetRefreshRateHz(boost, isPowerSaveMode = true, maxRefreshRateHz = 120f, currentDisplayRefreshRateHz = 120f),
+            0.01f,
+        )
+
+        val idle = FrameRateDecision(FrameRateVote.SystemDefault, 0f, true, true)
+        assertEquals(
+            90f,
+            resolveEffectiveTargetRefreshRateHz(idle, isPowerSaveMode = false, maxRefreshRateHz = 120f, currentDisplayRefreshRateHz = 90f),
+            0.01f,
+        )
+        assertEquals(
+            60f,
+            resolveEffectiveTargetRefreshRateHz(idle, isPowerSaveMode = false, maxRefreshRateHz = 120f, currentDisplayRefreshRateHz = 30f),
+            0.01f,
+        )
+    }
+
+    @Test
     fun `highest refresh rate preserves active physical resolution`() {
         val modes = listOf(
             DisplayModeSpec(1, 1080, 2400, 60f),

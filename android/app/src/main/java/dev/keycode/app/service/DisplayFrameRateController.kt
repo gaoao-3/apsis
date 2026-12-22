@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 /**
  * KeyCode 屏幕刷新率策略：
  * - [Auto]：自适应高刷。Android 15+ (ARR / LTPO) 在触摸、滚动和转场时请求高刷档位，
- *   静置 1.2s 或省电模式自动回落以省电；不强锁显示模式。
+ *   Android 8–14 在交互期间请求面板峰值刷新率；静置 1.2s 或省电模式自动回落以省电，不强锁显示模式。
  * - [System]：完全交给 Android / OEM 系统调度。
  */
 enum class FrameRateMode(val key: String) {
@@ -88,16 +88,7 @@ internal fun resolveFrameRateDecision(
         )
     }
 
-    if (sdkInt >= 34) {
-        return FrameRateDecision(
-            vote = FrameRateVote.SystemDefault,
-            preferredRefreshRateHz = 0f,
-            boostOnTouch = true,
-            powerSavingsBalanced = true,
-        )
-    }
-
-    return if (maxRefreshRateHz > 62f) {
+    return if (isMotionActive && maxRefreshRateHz > 62f) {
         FrameRateDecision(
             vote = FrameRateVote.PreferredHz,
             preferredRefreshRateHz = maxRefreshRateHz,
@@ -114,11 +105,27 @@ internal fun resolveFrameRateDecision(
     }
 }
 
+internal fun resolveEffectiveTargetRefreshRateHz(
+    decision: FrameRateDecision,
+    isPowerSaveMode: Boolean,
+    maxRefreshRateHz: Float,
+    currentDisplayRefreshRateHz: Float,
+): Float {
+    val safeCurrent = currentDisplayRefreshRateHz.coerceAtLeast(60f)
+    if (isPowerSaveMode) return 60f
+    return when (decision.vote) {
+        FrameRateVote.HighCategory,
+        FrameRateVote.PreferredHz -> maxRefreshRateHz.coerceAtLeast(60f)
+        FrameRateVote.SystemDefault -> safeCurrent
+    }
+}
+
 /**
  * Activity 级刷新率控制器，兼容 Android 8–16，零热路径分配。
  */
 class DisplayFrameRateController(
     private val activity: Activity,
+    private val onTargetRefreshRateChanged: ((Float) -> Unit)? = null,
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val powerManager: PowerManager? =
@@ -127,6 +134,7 @@ class DisplayFrameRateController(
     private var mode: FrameRateMode = FrameRateMode.Auto
     private var motionActive: Boolean = false
     private var lastDecision: FrameRateDecision? = null
+    private var lastReportedTargetHz: Float = 0f
     private var receiverRegistered: Boolean = false
 
     private val idleRelaxRunnable = Runnable {
@@ -190,13 +198,24 @@ class DisplayFrameRateController(
     fun apply() {
         val window = activity.window ?: return
         val maxHz = detectMaxRefreshRateHz(activity)
+        val powerSave = powerManager?.isPowerSaveMode == true
         val decision = resolveFrameRateDecision(
             mode = mode,
             sdkInt = Build.VERSION.SDK_INT,
-            isPowerSaveMode = powerManager?.isPowerSaveMode == true,
+            isPowerSaveMode = powerSave,
             isMotionActive = motionActive,
             maxRefreshRateHz = maxHz,
         )
+        val effectiveTargetHz = resolveEffectiveTargetRefreshRateHz(
+            decision = decision,
+            isPowerSaveMode = powerSave,
+            maxRefreshRateHz = maxHz,
+            currentDisplayRefreshRateHz = detectCurrentRefreshRateHz(activity),
+        )
+        if (effectiveTargetHz != lastReportedTargetHz) {
+            lastReportedTargetHz = effectiveTargetHz
+            onTargetRefreshRateChanged?.invoke(effectiveTargetHz)
+        }
         if (decision == lastDecision) return
         lastDecision = decision
 
@@ -253,6 +272,17 @@ class DisplayFrameRateController(
                 activeHeight = active.physicalHeight,
                 modes = specs,
             )
+        }
+
+        fun detectCurrentRefreshRateHz(context: Context): Float {
+            val display: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { context.display }.getOrNull()
+            } else {
+                @Suppress("DEPRECATION")
+                (context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay
+            }
+            val hz = display?.refreshRate ?: 60f
+            return if (hz > 0f) hz else 60f
         }
 
         fun formatPeakHzBadge(context: Context): String {

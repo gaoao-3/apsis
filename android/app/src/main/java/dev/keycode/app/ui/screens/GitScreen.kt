@@ -790,6 +790,7 @@ fun GitScreen(
                                     expanded = isExpanded,
                                     reviewed = isReviewed,
                                     comments = fileComments,
+                                    codeBlockWrap = uiState.preferences.codeBlockWrap,
                                     onToggleExpand = { expandedPaths[file.path] = !isExpanded },
                                     onToggleReviewed = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1375,6 +1376,7 @@ private fun DiffFileCard(
     expanded: Boolean,
     reviewed: Boolean,
     comments: List<DiffReviewComment>,
+    codeBlockWrap: Boolean = false,
     onToggleExpand: () -> Unit,
     onToggleReviewed: () -> Unit,
     onToggleStageFile: (unstage: Boolean) -> Unit = {},
@@ -1766,7 +1768,7 @@ private fun DiffFileCard(
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .horizontalScroll(hScroll)
+                                            .then(if (codeBlockWrap) Modifier else Modifier.horizontalScroll(hScroll))
                                             .padding(end = 10.dp),
                                     ) {
                                         Text(
@@ -1780,7 +1782,7 @@ private fun DiffFileCard(
                                                 DiffLineKind.DEL -> if (highlighted != null) palette.codeText.copy(alpha = 0.85f) else coralTint
                                                 else -> palette.codeText.copy(alpha = 0.90f)
                                             },
-                                            softWrap = false,
+                                            softWrap = codeBlockWrap,
                                         )
                                     }
                                 }

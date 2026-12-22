@@ -75,7 +75,7 @@ class AgyModeLabelsTest {
             formatOrchestratorSummary(AntigravityOrchestratorConfig("gemini-4-neon", "gemini-helium-high")),
         )
         assertEquals(
-            "默认 (Neon) → 默认 (Hydrogen)",
+            "默认 (Neon) → 默认 (Helium)",
             formatOrchestratorSummary(AntigravityOrchestratorConfig("", "")),
         )
 

@@ -810,7 +810,7 @@ internal fun AntigravityManagedPanel(
     val executorPresets =
         remember {
             listOf(
-                "" to "默认 · Hydrogen",
+                "" to "默认 · Helium",
                 "gemini-helium" to "Gemini Helium",
                 "gemini-4-hydrogen" to "Gemini Hydrogen",
                 "gemini-4-neon" to "Gemini Neon",

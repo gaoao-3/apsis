@@ -179,7 +179,7 @@ internal fun formatOrchestratorModelLabel(raw: String, roleDefaultLabel: String)
 }
 
 internal fun formatOrchestratorSummary(config: AntigravityOrchestratorConfig): String =
-    "${formatOrchestratorModelLabel(config.planner, "默认 (Neon)")} → ${formatOrchestratorModelLabel(config.executor, "默认 (Hydrogen)")}"
+    "${formatOrchestratorModelLabel(config.planner, "默认 (Neon)")} → ${formatOrchestratorModelLabel(config.executor, "默认 (Helium)")}"
 
 /** 权限策略 id → 中文；`follow` 表示跟随 daemon 全局设置。 */
 internal fun agyPermissionLabel(id: String?): String =

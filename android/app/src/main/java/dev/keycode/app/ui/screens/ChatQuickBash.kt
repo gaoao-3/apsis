@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,10 +67,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.BashResponse
+import dev.keycode.app.data.ProjectActionItem
 import dev.keycode.app.data.TerminalSnapshotResponse
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.extractLocalPreviewUrls
@@ -146,7 +150,7 @@ internal fun QuickBashSheet(
     }
     val ptyScrollState = rememberLazyListState()
 
-    var cmd by remember { mutableStateOf("") }
+    val cmdState = remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var runningCommand by remember { mutableStateOf<String?>(null) }
     var fullScreen by remember { mutableStateOf(false) }
@@ -155,7 +159,7 @@ internal fun QuickBashSheet(
     val entries = remember { mutableStateListOf<QuickBashEntry>() }
     val history = remember { mutableStateListOf<String>() }
     val listState = rememberLazyListState()
-    var projectActions by remember { mutableStateOf<List<dev.keycode.app.data.ProjectActionItem>>(emptyList()) }
+    var projectActions by remember { mutableStateOf<List<ProjectActionItem>>(emptyList()) }
 
     LaunchedEffect(onLoadProjectActions) {
         if (onLoadProjectActions != null) {
@@ -253,7 +257,7 @@ internal fun QuickBashSheet(
             history.remove(trimmed)
             history.add(0, trimmed)
             if (history.size > 12) history.removeAt(history.lastIndex)
-            cmd = ""
+            cmdState.value = ""
             sendPtyRaw("$trimmed\r")
             return
         }
@@ -262,7 +266,7 @@ internal fun QuickBashSheet(
         history.remove(trimmed)
         history.add(0, trimmed)
         if (history.size > 12) history.removeAt(history.lastIndex)
-        cmd = ""
+        cmdState.value = ""
         running = true
         runningCommand = trimmed
         scope.launch {
@@ -332,306 +336,68 @@ internal fun QuickBashSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Top Console Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KcIcon(
-                        resId = R.drawable.ic_kc_terminal,
-                        size = 16.dp,
-                        tint = palette.accent,
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (ptyMode) "LIVE PTY · ANSI" else "QUICK TERMINAL · ANSI",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = codeFont,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = palette.foreground,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = activeCwd.ifBlank { "当前工作区" }.let { p ->
-                            if (p.length > 34) "…${p.takeLast(33)}" else p
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = codeFont,
-                            fontSize = 10.5.sp,
-                        ),
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                @Composable
-                fun ConsoleKey(
-                    label: String? = null,
-                    icon: ImageVector? = null,
-                    active: Boolean = false,
-                    onClick: () -> Unit,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) palette.accentSoft else palette.card)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClick)
-                            .padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (icon != null) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = palette.foreground,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        } else if (label != null) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = codeFont,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.5.sp,
-                                ),
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                }
-
-                if (pty != null) {
-                    ConsoleKey(label = if (ptyMode) "PTY" else "单次", active = ptyMode) {
-                        ptyMode = !ptyMode
-                    }
-                }
-                ConsoleKey(
-                    label = when (fontSizeStep) {
-                        0 -> "A-"
-                        2 -> "A+"
-                        else -> "A"
-                    },
-                    active = fontSizeStep != 1,
-                ) {
-                    fontSizeStep = (fontSizeStep + 1) % 3
-                }
-                ConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines) {
-                    wrapLines = !wrapLines
-                }
-                ConsoleKey(
-                    icon = if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    active = fullScreen,
-                ) {
-                    fullScreen = !fullScreen
-                }
-                if (ptyMode && pty != null) {
-                    ConsoleKey(icon = Icons.Rounded.DeleteOutline) {
+            QuickBashHeaderBar(
+                ptyMode = ptyMode,
+                hasPty = pty != null,
+                activeCwd = activeCwd,
+                fontSizeStep = fontSizeStep,
+                wrapLines = wrapLines,
+                fullScreen = fullScreen,
+                canClearEntries = entries.isNotEmpty(),
+                onTogglePtyMode = { ptyMode = !ptyMode },
+                onCycleFontSize = { fontSizeStep = (fontSizeStep + 1) % 3 },
+                onToggleWrapLines = { wrapLines = !wrapLines },
+                onToggleFullScreen = { fullScreen = !fullScreen },
+                onClear = {
+                    if (ptyMode && pty != null) {
                         ptyBuffer = ""
                         scope.launch { runCatching { pty.onClear() } }
-                    }
-                } else if (entries.isNotEmpty()) {
-                    ConsoleKey(icon = Icons.Rounded.DeleteOutline) {
+                    } else {
                         entries.clear()
                     }
-                }
-            }
+                },
+            )
 
             if (ptyMode && pty != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val liveColor = if (ptyRunning) Color(0xFF82F27A) else Color(0xFFFF8A80)
-                    Text(
-                        text = if (ptyRunning) "● LIVE" else "■ EXIT ${ptyExitCode ?: 0}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = codeFont,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.sp,
-                        ),
-                        color = liveColor,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(liveColor.copy(alpha = 0.16f))
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                    )
-                    // 红色 Ctrl+C 物理中断键
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF471B1B))
-                            .border(1.dp, Color(0xFFFF6B6B), RoundedCornerShape(4.dp))
-                            .clickable { sendPtySignal("SIGINT") }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = "Ctrl+C",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = codeFont,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.5.sp,
-                            ),
-                            color = Color(0xFFFF9B9B),
-                        )
-                    }
-                    listOf(
-                        "Ctrl+Z" to "\u001A",
-                        "Ctrl+D" to "\u0004",
-                        "Ctrl+L" to "\u000C",
-                        "ESC" to "\u001B",
-                        "Tab" to "\t",
-                        "↑" to "\u001B[A",
-                        "↓" to "\u001B[B",
-                        "←" to "\u001B[D",
-                        "→" to "\u001B[C",
-                    ).forEach { (lbl, seq) ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
-                                .clickable { sendPtyRaw(seq) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = lbl,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                                color = palette.foreground,
-                            )
+                QuickBashPtyToolbar(
+                    ptyRunning = ptyRunning,
+                    ptyExitCode = ptyExitCode,
+                    selectionMode = selectionMode,
+                    ptyBufferBlank = ptyBuffer.isBlank(),
+                    ptyDetectedUrls = ptyDetectedUrls,
+                    hasSendToAgent = onSendToAgent != null,
+                    termPrompt = termPrompt,
+                    onSendSignal = ::sendPtySignal,
+                    onSendRaw = ::sendPtyRaw,
+                    onToggleSelectionMode = {
+                        selectionMode = !selectionMode
+                        Toast.makeText(
+                            context,
+                            if (selectionMode) "选区模式已开：可拖选多行复制" else "已回到长按单行复制模式",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    onCopyAll = {
+                        val cleanAll = ptyLines.joinToString("\n") { stripAnsiCodes(it) }.trim()
+                        clipboard.setText(AnnotatedString(cleanAll))
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        Toast.makeText(context, "已复制全部终端输出", Toast.LENGTH_SHORT).show()
+                    },
+                    onRestartPty = ::restartPty,
+                    onSendBufferToAgent = {
+                        val plain = stripAnsiCodes(ptyBuffer).takeLast(2400)
+                        onSendToAgent?.invoke("以下是我在流式 PTY 终端中的最新输出：\n```\n$plain\n```\n")
+                        onDismiss()
+                    },
+                    onOpenUrl = if (onOpenUrl != null) {
+                        { localUrl ->
+                            onOpenUrl(localUrl)
+                            onDismiss()
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (selectionMode) palette.accentSoft else palette.card)
-                            .border(0.75.dp, if (selectionMode) palette.accent else palette.border, RoundedCornerShape(4.dp))
-                            .clickable {
-                                selectionMode = !selectionMode
-                                Toast.makeText(
-                                    context,
-                                    if (selectionMode) "选区模式已开：可拖选多行复制" else "已回到长按单行复制模式",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = if (selectionMode) "选区:开" else "选区",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                            color = if (selectionMode) palette.accent else palette.foreground,
-                        )
-                    }
-                    if (ptyBuffer.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
-                                .clickable {
-                                    val cleanAll = ptyLines.joinToString("\n") { stripAnsiCodes(it) }.trim()
-                                    clipboard.setText(AnnotatedString(cleanAll))
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    Toast.makeText(context, "已复制全部终端输出", Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = "复制全部",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.card)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
-                            .clickable { restartPty() }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = "重启Shell",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                            color = palette.secondaryText,
-                        )
-                    }
-                    if (onSendToAgent != null && ptyBuffer.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF282616))
-                                .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                                .clickable {
-                                    val plain = stripAnsiCodes(ptyBuffer).takeLast(2400)
-                                    onSendToAgent("以下是我在流式 PTY 终端中的最新输出：\n```\n$plain\n```\n")
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = "发给 Agent",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = codeFont,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                ),
-                                color = termPrompt,
-                            )
-                        }
-                    }
-                }
-                if (ptyDetectedUrls.isNotEmpty() && onOpenUrl != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ptyDetectedUrls.forEach { localUrl ->
-                            val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF1A3420))
-                                    .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenUrl(localUrl)
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
-                                Text(
-                                    text = "浏览器预览 $shortPort ›",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = codeFont,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.5.sp,
-                                    ),
-                                    color = Color(0xFF82F27A),
-                                )
-                            }
-                        }
-                    }
-                }
+                    } else {
+                        null
+                    },
+                )
             }
 
             // ANSI Phosphor Terminal Screen
@@ -644,516 +410,929 @@ internal fun QuickBashSheet(
                     .border(0.75.dp, palette.border, RoundedCornerShape(12.dp)),
             ) {
                 if (ptyMode && pty != null) {
-                    if (ptyError != null) {
-                        Box(Modifier.fillMaxWidth().padding(14.dp)) {
-                            Text(
-                                text = ptyError ?: "PTY 连接失败",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
-                                color = Color(0xFFFF8A80),
-                            )
-                        }
-                    } else if (ptyLines.isEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "APSIS LIVE PTY · 正在连接交互式 Shell…",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
-                                color = Color(0xFF82F27A),
-                            )
-                            Text(
-                                text = "支持 npm run dev、tail -f、流式构建与 Ctrl+C 实时中断；检测到 localhost:xxxx 可一键打开浏览器预览。",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
-                                color = Color(0xFF8EA18A),
-                            )
-                        }
-                    } else {
-                        val hScroll = rememberScrollState()
-                        val listContent: @Composable () -> Unit = {
-                            LazyColumn(
-                                state = ptyScrollState,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                itemsIndexed(ptyLines) { _, rawLine ->
-                                    val plainLine = remember(rawLine) { stripAnsiCodes(rawLine) }
-                                    val lineModifier = (if (wrapLines) Modifier.fillMaxWidth() else Modifier.horizontalScroll(hScroll))
-                                        .then(
-                                            if (selectionMode) {
-                                                Modifier
-                                            } else {
-                                                Modifier.combinedClickable(
-                                                    onClick = {},
-                                                    onLongClick = {
-                                                        if (plainLine.isNotBlank()) {
-                                                            clipboard.setText(AnnotatedString(plainLine))
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            Toast.makeText(context, "已复制该行", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    Text(
-                                        text = parseAnsiToAnnotatedString(raw = rawLine, dark = true, defaultForeground = termFg),
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = codeFont,
-                                            fontSize = termFontSize,
-                                            lineHeight = termLineHeight,
-                                        ),
-                                        color = termFg,
-                                        softWrap = wrapLines,
-                                        modifier = lineModifier,
-                                    )
-                                }
-                            }
-                        }
-                        if (selectionMode) {
-                            SelectionContainer { listContent() }
-                        } else {
-                            listContent()
-                        }
-                    }
-                } else if (entries.isEmpty() && !running) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = buildString {
-                                appendLine("┌─────────────────────────────┐")
-                                appendLine("│  APSIS PIXEL TERMINAL v1.0  │")
-                                appendLine("│  ANSI 256/RGB · 2:1 MONO    │")
-                                append("└─────────────────────────────┘")
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = codeFont,
-                                lineHeight = 17.sp,
-                                fontSize = 11.5.sp,
-                            ),
-                            color = Color(0xFF82F27A),
-                        )
-                        Text(
-                            text = "点下方快捷命令立即运行，或在底部输入任意 Bash 命令；支持 ANSI 彩色、2:1 框线与像素连字。",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = codeFont,
-                                lineHeight = 16.sp,
-                            ),
-                            color = Color(0xFF8EA18A),
-                        )
-                    }
+                    QuickBashPtyViewport(
+                        ptyError = ptyError,
+                        ptyLines = ptyLines,
+                        ptyScrollState = ptyScrollState,
+                        wrapLines = wrapLines,
+                        selectionMode = selectionMode,
+                        termFg = termFg,
+                        termFontSize = termFontSize,
+                        termLineHeight = termLineHeight,
+                    )
                 } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(entries, key = { _, e -> e.id }) { idx, entry ->
-                            val parsedOutput = remember(entry.id, entry.output) {
-                                parseAnsiToAnnotatedString(
-                                    raw = entry.output,
-                                    dark = true,
-                                    defaultForeground = termFg,
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (idx > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(Color(0xFF263125)),
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                }
-                                // Command prompt + status bar
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "$",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = codeFont,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = termPrompt,
-                                    )
-                                    Text(
-                                        text = entry.command,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = codeFont,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFeatureSettings = "calt, liga",
-                                        ),
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    // Exit code badge
-                                    val ok = entry.exitCode == 0
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(if (ok) termOkBg else termErrBg)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = if (ok) "OK" else "E:${entry.exitCode}",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = codeFont,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp,
-                                            ),
-                                            color = if (ok) termOkFg else termErrFg,
-                                        )
-                                    }
-                                    entry.durationMs?.let { ms ->
-                                        Text(
-                                            text = if (ms >= 1000) "${ms / 1000}.${(ms % 1000) / 100}s" else "${ms}ms",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = codeFont,
-                                                fontSize = 10.sp,
-                                            ),
-                                            color = Color(0xFF7D917A),
-                                        )
-                                    }
-                                }
-
-                                // ANSI output body
-                                val bodyMod = if (wrapLines) {
-                                    Modifier.fillMaxWidth()
-                                } else {
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                }
-                                Box(modifier = bodyMod) {
-                                    Text(
-                                        text = parsedOutput,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = codeFont,
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp,
-                                            fontFeatureSettings = "calt, liga",
-                                        ),
-                                        color = termFg,
-                                        softWrap = wrapLines,
-                                    )
-                                }
-
-                                // Per-command quick action footer
-                                val detectedUrls = remember(entry.id) {
-                                    extractLocalPreviewUrls(stripAnsiCodes(entry.output))
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (onOpenUrl != null) {
-                                        detectedUrls.take(2).forEach { localUrl ->
-                                            val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
-                                            Row(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(Color(0xFF1A3420))
-                                                    .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        onOpenUrl(localUrl)
-                                                        onDismiss()
-                                                    }
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
-                                                Text(
-                                                    text = "预览 $shortPort ›",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFamily = codeFont,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 10.5.sp,
-                                                    ),
-                                                    color = Color(0xFF82F27A),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFF1C241C))
-                                            .border(1.dp, Color(0xFF334232), RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                clipboard.setText(AnnotatedString(stripAnsiCodes(entry.output)))
-                                                Toast.makeText(context, "已复制终端输出", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        KcIcon(resId = R.drawable.ic_kc_copy, size = 11.dp, tint = Color(0xFFA7BAA4))
-                                        Text(
-                                            text = "复制",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                                            color = Color(0xFFA7BAA4),
-                                        )
-                                    }
-                                    if (onSendToAgent != null) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color(0xFF282616))
-                                                .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                                                .clickable {
-                                                    val plain = stripAnsiCodes(entry.output).take(2400)
-                                                    val snippet = "我在终端执行了 `${entry.command}`（退出码 ${entry.exitCode}），输出如下：\n```\n$plain\n```\n"
-                                                    onSendToAgent(snippet)
-                                                    onDismiss()
-                                                }
-                                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            KcIcon(resId = R.drawable.ic_kc_send_up, size = 11.dp, tint = termPrompt)
-                                            Text(
-                                                text = "发给 Agent",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
-                                                color = termPrompt,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (running && runningCommand != null) {
-                            item(key = "running_indicator") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(top = 4.dp),
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 2.dp,
-                                        color = termPrompt,
-                                    )
-                                    Text(
-                                        text = "$ $runningCommand …",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
-                                        color = termPrompt,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    QuickBashEntriesViewport(
+                        entries = entries,
+                        running = running,
+                        runningCommand = runningCommand,
+                        listState = listState,
+                        wrapLines = wrapLines,
+                        termFg = termFg,
+                        termPrompt = termPrompt,
+                        termOkBg = termOkBg,
+                        termOkFg = termOkFg,
+                        termErrBg = termErrBg,
+                        termErrFg = termErrFg,
+                        onOpenUrl = onOpenUrl,
+                        onSendToAgent = onSendToAgent,
+                        onDismiss = onDismiss,
+                    )
                 }
             }
 
-            // Preset + Mobile Shell Symbol Keys + Recent History Capsules
-            Row(
+            // Preset + Mobile Shell Symbol Keys + Recent History Capsules + Input Dock
+            QuickBashPresetAndInputDock(
+                ptyMode = ptyMode,
+                hasPty = pty != null,
+                running = running,
+                projectActions = projectActions,
+                history = history,
+                cmdState = cmdState,
+                onExecuteCommand = ::executeCommand,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickBashConsoleKey(
+    label: String? = null,
+    icon: ImageVector? = null,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) palette.accentSoft else palette.card)
+            .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.foreground,
+                modifier = Modifier.size(15.dp),
+            )
+        } else if (label != null) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                ),
+                color = palette.foreground,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickBashHeaderBar(
+    ptyMode: Boolean,
+    hasPty: Boolean,
+    activeCwd: String,
+    fontSizeStep: Int,
+    wrapLines: Boolean,
+    fullScreen: Boolean,
+    canClearEntries: Boolean,
+    onTogglePtyMode: () -> Unit,
+    onCycleFontSize: () -> Unit,
+    onToggleWrapLines: () -> Unit,
+    onToggleFullScreen: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            KcIcon(
+                resId = R.drawable.ic_kc_terminal,
+                size = 16.dp,
+                tint = palette.accent,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (ptyMode) "LIVE PTY · ANSI" else "QUICK BASH · ANSI",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = activeCwd.ifBlank { "当前工作区" }.let { p ->
+                    if (p.length > 34) "…${p.takeLast(33)}" else p
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    fontSize = 10.5.sp,
+                ),
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (hasPty) {
+            QuickBashConsoleKey(label = if (ptyMode) "PTY" else "单次", active = ptyMode, onClick = onTogglePtyMode)
+        }
+        QuickBashConsoleKey(
+            label = when (fontSizeStep) {
+                0 -> "A-"
+                2 -> "A+"
+                else -> "A"
+            },
+            active = fontSizeStep != 1,
+            onClick = onCycleFontSize,
+        )
+        QuickBashConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines, onClick = onToggleWrapLines)
+        QuickBashConsoleKey(
+            icon = if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+            active = fullScreen,
+            onClick = onToggleFullScreen,
+        )
+        if ((ptyMode && hasPty) || canClearEntries) {
+            QuickBashConsoleKey(icon = Icons.Rounded.DeleteOutline, onClick = onClear)
+        }
+    }
+}
+
+@Composable
+private fun QuickBashPtyToolbar(
+    ptyRunning: Boolean,
+    ptyExitCode: Int?,
+    selectionMode: Boolean,
+    ptyBufferBlank: Boolean,
+    ptyDetectedUrls: List<String>,
+    hasSendToAgent: Boolean,
+    termPrompt: Color,
+    onSendSignal: (String) -> Unit,
+    onSendRaw: (String) -> Unit,
+    onToggleSelectionMode: () -> Unit,
+    onCopyAll: () -> Unit,
+    onRestartPty: () -> Unit,
+    onSendBufferToAgent: () -> Unit,
+    onOpenUrl: ((String) -> Unit)?,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val liveColor = if (ptyRunning) Color(0xFF82F27A) else Color(0xFFFF8A80)
+        Text(
+            text = if (ptyRunning) "● LIVE" else "■ EXIT ${ptyExitCode ?: 0}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = codeFont,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 10.sp,
+            ),
+            color = liveColor,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(liveColor.copy(alpha = 0.16f))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        )
+        // 红色 Ctrl+C 物理中断键
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF471B1B))
+                .border(1.dp, Color(0xFFFF6B6B), RoundedCornerShape(4.dp))
+                .clickable { onSendSignal("SIGINT") }
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "Ctrl+C",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 10.5.sp,
+                ),
+                color = Color(0xFFFF9B9B),
+            )
+        }
+        listOf(
+            "Ctrl+Z" to "\u001A",
+            "Ctrl+D" to "\u0004",
+            "Ctrl+L" to "\u000C",
+            "ESC" to "\u001B",
+            "Tab" to "\t",
+            "↑" to "\u001B[A",
+            "↓" to "\u001B[B",
+            "←" to "\u001B[D",
+            "→" to "\u001B[C",
+        ).forEach { (lbl, seq) ->
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                    .clickable { onSendRaw(seq) }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
-                if (ptyMode && pty != null) {
-                    listOf("|", "~", "/", ">", "-", "&&").forEach { sym ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(palette.cardAlt)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(5.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    cmd = if (sym == "|" || sym == "&&") "$cmd $sym " else "$cmd$sym"
-                                }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = sym,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = codeFont,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp,
-                                ),
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                }
-                // P2-4: 工作区自动发现的项目脚本一键胶囊（点击立即跑，长按填入输入框微调）
-                projectActions.forEach { action ->
-                    Box(
-                        modifier = Modifier
-                            .springPress(0.93f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.accentSoft)
-                            .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .combinedClickable(
-                                enabled = !running,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    executeCommand(action.command)
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    cmd = action.command
-                                    Toast.makeText(context, "已填入输入框：${action.command}", Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = "▶ ${action.label}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = codeFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                            ),
-                            color = palette.accent,
-                        )
-                    }
-                }
-                QUICK_PRESETS.forEach { (label, actualCmd) ->
-                    Box(
-                        modifier = Modifier
-                            .springPress(0.93f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.card)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !running) { executeCommand(actualCmd) }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = codeFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                            ),
-                            color = palette.accent,
-                        )
-                    }
-                }
-                history.filterNot { h -> QUICK_PRESETS.any { it.second == h } }.take(4).forEach { histCmd ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(palette.cardAlt)
-                            .border(1.dp, palette.border, RoundedCornerShape(5.dp))
-                            .clickable { cmd = histCmd }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = histCmd.take(22),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
-                            color = palette.secondaryText,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                Text(
+                    text = lbl,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                    color = palette.foreground,
+                )
             }
-
-            // Bottom Command Input Dock
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (selectionMode) palette.accentSoft else palette.card)
+                .border(0.75.dp, if (selectionMode) palette.accent else palette.border, RoundedCornerShape(4.dp))
+                .clickable(onClick = onToggleSelectionMode)
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = if (selectionMode) "选区:开" else "选区",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                color = if (selectionMode) palette.accent else palette.foreground,
+            )
+        }
+        if (!ptyBufferBlank) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                    .clickable(onClick = onCopyAll)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
+                Text(
+                    text = "复制全部",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                    color = palette.foreground,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(palette.card)
+                .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                .clickable(onClick = onRestartPty)
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "重启Shell",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                color = palette.secondaryText,
+            )
+        }
+        if (hasSendToAgent && !ptyBufferBlank) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF282616))
+                    .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .clickable(onClick = onSendBufferToAgent)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "发给 Agent",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = codeFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                    ),
+                    color = termPrompt,
+                )
+            }
+        }
+    }
+    if (ptyDetectedUrls.isNotEmpty() && onOpenUrl != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ptyDetectedUrls.forEach { localUrl ->
+                val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.card)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF1A3420))
+                        .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenUrl(localUrl)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
                     Text(
-                        text = "$",
-                        style = MaterialTheme.typography.bodySmall.copy(
+                        text = "浏览器预览 $shortPort ›",
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = codeFont,
                             fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp,
                         ),
-                        color = palette.accent,
+                        color = Color(0xFF82F27A),
                     )
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (cmd.isEmpty()) {
-                            Text(
-                                text = "输入 Bash 命令（如 rg / git / test）…",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = cmd,
-                            onValueChange = { cmd = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                color = palette.foreground,
-                                fontFamily = codeFont,
-                                fontFeatureSettings = "calt, liga",
-                            ),
-                            cursorBrush = SolidColor(palette.accent),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Ascii,
-                                autoCorrectEnabled = false,
-                                imeAction = ImeAction.Send,
-                            ),
-                            keyboardActions = KeyboardActions(onSend = { executeCommand(cmd) }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                 }
+            }
+        }
+    }
+}
 
-                val canRun = if (ptyMode && pty != null) true else (!running && cmd.isNotBlank())
-                Box(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (canRun) palette.accent else palette.cardAlt)
-                        .clickable(enabled = canRun) { executeCommand(cmd) }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (running) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.foreground,
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QuickBashPtyViewport(
+    ptyError: String?,
+    ptyLines: List<String>,
+    ptyScrollState: LazyListState,
+    wrapLines: Boolean,
+    selectionMode: Boolean,
+    termFg: Color,
+    termFontSize: TextUnit,
+    termLineHeight: TextUnit,
+) {
+    val codeFont = LocalCodeFontFamily.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    if (ptyError != null) {
+        Box(Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(
+                text = ptyError,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                color = Color(0xFFFF8A80),
+            )
+        }
+    } else if (ptyLines.isEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "APSIS LIVE PTY · 正在连接交互式 Shell…",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                color = Color(0xFF82F27A),
+            )
+            Text(
+                text = "支持 npm run dev、tail -f、流式构建与 Ctrl+C 实时中断；检测到 localhost:xxxx 可一键打开浏览器预览。",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                color = Color(0xFF8EA18A),
+            )
+        }
+    } else {
+        val hScroll = rememberScrollState()
+        val listContent: @Composable () -> Unit = {
+            LazyColumn(
+                state = ptyScrollState,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                itemsIndexed(ptyLines) { _, rawLine ->
+                    val plainLine = remember(rawLine) { stripAnsiCodes(rawLine) }
+                    val lineModifier = (if (wrapLines) Modifier.fillMaxWidth() else Modifier.horizontalScroll(hScroll))
+                        .then(
+                            if (selectionMode) {
+                                Modifier
+                            } else {
+                                Modifier.combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        if (plainLine.isNotBlank()) {
+                                            clipboard.setText(AnnotatedString(plainLine))
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            Toast.makeText(context, "已复制该行", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            },
                         )
-                    } else {
+                    Text(
+                        text = parseAnsiToAnnotatedString(raw = rawLine, dark = true, defaultForeground = termFg),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = codeFont,
+                            fontSize = termFontSize,
+                            lineHeight = termLineHeight,
+                        ),
+                        color = termFg,
+                        softWrap = wrapLines,
+                        modifier = lineModifier,
+                    )
+                }
+            }
+        }
+        if (selectionMode) {
+            SelectionContainer { listContent() }
+        } else {
+            listContent()
+        }
+    }
+}
+
+@Composable
+private fun QuickBashEntriesViewport(
+    entries: List<QuickBashEntry>,
+    running: Boolean,
+    runningCommand: String?,
+    listState: LazyListState,
+    wrapLines: Boolean,
+    termFg: Color,
+    termPrompt: Color,
+    termOkBg: Color,
+    termOkFg: Color,
+    termErrBg: Color,
+    termErrFg: Color,
+    onOpenUrl: ((String) -> Unit)?,
+    onSendToAgent: ((String) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val codeFont = LocalCodeFontFamily.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    if (entries.isEmpty() && !running) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = buildString {
+                    appendLine("┌─────────────────────────────┐")
+                    appendLine("│  APSIS PIXEL TERMINAL v1.0  │")
+                    appendLine("│  ANSI 256/RGB · 2:1 MONO    │")
+                    append("└─────────────────────────────┘")
+                },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = codeFont,
+                    lineHeight = 17.sp,
+                    fontSize = 11.5.sp,
+                ),
+                color = Color(0xFF82F27A),
+            )
+            Text(
+                text = "点下方快捷命令立即运行，或在底部输入任意 Bash 命令；支持 ANSI 彩色、2:1 框线与像素连字。",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    lineHeight = 16.sp,
+                ),
+                color = Color(0xFF8EA18A),
+            )
+        }
+    } else {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            itemsIndexed(entries, key = { _, e -> e.id }) { idx, entry ->
+                val parsedOutput = remember(entry.id, entry.output) {
+                    parseAnsiToAnnotatedString(
+                        raw = entry.output,
+                        dark = true,
+                        defaultForeground = termFg,
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (idx > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(Color(0xFF263125)),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                    }
+                    // Command prompt + status bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
-                            text = "执行",
+                            text = "$",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = codeFont,
                                 fontWeight = FontWeight.Bold,
                             ),
-                            color = if (canRun) palette.onAccent else palette.mutedText,
+                            color = termPrompt,
+                        )
+                        Text(
+                            text = entry.command,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = codeFont,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "calt, liga",
+                            ),
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Exit code badge
+                        val ok = entry.exitCode == 0
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (ok) termOkBg else termErrBg)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = if (ok) "OK" else "E:${entry.exitCode}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = codeFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                ),
+                                color = if (ok) termOkFg else termErrFg,
+                            )
+                        }
+                        entry.durationMs?.let { ms ->
+                            Text(
+                                text = if (ms >= 1000) "${ms / 1000}.${(ms % 1000) / 100}s" else "${ms}ms",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = codeFont,
+                                    fontSize = 10.sp,
+                                ),
+                                color = Color(0xFF7D917A),
+                            )
+                        }
+                    }
+
+                    // ANSI output body
+                    val bodyMod = if (wrapLines) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    }
+                    Box(modifier = bodyMod) {
+                        Text(
+                            text = parsedOutput,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = codeFont,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                fontFeatureSettings = "calt, liga",
+                            ),
+                            color = termFg,
+                            softWrap = wrapLines,
+                        )
+                    }
+
+                    // Per-command quick action footer
+                    val detectedUrls = remember(entry.id) {
+                        extractLocalPreviewUrls(stripAnsiCodes(entry.output))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onOpenUrl != null) {
+                            detectedUrls.take(2).forEach { localUrl ->
+                                val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFF1A3420))
+                                        .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenUrl(localUrl)
+                                            onDismiss()
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
+                                    Text(
+                                        text = "预览 $shortPort ›",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = codeFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.5.sp,
+                                        ),
+                                        color = Color(0xFF82F27A),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF1C241C))
+                                .border(1.dp, Color(0xFF334232), RoundedCornerShape(4.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(stripAnsiCodes(entry.output)))
+                                    Toast.makeText(context, "已复制终端输出", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_copy, size = 11.dp, tint = Color(0xFFA7BAA4))
+                            Text(
+                                text = "复制",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                color = Color(0xFFA7BAA4),
+                            )
+                        }
+                        if (onSendToAgent != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF282616))
+                                    .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        val plain = stripAnsiCodes(entry.output).take(2400)
+                                        val snippet = "我在终端执行了 `${entry.command}`（退出码 ${entry.exitCode}），输出如下：\n```\n$plain\n```\n"
+                                        onSendToAgent(snippet)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_send_up, size = 11.dp, tint = termPrompt)
+                                Text(
+                                    text = "发给 Agent",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                    color = termPrompt,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (running && runningCommand != null) {
+                item(key = "running_indicator") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = termPrompt,
+                        )
+                        Text(
+                            text = "$ $runningCommand …",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                            color = termPrompt,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QuickBashPresetAndInputDock(
+    ptyMode: Boolean,
+    hasPty: Boolean,
+    running: Boolean,
+    projectActions: List<ProjectActionItem>,
+    history: List<String>,
+    cmdState: MutableState<String>,
+    onExecuteCommand: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val cmd = cmdState.value
+
+    // Preset + Mobile Shell Symbol Keys + Recent History Capsules
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (ptyMode && hasPty) {
+            listOf("|", "~", "/", ">", "-", "&&").forEach { sym ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(palette.cardAlt)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(5.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            cmdState.value = if (sym == "|" || sym == "&&") "$cmd $sym " else "$cmd$sym"
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = sym,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp,
+                        ),
+                        color = palette.foreground,
+                    )
+                }
+            }
+        }
+        // P2-4: 工作区自动发现的项目脚本一键胶囊（点击立即跑，长按填入输入框微调）
+        projectActions.forEach { action ->
+            Box(
+                modifier = Modifier
+                    .springPress(0.93f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.accentSoft)
+                    .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .combinedClickable(
+                        enabled = !running,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onExecuteCommand(action.command)
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cmdState.value = action.command
+                            Toast.makeText(context, "已填入输入框：${action.command}", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = "▶ ${action.label}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = codeFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                    ),
+                    color = palette.accent,
+                )
+            }
+        }
+        QUICK_PRESETS.forEach { (label, actualCmd) ->
+            Box(
+                modifier = Modifier
+                    .springPress(0.93f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
+                    .clickable(enabled = !running) { onExecuteCommand(actualCmd) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = codeFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                    ),
+                    color = palette.accent,
+                )
+            }
+        }
+        history.filterNot { h -> QUICK_PRESETS.any { it.second == h } }.take(4).forEach { histCmd ->
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(palette.cardAlt)
+                    .border(1.dp, palette.border, RoundedCornerShape(5.dp))
+                    .clickable { cmdState.value = histCmd }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = histCmd.take(22),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                    color = palette.secondaryText,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+
+    // Bottom Command Input Dock
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.card)
+                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "$",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = palette.accent,
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (cmd.isEmpty()) {
+                    Text(
+                        text = "输入 Bash 命令（如 rg / git / test）…",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = cmd,
+                    onValueChange = { cmdState.value = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        color = palette.foreground,
+                        fontFamily = codeFont,
+                        fontFeatureSettings = "calt, liga",
+                    ),
+                    cursorBrush = SolidColor(palette.accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(onSend = { onExecuteCommand(cmd) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        val canRun = if (ptyMode && hasPty) true else (!running && cmd.isNotBlank())
+        Box(
+            modifier = Modifier
+                .height(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (canRun) palette.accent else palette.cardAlt)
+                .clickable(enabled = canRun) { onExecuteCommand(cmd) }
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (running) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.foreground,
+                )
+            } else {
+                Text(
+                    text = "执行",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = codeFont,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = if (canRun) palette.onAccent else palette.mutedText,
+                )
             }
         }
     }

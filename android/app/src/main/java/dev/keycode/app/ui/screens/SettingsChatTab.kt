@@ -1012,304 +1012,13 @@ private fun VoiceInputSettingsCard(
             // Downloadable Offline Model Manager Panel
             if (currentEngine == VoiceEngineMode.LOCAL_MODEL) {
                 HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "离线模型库",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VoiceDownloadMirror.entries.forEach { mirror ->
-                                val selected = currentMirror == mirror
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (selected) palette.accent.copy(alpha = 0.18f) else palette.cardAlt,
-                                        )
-                                        .border(
-                                            width = if (selected) 0.75.dp else 0.dp,
-                                            color = if (selected) palette.accent.copy(alpha = 0.35f) else Color.Transparent,
-                                            shape = CircleShape,
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch { store.prefs.setVoiceDownloadMirror(mirror.id) }
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = if (mirror == VoiceDownloadMirror.HF_MIRROR) "国内镜像" else "HF 官方",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = if (selected) palette.accent else palette.secondaryText,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    OfflineVoiceModelManager.CATALOG.forEach { spec ->
-                        val status = modelStatuses[spec.id] ?: OfflineModelStatus.NotDownloaded
-                        val isSelected = prefs.voiceLocalModelId == spec.id
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.cardAlt.copy(alpha = 0.55f))
-                                .border(
-                                    width = if (isSelected && status is OfflineModelStatus.Downloaded) 1.dp else 0.75.dp,
-                                    color = if (isSelected && status is OfflineModelStatus.Downloaded) {
-                                        palette.accent.copy(alpha = 0.45f)
-                                    } else {
-                                        palette.border
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = spec.name,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.foreground,
-                                        )
-                                        if (spec.recommended) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(palette.accent.copy(alpha = 0.16f))
-                                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                                            ) {
-                                                Text(
-                                                    text = "推荐",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    ),
-                                                    color = palette.accent,
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = spec.sizeLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                                            color = palette.mutedText,
-                                        )
-                                    }
-                                    Text(
-                                        text = spec.description,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.secondaryText,
-                                    )
-                                }
-                            }
-
-                            when (status) {
-                                is OfflineModelStatus.NotDownloaded -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(palette.accent.copy(alpha = 0.18f))
-                                                .border(0.75.dp, palette.accent.copy(alpha = 0.34f), CircleShape)
-                                                .clickable {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    OfflineVoiceModelManager.startDownload(
-                                                        context = context,
-                                                        modelId = spec.id,
-                                                        mirror = currentMirror,
-                                                        onCompleted = {
-                                                            scope.launch {
-                                                                store.prefs.setVoiceLocalModelId(spec.id)
-                                                            }
-                                                        },
-                                                    )
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Download,
-                                                contentDescription = null,
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                text = "下载模型",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.accent,
-                                            )
-                                        }
-                                    }
-                                }
-                                is OfflineModelStatus.Downloading -> {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        LinearProgressIndicator(
-                                            progress = { status.progress },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(CircleShape),
-                                            color = palette.accent,
-                                            trackColor = palette.border,
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(
-                                                text = "${OfflineVoiceModelManager.formatBytes(status.downloadedBytes)} / ${OfflineVoiceModelManager.formatBytes(status.totalBytes)} · ${(status.progress * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                                                color = palette.secondaryText,
-                                            )
-                                            Text(
-                                                text = "取消",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.danger,
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable { OfflineVoiceModelManager.cancelDownload(spec.id) }
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                is OfflineModelStatus.Downloaded -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "已缓存 ${OfflineVoiceModelManager.formatBytes(status.totalBytes)}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                                            color = palette.mutedText,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            if (isSelected) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(CircleShape)
-                                                        .background(palette.success.copy(alpha = 0.16f))
-                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.CheckCircle,
-                                                        contentDescription = null,
-                                                        tint = palette.success,
-                                                        modifier = Modifier.size(13.dp),
-                                                    )
-                                                    Text(
-                                                        text = "当前启用",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = palette.success,
-                                                    )
-                                                }
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(CircleShape)
-                                                        .background(palette.accent.copy(alpha = 0.16f))
-                                                        .clickable {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            scope.launch { store.prefs.setVoiceLocalModelId(spec.id) }
-                                                        }
-                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                                ) {
-                                                    Text(
-                                                        text = "切换使用",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = palette.accent,
-                                                    )
-                                                }
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.danger.copy(alpha = 0.12f))
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        OfflineVoiceModelManager.deleteModel(context, spec.id)
-                                                        Toast.makeText(context, "已删除 ${spec.shortBadge}", Toast.LENGTH_SHORT).show()
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "删除模型",
-                                                    tint = palette.danger,
-                                                    modifier = Modifier.size(15.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                is OfflineModelStatus.Error -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = status.message,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.danger,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = "重试",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.accent,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    OfflineVoiceModelManager.startDownload(
-                                                        context = context,
-                                                        modelId = spec.id,
-                                                        mirror = currentMirror,
-                                                        onCompleted = {
-                                                            scope.launch { store.prefs.setVoiceLocalModelId(spec.id) }
-                                                        },
-                                                    )
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                OfflineVoiceModelCatalogPanel(
+                    prefs = prefs,
+                    modelStatuses = modelStatuses,
+                    currentMirror = currentMirror,
+                    scope = scope,
+                    store = store,
+                )
             }
 
             HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -1466,106 +1175,433 @@ private fun VoiceInputSettingsCard(
             // Whisper API Configuration Panel
             if (currentEngine == VoiceEngineMode.WHISPER_API) {
                 HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                var endpointText by remember(prefs.voiceWhisperEndpoint) { mutableStateOf(prefs.voiceWhisperEndpoint) }
-                var apiKeyText by remember(prefs.voiceWhisperApiKey) { mutableStateOf(prefs.voiceWhisperApiKey) }
-                var modelText by remember(prefs.voiceWhisperModel) { mutableStateOf(prefs.voiceWhisperModel) }
-                var promptText by remember(prefs.voiceWhisperPrompt) { mutableStateOf(prefs.voiceWhisperPrompt) }
-                var showKey by remember { mutableStateOf(false) }
-                val activePreset = VoiceWhisperPreset.detect(endpointText)
+                WhisperApiConfigPanel(
+                    prefs = prefs,
+                    scope = scope,
+                    store = store,
+                )
+            }
+        }
+    }
+}
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "快速预设",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = palette.foreground,
-                    )
-                    Row(
+@Composable
+private fun OfflineVoiceModelCatalogPanel(
+    prefs: dev.keycode.app.data.AppPreferences,
+    modelStatuses: Map<String, OfflineModelStatus>,
+    currentMirror: VoiceDownloadMirror,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "离线模型库",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.foreground,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                VoiceDownloadMirror.entries.forEach { mirror ->
+                    val selected = currentMirror == mirror
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        VoiceWhisperPreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = activePreset == preset,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    endpointText = preset.endpoint
-                                    modelText = preset.defaultModel
-                                    scope.launch {
-                                        store.prefs.setVoiceWhisperEndpoint(preset.endpoint)
-                                        store.prefs.setVoiceWhisperModel(preset.defaultModel)
-                                    }
-                                },
-                                label = { Text(preset.label) },
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) palette.accent.copy(alpha = 0.18f) else palette.cardAlt,
                             )
-                        }
-                    }
-                    Text(
-                        text = activePreset.hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
-
-                    OutlinedTextField(
-                        value = endpointText,
-                        onValueChange = {
-                            endpointText = it
-                            scope.launch { store.prefs.setVoiceWhisperEndpoint(it) }
-                        },
-                        label = { Text("转写接口地址 (/v1/audio/transcriptions)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = apiKeyText,
-                        onValueChange = {
-                            apiKeyText = it
-                            scope.launch { store.prefs.setVoiceWhisperApiKey(it) }
-                        },
-                        label = { Text("API Key（自托管免鉴权可留空）") },
-                        singleLine = true,
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showKey) "隐藏密钥" else "显示密钥",
-                                )
+                            .border(
+                                width = if (selected) 0.75.dp else 0.dp,
+                                color = if (selected) palette.accent.copy(alpha = 0.35f) else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setVoiceDownloadMirror(mirror.id) }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = modelText,
-                        onValueChange = {
-                            modelText = it
-                            scope.launch { store.prefs.setVoiceWhisperModel(it) }
-                        },
-                        label = { Text("模型 ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = promptText,
-                        onValueChange = {
-                            promptText = it
-                            scope.launch { store.prefs.setVoiceWhisperPrompt(it) }
-                        },
-                        label = { Text("热词提示词（提升专业词汇与标点准确度）") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (mirror == VoiceDownloadMirror.HF_MIRROR) "国内镜像" else "HF 官方",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (selected) palette.accent else palette.secondaryText,
+                        )
+                    }
                 }
             }
         }
+
+        OfflineVoiceModelManager.CATALOG.forEach { spec ->
+            val status = modelStatuses[spec.id] ?: OfflineModelStatus.NotDownloaded
+            val isSelected = prefs.voiceLocalModelId == spec.id
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.cardAlt.copy(alpha = 0.55f))
+                    .border(
+                        width = if (isSelected && status is OfflineModelStatus.Downloaded) 1.dp else 0.75.dp,
+                        color = if (isSelected && status is OfflineModelStatus.Downloaded) {
+                            palette.accent.copy(alpha = 0.45f)
+                        } else {
+                            palette.border
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = spec.name,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                            )
+                            if (spec.recommended) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(palette.accent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                ) {
+                                    Text(
+                                        text = "推荐",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = spec.sizeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+                                color = palette.mutedText,
+                            )
+                        }
+                        Text(
+                            text = spec.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                }
+
+                when (status) {
+                    is OfflineModelStatus.NotDownloaded -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.accent.copy(alpha = 0.18f))
+                                    .border(0.75.dp, palette.accent.copy(alpha = 0.34f), CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        OfflineVoiceModelManager.startDownload(
+                                            context = context,
+                                            modelId = spec.id,
+                                            mirror = currentMirror,
+                                            onCompleted = {
+                                                scope.launch {
+                                                    store.prefs.setVoiceLocalModelId(spec.id)
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "下载模型",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                    }
+                    is OfflineModelStatus.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { status.progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape),
+                                color = palette.accent,
+                                trackColor = palette.border,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${OfflineVoiceModelManager.formatBytes(status.downloadedBytes)} / ${OfflineVoiceModelManager.formatBytes(status.totalBytes)} · ${(status.progress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+                                    color = palette.secondaryText,
+                                )
+                                Text(
+                                    text = "取消",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.danger,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { OfflineVoiceModelManager.cancelDownload(spec.id) }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                    is OfflineModelStatus.Downloaded -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "已缓存 ${OfflineVoiceModelManager.formatBytes(status.totalBytes)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+                                color = palette.mutedText,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (isSelected) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.success.copy(alpha = 0.16f))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = palette.success,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "当前启用",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.success,
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.accent.copy(alpha = 0.16f))
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                scope.launch { store.prefs.setVoiceLocalModelId(spec.id) }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = "切换使用",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.accent,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.danger.copy(alpha = 0.12f))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            OfflineVoiceModelManager.deleteModel(context, spec.id)
+                                            Toast.makeText(context, "已删除 ${spec.shortBadge}", Toast.LENGTH_SHORT).show()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "删除模型",
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is OfflineModelStatus.Error -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = status.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "重试",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        OfflineVoiceModelManager.startDownload(
+                                            context = context,
+                                            modelId = spec.id,
+                                            mirror = currentMirror,
+                                            onCompleted = {
+                                                scope.launch { store.prefs.setVoiceLocalModelId(spec.id) }
+                                            },
+                                        )
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhisperApiConfigPanel(
+    prefs: dev.keycode.app.data.AppPreferences,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    var endpointText by remember(prefs.voiceWhisperEndpoint) { mutableStateOf(prefs.voiceWhisperEndpoint) }
+    var apiKeyText by remember(prefs.voiceWhisperApiKey) { mutableStateOf(prefs.voiceWhisperApiKey) }
+    var modelText by remember(prefs.voiceWhisperModel) { mutableStateOf(prefs.voiceWhisperModel) }
+    var promptText by remember(prefs.voiceWhisperPrompt) { mutableStateOf(prefs.voiceWhisperPrompt) }
+    var showKey by remember { mutableStateOf(false) }
+    val activePreset = VoiceWhisperPreset.detect(endpointText)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "快速预设",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = palette.foreground,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VoiceWhisperPreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = activePreset == preset,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        endpointText = preset.endpoint
+                        modelText = preset.defaultModel
+                        scope.launch {
+                            store.prefs.setVoiceWhisperEndpoint(preset.endpoint)
+                            store.prefs.setVoiceWhisperModel(preset.defaultModel)
+                        }
+                    },
+                    label = { Text(preset.label) },
+                )
+            }
+        }
+        Text(
+            text = activePreset.hint,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+        )
+
+        OutlinedTextField(
+            value = endpointText,
+            onValueChange = {
+                endpointText = it
+                scope.launch { store.prefs.setVoiceWhisperEndpoint(it) }
+            },
+            label = { Text("转写接口地址 (/v1/audio/transcriptions)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedTextField(
+            value = apiKeyText,
+            onValueChange = {
+                apiKeyText = it
+                scope.launch { store.prefs.setVoiceWhisperApiKey(it) }
+            },
+            label = { Text("API Key（自托管免鉴权可留空）") },
+            singleLine = true,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showKey = !showKey }) {
+                    Icon(
+                        imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showKey) "隐藏密钥" else "显示密钥",
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedTextField(
+            value = modelText,
+            onValueChange = {
+                modelText = it
+                scope.launch { store.prefs.setVoiceWhisperModel(it) }
+            },
+            label = { Text("模型 ID") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedTextField(
+            value = promptText,
+            onValueChange = {
+                promptText = it
+                scope.launch { store.prefs.setVoiceWhisperPrompt(it) }
+            },
+            label = { Text("热词提示词（提升专业词汇与标点准确度）") },
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

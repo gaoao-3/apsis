@@ -245,385 +245,71 @@ fun ThemePackStudioDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // 实时迷你预览卡：即时预览强调色、气泡圆角、问候语与字重/字体预设
-                val previewAccent = Color(
-                    (if (isDarkPreview) (darkAccentArgb ?: accentArgb) else (accentArgb ?: darkAccentArgb))
-                        ?: 0xFF346BF1L,
+                StudioMiniPreviewCard(
+                    name = name,
+                    homeGreeting = homeGreeting,
+                    composerHint = composerHint,
+                    layout = layout,
+                    fontPreset = fontPreset,
+                    uiFontFile = currentPack.uiFontFile,
+                    weightOffset = weightOffset,
+                    letterSpacingEm = letterSpacingEm,
+                    accentArgb = accentArgb,
+                    darkAccentArgb = darkAccentArgb,
+                    bubbleCorner = bubbleCorner,
+                    isDarkPreview = isDarkPreview,
                 )
-                val previewOnAccent = remember(previewAccent) { pickReadableInk(previewAccent) }
-                val previewFontFamily = remember(fontPreset, currentPack.uiFontFile, context) {
-                    val presetEnum = when {
-                        fontPreset == "custom" && currentPack.uiFontFile != null -> UiFontPreset.CUSTOM
-                        fontPreset.isNotBlank() -> UiFontPreset.fromKey(fontPreset)
-                        else -> UiFontPreset.SYSTEM
-                    }
-                    KeyCodeFontManager.resolveUiFontFamily(
-                        KeyCodeFontConfig(
-                            uiPreset = presetEnum,
-                            customUiFontPath = currentPack.uiFontFile?.absolutePath.orEmpty(),
-                        ),
-                        context,
-                    )
-                }
-                val previewCorner = bubbleCorner.roundToInt().coerceIn(6, 28)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.chrome)
-                        .border(0.85.dp, previewAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = name.ifBlank { "未命名主题" },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = previewFontFamily,
-                                fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset ?: 0),
-                            ),
-                            color = previewAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = layout.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
-                        )
-                    }
-                    Text(
-                        text = homeGreeting.ifBlank { "展卷落墨，今日构建何物？" },
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = previewFontFamily,
-                            fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset ?: 0),
-                            letterSpacing = (letterSpacingEm ?: 0f).em,
-                        ),
-                        color = palette.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(
-                                    RoundedCornerShape(
-                                        topStart = previewCorner.dp,
-                                        topEnd = previewCorner.dp,
-                                        bottomStart = previewCorner.dp,
-                                        bottomEnd = (previewCorner / 3).coerceIn(4, 8).dp,
-                                    ),
-                                )
-                                .background(previewAccent)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = composerHint.ifBlank { "气泡与强调色实时预览" },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = previewFontFamily,
-                                    fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset ?: 0),
-                                ),
-                                color = previewOnAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
 
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("主题包名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = homeGreeting,
-                    onValueChange = { homeGreeting = it },
-                    label = { Text("主界面问候语") },
-                    placeholder = { Text("例如：展卷落墨，今日构建何物？") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = homeSubtitle,
-                    onValueChange = { homeSubtitle = it },
-                    label = { Text("主界面副标题（留空沿用工作区提示）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = drawerBrand,
-                    onValueChange = { drawerBrand = it },
-                    label = { Text("侧滑栏标题") },
-                    placeholder = { Text("例如：穗织工作区 / 清雅书斋") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = composerHint,
-                    onValueChange = { composerHint = it },
-                    label = { Text("底栏输入框占位语") },
-                    placeholder = { Text("例如：主人，今天要一起写点什么呢…") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                StudioCopyFieldsSection(
+                    name = name,
+                    onNameChange = { name = it },
+                    homeGreeting = homeGreeting,
+                    onHomeGreetingChange = { homeGreeting = it },
+                    homeSubtitle = homeSubtitle,
+                    onHomeSubtitleChange = { homeSubtitle = it },
+                    drawerBrand = drawerBrand,
+                    onDrawerBrandChange = { drawerBrand = it },
+                    composerHint = composerHint,
+                    onComposerHintChange = { composerHint = it },
                 )
 
                 HorizontalDivider(color = palette.separator)
 
-                // 布局骨架
-                Text("默认布局骨架", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ThemePackLayoutArchetype.entries.forEach { arch ->
-                        FilterChip(
-                            selected = layout == arch,
-                            onClick = { layout = arch },
-                            label = { Text(arch.label) },
-                        )
-                    }
-                }
-
-                // 强调色色板（日间 + 夜间双模独立配色）
-                Text("日间主强调色", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CURATED_ACCENT_SWATCHES.forEach { (_, argb) ->
-                        val picked = accentArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (picked) 2.5.dp else 1.dp,
-                                    color = if (picked) palette.foreground else palette.border,
-                                    shape = CircleShape,
-                                )
-                                .clickable { accentArgb = argb },
-                        )
-                    }
-                }
-
-                Text("夜间主强调色", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CURATED_ACCENT_SWATCHES.forEach { (_, argb) ->
-                        val picked = darkAccentArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (picked) 2.5.dp else 1.dp,
-                                    color = if (picked) palette.foreground else palette.border,
-                                    shape = CircleShape,
-                                )
-                                .clickable { darkAccentArgb = argb },
-                        )
-                    }
-                }
-
-                // 气泡圆角
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("默认气泡圆角", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                    Text("${bubbleCorner.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, color = palette.accent)
-                }
-                Slider(
-                    value = bubbleCorner,
-                    onValueChange = { bubbleCorner = it },
-                    valueRange = 6f..28f,
+                StudioLayoutAndColorSection(
+                    layout = layout,
+                    onSelectLayout = { layout = it },
+                    accentArgb = accentArgb,
+                    onSelectAccent = { accentArgb = it },
+                    darkAccentArgb = darkAccentArgb,
+                    onSelectDarkAccent = { darkAccentArgb = it },
+                    bubbleCorner = bubbleCorner,
+                    onBubbleCornerChange = { bubbleCorner = it },
                 )
 
                 HorizontalDivider(color = palette.separator)
 
-                // 包内正文字体预设 + 自定义正文字体文件
-                Text("包内正文字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PACK_FONT_PRESETS.forEach { (key, label) ->
-                        FilterChip(
-                            selected = fontPreset == key,
-                            onClick = { fontPreset = key },
-                            label = { Text(label) },
-                        )
-                    }
-                    if (currentPack.uiFontFile != null) {
-                        FilterChip(
-                            selected = fontPreset == "custom",
-                            onClick = { fontPreset = "custom" },
-                            label = { Text("包内自定义") },
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { uiFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (currentPack.uiFontFile != null) "已封入正文字体（点此更换 .ttf/.otf）"
-                        else "封入正文字体文件 (.ttf / .otf / .ttc)",
-                    )
-                }
+                StudioFontFilesSection(
+                    fontPreset = fontPreset,
+                    onSelectFontPreset = { fontPreset = it },
+                    hasBundledUiFont = currentPack.uiFontFile != null,
+                    onPickUiFont = { uiFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
+                    codeFontPreset = codeFontPreset,
+                    onSelectCodeFontPreset = { codeFontPreset = it },
+                    hasBundledCodeFont = currentPack.codeFontFile != null,
+                    onPickCodeFont = { codeFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
+                    busy = busy,
+                )
 
-                // 包内代码字体预设 + 自定义代码字体文件
-                Text("包内代码与终端字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PACK_CODE_FONT_PRESETS.forEach { (key, label) ->
-                        FilterChip(
-                            selected = codeFontPreset == key,
-                            onClick = { codeFontPreset = key },
-                            label = { Text(label) },
-                        )
-                    }
-                    if (currentPack.codeFontFile != null) {
-                        FilterChip(
-                            selected = codeFontPreset == "custom",
-                            onClick = { codeFontPreset = "custom" },
-                            label = { Text("包内自定义") },
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { codeFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (currentPack.codeFontFile != null) "已封入代码字体（点此更换 .ttf/.otf）"
-                        else "封入代码字体文件 (.ttf / .otf / .ttc)",
-                    )
-                }
-
-                // 包内推荐字重
-                Text("包内推荐字重", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = weightOffset == null,
-                        onClick = { weightOffset = null },
-                        label = { Text("跟随全局") },
-                    )
-                    FontWeightStep.entries.forEach { step ->
-                        FilterChip(
-                            selected = weightOffset == step.offset,
-                            onClick = { weightOffset = step.offset },
-                            label = { Text(step.label) },
-                        )
-                    }
-                }
-
-                // 包内推荐字号缩放
-                Text("包内推荐字号", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = fontSizeScale == null,
-                        onClick = { fontSizeScale = null },
-                        label = { Text("跟随全局") },
-                    )
-                    FontSizeStep.entries.forEach { step ->
-                        FilterChip(
-                            selected = fontSizeScale != null && abs(fontSizeScale!! - step.scale) < 0.015f,
-                            onClick = { fontSizeScale = step.scale },
-                            label = { Text("${step.label} ${step.percentText}") },
-                        )
-                    }
-                }
-
-                // 包内行高疏密
-                Text("包内行高倍率", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PACK_LINE_HEIGHT_OPTIONS.forEach { (value, label) ->
-                        val picked = if (value == null) {
-                            lineHeightMultiplier == null
-                        } else {
-                            lineHeightMultiplier != null && abs(lineHeightMultiplier!! - value) < 0.015f
-                        }
-                        FilterChip(
-                            selected = picked,
-                            onClick = { lineHeightMultiplier = value },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-
-                // 包内字间距
-                Text("包内字间距", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PACK_LETTER_SPACING_OPTIONS.forEach { (value, label) ->
-                        val picked = if (value == null) {
-                            letterSpacingEm == null
-                        } else {
-                            letterSpacingEm != null && abs(letterSpacingEm!! - value) < 0.005f
-                        }
-                        FilterChip(
-                            selected = picked,
-                            onClick = { letterSpacingEm = value },
-                            label = { Text(label) },
-                        )
-                    }
-                }
+                StudioTypographyMetricsSection(
+                    weightOffset = weightOffset,
+                    onSelectWeightOffset = { weightOffset = it },
+                    fontSizeScale = fontSizeScale,
+                    onSelectFontSizeScale = { fontSizeScale = it },
+                    lineHeightMultiplier = lineHeightMultiplier,
+                    onSelectLineHeight = { lineHeightMultiplier = it },
+                    letterSpacingEm = letterSpacingEm,
+                    onSelectLetterSpacing = { letterSpacingEm = it },
+                )
 
                 HorizontalDivider(color = palette.separator)
 
@@ -671,4 +357,430 @@ fun ThemePackStudioDialog(
             }
         },
     )
+}
+
+@Composable
+private fun StudioMiniPreviewCard(
+    name: String,
+    homeGreeting: String,
+    composerHint: String,
+    layout: ThemePackLayoutArchetype,
+    fontPreset: String,
+    uiFontFile: java.io.File?,
+    weightOffset: Int?,
+    letterSpacingEm: Float?,
+    accentArgb: Long?,
+    darkAccentArgb: Long?,
+    bubbleCorner: Float,
+    isDarkPreview: Boolean,
+) {
+    val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
+    val previewAccent = Color(
+        (if (isDarkPreview) (darkAccentArgb ?: accentArgb) else (accentArgb ?: darkAccentArgb))
+            ?: 0xFF346BF1L,
+    )
+    val previewOnAccent = remember(previewAccent) { pickReadableInk(previewAccent) }
+    val previewFontFamily = remember(fontPreset, uiFontFile, context) {
+        val presetEnum = when {
+            fontPreset == "custom" && uiFontFile != null -> UiFontPreset.CUSTOM
+            fontPreset.isNotBlank() -> UiFontPreset.fromKey(fontPreset)
+            else -> UiFontPreset.SYSTEM
+        }
+        KeyCodeFontManager.resolveUiFontFamily(
+            KeyCodeFontConfig(
+                uiPreset = presetEnum,
+                customUiFontPath = uiFontFile?.absolutePath.orEmpty(),
+            ),
+            context,
+        )
+    }
+    val previewCorner = bubbleCorner.roundToInt().coerceIn(6, 28)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.chrome)
+            .border(0.85.dp, previewAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = name.ifBlank { "未命名主题" },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = previewFontFamily,
+                    fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset ?: 0),
+                ),
+                color = previewAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = layout.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
+        }
+        Text(
+            text = homeGreeting.ifBlank { "展卷落墨，今日构建何物？" },
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = previewFontFamily,
+                fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset ?: 0),
+                letterSpacing = (letterSpacingEm ?: 0f).em,
+            ),
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = previewCorner.dp,
+                            topEnd = previewCorner.dp,
+                            bottomStart = previewCorner.dp,
+                            bottomEnd = (previewCorner / 3).coerceIn(4, 8).dp,
+                        ),
+                    )
+                    .background(previewAccent)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = composerHint.ifBlank { "气泡与强调色实时预览" },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = previewFontFamily,
+                        fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset ?: 0),
+                    ),
+                    color = previewOnAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioCopyFieldsSection(
+    name: String,
+    onNameChange: (String) -> Unit,
+    homeGreeting: String,
+    onHomeGreetingChange: (String) -> Unit,
+    homeSubtitle: String,
+    onHomeSubtitleChange: (String) -> Unit,
+    drawerBrand: String,
+    onDrawerBrandChange: (String) -> Unit,
+    composerHint: String,
+    onComposerHintChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = name,
+        onValueChange = onNameChange,
+        label = { Text("主题包名称") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = homeGreeting,
+        onValueChange = onHomeGreetingChange,
+        label = { Text("主界面问候语") },
+        placeholder = { Text("例如：展卷落墨，今日构建何物？") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = homeSubtitle,
+        onValueChange = onHomeSubtitleChange,
+        label = { Text("主界面副标题（留空沿用工作区提示）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = drawerBrand,
+        onValueChange = onDrawerBrandChange,
+        label = { Text("侧滑栏标题") },
+        placeholder = { Text("例如：穗织工作区 / 清雅书斋") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = composerHint,
+        onValueChange = onComposerHintChange,
+        label = { Text("底栏输入框占位语") },
+        placeholder = { Text("例如：主人，今天要一起写点什么呢…") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun StudioAccentSwatchRow(
+    title: String,
+    selectedArgb: Long?,
+    onSelect: (Long) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Text(title, style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CURATED_ACCENT_SWATCHES.forEach { (_, argb) ->
+            val picked = selectedArgb == argb
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(argb))
+                    .border(
+                        width = if (picked) 2.5.dp else 1.dp,
+                        color = if (picked) palette.foreground else palette.border,
+                        shape = CircleShape,
+                    )
+                    .clickable { onSelect(argb) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioLayoutAndColorSection(
+    layout: ThemePackLayoutArchetype,
+    onSelectLayout: (ThemePackLayoutArchetype) -> Unit,
+    accentArgb: Long?,
+    onSelectAccent: (Long) -> Unit,
+    darkAccentArgb: Long?,
+    onSelectDarkAccent: (Long) -> Unit,
+    bubbleCorner: Float,
+    onBubbleCornerChange: (Float) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Text("默认布局骨架", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ThemePackLayoutArchetype.entries.forEach { arch ->
+            FilterChip(
+                selected = layout == arch,
+                onClick = { onSelectLayout(arch) },
+                label = { Text(arch.label) },
+            )
+        }
+    }
+
+    StudioAccentSwatchRow(title = "日间主强调色", selectedArgb = accentArgb, onSelect = onSelectAccent)
+    StudioAccentSwatchRow(title = "夜间主强调色", selectedArgb = darkAccentArgb, onSelect = onSelectDarkAccent)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("默认气泡圆角", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+        Text("${bubbleCorner.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+    }
+    Slider(
+        value = bubbleCorner,
+        onValueChange = onBubbleCornerChange,
+        valueRange = 6f..28f,
+    )
+}
+
+@Composable
+private fun StudioFontFilesSection(
+    fontPreset: String,
+    onSelectFontPreset: (String) -> Unit,
+    hasBundledUiFont: Boolean,
+    onPickUiFont: () -> Unit,
+    codeFontPreset: String,
+    onSelectCodeFontPreset: (String) -> Unit,
+    hasBundledCodeFont: Boolean,
+    onPickCodeFont: () -> Unit,
+    busy: Boolean,
+) {
+    val palette = LocalKeyCodePalette.current
+    Text("包内正文字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PACK_FONT_PRESETS.forEach { (key, label) ->
+            FilterChip(
+                selected = fontPreset == key,
+                onClick = { onSelectFontPreset(key) },
+                label = { Text(label) },
+            )
+        }
+        if (hasBundledUiFont) {
+            FilterChip(
+                selected = fontPreset == "custom",
+                onClick = { onSelectFontPreset("custom") },
+                label = { Text("包内自定义") },
+            )
+        }
+    }
+    OutlinedButton(
+        onClick = onPickUiFont,
+        enabled = !busy,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (hasBundledUiFont) "已封入正文字体（点此更换 .ttf/.otf）"
+            else "封入正文字体文件 (.ttf / .otf / .ttc)",
+        )
+    }
+
+    Text("包内代码与终端字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PACK_CODE_FONT_PRESETS.forEach { (key, label) ->
+            FilterChip(
+                selected = codeFontPreset == key,
+                onClick = { onSelectCodeFontPreset(key) },
+                label = { Text(label) },
+            )
+        }
+        if (hasBundledCodeFont) {
+            FilterChip(
+                selected = codeFontPreset == "custom",
+                onClick = { onSelectCodeFontPreset("custom") },
+                label = { Text("包内自定义") },
+            )
+        }
+    }
+    OutlinedButton(
+        onClick = onPickCodeFont,
+        enabled = !busy,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (hasBundledCodeFont) "已封入代码字体（点此更换 .ttf/.otf）"
+            else "封入代码字体文件 (.ttf / .otf / .ttc)",
+        )
+    }
+}
+
+@Composable
+private fun StudioTypographyMetricsSection(
+    weightOffset: Int?,
+    onSelectWeightOffset: (Int?) -> Unit,
+    fontSizeScale: Float?,
+    onSelectFontSizeScale: (Float?) -> Unit,
+    lineHeightMultiplier: Float?,
+    onSelectLineHeight: (Float?) -> Unit,
+    letterSpacingEm: Float?,
+    onSelectLetterSpacing: (Float?) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Text("包内推荐字重", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChip(
+            selected = weightOffset == null,
+            onClick = { onSelectWeightOffset(null) },
+            label = { Text("跟随全局") },
+        )
+        FontWeightStep.entries.forEach { step ->
+            FilterChip(
+                selected = weightOffset == step.offset,
+                onClick = { onSelectWeightOffset(step.offset) },
+                label = { Text(step.label) },
+            )
+        }
+    }
+
+    Text("包内推荐字号", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChip(
+            selected = fontSizeScale == null,
+            onClick = { onSelectFontSizeScale(null) },
+            label = { Text("跟随全局") },
+        )
+        FontSizeStep.entries.forEach { step ->
+            FilterChip(
+                selected = fontSizeScale != null && abs(fontSizeScale - step.scale) < 0.015f,
+                onClick = { onSelectFontSizeScale(step.scale) },
+                label = { Text("${step.label} ${step.percentText}") },
+            )
+        }
+    }
+
+    Text("包内行高倍率", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PACK_LINE_HEIGHT_OPTIONS.forEach { (value, label) ->
+            val picked = if (value == null) {
+                lineHeightMultiplier == null
+            } else {
+                lineHeightMultiplier != null && abs(lineHeightMultiplier - value) < 0.015f
+            }
+            FilterChip(
+                selected = picked,
+                onClick = { onSelectLineHeight(value) },
+                label = { Text(label) },
+            )
+        }
+    }
+
+    Text("包内字间距", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PACK_LETTER_SPACING_OPTIONS.forEach { (value, label) ->
+            val picked = if (value == null) {
+                letterSpacingEm == null
+            } else {
+                letterSpacingEm != null && abs(letterSpacingEm - value) < 0.005f
+            }
+            FilterChip(
+                selected = picked,
+                onClick = { onSelectLetterSpacing(value) },
+                label = { Text(label) },
+            )
+        }
+    }
 }

@@ -62,6 +62,8 @@ import dev.keycode.app.KeyCodeApp
 import dev.keycode.app.MainActivity
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ParsedWebPage
+import dev.keycode.app.data.ProjectRecord
+import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.ui.components.WebPageParserDialog
 import dev.keycode.app.ui.components.buildParsedWebAttachmentFileName
 import dev.keycode.app.ui.components.buildParsedWebMarkdownDocument
@@ -322,75 +324,36 @@ private fun ShareSheetScreen(
         ) {
             // 智能探测：分享进来的 .apsis-theme.zip / 图种卡 PNG 或主题直链 -> 一键导入并启用
             if (detectedThemePreview != null || detectedThemeUrl != null) {
-                val preview = detectedThemePreview
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.accentSoft.copy(alpha = 0.88f))
-                        .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = if (preview?.isPolyglotPng == true) "检测到 Apsis 图种主题卡" else "检测到 Apsis 主题包",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                        )
-                    }
-                    Text(
-                        text = if (preview != null) {
-                            buildString {
-                                append(preview.manifest.name)
-                                append(" · ")
-                                append(preview.manifest.resolvedLayout.label)
-                                if (preview.manifest.isDualMode) append(" · 昼夜双模")
-                                if (preview.manifest.author.isNotBlank()) append("\n作者：${preview.manifest.author}")
+                ShareThemeImportCard(
+                    preview = detectedThemePreview,
+                    detectedThemeUrl = detectedThemeUrl,
+                    importingTheme = importingTheme,
+                    onImport = {
+                        importingTheme = true
+                        scope.launch {
+                            val res = when {
+                                detectedThemeUri != null -> ThemePackRepository.importFromUri(context, detectedThemeUri!!)
+                                detectedThemeUrl != null -> ThemePackRepository.importFromUrl(
+                                    context = context,
+                                    url = detectedThemeUrl,
+                                    httpClient = store.api.httpClient,
+                                )
+                                else -> Result.failure(IllegalStateException("未找到主题包"))
                             }
-                        } else {
-                            "直链：$detectedThemeUrl"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                    )
-                    Button(
-                        enabled = !importingTheme,
-                        shape = RoundedCornerShape(11.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            importingTheme = true
-                            scope.launch {
-                                val res = when {
-                                    detectedThemeUri != null -> ThemePackRepository.importFromUri(context, detectedThemeUri!!)
-                                    detectedThemeUrl != null -> ThemePackRepository.importFromUrl(
-                                        context = context,
-                                        url = detectedThemeUrl,
-                                        httpClient = store.api.httpClient,
-                                    )
-                                    else -> Result.failure(IllegalStateException("未找到主题包"))
-                                }
-                                importingTheme = false
-                                res.onSuccess { pack ->
-                                    store.prefs.activateThemePack(
-                                        packId = pack.id,
-                                        suggestedMode = pack.manifest.suggestedMode,
-                                    )
-                                    Toast.makeText(context, "已一键导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
-                                    onThemeImported()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_LONG).show()
-                                }
+                            importingTheme = false
+                            res.onSuccess { pack ->
+                                store.prefs.activateThemePack(
+                                    packId = pack.id,
+                                    suggestedMode = pack.manifest.suggestedMode,
+                                )
+                                Toast.makeText(context, "已一键导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+                                onThemeImported()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_LONG).show()
                             }
-                        },
-                    ) {
-                        Text(if (importingTheme) "正在导入并应用…" else "一键导入并启用主题")
-                    }
-                }
+                        }
+                    },
+                )
             }
 
             if (detectedShareUrl != null &&
@@ -398,76 +361,33 @@ private fun ShareSheetScreen(
                 detectedThemePreview == null &&
                 state.preferences.credentials != null
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (parsedSharePage != null) "已解析网页正文" else "检测到网页链接",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.foreground,
-                    )
-                    Text(
-                        text = parsedSharePage?.let { p ->
-                            "${p.title.ifBlank { p.siteName }} · 约 ${p.wordCount} 字"
-                        } ?: detectedShareUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!parsedShareError.isNullOrBlank()) {
-                        Text(
-                            text = parsedShareError!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.danger,
-                        )
-                    }
-                    if (parsedSharePage == null) {
-                        Button(
-                            enabled = !parsingShareWeb,
-                            shape = RoundedCornerShape(11.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val creds = store.currentCreds() ?: return@Button
-                                parsingShareWeb = true
-                                parsedShareError = null
-                                scope.launch {
-                                    runCatching { store.api.parseWebPage(creds, detectedShareUrl) }
-                                        .onSuccess { page ->
-                                            parsedSharePage = page
-                                            Toast.makeText(context, "已解析正文：${page.title}", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .onFailure { err ->
-                                            parsedShareError = err.message ?: "网页解析失败"
-                                        }
-                                    parsingShareWeb = false
+                ShareWebParseCard(
+                    detectedShareUrl = detectedShareUrl,
+                    parsedSharePage = parsedSharePage,
+                    parsedShareError = parsedShareError,
+                    parsingShareWeb = parsingShareWeb,
+                    onParse = {
+                        val creds = store.currentCreds() ?: return@ShareWebParseCard
+                        parsingShareWeb = true
+                        parsedShareError = null
+                        scope.launch {
+                            runCatching { store.api.parseWebPage(creds, detectedShareUrl) }
+                                .onSuccess { page ->
+                                    parsedSharePage = page
+                                    Toast.makeText(context, "已解析正文：${page.title}", Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                        ) {
-                            Text(if (parsingShareWeb) "正在解析网页正文…" else "先解析网页正文（附为 Markdown）")
+                                .onFailure { err ->
+                                    parsedShareError = err.message ?: "网页解析失败"
+                                }
+                            parsingShareWeb = false
                         }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TextButton(onClick = { showParsedSharePreview = true }) {
-                                Text("预览")
-                            }
-                            TextButton(
-                                onClick = {
-                                    parsedSharePage = null
-                                    parsedShareError = null
-                                },
-                            ) {
-                                Text("移除", color = palette.secondaryText)
-                            }
-                        }
-                    }
-                }
+                    },
+                    onPreview = { showParsedSharePreview = true },
+                    onRemove = {
+                        parsedSharePage = null
+                        parsedShareError = null
+                    },
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -496,33 +416,7 @@ private fun ShareSheetScreen(
             )
 
             if (hasSharedFiles) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (copies == null) {
-                        Text("正在读取分享的文件…", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    } else {
-                        if (copies.files.isNotEmpty()) {
-                            Text(
-                                text = "已准备 ${copies.files.size} 个附件：${copies.files.joinToString(", ") { it.name }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.foreground,
-                            )
-                        }
-                        copies.tooLarge.forEach { name ->
-                            Text("已跳过 $name（超过 20 MB 限制）", style = MaterialTheme.typography.labelSmall, color = palette.warning)
-                        }
-                        copies.unreadable.forEach { name ->
-                            Text("无法读取 $name", style = MaterialTheme.typography.labelSmall, color = palette.danger)
-                        }
-                    }
-                }
+                ShareAttachmentsStatusCard(copies = copies)
             }
 
             if (state.preferences.credentials == null) {
@@ -531,96 +425,16 @@ private fun ShareSheetScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.danger,
                 )
-            } else if (targetMode == 0) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
-                ) {
-                    if (recentThreads.isEmpty()) {
-                        Text(
-                            text = "暂无最近会话，可切换到「新建会话」。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    } else {
-                        recentThreads.forEachIndexed { idx, thread ->
-                            if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                            val picked = selectedThreadId == thread.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(if (picked) palette.accentSoft else palette.card)
-                                    .clickable { selectedThreadId = thread.id }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = thread.title.ifBlank { "未命名会话" },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.foreground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = listOfNotNull(thread.projectName, thread.engine.uppercase()).joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.mutedText,
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (picked) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
             } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
-                ) {
-                    if (state.projects.isEmpty()) {
-                        Text(
-                            text = "暂无已注册项目，请先在主应用添加项目。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    } else {
-                        state.projects.forEachIndexed { idx, proj ->
-                            if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                            val picked = selectedProjectId == proj.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(if (picked) palette.accentSoft else palette.card)
-                                    .clickable { selectedProjectId = proj.id }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(proj.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = palette.foreground)
-                                    Text(proj.rootPath, style = MaterialTheme.typography.labelSmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (picked) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
+                ShareTargetPickerCard(
+                    targetMode = targetMode,
+                    recentThreads = recentThreads,
+                    selectedThreadId = selectedThreadId,
+                    onSelectThread = { selectedThreadId = it },
+                    projects = state.projects,
+                    selectedProjectId = selectedProjectId,
+                    onSelectProject = { selectedProjectId = it },
+                )
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -704,5 +518,252 @@ private fun ShareSheetScreen(
             errorMessage = null,
             onDismiss = { showParsedSharePreview = false },
         )
+    }
+}
+
+@Composable
+private fun ShareThemeImportCard(
+    preview: ThemePackImportPreview?,
+    detectedThemeUrl: String?,
+    importingTheme: Boolean,
+    onImport: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.accentSoft.copy(alpha = 0.88f))
+            .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+            Text(
+                text = if (preview?.isPolyglotPng == true) "检测到 Apsis 图种主题卡" else "检测到 Apsis 主题包",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.foreground,
+            )
+        }
+        Text(
+            text = if (preview != null) {
+                buildString {
+                    append(preview.manifest.name)
+                    append(" · ")
+                    append(preview.manifest.resolvedLayout.label)
+                    if (preview.manifest.isDualMode) append(" · 昼夜双模")
+                    if (preview.manifest.author.isNotBlank()) append("\n作者：${preview.manifest.author}")
+                }
+            } else {
+                "直链：$detectedThemeUrl"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondaryText,
+        )
+        Button(
+            enabled = !importingTheme,
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onImport,
+        ) {
+            Text(if (importingTheme) "正在导入并应用…" else "一键导入并启用主题")
+        }
+    }
+}
+
+@Composable
+private fun ShareWebParseCard(
+    detectedShareUrl: String,
+    parsedSharePage: ParsedWebPage?,
+    parsedShareError: String?,
+    parsingShareWeb: Boolean,
+    onParse: () -> Unit,
+    onPreview: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(1.dp, palette.accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (parsedSharePage != null) "已解析网页正文" else "检测到网页链接",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.foreground,
+        )
+        Text(
+            text = parsedSharePage?.let { p ->
+                "${p.title.ifBlank { p.siteName }} · 约 ${p.wordCount} 字"
+            } ?: detectedShareUrl,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondaryText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!parsedShareError.isNullOrBlank()) {
+            Text(
+                text = parsedShareError,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.danger,
+            )
+        }
+        if (parsedSharePage == null) {
+            Button(
+                enabled = !parsingShareWeb,
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onParse,
+            ) {
+                Text(if (parsingShareWeb) "正在解析网页正文…" else "先解析网页正文（附为 Markdown）")
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onPreview) {
+                    Text("预览")
+                }
+                TextButton(onClick = onRemove) {
+                    Text("移除", color = palette.secondaryText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareAttachmentsStatusCard(
+    copies: SharedCopies?,
+) {
+    val palette = LocalKeyCodePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.card)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (copies == null) {
+            Text("正在读取分享的文件…", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+        } else {
+            if (copies.files.isNotEmpty()) {
+                Text(
+                    text = "已准备 ${copies.files.size} 个附件：${copies.files.joinToString(", ") { it.name }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.foreground,
+                )
+            }
+            copies.tooLarge.forEach { name ->
+                Text("已跳过 $name（超过 20 MB 限制）", style = MaterialTheme.typography.labelSmall, color = palette.warning)
+            }
+            copies.unreadable.forEach { name ->
+                Text("无法读取 $name", style = MaterialTheme.typography.labelSmall, color = palette.danger)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareTargetPickerCard(
+    targetMode: Int,
+    recentThreads: List<ThreadSummary>,
+    selectedThreadId: String?,
+    onSelectThread: (String) -> Unit,
+    projects: List<ProjectRecord>,
+    selectedProjectId: String?,
+    onSelectProject: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.card)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
+    ) {
+        if (targetMode == 0) {
+            if (recentThreads.isEmpty()) {
+                Text(
+                    text = "暂无最近会话，可切换到「新建会话」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                    modifier = Modifier.padding(14.dp),
+                )
+            } else {
+                recentThreads.forEachIndexed { idx, thread ->
+                    if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    val picked = selectedThreadId == thread.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (picked) palette.accentSoft else palette.card)
+                            .clickable { onSelectThread(thread.id) }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = thread.title.ifBlank { "未命名会话" },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = listOfNotNull(thread.projectName, thread.engine.uppercase()).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                        if (picked) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            if (projects.isEmpty()) {
+                Text(
+                    text = "暂无已注册项目，请先在主应用添加项目。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                    modifier = Modifier.padding(14.dp),
+                )
+            } else {
+                projects.forEachIndexed { idx, proj ->
+                    if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    val picked = selectedProjectId == proj.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (picked) palette.accentSoft else palette.card)
+                            .clickable { onSelectProject(proj.id) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(proj.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = palette.foreground)
+                            Text(proj.rootPath, style = MaterialTheme.typography.labelSmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (picked) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -35,8 +35,8 @@ android {
         applicationId = "dev.apsis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 116
-        versionName = "0.9.76"
+        versionCode = 117
+        versionName = "0.9.77"
         buildConfigField("Boolean", "HAS_GOOGLE_SERVICES", file("google-services.json").isFile.toString())
         vectorDrawables { useSupportLibrary = true }
         ndk {

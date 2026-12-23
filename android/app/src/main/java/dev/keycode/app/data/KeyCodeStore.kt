@@ -53,6 +53,7 @@ import kotlin.math.min
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
 
 data class KeyCodeUiState(
+    val preferencesLoaded: Boolean = false,
     val preferences: AppPreferences = AppPreferences(),
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val connectionError: String? = null,
@@ -235,6 +236,7 @@ class KeyCodeStore(private val appContext: Context) {
     private var pingJob: Job? = null
     private var backgroundMetaJob: Job? = null
     private var usageFetchJob: Job? = null
+    private var widgetSyncJob: Job? = null
     @Volatile private var lastBackgroundAtMs: Long = 0L
     /** 最近访问过的会话详情内存缓存（LRU 上限 10 条），切回会话或从后台恢复时 0ms 秒开再后台刷新。 */
     private val detailCacheLock = Any()
@@ -270,7 +272,7 @@ class KeyCodeStore(private val appContext: Context) {
         }
         scope.launch {
             prefs.flow.collectLatest { pref ->
-                _state.update { it.copy(preferences = pref) }
+                _state.update { it.copy(preferencesLoaded = true, preferences = pref) }
                 if (!tsnetAutoBootstrapped) {
                     tsnetAutoBootstrapped = true
                     if (pref.tsnetEnabled && tsnetJob == null && TsnetTunnel.status().phase == TsnetTunnel.Phase.STOPPED) {
@@ -574,17 +576,14 @@ class KeyCodeStore(private val appContext: Context) {
                 )
             }
         val isOnline = st.connectionState == ConnectionState.CONNECTED
-        WidgetSnapshotStore.saveSessions(
-            appContext,
-            WidgetSessionsSnapshot(
-                hostname = hostLabel,
-                connected = isOnline,
-                waitingCount = waitingCount,
-                runningCount = runningCount,
-                updatedAtLabel = clockLabel,
-                statusBanner = null,
-                topSessions = top,
-            ),
+        val sessionsSnapshot = WidgetSessionsSnapshot(
+            hostname = hostLabel,
+            connected = isOnline,
+            waitingCount = waitingCount,
+            runningCount = runningCount,
+            updatedAtLabel = clockLabel,
+            statusBanner = null,
+            topSessions = top,
         )
 
         val quotaEntries = buildList {
@@ -616,15 +615,17 @@ class KeyCodeStore(private val appContext: Context) {
                 )
             }
         }.take(3)
-        WidgetSnapshotStore.saveQuota(
-            appContext,
-            WidgetQuotaSnapshot(
-                hostname = hostLabel,
-                connected = isOnline,
-                updatedAt = clockLabel,
-                entries = quotaEntries,
-            ),
+        val quotaSnapshot = WidgetQuotaSnapshot(
+            hostname = hostLabel,
+            connected = isOnline,
+            updatedAt = clockLabel,
+            entries = quotaEntries,
         )
+        widgetSyncJob?.cancel()
+        widgetSyncJob = scope.launch(Dispatchers.IO) {
+            WidgetSnapshotStore.saveSessions(appContext, sessionsSnapshot)
+            WidgetSnapshotStore.saveQuota(appContext, quotaSnapshot)
+        }
     }
 
     fun enqueueMessage(

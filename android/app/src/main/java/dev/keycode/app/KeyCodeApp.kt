@@ -16,6 +16,7 @@ class KeyCodeApp : Application() {
         super.onCreate()
         NotificationHelper.ensureChannels(this)
         store = KeyCodeStore(this)
+        dev.keycode.app.ui.theme.ThemePackRepository.warmUpAsync(this)
         store.fluidCloud.ensureChannel()
 
         // 注册全局隐藏 WebView / 位图缓存 / 离屏纹理回收钩子

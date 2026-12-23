@@ -1,0 +1,16 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_splash_prism_vector">
+    <target android:name="group_badge_bg" android:animation="@animator/splash_badge_scale" />
+    <target android:name="path_badge_bg" android:animation="@animator/splash_badge_alpha" />
+    <target android:name="path_badge_glow" android:animation="@animator/splash_badge_alpha" />
+    <target android:name="group_left_wing" android:animation="@animator/splash_left_wing_motion" />
+    <target android:name="path_left_wing" android:animation="@animator/splash_left_wing_alpha" />
+    <target android:name="group_right_wing" android:animation="@animator/splash_right_wing_motion" />
+    <target android:name="path_right_wing" android:animation="@animator/splash_right_wing_alpha" />
+    <target android:name="path_apex_facet" android:animation="@animator/splash_facet_alpha" />
+    <target android:name="group_bridge" android:animation="@animator/splash_bridge_motion" />
+    <target android:name="path_bridge" android:animation="@animator/splash_bridge_alpha" />
+    <target android:name="path_ridge" android:animation="@animator/splash_ridge_draw" />
+    <target android:name="group_orbit_ring" android:animation="@animator/splash_orbit_motion" />
+    <target android:name="path_orbit_ring" android:animation="@animator/splash_orbit_draw" />
+</animated-vector>

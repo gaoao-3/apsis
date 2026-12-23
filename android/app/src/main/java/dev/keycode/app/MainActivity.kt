@@ -1,6 +1,10 @@
 package dev.keycode.app
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -8,9 +12,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.view.FrameMetrics
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,6 +30,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,6 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.colorResource
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -45,7 +58,9 @@ import dev.keycode.app.service.FramePerformanceHintController
 import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.AppUpdateDialog
+import dev.keycode.app.ui.components.ApsisLaunchRevealContainer
 import dev.keycode.app.ui.components.LiquidGlassBackdrop
+import dev.keycode.app.ui.components.shouldKeepSplashOnScreen
 import dev.keycode.app.ui.screens.BrowserScreen
 import dev.keycode.app.ui.screens.ChatScreen
 import dev.keycode.app.ui.screens.GitScreen
@@ -61,10 +76,12 @@ import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionTokens
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -73,6 +90,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         @Volatile
         private var didColdLaunchThemeRotate: Boolean = false
+
+        @Volatile
+        private var didRunColdLaunchReveal: Boolean = false
     }
 
     private data class PendingDeepLinkEvent(
@@ -82,6 +102,9 @@ class MainActivity : ComponentActivity() {
 
     private val deepLinkSeq = AtomicLong(0L)
     private val pendingDeepLink = mutableStateOf<PendingDeepLinkEvent?>(null)
+    private val splashExitTriggered = mutableStateOf(
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || didRunColdLaunchReveal,
+    )
     private lateinit var frameRateController: DisplayFrameRateController
     private val frameHintController = FramePerformanceHintController()
     @Volatile
@@ -115,6 +138,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val store = (application as KeyCodeApp).store
+        configureSplashTransition(store)
 
         // 调试/自动化入口：adb 传入预授权 key 即可拉起内置 Tailscale 隧道，
         // 便于在真机上验证（正常使用走配对页的开关与输入框）。
@@ -242,8 +266,13 @@ class MainActivity : ComponentActivity() {
             }
 
             val installedThemePacks by dev.keycode.app.ui.theme.ThemePackRepository.packs.collectAsState()
+            val themePacksLoaded by dev.keycode.app.ui.theme.ThemePackRepository.hasLoadedOnce.collectAsState()
             LaunchedEffect(Unit) {
-                val loaded = dev.keycode.app.ui.theme.ThemePackRepository.refresh(this@MainActivity)
+                val loaded = if (dev.keycode.app.ui.theme.ThemePackRepository.hasLoadedOnce.value) {
+                    dev.keycode.app.ui.theme.ThemePackRepository.packs.value
+                } else {
+                    dev.keycode.app.ui.theme.ThemePackRepository.refresh(this@MainActivity)
+                }
                 if (!didColdLaunchThemeRotate) {
                     val p = store.prefs.flow.first()
                     didColdLaunchThemeRotate = true
@@ -339,6 +368,20 @@ class MainActivity : ComponentActivity() {
                 hapticFeedbackEnabled = state.preferences.hapticFeedbackEnabled,
             ) {
                 LiquidGlassBackdrop {
+                    val appShellReady = state.preferencesLoaded &&
+                        (state.preferences.activeThemePackId.isBlank() || themePacksLoaded)
+                    if (!appShellReady) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colorResource(R.color.apsis_splash_bg)),
+                        )
+                    } else {
+                        ApsisLaunchRevealContainer(
+                            ready = appShellReady && splashExitTriggered.value,
+                            animateColdLaunch = !didRunColdLaunchReveal,
+                            onColdLaunchConsumed = { didRunColdLaunchReveal = true },
+                        ) {
                     val creds = state.preferences.credentials
                     AnimatedContent(
                         targetState = creds != null,
@@ -490,6 +533,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     }
+                    }
+                    }
                     AppUpdateDialog(controller = store.appUpdater)
 
                     deepLinkArtifactId?.let { artId ->
@@ -630,6 +675,81 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
+        }
+    }
+
+    private fun configureSplashTransition(store: dev.keycode.app.data.KeyCodeStore) {
+        val launchStartMs = SystemClock.elapsedRealtime()
+        val contentView = findViewById<View>(android.R.id.content)
+        contentView.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    val currentState = store.state.value
+                    val themePackReady = currentState.preferences.activeThemePackId.isBlank() ||
+                        dev.keycode.app.ui.theme.ThemePackRepository.hasLoadedOnce.value
+                    val elapsed = (SystemClock.elapsedRealtime() - launchStartMs).coerceAtLeast(0L)
+                    if (!shouldKeepSplashOnScreen(currentState.preferencesLoaded, themePackReady, elapsed)) {
+                        contentView.viewTreeObserver.removeOnPreDrawListener(this)
+                        if (!splashExitTriggered.value) {
+                            contentView.postDelayed({ splashExitTriggered.value = true }, 450L)
+                        }
+                        return true
+                    }
+                    return false
+                }
+            },
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                splashExitTriggered.value = true
+                frameRateController.notifyMotionActive()
+                val removed = AtomicBoolean(false)
+                val removeOnce = {
+                    if (removed.compareAndSet(false, true)) {
+                        runCatching { splashView.remove() }
+                    }
+                }
+                val iconMotion = PathInterpolator(0.22f, 0.68f, 0.28f, 1.00f)
+                val softFade = PathInterpolator(0.37f, 0.00f, 0.28f, 1.00f)
+                val liftPx = -18f * resources.displayMetrics.density
+                val animators = buildList<Animator> {
+                    splashView.iconView?.let { icon ->
+                        add(ObjectAnimator.ofFloat(icon, View.SCALE_X, 1f, 1.15f).apply {
+                            duration = 320L
+                            interpolator = iconMotion
+                        })
+                        add(ObjectAnimator.ofFloat(icon, View.SCALE_Y, 1f, 1.15f).apply {
+                            duration = 320L
+                            interpolator = iconMotion
+                        })
+                        add(ObjectAnimator.ofFloat(icon, View.TRANSLATION_Y, 0f, liftPx).apply {
+                            duration = 320L
+                            interpolator = iconMotion
+                        })
+                        add(ObjectAnimator.ofFloat(icon, View.ALPHA, 1f, 0f).apply {
+                            duration = 290L
+                            interpolator = softFade
+                        })
+                    }
+                    add(ObjectAnimator.ofFloat(splashView, View.ALPHA, 1f, 0f).apply {
+                        startDelay = 30L
+                        duration = 340L
+                        interpolator = softFade
+                    })
+                }
+                AnimatorSet().apply {
+                    playTogether(animators)
+                    addListener(
+                        object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) = removeOnce()
+                            override fun onAnimationCancel(animation: Animator) = removeOnce()
+                        },
+                    )
+                    start()
+                }
+                // 安全兜底：确保系统不会触发 2s splash screen transfer timeout
+                splashView.postDelayed(removeOnce, 520L)
             }
         }
     }

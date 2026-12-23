@@ -2645,6 +2645,11 @@ private fun GeminiWelcomeCanvas(
         drawRect(palette.canvas)
         drawContent()
     }
+    var liveWelcomeBackdropReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(580L)
+        liveWelcomeBackdropReady = true
+    }
 
     val homeEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
 
@@ -2744,7 +2749,7 @@ private fun GeminiWelcomeCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(welcomeBackdrop)
+                .then(if (liveWelcomeBackdropReady) Modifier.layerBackdrop(welcomeBackdrop) else Modifier)
                 .then(
                     when {
                         homeDslBackdrop != null -> Modifier.dslBackdropCanvas(
@@ -2897,7 +2902,9 @@ private fun GeminiWelcomeCanvas(
         }
 
         // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks
-        CompositionLocalProvider(LocalLiquidBackdrop provides welcomeBackdrop) {
+        CompositionLocalProvider(
+            LocalLiquidBackdrop provides if (liveWelcomeBackdropReady) welcomeBackdrop else null,
+        ) {
             if (!hasHomePackWallpaper) {
                 TopChromeEdgeMask(
                     height = 104.dp,

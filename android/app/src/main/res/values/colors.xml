@@ -25,4 +25,5 @@
     <color name="widget_status_running">#1D4ED8</color>
     <color name="widget_status_waiting">#B4690E</color>
     <color name="widget_status_offline">#6B7166</color>
+    <color name="apsis_splash_bg">#EEF4FF</color>
 </resources>

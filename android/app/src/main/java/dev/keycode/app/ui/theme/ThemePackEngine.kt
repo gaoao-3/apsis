@@ -17,10 +17,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.caverock.androidsvg.SVG
 import dev.keycode.app.data.ThemeMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1826,12 +1829,33 @@ object ThemePackRepository {
     private val _packs = MutableStateFlow<List<ResolvedThemePack>>(emptyList())
     val packs: StateFlow<List<ResolvedThemePack>> = _packs.asStateFlow()
 
-    fun refreshSync(context: Context): List<ResolvedThemePack> {
+    private val _hasLoadedOnce = MutableStateFlow(false)
+    val hasLoadedOnce: StateFlow<Boolean> = _hasLoadedOnce.asStateFlow()
+
+    @Volatile
+    private var warmupStarted = false
+
+    fun warmUpAsync(context: Context) {
+        if (warmupStarted || _hasLoadedOnce.value) return
+        warmupStarted = true
+        val appCtx = context.applicationContext
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                runCatching { refreshSync(appCtx) }
+            } finally {
+                _hasLoadedOnce.value = true
+            }
+        }
+    }
+
+    fun refreshSync(context: Context): List<ResolvedThemePack> = try {
         val builtIns = loadBuiltInPacks(context)
         val locals = loadLocalPacks(context)
         val merged = builtIns + locals
         _packs.value = merged
-        return merged
+        merged
+    } finally {
+        _hasLoadedOnce.value = true
     }
 
     suspend fun refresh(context: Context): List<ResolvedThemePack> = withContext(Dispatchers.IO) {

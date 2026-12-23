@@ -9,7 +9,6 @@ import type { DaemonConfig } from "../config.ts";
 import { compareVersions } from "../update.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
-import { isPlaceholderThreadTitle } from "../titles/ThreadTitleService.ts";
 import type {
   AttachmentRef,
   LiveStreamState,
@@ -149,6 +148,10 @@ const TOOL_ARGS_LIMIT = 2_000;
 const PROMPT_TIMEOUT_MS =
   Number(process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
+/** ACP 原生 `/compact` 指令超时（实测 agy 1.6.3 约 5s 完成，留 3 分钟余量后回落摘要压缩）。 */
+const NATIVE_COMPACT_TIMEOUT_MS = 180_000;
+/** agy 流空闲超时为 5m 且内部重试 2 次（约 10m 完全静默），卡死收尾线须大于两轮重试之和。 */
+const AGY_TURN_STALL_TIMEOUT_MS = 16 * 60_000;
 /** `session/close` 只用于让 agy 落盘会话，拿不到回包也必须继续杀进程。 */
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 /** `session/cancel` 后下一轮 prompt 发起前的最大等待窗口：避免上一轮未收口时并发撞车。 */
@@ -323,6 +326,7 @@ export interface ParsedElicitationForm {
   readonly title: string;
   readonly message: string | null;
   readonly fields: readonly PendingUiFormField[];
+  readonly missingRequiredFieldIds: readonly string[];
   readonly legacyOptions: readonly string[];
   readonly numericFieldIds: ReadonlySet<string>;
   readonly integerFieldIds: ReadonlySet<string>;
@@ -487,7 +491,21 @@ export function parseElicitationRequest(params: unknown): ParsedElicitationForm 
       ? fields[0]!.options.map((o) => o.label)
       : [];
 
-  return { mode, title, message, fields, legacyOptions, numericFieldIds, integerFieldIds, arrayBounds };
+  const fieldIds = new Set(fields.map((field) => field.id));
+  const missingRequiredFieldIds = [...requiredSet].filter(
+    (id) => id && !fieldIds.has(id) && id !== "__proto__" && id !== "constructor" && id !== "prototype",
+  );
+  return {
+    mode,
+    title,
+    message,
+    fields,
+    legacyOptions,
+    numericFieldIds,
+    integerFieldIds,
+    arrayBounds,
+    missingRequiredFieldIds,
+  };
 }
 
 const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -833,7 +851,8 @@ export function classifyAgyPermissionRisk(
 
 export const DEFAULT_AGY_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
   { name: "usage", description: "查看当前会话上下文、累计 Token 与账号实时额度", source: "agy" },
-  { name: "plan", description: "先做逐步规划，确认方案后再执行", source: "agy" },
+  { name: "default", description: "切换到监督询问模式（执行命令与编辑前询问）", source: "agy" },
+  { name: "accept-edits", description: "切换到自动接受编辑模式（免问批准工作区编辑）", source: "agy" },
   { name: "compact", description: "压缩上下文释放窗口容量", source: "agy" },
   { name: "goal", description: "长程深度执行模式，持续推进直到目标彻底达成", source: "agy" },
   { name: "schedule", description: "设置一次性定时提醒或周期性巡检任务", source: "agy" },
@@ -864,7 +883,7 @@ export function normalizeAgyAvailableCommands(
     const rawName = typeof item?.name === "string" ? item.name.trim().replace(/^\/+/, "") : "";
     if (!rawName) continue;
     const key = rawName.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key) || key === "plan") continue;
     seen.add(key);
     const rawDesc = typeof item?.description === "string" ? item.description.trim() : "";
     const localized =
@@ -882,6 +901,14 @@ export function normalizeAgyAvailableCommands(
       core.push({ rank, item: descriptor });
     } else {
       rest.push(descriptor);
+    }
+  }
+
+  // KeyCode 在 daemon 与 Android 两端统一屏蔽 agy 原生 plan 模式（用四档权限模式体系代替），
+  // 避免 /plan 文本经 ACP 发给模型后口头答应规划但实际仍在 default 模式造成误导。
+  for (const modeCmd of DEFAULT_AGY_SLASH_COMMANDS.slice(1, 3)) {
+    if (!seen.has(modeCmd.name)) {
+      core.push({ rank: CORE_AGY_COMMAND_RANK[modeCmd.name] ?? 1, item: modeCmd });
     }
   }
 
@@ -3155,7 +3182,15 @@ export class AgySessionManager {
 
   /** 把会话建立/恢复的结果写回内存状态，并落库当前模型。 */
   private applySessionSetup(managed: ManagedAgySession, result: SessionSetupResult): void {
-    managed.models = result.models?.availableModels ?? managed.models;
+    const setupModelChoices = flattenAcpConfigOptionChoices(
+      (result.configOptions ?? managed.configOptions).find(
+        (option) => option.id === "model" || option.category === "model",
+      ),
+    );
+    managed.models =
+      setupModelChoices.length > 0
+        ? setupModelChoices.map((entry) => ({ modelId: entry.value, name: entry.name ?? entry.value }))
+        : (result.models?.availableModels ?? managed.models);
     managed.configOptions = result.configOptions ?? managed.configOptions;
     const modeOption = managed.configOptions.find(
       (option) => option.category === "mode" || option.id === "mode",
@@ -3502,6 +3537,51 @@ export class AgySessionManager {
 
     const trimmedText = input.text.trim();
     if (!trimmedText && attachments.length === 0) throw new Error("消息内容不能为空");
+
+    // 斜杠命令本地映射：模式切换走真实 ACP set_mode（0 模型消耗），避免把 /default 当文本发给模型。
+    const slashKey = trimmedText.toLowerCase();
+    if (attachments.length === 0 && (slashKey === "/plan" || slashKey === "/default" || slashKey === "/accept-edits")) {
+      if (slashKey === "/plan") {
+        const hintMsg: ThreadMessage = {
+          id: crypto.randomUUID(),
+          threadId,
+          role: "system",
+          text: "提示：Antigravity 当前统一使用权限模式档位（监督询问 / 自动接受编辑 / 自动 / 全放行），请用输入框下方的模式选择器切换；如需先讨论方案可直接说明需求。",
+          thinking: null,
+          toolCalls: [],
+          attachments: [],
+          usage: null,
+          createdAt: new Date().toISOString(),
+        };
+        this.db.appendMessage(hintMsg);
+        this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: hintMsg } });
+        return { disposition: "mode_hint", message: hintMsg };
+      }
+      const targetMode = slashKey === "/default" ? "default" : "accept-edits";
+      const liveManaged = this.sessions.get(threadId);
+      if (liveManaged?.activeTurn || existingSummary?.status === "running") {
+        throw new Error("当前会话正在运行，请等待本轮结束后再切换模式");
+      }
+      await this.updateMode(threadId, targetMode);
+      const modeMsg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text:
+          targetMode === "default"
+            ? "已切换到「监督询问」模式（执行命令与编辑文件前询问确认）"
+            : "已切换到「自动接受编辑」模式（工作区文件编辑自动批准）",
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(modeMsg);
+      this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: modeMsg } });
+      this.broadcastShellSnapshot();
+      return { disposition: "mode_changed", message: modeMsg };
+    }
 
     const userMsg: ThreadMessage = {
       id: crypto.randomUUID(),
@@ -3897,15 +3977,15 @@ export class AgySessionManager {
   }
 
   /**
-   * Antigravity 历史上下文压缩（兼容托管版 `agy_acp_server.par` 与本机 `agy` CLI）：
-   * - 托管版或尚无原生会话 ID 时：把历史消息压成紧凑交接摘要写入 `contextSeed`，清空旧会话并重置窗口计数，
-   *   下一轮自动 `session/new` 无缝衔接；
-   * - 本机 `agy` CLI 且存在原生会话 ID 时：先优雅释放热进程落盘再尝试 `nativeCompact`；若原生压缩失败，
-   *   自动回退到应用侧历史摘要压缩，保证手机端任何模式下都能可靠完成历史压缩。
+   * Antigravity 历史上下文压缩（托管与本地 agy 通用）：
+   * - 优先通过当前 ACP 会话 `session/prompt` 发送 `/compact` 原地原生压缩（agy 1.6.3 实测保留 agySessionId
+   *   与热态进程，原生上下文轨迹不丢失），支持透传 customInstructions；
+   * - 若 ACP `/compact` 失败则回收热进程并尝试离线 CLI `runNativeCompact`，最后回落到应用侧摘要压缩。
    */
   async compactThread(
     threadId: string,
     options: {
+      readonly customInstructions?: string;
       readonly buildSummarySeed: (messages: readonly ThreadMessage[]) => string | null;
       readonly runNativeCompact?: (input: { readonly homePath: string; readonly sessionId: string }) => Promise<void>;
     },
@@ -3923,8 +4003,6 @@ export class AgySessionManager {
       .listMessages(threadId)
       .filter((m) => m.role === "user" || m.role === "assistant");
     const agySid = summary.agySessionId?.trim() || null;
-    const managedInstall = this.managedRuntime.resolveInstallation();
-    const useSummaryCompact = managedInstall !== null;
 
     if (messages.length === 0 && !agySid) {
       throw new Error("当前会话还没有可压缩的历史对话");
@@ -3934,18 +4012,45 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
 
     try {
-      // 先优雅等待当前热态子进程完成 session/close 并退出，避免改写 `.db` 时与旧进程撞锁
-      await this.disposeSessionGracefully(threadId);
-
       let mode: "native" | "summary" = "summary";
-      if (!useSummaryCompact && agySid && options.runNativeCompact) {
+      // 1) 优先走 ACP 原地原生 /compact：保留 agySessionId、热态进程与原生上下文轨迹（agy 1.6.3 实测原地生效）。
+      const instructions = options.customInstructions?.trim() ?? "";
+      const compactText = instructions ? `/compact ${instructions}` : "/compact";
+      try {
+        const managed = await this.ensureSession(threadId);
+        const sid = managed.sessionId;
+        if (!sid || managed.activeTurn) throw new Error("会话尚未就绪或存在活跃回合");
+        let compactTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            compactTimer = setTimeout(() => reject(new Error("原生 /compact 超时")), NATIVE_COMPACT_TIMEOUT_MS);
+          });
+          const res = await Promise.race([this.sendAcpPrompt(managed, sid, { text: compactText }), timeoutPromise]);
+          const stopReason = (res as { readonly stopReason?: unknown } | null | undefined)?.stopReason;
+          if (stopReason === "cancelled") throw new Error("原生压缩被取消");
+        } finally {
+          if (compactTimer) clearTimeout(compactTimer);
+        }
+        mode = "native";
+      } catch (err) {
+        console.warn(
+          `[AgySessionManager] ACP 原生 /compact 失败，回落离线压缩 thread=${threadId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        mode = "summary";
+        await this.disposeSessionGracefully(threadId);
+      }
+
+      // 2) 兼容旧版离线 CLI 原生压缩兜底（仅在 ACP 路径失败且已释放热进程时）。
+      if (mode !== "native" && agySid && options.runNativeCompact) {
         const homePath = this.resolveHomePathForAccount(summary.agyAccount ?? null);
         try {
           await options.runNativeCompact({ homePath, sessionId: agySid });
           mode = "native";
         } catch (err) {
           console.warn(
-            `[AgySessionManager] 原生 compact 失败，回落应用侧摘要压缩 thread=${threadId}: ${
+            `[AgySessionManager] 离线 CLI compact 失败，回落应用侧摘要压缩 thread=${threadId}: ${
               err instanceof Error ? err.message : String(err)
             }`,
           );
@@ -3955,6 +4060,8 @@ export class AgySessionManager {
 
       let sysText: string;
       if (mode === "native") {
+        // 原生压缩保留了 agySessionId，清掉可能遗留的旧 contextSeed，避免后续重开新会话时误注入。
+        this.db.updateThread(threadId, { contextSeed: null });
         const prevStats = this.db.getContextStats(threadId);
         const resetStats = {
           ...prevStats,
@@ -4038,9 +4145,42 @@ export class AgySessionManager {
     const modelOption = managed.configOptions.find(
       (option) => option.id === "model" || option.category === "model",
     );
-    await this.setConfigOption(managed, modelOption?.id ?? "model", modelId);
-    const appliedModel = managed.modelId ?? modelId;
-    this.db.updateThread(threadId, { modelId: appliedModel, provider: "agy" });
+    const choices = flattenAcpConfigOptionChoices(modelOption);
+    const exactChoice = choices.some((entry) => entry.value === modelId);
+    let targetModelId = modelId;
+    let impliedThought: ThinkingLevel | null = null;
+    if (!exactChoice && choices.length > 0) {
+      // 兼容旧式带思考后缀的模型 ID（如 gemini-4-neon-xhigh → gemini-4-neon + thought_level=xhigh）
+      const family = choices
+        .map((entry) => entry.value)
+        .filter((candidate) => candidate && modelId.startsWith(`${candidate}-`))
+        .sort((a, b) => b.length - a.length)[0];
+      if (family) {
+        const suffix = modelId.slice(family.length + 1) as ThinkingLevel;
+        const thoughtOption = managed.configOptions.find(
+          (option) => option.category === "thought_level" || option.id === "thought_level",
+        );
+        const supportedThoughts = flattenAcpConfigOptionChoices(thoughtOption).map((c) => c.value);
+        targetModelId = family;
+        if (suffix && supportedThoughts.includes(suffix)) impliedThought = suffix;
+      }
+    }
+    await this.setConfigOption(managed, modelOption?.id ?? "model", targetModelId);
+    if (impliedThought) {
+      const thoughtOption = managed.configOptions.find(
+        (option) => option.category === "thought_level" || option.id === "thought_level",
+      );
+      await this.setConfigOption(managed, thoughtOption?.id ?? "thought_level", impliedThought).catch(() => {});
+    }
+    const appliedModel = managed.modelId ?? targetModelId;
+    const appliedThought = this.extractCurrentThinkingLevel(managed.configOptions);
+    this.db.updateThread(threadId, {
+      modelId: appliedModel,
+      provider: "agy",
+      ...(appliedThought && VALID_THINKING_LEVELS.has(appliedThought)
+        ? { thinkingLevel: appliedThought }
+        : {}),
+    });
     // 切换模型时立刻按新模型重算有效上下文上限与占比（参考 Kettu #3310），避免沿用旧模型的 512K/840K
     const prev = this.db.getContextStats(threadId);
     const resolved = resolveEffectiveContextWindow({
@@ -4346,7 +4486,7 @@ export class AgySessionManager {
     const subagentCutoff = now - SUBAGENT_IDLE_REAP_MS;
     // 无运行中工具时若静默超过 10 分钟，视为 provider/流卡死；prompt 未返回且工具仍在跑时不误杀。
     // prompt 已返回的后台任务若也长期无心跳，则允许收尾，避免 deferred turn 永久悬挂。
-    const stallCutoff = now - Math.max(this.config.turnStallMs * 3, 10 * 60_000);
+    const stallCutoff = now - Math.max(this.config.turnStallMs * 3, AGY_TURN_STALL_TIMEOUT_MS);
     for (const [threadId, managed] of [...this.sessions.entries()]) {
       if (!managed.activeTurn) {
         if (
@@ -4618,12 +4758,12 @@ export class AgySessionManager {
     }
 
     if (kind === "session_info_update") {
-      // agy 1.5.29 二进制里有这个通知：会话名/更新时间的动态更新。
-      // 只在标题还是占位值时采纳，绝不覆盖用户或我们生成好的会话名。
+      // agy 1.6.3 原生自动标题（同语言短句摘要）：用户未手动改名时采纳，
+      // 可自然覆盖首句截断的临时占位标题，但绝不覆盖用户手动改过的名字。
       const title = typeof update.title === "string" ? update.title.trim() : "";
-      if (title) {
+      if (title && !this.db.isThreadTitleLocked(managed.threadId)) {
         const summary = this.db.getThreadSummary(managed.threadId);
-        if (isPlaceholderThreadTitle(summary?.title)) {
+        if (summary && summary.title !== title) {
           this.db.updateThread(managed.threadId, { title: title.slice(0, 200) });
           this.broadcastShellSnapshot();
         }
@@ -4944,6 +5084,12 @@ export class AgySessionManager {
     const parsed = parseElicitationRequest(params);
     if (parsed.mode !== "form") {
       // 当前端仅支持 form 模式 elicitation，url 等其它模式按 ACP 规范直接 decline。
+      return Promise.resolve(v1Wrapped ? { action: { action: "decline" } } : { action: "decline" });
+    }
+    if (parsed.missingRequiredFieldIds.length > 0) {
+      console.warn(
+        `[AgySessionManager] elicitation 包含无法渲染的必填字段 (${parsed.missingRequiredFieldIds.join(",")})，直接 decline 避免提交残缺表单`,
+      );
       return Promise.resolve(v1Wrapped ? { action: { action: "decline" } } : { action: "decline" });
     }
     const requestId = crypto.randomUUID();

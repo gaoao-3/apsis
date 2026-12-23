@@ -310,6 +310,7 @@ export class KeyCodeDatabase {
         agy_mode TEXT,
         agy_permission TEXT,
         context_seed TEXT,
+        title_locked INTEGER NOT NULL DEFAULT 0,
         pi_provider TEXT,
         pi_model_id TEXT,
         last_error TEXT,
@@ -551,6 +552,9 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("harness_session_id")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN harness_session_id TEXT");
+    }
+    if (!threadColumns.has("title_locked")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
 
@@ -945,6 +949,12 @@ export class KeyCodeDatabase {
     return row ? { piSessionFile: row.pi_session_file } : null;
   }
 
+  isThreadTitleLocked(id: string): boolean {
+    const row = this.sqlite.prepare("SELECT title_locked FROM threads WHERE id = ?").get(id) as
+      | { title_locked: number | null }
+      | undefined;
+    return Boolean(row && Number(row.title_locked) === 1);
+  }
   updateThread(
     id: string,
     patch: Partial<{
@@ -967,6 +977,8 @@ export class KeyCodeDatabase {
       agyPermission: "follow" | "auto" | "ask";
       /** 切换引擎时要交接给新引擎的历史摘要，会话建立时消费一次。 */
       contextSeed: string | null;
+      /** 用户手动改名后锁定标题，agy 原生 session_info_update 不再覆盖。 */
+      titleLocked: boolean;
       piProvider: string | null;
       piModelId: string | null;
       lastError: string | null;
@@ -1003,6 +1015,9 @@ export class KeyCodeDatabase {
     mapField("agy_mode", patch.agyMode);
     mapField("agy_permission", patch.agyPermission);
     mapField("context_seed", patch.contextSeed);
+    if (patch.titleLocked !== undefined) {
+      mapField("title_locked", patch.titleLocked ? 1 : 0);
+    }
     mapField("pi_provider", patch.piProvider);
     mapField("pi_model_id", patch.piModelId);
     mapField("last_error", patch.lastError);

@@ -369,6 +369,7 @@ export class EngineRouter {
     const engine = this.engineFor(threadId);
     if (engine === "agy") {
       return this.agy.compactThread(threadId, {
+        customInstructions,
         buildSummarySeed: (messages) => buildContextSeed(messages),
         runNativeCompact: async ({ homePath, sessionId }) => {
           const caps = new AgyCapabilitiesService({ hostHome: homePath });

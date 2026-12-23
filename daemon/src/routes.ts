@@ -2015,6 +2015,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const wasActive = existing.status === "running" || existing.status === "waiting";
     ctx.db.updateThread(id, {
       title: body.title?.trim() || undefined,
+      ...(body.title?.trim() ? { titleLocked: true } : {}),
       pinnedAt: body.pinned === undefined ? undefined : body.pinned ? now : null,
       archivedAt: body.archived === undefined ? undefined : body.archived ? now : null,
       ...(body.archived === true && wasActive

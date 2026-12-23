@@ -297,7 +297,7 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
   };
 
   try {
-    const oldTs = Date.now() - 15 * 60_000;
+    const oldTs = Date.now() - 17 * 60_000;
     internals.sessions.set(runningThread.id, {
       threadId: runningThread.id,
       channelId: "agy",
@@ -2991,57 +2991,109 @@ test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk �
     const msgsAfterFallback = db.listMessages(thread.id);
     assert.match(msgsAfterFallback[msgsAfterFallback.length - 1]?.text ?? "", /压缩前 428,000 tokens/);
 
-    // 2. 托管版手动 compactThread：跳过 CLI，直接浓缩历史消息写入 contextSeed、重置 agySessionId 并落系统提示
-    const runtimeDir = path.join(dir, "antigravity", "runtime", "1.4.5");
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(runtimeDir, process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par"),
-      "#!/bin/sh\n",
-      { mode: 0o755 },
-    );
-    fs.writeFileSync(
-      path.join(runtimeDir, process.platform === "win32" ? "localharness_external.exe" : "localharness_external"),
-      "#!/bin/sh\n",
-      { mode: 0o755 },
-    );
-
-    db.updateThread(thread.id, { agySessionId: "s-old-managed" });
-    db.appendMessage({
-      id: "m1",
-      threadId: thread.id,
-      role: "user",
-      text: "请帮我重构 ACP 层",
-      thinking: null,
-      toolCalls: [],
-      attachments: [],
-      usage: null,
-      createdAt: new Date().toISOString(),
-    });
-    db.appendMessage({
-      id: "m2",
-      threadId: thread.id,
-      role: "assistant",
-      text: "已完成协议抽离与单测验证",
-      thinking: null,
-      toolCalls: [],
-      attachments: [],
-      usage: null,
-      createdAt: new Date().toISOString(),
-    });
-
-    const compactRes = await manager.compactThread(thread.id, {
-      buildSummarySeed: (msgs) => `SUMMARY(${msgs.length}): ${msgs.map((m) => m.text).join(" | ")}`,
-      runNativeCompact: async () => {
-        throw new Error("托管版不应调用 CLI nativeCompact");
+    // 2a. 托管版手动 compactThread：优先走 ACP 原地原生 /compact，保留 agySessionId 与热态进程
+    const mkCompactProc = (failPrompt: boolean, prompts: string[]) => ({
+      isClosed: false,
+      notify() {},
+      kill() {
+        this.isClosed = true;
+      },
+      request(method: string, params?: { prompt?: Array<{ text?: string }> }) {
+        if (method === "session/prompt") {
+          const text = params?.prompt?.[0]?.text ?? "";
+          prompts.push(text);
+          return failPrompt ? Promise.reject(new Error("Method not found")) : Promise.resolve({ stopReason: "end_turn" });
+        }
+        return Promise.resolve({});
       },
     });
-    assert.equal(compactRes.mode, "summary");
-    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, false);
-    assert.equal(db.getThreadSummary(thread.id)?.agySessionId, null);
-    assert.match(db.getContextSeed(thread.id) ?? "", /SUMMARY\(2\)/);
-    const finalMsgs = db.listMessages(thread.id);
-    assert.equal(finalMsgs[finalMsgs.length - 1]?.role, "system");
-    assert.match(finalMsgs[finalMsgs.length - 1]?.text ?? "", /已浓缩 2 条历史消息/);
+    const mkManagedFor = (t: { id: string; cwd: string; channelId?: string | null }, sessionId: string, proc: unknown) => ({
+      threadId: t.id,
+      channelId: t.channelId ?? "agy",
+      proc,
+      sessionId,
+      cwd: t.cwd,
+      accountId: null,
+      modelId: "gemini-4-neon",
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompts: new Set(),
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: "default",
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    });
+    const appendTurnPair = (threadId: string) => {
+      db.appendMessage({
+        id: `${threadId}-m1`,
+        threadId,
+        role: "user",
+        text: "请帮我重构 ACP 层",
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      });
+      db.appendMessage({
+        id: `${threadId}-m2`,
+        threadId,
+        role: "assistant",
+        text: "已完成协议抽离与单测验证",
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      });
+    };
+
+    const nativeThread = db.createThread({ projectId: null, title: "原生压缩", cwd: thread.cwd, engine: "agy" });
+    db.updateThread(nativeThread.id, { agySessionId: "s-native-acp" });
+    appendTurnPair(nativeThread.id);
+    const nativePrompts: string[] = [];
+    internals.sessions.set(nativeThread.id, mkManagedFor(nativeThread, "s-native-acp", mkCompactProc(false, nativePrompts)));
+
+    const nativeCompactRes = await manager.compactThread(nativeThread.id, {
+      customInstructions: "保留迁移决策",
+      buildSummarySeed: () => "SHOULD_NOT_BE_USED",
+    });
+    assert.equal(nativeCompactRes.mode, "native");
+    assert.deepEqual(nativePrompts, ["/compact 保留迁移决策"]);
+    assert.equal(db.getThreadSummary(nativeThread.id)?.agySessionId, "s-native-acp");
+    assert.equal(db.getThreadSummary(nativeThread.id)?.isCompacting, false);
+    assert.equal(db.getContextSeed(nativeThread.id), null);
+    assert.ok(internals.sessions.has(nativeThread.id), "ACP 原生压缩后热态会话继续保留");
+    assert.match(
+      db.listMessages(nativeThread.id).at(-1)?.text ?? "",
+      /Antigravity 原生历史压缩/,
+    );
+    internals.sessions.delete(nativeThread.id);
+
+    // 2b. ACP 原生 /compact 失败时安全回落应用侧摘要压缩（agySessionId 置空、contextSeed 写入摘要）
+    const fbThread = db.createThread({ projectId: null, title: "回落摘要", cwd: thread.cwd, engine: "agy" });
+    db.updateThread(fbThread.id, { agySessionId: "s-fb-acp", contextSeed: "OLD_SEED" });
+    appendTurnPair(fbThread.id);
+    const fbPrompts: string[] = [];
+    internals.sessions.set(fbThread.id, mkManagedFor(fbThread, "s-fb-acp", mkCompactProc(true, fbPrompts)));
+
+    const fbRes = await manager.compactThread(fbThread.id, {
+      buildSummarySeed: (msgs) => `SUMMARY(${msgs.length}): ${msgs.map((m) => m.text).join(" | ")}`,
+    });
+    assert.deepEqual(fbPrompts, ["/compact"]);
+    assert.equal(fbRes.mode, "summary");
+    assert.equal(db.getThreadSummary(fbThread.id)?.isCompacting, false);
+    assert.equal(db.getThreadSummary(fbThread.id)?.agySessionId, null);
+    assert.match(db.getContextSeed(fbThread.id) ?? "", /SUMMARY\(2\)/);
+    assert.match(db.listMessages(fbThread.id).at(-1)?.text ?? "", /已浓缩 2 条历史消息/);
 
     // 3. clearThreadContext 必须清除残留 contextSeed
     await manager.clearThreadContext(thread.id);
@@ -3405,9 +3457,326 @@ test("DEFAULT_AGY_SLASH_COMMANDS 包含 /usage 且 normalizeAgyAvailableCommands
   ]);
   assert.deepEqual(
     normalized.map((c) => c.name),
-    ["usage", "plan", "compact", "goal", "a11y-debugging"],
+    ["usage", "default", "accept-edits", "compact", "goal", "a11y-debugging"],
   );
+  assert.equal(normalized.some((c) => c.name === "plan"), false, "plan 不应出现在斜杠命令推荐里造成假切模式");
   assert.equal(normalized[0]?.description, "查看当前会话上下文、累计 Token 与账号实时额度");
+});
+
+test("sendMessage 斜杠模式命令映射：/plan 给提示不发模型，/default 与 /accept-edits 走真实 set_mode", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const internals = manager as unknown as { sessions: Map<string, Record<string, unknown>> };
+    const t = db.createThread({ projectId: null, title: "模式斜杠", cwd: "/tmp/keycode", engine: "agy" });
+
+    // 1. /plan 返回 system 提示，不拉起会话、不消耗模型
+    const hint = await manager.sendMessage({ threadId: t.id, text: "/plan", mode: "auto" });
+    assert.equal(hint.disposition, "mode_hint");
+    assert.equal(hint.message.role, "system");
+    assert.match(hint.message.text, /模式选择器/);
+    assert.equal(internals.sessions.size, 0);
+    assert.equal(db.listMessages(t.id).length, 1);
+
+    // 2. /accept-edits 与 /default 走真实 session/set_mode 且零 session/prompt
+    const setModes: string[] = [];
+    const prompts: string[] = [];
+    const proc = {
+      isClosed: false,
+      notify() {},
+      kill() {
+        proc.isClosed = true;
+      },
+      request(method: string, params?: { modeId?: string; prompt?: Array<{ text?: string }> }) {
+        if (method === "session/set_mode" && params?.modeId) setModes.push(params.modeId);
+        if (method === "session/prompt") prompts.push(params?.prompt?.[0]?.text ?? "");
+        return Promise.resolve({});
+      },
+    };
+    const session: Record<string, unknown> = {
+      threadId: t.id,
+      channelId: t.channelId ?? "agy",
+      proc,
+      sessionId: "s-mode-slash",
+      cwd: t.cwd,
+      accountId: null,
+      modelId: "gemini-4-neon",
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompts: new Set(),
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [
+        { id: "default", name: "Default" },
+        { id: "accept-edits", name: "Accept edits" },
+      ],
+      currentModeId: "default",
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "ask",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(t.id, session);
+    db.updateThread(t.id, { agySessionId: "s-mode-slash" });
+
+    const r1 = await manager.sendMessage({ threadId: t.id, text: "  /accept-edits  ", mode: "auto" });
+    assert.equal(r1.disposition, "mode_changed");
+    assert.deepEqual(setModes, ["accept-edits"]);
+    assert.equal(db.getThreadSummary(t.id)?.agyMode, "accept-edits");
+    assert.equal(db.getThreadSummary(t.id)?.agyPermission, "follow");
+
+    const r2 = await manager.sendMessage({ threadId: t.id, text: "/default", mode: "auto" });
+    assert.equal(r2.disposition, "mode_changed");
+    assert.deepEqual(setModes, ["accept-edits", "default"]);
+    assert.equal(db.getThreadSummary(t.id)?.agyMode, "default");
+    assert.equal(db.getThreadSummary(t.id)?.agyPermission, "ask");
+    assert.deepEqual(prompts, [], "模式斜杠绝不发送 session/prompt");
+
+    // 3. 运行中切模式被拒绝
+    session.activeTurn = { promptCompleted: false };
+    await assert.rejects(
+      () => manager.sendMessage({ threadId: t.id, text: "/default", mode: "auto" }),
+      /正在运行/,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("模型目录以 configOptions 为准且 updateModel 自动拆解旧式 -high/-xhigh 后缀", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      applySessionSetup: (s: Record<string, unknown>, result: unknown) => void;
+    };
+    const t = db.createThread({ projectId: null, title: "模型后缀拆解", cwd: "/tmp/keycode", engine: "agy" });
+    const baseConfig = [
+      {
+        id: "model",
+        category: "model",
+        currentValue: "gemini-4-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini Neon" },
+          { value: "gemini-4-carbon", name: "Gemini Carbon" },
+        ],
+      },
+      {
+        id: "thought_level",
+        category: "thought_level",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "Extra" },
+        ],
+      },
+    ];
+    const cfgCalls: Array<{ configId: string; value: string }> = [];
+    const proc = {
+      isClosed: false,
+      notify() {},
+      kill() {
+        proc.isClosed = true;
+      },
+      request(method: string, params?: { configId?: string; value?: string }) {
+        if (method === "session/set_config_option" && params?.configId && params.value) {
+          cfgCalls.push({ configId: params.configId, value: params.value });
+          const opts = session.configOptions as Array<{ id: string; currentValue: string }>;
+          const opt = opts.find((o) => o.id === params.configId);
+          if (opt) opt.currentValue = params.value;
+          return Promise.resolve({ configOptions: session.configOptions });
+        }
+        return Promise.resolve({});
+      },
+    };
+    const session: Record<string, unknown> = {
+      threadId: t.id,
+      channelId: t.channelId ?? "agy",
+      proc,
+      sessionId: "s-model-test",
+      cwd: t.cwd,
+      accountId: null,
+      modelId: "gemini-4-neon",
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompts: new Set(),
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: structuredClone(baseConfig),
+      availableModes: [],
+      currentModeId: "default",
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "ask",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.applySessionSetup(session, {
+      sessionId: "s-model-test",
+      models: {
+        currentModelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+          { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+          { modelId: "gemini-4-carbon", name: "Gemini Carbon" },
+        ],
+      },
+      configOptions: session.configOptions,
+      modes: { currentModeId: "default", availableModes: [] },
+    });
+    assert.deepEqual(
+      (session.models as Array<{ modelId: string }>).map((m) => m.modelId),
+      ["gemini-4-neon", "gemini-4-carbon"],
+      "managed.models 应以 configOptions 的权威模型列表为准",
+    );
+
+    internals.sessions.set(t.id, session);
+    await manager.updateModel(t.id, "gemini-4-carbon-xhigh");
+    assert.deepEqual(cfgCalls, [
+      { configId: "model", value: "gemini-4-carbon" },
+      { configId: "thought_level", value: "xhigh" },
+    ]);
+    assert.equal(db.getThreadSummary(t.id)?.modelId, "gemini-4-carbon");
+    assert.equal(db.getThreadSummary(t.id)?.thinkingLevel, "xhigh");
+  } finally {
+    cleanup();
+  }
+});
+
+test("session_info_update 采纳原生自动标题但绝不覆盖手动改名（titleLocked）", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      onNotification: (s: Record<string, unknown>, method: string, params: unknown) => void;
+    };
+    const t = db.createThread({ projectId: null, title: "首句截断的临时标题", cwd: "/tmp/keycode", engine: "agy" });
+    assert.equal(db.isThreadTitleLocked(t.id), false);
+    const session = {
+      threadId: t.id,
+      sessionId: "s-title-native",
+      proc: { isClosed: false, notify() {}, request: () => Promise.resolve({}), kill() {} },
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+      queue: [],
+      notify() {},
+      kill() {},
+      activeTurn: null,
+      lastActivityAt: Date.now(),
+    };
+    internals.sessions.set(t.id, session);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-title-native",
+      update: { sessionUpdate: "session_info_update", title: "重构 ACP 权限队列" },
+    });
+    assert.equal(db.getThreadSummary(t.id)?.title, "重构 ACP 权限队列");
+
+    // 用户手动改名上锁后，后续自动标题不再覆盖
+    db.updateThread(t.id, { title: "手动锁定的名字", titleLocked: true });
+    assert.equal(db.isThreadTitleLocked(t.id), true);
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-title-native",
+      update: { sessionUpdate: "session_info_update", title: "后来的自动标题" },
+    });
+    assert.equal(db.getThreadSummary(t.id)?.title, "手动锁定的名字");
+  } finally {
+    cleanup();
+  }
+});
+
+test("elicitation 含无法渲染的必填字段时立即 decline 且不生成卡片；卡死线 16 分钟不误杀 11 分钟静默", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      onAgentRequest: (s: Record<string, unknown>, method: string, params: unknown) => Promise<unknown>;
+      reapIdle: () => void;
+    };
+    const t = db.createThread({ projectId: null, title: "防卡死测试", cwd: "/tmp/keycode", engine: "agy" });
+    db.updateThread(t.id, { status: "running", agySessionId: "s-stall-test" });
+    const proc = {
+      isClosed: false,
+      notify() {},
+      kill() {
+        proc.isClosed = true;
+      },
+      request(method: string) {
+        if (method === "session/prompt") return new Promise(() => {});
+        return Promise.resolve({});
+      },
+    };
+    const session: Record<string, unknown> = {
+      threadId: t.id,
+      channelId: t.channelId ?? "agy",
+      proc,
+      sessionId: "s-stall-test",
+      cwd: t.cwd,
+      accountId: null,
+      modelId: "gemini-4-neon",
+      lastActivityAt: Date.now(),
+      activeTurn: {
+        messageId: "m-stall",
+        text: "部分输出",
+        thinking: "",
+        toolCalls: new Map(),
+        startedAt: Date.now() - 11 * 60_000,
+        promptCompleted: false,
+        contextUsed: 0,
+        contextWindow: 0,
+        usage: null,
+      },
+      inFlightPrompts: new Set(),
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: "default",
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(t.id, session);
+
+    // 1. elicitation required 包含未出现在 properties/不受支持的字段 -> 立即 decline
+    const missingRequired = await internals.onAgentRequest(session, "elicitation/create", {
+      mode: "form",
+      message: "请补充信息",
+      requestedSchema: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name", "unsupported_obj"],
+      },
+    });
+    assert.deepEqual(missingRequired, { action: "decline" });
+    assert.equal(db.getLatestPendingRequest(t.id), null);
+    assert.equal((session.pendingElicitations as Map<string, unknown>).size, 0);
+
+    // 2. 11 分钟无输出（agy 正在做第二次 5m 流重试）：超过旧 10 分钟线但低于新 16 分钟线，不应被收割
+    session.lastActivityAt = Date.now() - 11 * 60_000;
+    internals.reapIdle();
+    assert.ok(session.activeTurn !== null, "11 分钟静默仍在 agy 两轮重试窗口内，不得提前杀掉");
+    assert.ok(internals.sessions.has(t.id));
+
+    // 3. 17 分钟完全无输出且无运行工具：超过 16 分钟阈值正常收尾
+    session.lastActivityAt = Date.now() - 17 * 60_000;
+    internals.reapIdle();
+    assert.equal(session.activeTurn, null);
+    assert.equal(db.getThreadSummary(t.id)?.status, "error");
+  } finally {
+    cleanup();
+  }
 });
 
 test("agy 渠道能力声明 steering=true 且 seedBuiltinChannels 自动升级既有库记录", () => {

@@ -3394,8 +3394,8 @@ export function createApiRouter(ctx: AppContext): Hono {
           : undefined,
         branchPrefix: body.branchPrefix ?? null,
         runSetupScript: body.runSetupScript,
-        nativeFork: async (sourceThreadId, targetCwd) =>
-          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd),
+        nativeFork: async (sourceThreadId, targetCwd, forkAcpMessageId) =>
+          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd, forkAcpMessageId),
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",

@@ -54,6 +54,7 @@ import {
   flattenAcpConfigOptionChoices,
   isReplaySessionUpdate,
   parsePermissionOptions,
+  readSessionUpdateMessageId,
   readSessionUpdateSessionId,
 } from "../acp/protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks } from "../acp/runtime.ts";
@@ -162,6 +163,8 @@ const AGY_VERSION_PROBE_TIMEOUT_MS = 5_000;
 /** 冒充 Zed 时使用其公开版本号；正常路径上报自己的客户端名与版本。 */
 const KEYCODE_ACP_CLIENT_VERSION = "0.9.16";
 const STREAM_FLUSH_INTERVAL_MS = 50;
+/** 16 路并发 tool_call 突发时的短微合并窗口：首工具立推，后续 16ms 合批广播。 */
+const TOOL_BURST_FLUSH_INTERVAL_MS = 16;
 const VALID_THINKING_LEVELS = new Set<string>([
   "off",
   "minimal",
@@ -237,6 +240,8 @@ export function mergeAcpUsageRecords(
 
 interface ActiveTurn {
   readonly messageId: string;
+  /** 最近一次收到的 ACP 原生 step-keyed `messageId`，用于轮次级 `session/fork`。 */
+  acpMessageId?: string | null;
   text: string;
   thinking: string;
   readonly toolCalls: Map<string, ToolCallRecord>;
@@ -995,10 +1000,14 @@ export const DEFAULT_ACP_PROMPT_CAPABILITIES: AcpPromptCapabilities = {
   embeddedContext: false,
 };
 
-/** 单文件内联媒体原始字节上限（15 MB，留足 Base64 膨胀余量，避免触发 agy -32602）。 */
-export const MAX_AGY_INLINE_MEDIA_ITEM_BYTES = 15 * 1024 * 1024;
-/** 单轮 prompt 所有内联媒体原始字节总上限（18 MB，防止多附件叠加触发 agy total inline media limit）。 */
-export const MAX_AGY_INLINE_MEDIA_TOTAL_BYTES = 18 * 1024 * 1024;
+/** 单文件内联媒体原始字节上限（实测 agy 1.6.3 为精确 20 MiB，超出回 `-32602 media exceeds 20MB limit`）。 */
+export const MAX_AGY_INLINE_MEDIA_ITEM_BYTES = 20 * 1024 * 1024;
+/** 单轮 prompt 内联媒体原始字节总上限（实测 agy 1.6.3 为精确 30 MiB = 31,457,280 B，超出回 `-32602 total inline media exceeds 30MB limit`；64 MiB 是模型上下文媒体预算而非 ACP 入口限额）。 */
+export const MAX_AGY_INLINE_MEDIA_TOTAL_BYTES = 30 * 1024 * 1024;
+/** 零 base64 的 `resource_link`（PDF/视频 URI）单文件预算（64 MiB 为 daemon 侧保守上限；不消耗 base64 内联配额，实测 agy 1.6.3 读 70 MiB PDF 链接可正常 end_turn）。 */
+export const MAX_AGY_RESOURCE_LINK_ITEM_BYTES = 64 * 1024 * 1024;
+/** 零 base64 的 `resource_link`（PDF/视频 URI）单轮总预算（64 MiB，独立计算，不挤占图片/音频 base64 内联配额）。 */
+export const MAX_AGY_RESOURCE_LINK_TOTAL_BYTES = 64 * 1024 * 1024;
 
 export type { AcpPromptMediaBlock };
 
@@ -1241,13 +1250,22 @@ export function buildAgyPromptPayload(input: {
   readonly modelName?: string | null;
   readonly maxItemBytes?: number;
   readonly maxTotalBytes?: number;
+  readonly maxResourceLinkItemBytes?: number;
+  readonly maxResourceLinkTotalBytes?: number;
 }): { readonly text: string; readonly media: readonly AcpPromptMediaBlock[] } {
   const maxItemBytes = input.maxItemBytes ?? MAX_AGY_INLINE_MEDIA_ITEM_BYTES;
   const maxTotalBytes = input.maxTotalBytes ?? MAX_AGY_INLINE_MEDIA_TOTAL_BYTES;
+  const useSeparateResourceLinkBudget =
+    (input.maxItemBytes === undefined && input.maxTotalBytes === undefined) ||
+    input.maxResourceLinkItemBytes !== undefined ||
+    input.maxResourceLinkTotalBytes !== undefined;
+  const maxResourceLinkItemBytes = input.maxResourceLinkItemBytes ?? MAX_AGY_RESOURCE_LINK_ITEM_BYTES;
+  const maxResourceLinkTotalBytes = input.maxResourceLinkTotalBytes ?? MAX_AGY_RESOURCE_LINK_TOTAL_BYTES;
   const acceptsVideo = agyModelAcceptsVideo(input.modelId, input.modelName);
   const media: AcpPromptMediaBlock[] = [];
   const notes: string[] = [];
   let totalMediaBytes = 0;
+  let totalResourceLinkBytes = 0;
 
   for (const att of input.attachments) {
     const fallbackNote = `[用户上传文件: ${att.name} | 路径: ${att.path}]`;
@@ -1266,16 +1284,20 @@ export function buildAgyPromptPayload(input: {
         notes.push(fallbackNote);
         continue;
       }
+      const itemCap = useSeparateResourceLinkBudget ? maxResourceLinkItemBytes : maxItemBytes;
+      const totalCap = useSeparateResourceLinkBudget ? maxResourceLinkTotalBytes : maxTotalBytes;
+      const usedBytes = useSeparateResourceLinkBudget ? totalResourceLinkBytes : totalMediaBytes;
       if (
         !stat.isFile() ||
         stat.size === 0 ||
-        stat.size > maxItemBytes ||
-        totalMediaBytes + stat.size > maxTotalBytes
+        stat.size > itemCap ||
+        usedBytes + stat.size > totalCap
       ) {
         notes.push(fallbackNote);
         continue;
       }
-      totalMediaBytes += stat.size;
+      if (useSeparateResourceLinkBudget) totalResourceLinkBytes += stat.size;
+      else totalMediaBytes += stat.size;
       media.push({
         type: "resource_link",
         uri: pathToFileURL(path.resolve(att.path)).href,
@@ -1431,6 +1453,7 @@ interface ManagedAgySession {
   /** 回合已被外部（看门狗 / 用户中断）强行收尾，后续 promise 回包不应再改状态。 */
   settledExternally: boolean;
   streamFlushTimer: NodeJS.Timeout | null;
+  streamFlushDelayMs?: number | null;
   /** 当前正在进行的 ACP 自动历史压缩缓冲（`compaction_summary_chunk`）。 */
   compactionSummaryBuffer?: string;
   /** 本会话是否调用过子代理/swarm/workflow 工具（用于空闲后加速回收整棵子进程树）。 */
@@ -1535,12 +1558,33 @@ export class AgySessionManager {
       ...this.ensureInFlight.keys(),
     ]);
     const closing: Promise<void>[] = [];
+    let statusChanged = false;
     for (const threadId of threadIds) {
       this.bumpEpoch(threadId);
       const managed = this.sessions.get(threadId);
-      if (managed) {
-        closing.push(this.killSessionResources(managed));
+      if (!managed) continue;
+      // 外部停服（运行时升级 / 切账号）：daemon 不会像重启那样再跑 resetStaleRunningThreads()。
+      // 先落盘当前回合已流出的半截内容并清空 activeTurn / liveStream，再回收进程，
+      // 最后把仍处于 running/waiting/isCompacting 的线程标为 interrupted（与 abortThread 的 status 语义一致，不触发完成/失败推送）。
+      if (managed.activeTurn) {
+        this.finishTurn(managed, null, null);
       }
+      closing.push(this.killSessionResources(managed));
+      const summary = this.db.getThreadSummary(threadId);
+      if (
+        summary &&
+        (summary.status === "running" || summary.status === "waiting" || summary.isCompacting)
+      ) {
+        this.db.updateThread(threadId, {
+          status: "interrupted",
+          isCompacting: false,
+          lastError: null,
+        });
+        statusChanged = true;
+      }
+    }
+    if (statusChanged) {
+      this.broadcastShellSnapshot();
     }
     if (closing.length > 0) {
       await Promise.allSettled(closing);
@@ -2050,6 +2094,7 @@ export class AgySessionManager {
   async forkNativeSession(
     sourceThreadId: string,
     targetCwd: string,
+    forkMessageId?: string | null,
   ): Promise<{ readonly sessionId: string; readonly sourceSessionId: string } | null> {
     const managed = this.sessions.get(sourceThreadId);
     const sourceSessionId = managed?.sessionId;
@@ -2060,6 +2105,7 @@ export class AgySessionManager {
         { projectId: sourceSummary?.projectId ?? null },
         targetCwd,
       );
+      const cleanForkMessageId = forkMessageId?.trim() || null;
       const opened = await managed.runtime.forkSession<AgyModel>({
         sessionId: sourceSessionId,
         cwd: targetCwd,
@@ -2068,9 +2114,10 @@ export class AgySessionManager {
         // 新线程稍后 session/resume 时会注入属于自己的 spec。
         mcpServers: [],
         additionalDirectories,
+        ...(cleanForkMessageId ? { forkMessageId: cleanForkMessageId } : {}),
       });
       console.log(
-        `[AgySessionManager] 原生分叉 thread=${sourceThreadId} ${sourceSessionId} -> ${opened.sessionId}`,
+        `[AgySessionManager] 原生分叉 thread=${sourceThreadId} ${sourceSessionId} -> ${opened.sessionId}${cleanForkMessageId ? ` (messageId=${cleanForkMessageId})` : ""}`,
       );
       return { sessionId: opened.sessionId, sourceSessionId };
     } catch (err) {
@@ -3430,6 +3477,7 @@ export class AgySessionManager {
       clearTimeout(managed.streamFlushTimer);
       managed.streamFlushTimer = null;
     }
+    managed.streamFlushDelayMs = null;
   }
 
   async sendMessage(input: {
@@ -3565,6 +3613,7 @@ export class AgySessionManager {
     const startedAt = Date.now();
     const turn: ActiveTurn = {
       messageId: crypto.randomUUID(),
+      acpMessageId: null,
       text: "",
       thinking: "",
       toolCalls: new Map(),
@@ -4022,6 +4071,59 @@ export class AgySessionManager {
     return this.respondUiRequest(threadId, requestId, { value });
   }
 
+  /**
+   * 推进并发待审批 / 待填表请求队列（FIFO）：
+   * 16 路并发工具同时触发多条 `session/request_permission` / `elicitation/create` 时，
+   * 解决或超时当前项后若仍有存活请求，则保持 `waiting` 并立即广播下一条卡片，绝不误清为空。
+   */
+  private advancePendingUiRequest(
+    managed: ManagedAgySession,
+    options?: { readonly updateStatusOnEmpty?: boolean },
+  ): void {
+    const threadId = managed.threadId;
+    const nextReq = this.db
+      .listPendingRequests(threadId)
+      .find(
+        (req) => managed.pendingPermissions.has(req.id) || managed.pendingElicitations.has(req.id),
+      );
+    if (nextReq) {
+      this.db.updateThread(threadId, { status: "waiting" });
+      this.bus.broadcastThread(threadId, {
+        type: "ui.request",
+        payload: { threadId, request: nextReq },
+      });
+      const waitSummary = this.db.getThreadSummary(threadId);
+      if (waitSummary) {
+        const notifyParts = [
+          nextReq.title,
+          nextReq.autoReview?.reason ? `（${nextReq.autoReview.reason}）` : "",
+          nextReq.message ? `：${nextReq.message}` : "",
+        ].filter(Boolean);
+        this.bus.broadcastAll({
+          type: "thread.settled",
+          payload: {
+            threadId,
+            kind: "needs-input",
+            title: waitSummary.title,
+            body: notifyParts.join("").slice(0, 200),
+            requestId: nextReq.id,
+            requestMethod: nextReq.method,
+          },
+        });
+      }
+      this.broadcastShellSnapshot();
+      return;
+    }
+    if (options?.updateStatusOnEmpty !== false) {
+      this.db.updateThread(threadId, { status: "running" });
+    }
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: null },
+    });
+    this.broadcastShellSnapshot();
+  }
+
   respondUiRequest(
     threadId: string,
     requestId: string,
@@ -4054,12 +4156,7 @@ export class AgySessionManager {
         );
         elicitation.resolve(wrapElicitation({ action: "accept", content }));
       }
-      this.db.updateThread(threadId, { status: "running" });
-      this.bus.broadcastThread(threadId, {
-        type: "ui.request",
-        payload: { threadId, request: null },
-      });
-      this.broadcastShellSnapshot();
+      this.advancePendingUiRequest(managed);
       return true;
     }
 
@@ -4071,12 +4168,7 @@ export class AgySessionManager {
       clearTimeout(pending.timer);
       this.db.deletePendingRequest(requestId);
       pending.resolve({ outcome: { outcome: "cancelled" } });
-      this.db.updateThread(threadId, { status: "running" });
-      this.bus.broadcastThread(threadId, {
-        type: "ui.request",
-        payload: { threadId, request: null },
-      });
-      this.broadcastShellSnapshot();
+      this.advancePendingUiRequest(managed);
       return true;
     }
 
@@ -4102,12 +4194,7 @@ export class AgySessionManager {
       clearTimeout(pending.timer);
       this.db.deletePendingRequest(requestId);
       pending.resolve({ outcome: { outcome: "cancelled" } });
-      this.db.updateThread(threadId, { status: "running" });
-      this.bus.broadcastThread(threadId, {
-        type: "ui.request",
-        payload: { threadId, request: null },
-      });
-      this.broadcastShellSnapshot();
+      this.advancePendingUiRequest(managed);
       return false;
     }
     const optionId = matched.optionId;
@@ -4115,12 +4202,7 @@ export class AgySessionManager {
     clearTimeout(pending.timer);
     this.db.deletePendingRequest(requestId);
     pending.resolve({ outcome: { outcome: "selected", optionId } });
-    this.db.updateThread(threadId, { status: "running" });
-    this.bus.broadcastThread(threadId, {
-      type: "ui.request",
-      payload: { threadId, request: null },
-    });
-    this.broadcastShellSnapshot();
+    this.advancePendingUiRequest(managed);
     return true;
   }
 
@@ -4350,6 +4432,10 @@ export class AgySessionManager {
     const turn = managed.activeTurn;
 
     if (kind === "agent_message_chunk") {
+      const acpMsgId = readSessionUpdateMessageId(params);
+      if (turn && acpMsgId) {
+        turn.acpMessageId = acpMsgId;
+      }
       const text = chunkText(update.content);
       if (turn && text) {
         if (turn.needsParagraphBreak) {
@@ -4365,6 +4451,10 @@ export class AgySessionManager {
     }
 
     if (kind === "agent_thought_chunk") {
+      const acpMsgId = readSessionUpdateMessageId(params);
+      if (turn && acpMsgId) {
+        turn.acpMessageId = acpMsgId;
+      }
       const text = chunkText(update.content);
       if (turn && text) {
         if (turn.needsThinkingBreak) {
@@ -4381,9 +4471,13 @@ export class AgySessionManager {
 
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (!turn) return;
-      const shouldFlushImmediately = this.upsertToolCall(managed, turn, update as AcpToolCall);
-      if (shouldFlushImmediately) {
-        this.flushStream(managed);
+      const shouldFlushUrgently = this.upsertToolCall(managed, turn, update as AcpToolCall);
+      if (shouldFlushUrgently) {
+        if (turn.toolCalls.size <= 1 || turn.promptCompleted) {
+          this.flushStream(managed);
+        } else {
+          this.scheduleStreamFlush(managed, TOOL_BURST_FLUSH_INTERVAL_MS);
+        }
       } else {
         this.scheduleStreamFlush(managed);
       }
@@ -4784,15 +4878,19 @@ export class AgySessionManager {
       prefill: null,
       createdAt: new Date().toISOString(),
     };
+    const hadActivePrompt =
+      managed.pendingPermissions.size > 0 || managed.pendingElicitations.size > 0;
     this.db.savePendingRequest(pendingReq);
     this.db.updateThread(managed.threadId, { status: "waiting" });
-    this.bus.broadcastThread(managed.threadId, {
-      type: "ui.request",
-      payload: { threadId: managed.threadId, request: pendingReq },
-    });
+    if (!hadActivePrompt) {
+      this.bus.broadcastThread(managed.threadId, {
+        type: "ui.request",
+        payload: { threadId: managed.threadId, request: pendingReq },
+      });
+    }
     this.broadcastShellSnapshot();
     const waitSummary = this.db.getThreadSummary(managed.threadId);
-    if (waitSummary) {
+    if (!hadActivePrompt && waitSummary) {
       const notifyParts = [
         requestTitle,
         autoReview?.reason ? `（${autoReview.reason}）` : "",
@@ -4815,18 +4913,9 @@ export class AgySessionManager {
       const timer = setTimeout(() => {
         managed.pendingPermissions.delete(requestId);
         this.db.deletePendingRequest(requestId);
-        this.bus.broadcastThread(managed.threadId, {
-          type: "ui.request",
-          payload: { threadId: managed.threadId, request: null },
+        this.advancePendingUiRequest(managed, {
+          updateStatusOnEmpty: Boolean(managed.activeTurn),
         });
-        if (
-          managed.activeTurn &&
-          managed.pendingPermissions.size === 0 &&
-          managed.pendingElicitations.size === 0
-        ) {
-          this.db.updateThread(managed.threadId, { status: "running" });
-          this.broadcastShellSnapshot();
-        }
         if (isQuestion || options.length === 0) {
           resolve({ outcome: { outcome: "cancelled" } });
           return;
@@ -4870,15 +4959,19 @@ export class AgySessionManager {
       prefill: null,
       createdAt: new Date().toISOString(),
     };
+    const hadActivePrompt =
+      managed.pendingPermissions.size > 0 || managed.pendingElicitations.size > 0;
     this.db.savePendingRequest(pendingReq);
     this.db.updateThread(managed.threadId, { status: "waiting" });
-    this.bus.broadcastThread(managed.threadId, {
-      type: "ui.request",
-      payload: { threadId: managed.threadId, request: pendingReq },
-    });
+    if (!hadActivePrompt) {
+      this.bus.broadcastThread(managed.threadId, {
+        type: "ui.request",
+        payload: { threadId: managed.threadId, request: pendingReq },
+      });
+    }
     this.broadcastShellSnapshot();
     const waitSummary = this.db.getThreadSummary(managed.threadId);
-    if (waitSummary) {
+    if (!hadActivePrompt && waitSummary) {
       this.bus.broadcastAll({
         type: "thread.settled",
         payload: {
@@ -4896,18 +4989,9 @@ export class AgySessionManager {
       const timer = setTimeout(() => {
         managed.pendingElicitations.delete(requestId);
         this.db.deletePendingRequest(requestId);
-        this.bus.broadcastThread(managed.threadId, {
-          type: "ui.request",
-          payload: { threadId: managed.threadId, request: null },
+        this.advancePendingUiRequest(managed, {
+          updateStatusOnEmpty: Boolean(managed.activeTurn),
         });
-        if (
-          managed.activeTurn &&
-          managed.pendingPermissions.size === 0 &&
-          managed.pendingElicitations.size === 0
-        ) {
-          this.db.updateThread(managed.threadId, { status: "running" });
-          this.broadcastShellSnapshot();
-        }
         resolve(v1Wrapped ? { action: { action: "cancel" } } : { action: "cancel" });
       }, PERMISSION_TIMEOUT_MS);
       managed.pendingElicitations.set(requestId, {
@@ -4996,6 +5080,7 @@ export class AgySessionManager {
       attachments: [],
       usage: usageRecord,
       createdAt: nowIso,
+      ...(turn.acpMessageId ? { acpMessageId: turn.acpMessageId } : {}),
     };
 
     if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
@@ -5400,12 +5485,18 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
   }
 
-  private scheduleStreamFlush(managed: ManagedAgySession): void {
-    if (managed.streamFlushTimer) return;
+  private scheduleStreamFlush(managed: ManagedAgySession, delayMs = STREAM_FLUSH_INTERVAL_MS): void {
+    if (managed.streamFlushTimer) {
+      if ((managed.streamFlushDelayMs ?? STREAM_FLUSH_INTERVAL_MS) <= delayMs) return;
+      clearTimeout(managed.streamFlushTimer);
+      managed.streamFlushTimer = null;
+    }
+    managed.streamFlushDelayMs = delayMs;
     managed.streamFlushTimer = setTimeout(() => {
       managed.streamFlushTimer = null;
+      managed.streamFlushDelayMs = null;
       this.flushStream(managed);
-    }, STREAM_FLUSH_INTERVAL_MS);
+    }, delayMs);
     managed.streamFlushTimer.unref();
   }
 

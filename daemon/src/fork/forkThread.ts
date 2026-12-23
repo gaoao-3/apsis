@@ -27,7 +27,9 @@ export interface ForkThreadInput {
    * resume 这个会话（保留 agy 的 continuation key），不再生成预算化 contextSeed；
    * 返回 null 时完整回落到「克隆历史 + contextSeed」。
    */
-  readonly nativeFork?: ((sourceThreadId: string, targetCwd: string) => Promise<string | null>) | null;
+  readonly nativeFork?:
+    | ((sourceThreadId: string, targetCwd: string, forkAcpMessageId?: string | null) => Promise<string | null>)
+    | null;
 }
 
 export interface ForkThreadResult {
@@ -114,17 +116,31 @@ export async function forkThread(
   });
 
   try {
-    // 原生分叉：新线程直接 resume fork 出的会话，历史由 agy 自己续接。
+    // 原生分叉：
+    // - 全量分叉直接调用 session/fork；
+    // - 截断到指定消息节点时，仅在该消息带有 ACP step-keyed `acpMessageId` 时才调用原生轮次分叉，
+    //   避免先分叉再丢弃结果导致上游泄漏孤儿会话。
+    const cleanUpToId = input.upToMessageId?.trim() || null;
     let nativeSessionId: string | null = null;
     if (source.engine === "agy" && input.nativeFork) {
-      try {
-        nativeSessionId = await input.nativeFork(source.id, targetCwd);
-      } catch {
-        nativeSessionId = null;
+      if (!cleanUpToId) {
+        try {
+          nativeSessionId = await input.nativeFork(source.id, targetCwd, null);
+        } catch {
+          nativeSessionId = null;
+        }
+      } else {
+        const targetMsg = db.getMessageById(source.id, cleanUpToId);
+        const acpMsgId = targetMsg?.acpMessageId?.trim() || null;
+        if (acpMsgId) {
+          try {
+            nativeSessionId = await input.nativeFork(source.id, targetCwd, acpMsgId);
+          } catch {
+            nativeSessionId = null;
+          }
+        }
       }
     }
-    // 「截断到某条消息」与原生 fork 语义冲突（agy 会保留完整历史），此时不走原生路径。
-    if (input.upToMessageId?.trim()) nativeSessionId = null;
     if (nativeSessionId) {
       db.updateThread(forked.id, { agySessionId: nativeSessionId });
     }
@@ -132,7 +148,7 @@ export async function forkThread(
     const cloned = db.cloneMessagesIntoThread(
       source.id,
       forked.id,
-      input.upToMessageId?.trim() || null,
+      cleanUpToId,
     );
     if (!nativeSessionId) {
       const seed = buildContextSeed(cloned.slice(-40));

@@ -297,6 +297,90 @@ test("forkThread 优先用 ACP 原生 session/fork，跳过 contextSeed 但保�
   }
 });
 
+test("forkThread 截断到带 acpMessageId 的助手消息时走原生轮次分叉，否则安全回落", async () => {
+  const dbPath = path.join(os.tmpdir(), `apsis-p2-forkturn-${crypto.randomUUID()}.db`);
+  const db = new KeyCodeDatabase(dbPath);
+  try {
+    const src = db.createThread({ projectId: null, title: "轮次分叉源", cwd: os.tmpdir(), engine: "agy" });
+    const base = Date.parse("2026-12-23T12:00:00.000Z");
+    const withTime = (m: ThreadMessage, offsetMs: number): ThreadMessage => ({
+      ...m,
+      createdAt: new Date(base + offsetMs).toISOString(),
+    });
+    const m1 = withTime(makeMessage(src.id, "user", "第一轮"), 0);
+    const a1 = { ...withTime(makeMessage(src.id, "assistant", "回复一"), 1000), acpMessageId: "step-2" };
+    const m2 = withTime(makeMessage(src.id, "user", "第二轮"), 2000);
+    const a2 = { ...withTime(makeMessage(src.id, "assistant", "回复二"), 3000), acpMessageId: "step-5" };
+    for (const m of [m1, a1, m2, a2]) db.appendMessage(m);
+
+    // getMessageById 必须按 threadId 隔离
+    assert.equal(db.getMessageById(src.id, a1.id)?.acpMessageId, "step-2");
+    assert.equal(db.getMessageById(crypto.randomUUID(), a1.id), null);
+    assert.equal(db.getMessageById(src.id, "missing-id"), null);
+
+    // 1. 截断到带 acpMessageId 的助手消息 -> 原生轮次分叉，不生成 contextSeed，且只克隆到该消息（含）
+    const calls: Array<{ sid: string; cwd: string; mid?: string | null }> = [];
+    const turnFork = await forkThread(db, {
+      sourceThreadId: src.id,
+      upToMessageId: a1.id,
+      nativeFork: async (sid, cwd, mid) => {
+        calls.push({ sid, cwd, mid });
+        return "native-turn-fork-sid";
+      },
+    });
+    assert.equal(turnFork.nativeForked, true);
+    assert.equal(turnFork.thread.agySessionId, "native-turn-fork-sid");
+    assert.equal(turnFork.copiedMessages, 2);
+    assert.deepEqual(calls, [{ sid: src.id, cwd: src.cwd, mid: "step-2" }]);
+    assert.deepEqual(
+      db.listMessages(turnFork.thread.id).map((m) => m.text),
+      ["第一轮", "回复一"],
+    );
+    const seed1 = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(turnFork.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.equal(seed1.context_seed, null);
+
+    // 2. 截断到无 acpMessageId 的用户消息（Edit from here 语义）-> 不调原生 fork，走克隆 + contextSeed
+    let userCallCount = 0;
+    const userTruncated = await forkThread(db, {
+      sourceThreadId: src.id,
+      upToMessageId: m2.id,
+      nativeFork: async () => {
+        userCallCount += 1;
+        return "should-not-be-used";
+      },
+    });
+    assert.equal(userCallCount, 0);
+    assert.equal(userTruncated.nativeForked, false);
+    assert.equal(userTruncated.thread.agySessionId, null);
+    assert.equal(userTruncated.copiedMessages, 3);
+    const seed2 = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(userTruncated.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.ok(seed2.context_seed);
+
+    // 3. 轮次原生 fork 抛错/返回 null（例如 agy 回 -32602 unknown messageId）-> 完整回落克隆 + contextSeed
+    const fallback = await forkThread(db, {
+      sourceThreadId: src.id,
+      upToMessageId: a2.id,
+      nativeFork: async () => {
+        throw new Error('fork point message "step-5" is not a message of this agent');
+      },
+    });
+    assert.equal(fallback.nativeForked, false);
+    assert.equal(fallback.thread.agySessionId, null);
+    assert.equal(fallback.copiedMessages, 4);
+    const seed3 = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(fallback.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.ok(seed3.context_seed);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dbPath, { force: true });
+  }
+});
+
 test("P2-3 DoctorService 检测多引擎/工具链并对代理凭据脱敏", async () => {
   const dbPath = path.join(os.tmpdir(), `apsis-p2-doc-${Date.now()}.db`);
   const db = new KeyCodeDatabase(dbPath);

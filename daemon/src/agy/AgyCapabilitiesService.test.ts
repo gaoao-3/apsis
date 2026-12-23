@@ -9,6 +9,7 @@ import {
   AgyCapabilitiesService,
   parseMcpConfigFile,
   parsePluginListJson,
+  parsePluginHooksFile,
   scanAgyCustomizations,
   scanAgyStorageSummary,
   validateSafeAgyIdentifier,
@@ -64,6 +65,53 @@ test("parsePluginListJson 解析插件清单并过滤非 JSON 前缀", () => {
   assert.equal(list[0]?.enabled, true);
   assert.deepEqual(list[0]?.mcpServers, ["magic-context"]);
   assert.deepEqual(list[0]?.hooks, ["archive"]);
+});
+
+test("parsePluginHooksFile 解析 agy 1.6.3 原生插件 hooks.json 明细并过滤非 command 项", () => {
+  const dir = tmpDir("kc-plugin-hooks-");
+  try {
+    const hooksPath = path.join(dir, "hooks.json");
+    fs.writeFileSync(
+      hooksPath,
+      JSON.stringify({
+        archive: {
+          SessionStart: [
+            { type: "command", command: "./hooks/run.sh session-start.mjs", timeout: 20 },
+            { type: "command", command: "./hooks/run.sh session-start.mjs", timeout: 20 }, // 重复项去重
+          ],
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [{ type: "command", command: "./hooks/guard.sh" }],
+            },
+          ],
+          Stop: [{ type: "prompt", prompt: "非命令 hook 不应列出" }],
+        },
+      }),
+      "utf8",
+    );
+
+    const details = parsePluginHooksFile(hooksPath);
+    assert.equal(details.length, 2);
+    assert.deepEqual(details[0], {
+      group: "archive",
+      event: "PreToolUse",
+      command: "./hooks/guard.sh",
+      matcher: "Bash",
+    });
+    assert.deepEqual(details[1], {
+      group: "archive",
+      event: "SessionStart",
+      command: "./hooks/run.sh session-start.mjs",
+      timeoutSec: 20,
+    });
+
+    fs.writeFileSync(hooksPath, "{ broken json", "utf8");
+    assert.deepEqual(parsePluginHooksFile(hooksPath), []);
+    assert.deepEqual(parsePluginHooksFile(path.join(dir, "missing.json")), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("scanAgyCustomizations 扫描工作区与全局 Rules/Skills/Hooks 并提取 frontmatter", () => {

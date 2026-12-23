@@ -226,6 +226,8 @@ export interface ThreadMessage {
     readonly costUsd: number;
   } | null;
   readonly createdAt: string;
+  /** 可选：ACP 原生消息/步骤 ID（agy `agent_message_chunk` / `agent_thought_chunk` 的 `messageId`），供轮次级 `session/fork` 使用。 */
+  readonly acpMessageId?: string | null;
 }
 
 export interface ThreadSummary {

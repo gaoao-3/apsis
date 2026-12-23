@@ -46,7 +46,7 @@ export const ANTIGRAVITY_MIN_SUPPORTED_VERSION = "1.5.1";
 /** `agy` 1.5.26+ 默认将客户端注入的 MCP Server 懒加载，需在 `_meta.antigravity.eagerMcpServers` 显式声明。 */
 export const ANTIGRAVITY_EAGER_MCP_MIN_VERSION = "1.5.26";
 /** 尚未在线拉取 manifest 时的离线展示基线版本（不写死下载 URL/哈希，安装时始终拉官方 manifest）。 */
-export const ANTIGRAVITY_MANAGED_VERSION = "1.6.0";
+export const ANTIGRAVITY_MANAGED_VERSION = "1.6.3";
 
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const UPDATE_CHECK_CACHE_MS = 60 * 60 * 1000;

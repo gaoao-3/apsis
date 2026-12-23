@@ -133,6 +133,7 @@ type MessageRow = {
   readonly attachments_json: string;
   readonly usage_json: string | null;
   readonly created_at: string;
+  readonly acp_message_id?: string | null;
 };
 
 function mapMessageRow(r: MessageRow): ThreadMessage {
@@ -146,6 +147,7 @@ function mapMessageRow(r: MessageRow): ThreadMessage {
     attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
     usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
     createdAt: r.created_at,
+    ...(r.acp_message_id ? { acpMessageId: r.acp_message_id } : {}),
   };
 }
 
@@ -327,6 +329,7 @@ export class KeyCodeDatabase {
         tool_calls_json TEXT NOT NULL DEFAULT '[]',
         attachments_json TEXT NOT NULL DEFAULT '[]',
         usage_json TEXT,
+        acp_message_id TEXT,
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
@@ -573,6 +576,15 @@ export class KeyCodeDatabase {
     }
     if (!deviceColumns.has("fcm_updated_at")) {
       this.sqlite.exec("ALTER TABLE devices ADD COLUMN fcm_updated_at TEXT");
+    }
+
+    const messageColumns = new Set(
+      (this.sqlite.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    );
+    if (!messageColumns.has("acp_message_id")) {
+      this.sqlite.exec("ALTER TABLE messages ADD COLUMN acp_message_id TEXT");
     }
 
     // 兼容升级已存在但缺少 source / agy_session_id 列的旧 usage_ledger
@@ -1114,8 +1126,8 @@ export class KeyCodeDatabase {
     this.sqlite
       .prepare(
         `INSERT OR REPLACE INTO messages (
-          id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
@@ -1126,6 +1138,7 @@ export class KeyCodeDatabase {
         JSON.stringify(msg.toolCalls),
         JSON.stringify(msg.attachments),
         msg.usage ? JSON.stringify(msg.usage) : null,
+        msg.acpMessageId ?? null,
         msg.createdAt,
       );
 
@@ -1139,10 +1152,19 @@ export class KeyCodeDatabase {
     }
   }
 
+  getMessageById(threadId: string, messageId: string): ThreadMessage | null {
+    const row = this.sqlite
+      .prepare(
+        "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at FROM messages WHERE thread_id = ? AND id = ?",
+      )
+      .get(threadId, messageId) as MessageRow | undefined;
+    return row ? mapMessageRow(row) : null;
+  }
+
   listMessages(threadId: string): ThreadMessage[] {
     const rows = this.sqlite
       .prepare(
-        "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+        "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
       )
       .all(threadId) as MessageRow[];
 
@@ -1165,7 +1187,7 @@ export class KeyCodeDatabase {
     const rows = this.sqlite
       .prepare(
         `SELECT * FROM (
-           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
            FROM messages WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
          ) ORDER BY created_at ASC, id ASC`,
       )
@@ -1184,7 +1206,7 @@ export class KeyCodeDatabase {
     const rows = this.sqlite
       .prepare(
         `SELECT * FROM (
-           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
            FROM messages
            WHERE thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
            ORDER BY created_at DESC, id DESC LIMIT ?
@@ -2102,10 +2124,15 @@ export class KeyCodeDatabase {
       );
   }
 
+  /**
+   * 返回当前队首待处理请求（FIFO：created_at ASC, rowid ASC）。
+   * 必须与 AgySessionManager.advancePendingUiRequest 的推进顺序一致：
+   * Android 聊天卡片同时被 ThreadSummary.pendingRequest 与 WS `ui.request` 更新，二者指向不同卡片会闪烁/跳变。
+   */
   getLatestPendingRequest(threadId: string): PendingUiRequest | null {
     const row = this.sqlite
       .prepare(
-        "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
       )
       .get(threadId) as
       | {
@@ -2138,6 +2165,43 @@ export class KeyCodeDatabase {
       prefill: row.prefill,
       createdAt: row.created_at,
     };
+  }
+
+  listPendingRequests(threadId: string): PendingUiRequest[] {
+    const rows = this.sqlite
+      .prepare(
+        "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC",
+      )
+      .all(threadId) as Array<{
+      id: string;
+      thread_id: string;
+      method: PendingUiRequest["method"];
+      title: string;
+      message: string | null;
+      options_json: string;
+      fields_json: string | null;
+      auto_review_json: string | null;
+      placeholder: string | null;
+      prefill: string | null;
+      created_at: string;
+    }>;
+    return rows.map((row) => {
+      const fields = parseJsonSafe<PendingUiFormField[] | undefined>(row.fields_json, undefined);
+      const autoReview = parseJsonSafe<PendingUiAutoReview | null>(row.auto_review_json, null);
+      return {
+        id: row.id,
+        threadId: row.thread_id,
+        method: row.method,
+        title: row.title,
+        message: row.message,
+        options: JSON.parse(row.options_json) as string[],
+        ...(fields && fields.length > 0 ? { fields } : {}),
+        ...(autoReview ? { autoReview } : {}),
+        placeholder: row.placeholder,
+        prefill: row.prefill,
+        createdAt: row.created_at,
+      };
+    });
   }
 
   deletePendingRequest(id: string): void {

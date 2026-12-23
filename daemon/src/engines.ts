@@ -470,9 +470,13 @@ export class EngineRouter {
     return this.agy.revokeToolBridgeToken(threadId);
   }
 
-  /** ACP 原生 `session/fork`：成功返回新的 agySessionId，源会话无活动进程时返回 null。 */
-  async forkAgyNativeSession(sourceThreadId: string, targetCwd: string): Promise<string | null> {
-    const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd);
+  /** ACP 原生 `session/fork`：成功返回新的 agySessionId，源会话无活动进程或分叉失败时返回 null。 */
+  async forkAgyNativeSession(
+    sourceThreadId: string,
+    targetCwd: string,
+    forkMessageId?: string | null,
+  ): Promise<string | null> {
+    const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd, forkMessageId);
     return forked?.sessionId ?? null;
   }
 

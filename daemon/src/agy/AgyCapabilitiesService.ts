@@ -40,6 +40,14 @@ export interface AgyMcpServerInfo {
   readonly readOnly: boolean;
 }
 
+export interface AgyPluginHookDetail {
+  readonly group: string;
+  readonly event: string;
+  readonly command: string;
+  readonly matcher?: string;
+  readonly timeoutSec?: number;
+}
+
 export interface AgyPluginInfo {
   readonly name: string;
   readonly enabled: boolean;
@@ -50,6 +58,7 @@ export interface AgyPluginInfo {
   readonly rules: readonly string[];
   readonly mcpServers: readonly string[];
   readonly hooks: readonly string[];
+  readonly hookDetails?: readonly AgyPluginHookDetail[];
 }
 
 export type AgyCustomizationKind = "rule" | "skill" | "hook" | "agent" | "command";
@@ -234,6 +243,97 @@ export function parsePluginListJson(stdout: string): AgyPluginInfo[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** 解析插件根目录 `hooks.json` 的命令明细（兼容原生 `{ group: { Event: [...] } }` 与可移植 `{ hooks: { Event: [{ matcher, hooks: [...] }] } }`）。 */
+export function parsePluginHooksFile(hooksJsonPath: string): AgyPluginHookDetail[] {
+  let raw: string;
+  try {
+    if (!fs.existsSync(hooksJsonPath)) return [];
+    raw = fs.readFileSync(hooksJsonPath, "utf8").trim();
+  } catch {
+    return [];
+  }
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const root = parsed as Record<string, unknown>;
+  const out: AgyPluginHookDetail[] = [];
+  const seen = new Set<string>();
+
+  const pushDetail = (
+    group: string,
+    event: string,
+    entry: unknown,
+    inheritedMatcher?: string,
+  ) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const obj = entry as Record<string, unknown>;
+    if (Array.isArray(obj.hooks)) {
+      const matcher = typeof obj.matcher === "string" && obj.matcher.trim() ? obj.matcher.trim() : inheritedMatcher;
+      for (const nested of obj.hooks) {
+        pushDetail(group, event, nested, matcher);
+      }
+      return;
+    }
+    if (typeof obj.type === "string" && obj.type.trim() && obj.type.trim() !== "command") return;
+    const command = typeof obj.command === "string" ? obj.command.trim() : "";
+    if (!command) return;
+    const matcher =
+      (typeof obj.matcher === "string" && obj.matcher.trim() ? obj.matcher.trim() : inheritedMatcher) || undefined;
+    const timeoutSec =
+      typeof obj.timeout === "number" && Number.isFinite(obj.timeout) && obj.timeout > 0
+        ? obj.timeout
+        : undefined;
+    const key = `${group}\0${event}\0${matcher ?? ""}\0${command}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      group,
+      event,
+      command,
+      ...(matcher ? { matcher } : {}),
+      ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+    });
+  };
+
+  for (const [groupName, groupValue] of Object.entries(root)) {
+    if (!groupValue || typeof groupValue !== "object" || Array.isArray(groupValue)) continue;
+    for (const [eventName, entries] of Object.entries(groupValue as Record<string, unknown>)) {
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        pushDetail(groupName, eventName, entry);
+      }
+    }
+  }
+
+  out.sort(
+    (a, b) =>
+      a.group.localeCompare(b.group) ||
+      a.event.localeCompare(b.event) ||
+      a.command.localeCompare(b.command),
+  );
+  return out;
+}
+
+function enrichPluginWithHooks(plugin: AgyPluginInfo): AgyPluginInfo {
+  if (!plugin.path) return plugin;
+  const details = parsePluginHooksFile(path.join(plugin.path, "hooks.json"));
+  if (details.length === 0) return plugin;
+  const hookGroups =
+    plugin.hooks.length > 0
+      ? plugin.hooks
+      : [...new Set(details.map((d) => d.group))].sort((a, b) => a.localeCompare(b));
+  return {
+    ...plugin,
+    hooks: hookGroups,
+    hookDetails: details,
+  };
+}
+
 function scanFallbackPlugins(homePath: string): AgyPluginInfo[] {
   const dir = path.join(homePath, ".gemini", "config", "plugins");
   let entries: fs.Dirent[];
@@ -254,17 +354,19 @@ function scanFallbackPlugins(homePath: string): AgyPluginInfo[] {
     } catch {
       // ignore
     }
-    out.push({
-      name: entry.name,
-      enabled: true,
-      version,
-      source: "local",
-      path: pluginDir,
-      skills: [],
-      rules: [],
-      mcpServers: [],
-      hooks: [],
-    });
+    out.push(
+      enrichPluginWithHooks({
+        name: entry.name,
+        enabled: true,
+        version,
+        source: "local",
+        path: pluginDir,
+        skills: [],
+        rules: [],
+        mcpServers: [],
+        hooks: [],
+      }),
+    );
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -662,7 +764,7 @@ export class AgyCapabilitiesService {
         homePath: this.hostHome,
         timeoutMs: 6_000,
       });
-      const parsed = parsePluginListJson(stdout);
+      const parsed = parsePluginListJson(stdout).map(enrichPluginWithHooks);
       this.pluginsCache = { value: parsed, at: Date.now() };
       return parsed;
     } catch {

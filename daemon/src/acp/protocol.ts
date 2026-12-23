@@ -216,6 +216,26 @@ export function readSessionUpdateSessionId(params: unknown): string | null {
   return typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null;
 }
 
+/** 读取 `session/update` 通知上的 step-keyed `messageId`（供轮次级 `session/fork` 使用）。 */
+export function readSessionUpdateMessageId(params: unknown): string | null {
+  if (!isRecord(params)) return null;
+  const update = isRecord(params.update) ? params.update : null;
+  const updateMeta = update && isRecord(update._meta) ? update._meta : null;
+  const topMeta = isRecord(params._meta) ? params._meta : null;
+  for (const candidate of [
+    update?.messageId,
+    update?.message_id,
+    updateMeta?.messageId,
+    params.messageId,
+    topMeta?.messageId,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
 /** 判断 `session/update` 是否为 `session/load` 产生的历史重放通知。 */
 export function isReplaySessionUpdate(params: unknown): boolean {
   if (!isRecord(params)) return false;

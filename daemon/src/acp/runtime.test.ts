@@ -5,6 +5,7 @@ import {
   isReplaySessionUpdate,
   parsePermissionOptions,
   readSessionUpdateSessionId,
+  readSessionUpdateMessageId,
 } from "./protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
 
@@ -273,6 +274,54 @@ test("AcpSessionRuntime: forkSession 发 session/fork 并返回 setup result", a
     () => new AcpSessionRuntime(broken.transport, PROFILE).forkSession({ sessionId: "x", cwd: "/tmp" }),
     /分叉未返回有效会话 ID/,
   );
+});
+
+test("protocol: readSessionUpdateMessageId 读取 agy 1.6.3 实测 update.messageId 位置", () => {
+  assert.equal(
+    readSessionUpdateMessageId({
+      sessionId: "s-1",
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" }, messageId: "step-2" },
+    }),
+    "step-2",
+  );
+  assert.equal(
+    readSessionUpdateMessageId({ sessionId: "s-1", update: { _meta: { messageId: " step-7 " } } }),
+    "step-7",
+  );
+  assert.equal(readSessionUpdateMessageId({ sessionId: "s-1", update: { messageId: "  " } }), null);
+  assert.equal(readSessionUpdateMessageId({ sessionId: "s-1", update: { messageId: 42 } }), null);
+  assert.equal(readSessionUpdateMessageId(null), null);
+});
+
+test("AcpSessionRuntime: forkSession 轮次分叉写 _meta.jetbrains.air.fork.messageId 且保留原有 _meta", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({ sessionId: "fork-turn-1" }),
+  });
+  const runtime = new AcpSessionRuntime(
+    transport,
+    {
+      ...PROFILE,
+      sessionMeta: () => ({ antigravity: { systemPrompt: { append: "BASE_RULES" } } }),
+    },
+  );
+
+  await runtime.forkSession({
+    sessionId: "origin-1",
+    cwd: "/work/repo",
+    mcpServers: [],
+    forkMessageId: " step-2 ",
+  });
+  const withId = calls[0]!.params as Record<string, unknown>;
+  assert.deepEqual(withId._meta, {
+    antigravity: { systemPrompt: { append: "BASE_RULES" } },
+    jetbrains: { air: { fork: { messageId: "step-2" } } },
+  });
+  assert.deepEqual(withId.mcpServers, []);
+
+  // 未传 forkMessageId 时绝不能凭空多出自造 _meta.jetbrains
+  await runtime.forkSession({ sessionId: "origin-1", cwd: "/work/repo", mcpServers: [], forkMessageId: "  " });
+  const withoutId = calls[1]!.params as Record<string, unknown>;
+  assert.deepEqual(withoutId._meta, { antigravity: { systemPrompt: { append: "BASE_RULES" } } });
 });
 
 test("AcpSessionRuntime: listSessions 透传 cwd/cursor 并归一化 sessions", async () => {

@@ -60,6 +60,11 @@ export interface AcpResumeSessionInput {
   readonly contextSeed?: string | null;
 }
 
+export interface AcpForkSessionInput extends AcpResumeSessionInput {
+  /** 可选：按 `agent_message_chunk` / `agent_thought_chunk` 下发的 step-keyed `messageId` 精确分叉到该轮次后。 */
+  readonly forkMessageId?: string | null;
+}
+
 export interface AcpOpenedSession<TModel = unknown> {
   readonly result: AcpSessionSetupResult<TModel>;
   readonly sessionId: string;
@@ -241,16 +246,30 @@ export class AcpSessionRuntime {
    * 比「新建会话 + 克隆历史 + 预算化 contextSeed」少一次上下文有损压缩。
    */
   async forkSession<TModel = unknown>(
-    input: AcpResumeSessionInput,
+    input: AcpForkSessionInput,
   ): Promise<AcpOpenedSession<TModel>> {
     if (this.capability("fork") === false) throw new AcpCapabilityError("fork");
     const mcpServers = this.filterMcpServers(input.mcpServers);
+    const metaParams = this.sessionMetaParams(input.contextSeed, mcpServers);
+    const baseMeta = isRecord(metaParams._meta) ? { ...metaParams._meta } : {};
+    const forkMessageId = input.forkMessageId?.trim();
+    if (forkMessageId) {
+      const existingJetbrains = isRecord(baseMeta.jetbrains) ? baseMeta.jetbrains : {};
+      const existingAir = isRecord(existingJetbrains.air) ? existingJetbrains.air : {};
+      baseMeta.jetbrains = {
+        ...existingJetbrains,
+        air: {
+          ...existingAir,
+          fork: { messageId: forkMessageId },
+        },
+      };
+    }
     const params: Record<string, unknown> = {
       sessionId: input.sessionId,
       cwd: input.cwd,
       mcpServers,
       ...this.directoryParams(input.additionalDirectories),
-      ...this.sessionMetaParams(input.contextSeed, mcpServers),
+      ...(Object.keys(baseMeta).length > 0 ? { _meta: baseMeta } : {}),
     };
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
       "session/fork",

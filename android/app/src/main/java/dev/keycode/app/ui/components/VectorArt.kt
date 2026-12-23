@@ -31,34 +31,72 @@ fun GradientVectorIcon(
         when (iconRes) {
             R.drawable.ic_launcher_foreground -> {
                 val unit = size.minDimension / 108f
-                val chevron = Path().apply {
-                    moveTo(25f * unit, 30f * unit)
-                    lineTo(45f * unit, 51f * unit)
-                    lineTo(25f * unit, 72f * unit)
-                    lineTo(32f * unit, 79f * unit)
-                    lineTo(59f * unit, 51f * unit)
-                    lineTo(32f * unit, 23f * unit)
+                val leftWing = Path().apply {
+                    moveTo(51.2f * unit, 29.5f * unit)
+                    quadraticTo(53.2f * unit, 25.4f * unit, 55.6f * unit, 29.5f * unit)
+                    lineTo(42.4f * unit, 76.0f * unit)
+                    quadraticTo(41.8f * unit, 77.6f * unit, 40.0f * unit, 77.6f * unit)
+                    lineTo(32.2f * unit, 77.6f * unit)
+                    quadraticTo(30.2f * unit, 77.6f * unit, 31.0f * unit, 75.6f * unit)
                     close()
                 }
-                drawPath(chevron, brush)
-                drawRoundRect(
+                val bridge = Path().apply {
+                    moveTo(39.8f * unit, 56.4f * unit)
+                    quadraticTo(40.6f * unit, 55.2f * unit, 42.2f * unit, 55.8f * unit)
+                    lineTo(60.2f * unit, 62.2f * unit)
+                    quadraticTo(62.0f * unit, 62.9f * unit, 60.2f * unit, 63.8f * unit)
+                    lineTo(44.4f * unit, 69.8f * unit)
+                    quadraticTo(42.8f * unit, 70.4f * unit, 43.3f * unit, 68.6f * unit)
+                    lineTo(45.0f * unit, 63.0f * unit)
+                    close()
+                }
+                val rightWing = Path().apply {
+                    moveTo(52.4f * unit, 29.5f * unit)
+                    quadraticTo(54.5f * unit, 25.4f * unit, 56.8f * unit, 29.5f * unit)
+                    lineTo(77.0f * unit, 75.6f * unit)
+                    quadraticTo(77.8f * unit, 77.6f * unit, 75.8f * unit, 77.6f * unit)
+                    lineTo(66.6f * unit, 77.6f * unit)
+                    quadraticTo(64.9f * unit, 77.6f * unit, 64.2f * unit, 76.0f * unit)
+                    lineTo(53.4f * unit, 48.6f * unit)
+                    lineTo(46.4f * unit, 37.8f * unit)
+                    close()
+                }
+                drawPath(
+                    path = leftWing,
                     brush = Brush.linearGradient(
-                        listOf(Color(0xFFE0F2FE), Color(0xFFC7D2FE)),
-                        start = Offset(49f * unit, 74f * unit),
-                        end = Offset(83f * unit, 82f * unit),
+                        listOf(Color(0xFF1D4ED8), Color(0xFF4F46E5), Color(0xFF60A5FA)),
+                        start = Offset(30f * unit, 77f * unit),
+                        end = Offset(60f * unit, 27f * unit),
                     ),
-                    topLeft = Offset(49f * unit, 74f * unit),
-                    size = Size(34f * unit, 8f * unit),
-                    cornerRadius = CornerRadius(4f * unit),
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0xFFBAE6FD), Color(0xFF38BDF8)),
-                        center = Offset(73f * unit, 27f * unit),
-                        radius = 7f * unit,
+                drawPath(
+                    path = bridge,
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFF7DD3FC), Color(0xFFE0F2FE), Color(0xFFFFFFFF)),
+                        start = Offset(42f * unit, 66f * unit),
+                        end = Offset(67f * unit, 56f * unit),
                     ),
-                    radius = 6f * unit,
-                    center = Offset(73f * unit, 27f * unit),
+                    alpha = 0.92f,
+                )
+                drawPath(
+                    path = rightWing,
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFFFFFFFF), Color(0xFFE0F2FE), Color(0xFF38BDF8)),
+                        start = Offset(46f * unit, 26f * unit),
+                        end = Offset(78f * unit, 78f * unit),
+                    ),
+                    alpha = 0.94f,
+                )
+                drawLine(
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xEBFFFFFF), Color(0x407DD3FC)),
+                        start = Offset(48f * unit, 27f * unit),
+                        end = Offset(76f * unit, 75f * unit),
+                    ),
+                    start = Offset(53.4f * unit, 30.0f * unit),
+                    end = Offset(75.6f * unit, 75.6f * unit),
+                    strokeWidth = 1.15f * unit,
+                    cap = StrokeCap.Round,
                 )
             }
             R.drawable.ic_browser_globe -> {

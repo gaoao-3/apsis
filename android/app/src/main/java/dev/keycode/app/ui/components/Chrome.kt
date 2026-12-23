@@ -105,10 +105,11 @@ fun KeyCodeHeader(
 
                     showLogo -> {
                         Spacer(Modifier.width(8.dp))
-                        GradientVectorIcon(
-                            iconRes = R.drawable.ic_launcher_foreground,
+                        KcIcon(
+                            resId = R.drawable.ic_apsis_mark,
                             contentDescription = null,
-                            modifier = Modifier.size(26.dp),
+                            size = 26.dp,
+                            tint = Color.Unspecified,
                         )
                         Spacer(Modifier.width(8.dp))
                     }

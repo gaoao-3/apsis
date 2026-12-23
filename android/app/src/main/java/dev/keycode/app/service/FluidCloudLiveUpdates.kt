@@ -1158,13 +1158,17 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val actionBuilder = Notification.Action.Builder(null, label, pi)
             .addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(true)
-            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+        // setSemanticAction 需要 API 28，项目 minSdk=26，Android 8.0/8.1 必须做版本守卫
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            actionBuilder.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             actionBuilder.setAuthenticationRequired(true)
         }
         return actionBuilder.build()
     }
 
+    @androidx.annotation.RequiresApi(36)
     private fun buildProgressStyle(
         snap: FluidCloudReducer.Snapshot,
         showDetails: Boolean,

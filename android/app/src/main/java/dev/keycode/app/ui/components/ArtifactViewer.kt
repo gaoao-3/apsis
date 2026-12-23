@@ -2101,7 +2101,8 @@ private sealed interface PendingWebJsDialog {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+// 桥接方法已全部标注 @JavascriptInterface 且 proguard 已 keep；private class 在 Lint 静态类型解析下会误报 T 无注解方法
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 private fun ArtifactHtmlWebView(
     artifactId: String,
@@ -2163,7 +2164,7 @@ private fun ArtifactHtmlWebView(
     var lifecyclePaused by remember { mutableStateOf(false) }
     var pendingJsDialog by remember { mutableStateOf<PendingWebJsDialog?>(null) }
     var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    val bridge = remember { ApsisArtifactJsBridge() }
+    val bridge: ApsisArtifactJsBridge = remember { ApsisArtifactJsBridge() }
 
     val fileChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),

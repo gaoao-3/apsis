@@ -4309,3 +4309,63 @@ test("agy ACP steering 在待审批期间保持 waiting 状态，且 abortThread
     cleanup();
   }
 });
+
+test("drainQueue 在 steer 在途 prompt 未收口时不抢发下一条，最后一个在途收口后自动触发消费", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const t = db.createThread({ projectId: null, title: "drain竞态", cwd: "/tmp/keycode", engine: "agy" });
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      drainQueue: (m: Record<string, unknown>) => void;
+      attachPromptToTurn: (m: Record<string, unknown>, turn: Record<string, unknown>, input: { text: string }, isSteer: boolean) => void;
+      startTurn: (m: Record<string, unknown>, input: unknown) => void;
+    };
+
+    let resolveSecondPrompt!: (v: unknown) => void;
+    const sendAcpPromptStub = () =>
+      new Promise((resolve) => {
+        resolveSecondPrompt = resolve;
+      });
+    (manager as unknown as { sendAcpPrompt: unknown }).sendAcpPrompt = sendAcpPromptStub;
+
+    const startedInputs: unknown[] = [];
+    (manager as unknown as { startTurn: (m: unknown, input: unknown) => void }).startTurn = (_m, input) => {
+      startedInputs.push(input);
+    };
+
+    const firstTurn: Record<string, unknown> = { promptSeq: 1, promptSlots: [] };
+    const session: Record<string, unknown> = {
+      threadId: t.id,
+      sessionId: "s-drain-race",
+      proc: { isClosed: false, notify() {}, request: () => Promise.resolve({}), kill() {} },
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+      activeTurn: firstTurn,
+      inFlightPrompts: new Set(),
+      inFlightPrompt: null,
+      queue: [{ text: "排队中的下一条" }],
+      settledExternally: false,
+    };
+    internals.sessions.set(t.id, session);
+
+    // 发起一个并发 steer prompt（不提前 resolve），构成在途第二路请求
+    internals.attachPromptToTurn(session, firstTurn, { text: "steer 补充说明" }, true);
+    assert.equal(session.inFlightPrompts instanceof Set, true);
+    assert.equal((session.inFlightPrompts as Set<unknown>).size, 1);
+
+    // 主 prompt 已结束、activeTurn 已清空，但 steer 仍在途：手动触发 drainQueue 也必须被拦下
+    session.activeTurn = null;
+    internals.drainQueue(session);
+    assert.equal(startedInputs.length, 0, "在途 steer prompt 未收口时不得并发发下一条 prompt");
+    assert.equal((session.queue as unknown[]).length, 1);
+
+    // steer 收口：attachPromptToTurn 的 .finally 自动删除 inFlightPrompts 并重新调用 drainQueue 消费队列
+    resolveSecondPrompt({ stopReason: "end_turn" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((session.inFlightPrompts as Set<unknown>).size, 0);
+    assert.equal(startedInputs.length, 1, "最后一个在途 prompt 收口后队列应被自动唤醒消费");
+    assert.equal((session.queue as unknown[]).length, 0);
+  } finally {
+    cleanup();
+  }
+});

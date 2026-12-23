@@ -3903,6 +3903,9 @@ export class AgySessionManager {
   private drainQueue(managed: ManagedAgySession): void {
     if (this.sessions.get(managed.threadId) !== managed) return;
     if (managed.proc.isClosed || managed.activeTurn) return;
+    // steer 等并发在途 prompt 尚未 settle 时不得发下一条排队消息，否则撞 agy "Turn already in progress"；
+    // attachPromptToTurn 的 .finally 会在删除最后一个 inFlightPrompts 成员后再次调用本方法触发消费。
+    if ((managed.inFlightPrompts?.size ?? 0) > 0) return;
     const next = managed.queue.shift();
     if (next) this.startTurn(managed, next);
   }

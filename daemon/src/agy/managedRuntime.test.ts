@@ -930,3 +930,185 @@ test("oauth-business 与 agent-platform 认证对齐单二进制 CLI，并桥接
     cleanup();
   }
 });
+
+test("managedRuntime: curl 中断后保留 .downloads 分片并在下次断点续传（-C offset），用响应头算出真实进度", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const archive = crypto.randomBytes(256 * 1024);
+    const half = archive.length / 2;
+    const sha = crypto.createHash("sha512").update(archive).digest("hex");
+    const srcPath = path.join(dir, "full.bin");
+    fs.writeFileSync(srcPath, archive);
+    const modeFile = path.join(dir, "mode.txt");
+    const logFile = path.join(dir, "calls.log");
+    fs.writeFileSync(modeFile, "partial-first");
+
+    const fakeCurl = path.join(dir, "fake-curl-resume");
+    fs.writeFileSync(
+      fakeCurl,
+      `#!${process.execPath}\n` +
+        `const fs = require("node:fs");\n` +
+        `const args = process.argv.slice(2);\n` +
+        `const out = args[args.indexOf("-o") + 1];\n` +
+        `const hdr = args[args.indexOf("--dump-header") + 1];\n` +
+        `const cont = args.includes("-C") ? Number(args[args.indexOf("-C") + 1]) : 0;\n` +
+        `const prevSize = fs.existsSync(out) ? fs.statSync(out).size : 0;\n` +
+        `fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cont, prevSize }) + "\\n");\n` +
+        `const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8");\n` +
+        `const full = fs.readFileSync(${JSON.stringify(srcPath)});\n` +
+        `if (mode === "partial-first") {\n` +
+        `  fs.writeFileSync(hdr, "HTTP/1.1 200 OK\\r\\nContent-Length: " + full.length + "\\r\\n\\r\\n");\n` +
+        `  fs.writeFileSync(out, full.subarray(0, ${half}));\n` +
+        `  console.error("transfer closed with outstanding read data remaining");\n` +
+        `  process.exit(18);\n` +
+        `}\n` +
+        `fs.writeFileSync(hdr, "HTTP/1.1 206 Partial Content\\r\\nContent-Range: bytes " + cont + "-${archive.length - 1}/${archive.length}\\r\\nContent-Length: " + (full.length - cont) + "\\r\\n\\r\\n");\n` +
+        `setTimeout(() => { fs.appendFileSync(out, full.subarray(cont)); process.exit(0); }, 700);\n`,
+      "utf8",
+    );
+    fs.chmodSync(fakeCurl, 0o755);
+
+    let extractBytesMatch = false;
+    const service = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      curlBinaryPath: fakeCurl,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.6.3",
+        url: "https://storage.googleapis.com/antigravity-public/test/cli_linux_x64.tar.gz",
+        sha512: sha,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+        // 故意不提供 archiveBytes，验证从响应头 Content-Range 实时计算百分比
+      }),
+      fetchImpl: (async () => {
+        throw new Error("curl 存在时不应使用 fetch");
+      }) as typeof fetch,
+      extractArchive: async (archivePath, destDir) => {
+        extractBytesMatch = fs.readFileSync(archivePath).equals(archive);
+        fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho 1.6.3\n");
+      },
+      validateBinary: async () => {},
+    });
+
+    try {
+      await service.startInstall();
+    } catch {
+      /* 第一次预期下载失败 */
+    }
+    assert.equal(service.getStatus().install.phase, "error");
+    const downloadsDir = path.join(dir, "antigravity", "runtime", ".downloads");
+    const partials = fs.readdirSync(downloadsDir).filter((n) => n.endsWith("release.tar.gz"));
+    assert.equal(partials.length, 1);
+    assert.equal(fs.statSync(path.join(downloadsDir, partials[0]!)).size, half, "中断后已下载的一半分片保留在 .downloads");
+
+    fs.writeFileSync(modeFile, "resume");
+    let maxDownloadingPercent = 0;
+    const poll = setInterval(() => {
+      const p = service.getStatus().install;
+      if (p.phase === "downloading") maxDownloadingPercent = Math.max(maxDownloadingPercent, p.percent);
+    }, 80);
+    const st = await service.startInstall().finally(() => clearInterval(poll));
+    assert.equal(st.install.phase, "ready");
+    assert.equal(extractBytesMatch, true, "续传拼合后的压缩包字节完整且通过 SHA-512");
+
+    const logs = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { cont: number; prevSize: number });
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0]!.cont, 0, "首次下载不带 -C");
+    assert.equal(logs[1]!.cont, half, "第二次带 -C <已下载字节数> 请求续传");
+    assert.ok(maxDownloadingPercent > 0 && maxDownloadingPercent < 100, `续传期间应显示非 0 实时进度，实际 ${maxDownloadingPercent}%`);
+    assert.equal(fs.readdirSync(downloadsDir).filter((n) => n.endsWith("release.tar.gz")).length, 0, "成功后分片已移走清理");
+  } finally {
+    cleanup();
+  }
+});
+
+test("managedRuntime: 服务端不支持 Range（curl exit 33）自动丢弃旧分片全量重下；SHA 不匹配清除坏分片", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const archive = Buffer.from("FULL_ARCHIVE_BYTES_FOR_RESUME_FALLBACK");
+    const sha = crypto.createHash("sha512").update(archive).digest("hex");
+    const fakeCurl = path.join(dir, "fake-curl-no-range");
+    const logFile = path.join(dir, "fallback.log");
+    fs.writeFileSync(
+      fakeCurl,
+      `#!${process.execPath}\n` +
+        `const fs = require("node:fs");\n` +
+        `const args = process.argv.slice(2);\n` +
+        `const out = args[args.indexOf("-o") + 1];\n` +
+        `const hdr = args[args.indexOf("--dump-header") + 1];\n` +
+        `if (args.includes("-C")) {\n` +
+        `  fs.appendFileSync(${JSON.stringify(logFile)}, "resume-attempt\\n");\n` +
+        `  console.error("HTTP server doesn't seem to support byte ranges. Cannot resume.");\n` +
+        `  process.exit(33);\n` +
+        `}\n` +
+        `fs.appendFileSync(${JSON.stringify(logFile)}, "fresh-download\\n");\n` +
+        `fs.writeFileSync(hdr, "HTTP/1.1 200 OK\\r\\nContent-Length: ${archive.length}\\r\\n\\r\\n");\n` +
+        `fs.writeFileSync(out, ${JSON.stringify(archive.toString("utf8"))});\n`,
+      "utf8",
+    );
+    fs.chmodSync(fakeCurl, 0o755);
+
+    const downloadsDir = path.join(dir, "antigravity", "runtime", ".downloads");
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const partialPath = path.join(downloadsDir, `1.6.3-${sha.slice(0, 16)}-release.tar.gz`);
+    fs.writeFileSync(partialPath, "STALE_PARTIAL_");
+
+    const service = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      curlBinaryPath: fakeCurl,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.6.3",
+        url: "https://storage.googleapis.com/antigravity-public/test/cli_linux_x64.tar.gz",
+        sha512: sha,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+      extractArchive: async (_archivePath, destDir) => {
+        fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho 1.6.3\n");
+      },
+      validateBinary: async () => {},
+    });
+
+    const st = await service.startInstall();
+    assert.equal(st.install.phase, "ready");
+    assert.deepEqual(fs.readFileSync(logFile, "utf8").trim().split("\n"), ["resume-attempt", "fresh-download"]);
+    assert.equal(fs.readdirSync(downloadsDir).length, 0);
+
+    // SHA-512 不匹配时坏分片也必须删除
+    const badShaService = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      curlBinaryPath: fakeCurl,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.6.4",
+        url: "https://storage.googleapis.com/antigravity-public/test/cli_linux_x64.tar.gz",
+        sha512: "0".repeat(128),
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+    });
+    try {
+      await badShaService.startInstall();
+    } catch {
+      /* 预期 SHA 失败 */
+    }
+    assert.equal(fs.readdirSync(downloadsDir).length, 0, "SHA 校验失败不得遗留坏分片供后续续传");
+  } finally {
+    cleanup();
+  }
+});

@@ -1020,90 +1020,193 @@ export class AntigravityManagedRuntimeService {
     maxArchiveBytes: number,
     signal: AbortSignal,
   ): Promise<{ readonly digest: string; readonly downloaded: number; readonly totalBytes: number }> {
+    try {
+      return await this.runCurlDownload(curlBin, asset, archivePath, maxArchiveBytes, signal, true);
+    } catch (err) {
+      const exitCode = (err as Error & { exitCode?: number } | undefined)?.exitCode;
+      // curl 退出码 33 表示服务端不支持 Range（对续传请求回了 200 全量）：
+      // 丢弃旧分片重新全量下一次，避免把新全量追加到旧分片后面拼坏文件。
+      if (!signal.aborted && exitCode === 33) {
+        fs.rmSync(archivePath, { force: true });
+        return this.runCurlDownload(curlBin, asset, archivePath, maxArchiveBytes, signal, false);
+      }
+      throw err;
+    }
+  }
+
+  private pruneStalePartialDownloads(downloadsDir: string, maxAgeMs = 24 * 3_600_000): void {
+    try {
+      const now = Date.now();
+      for (const entry of fs.readdirSync(downloadsDir)) {
+        const filePath = path.join(downloadsDir, entry);
+        try {
+          const st = fs.statSync(filePath);
+          if (st.isFile() && now - st.mtimeMs > maxAgeMs) fs.rmSync(filePath, { force: true });
+        } catch {
+          /* ignore individual stale entry */
+        }
+      }
+    } catch {
+      /* .downloads not created yet */
+    }
+  }
+
+  private async runCurlDownload(
+    curlBin: string,
+    asset: AntigravityCliReleaseAsset,
+    archivePath: string,
+    maxArchiveBytes: number,
+    signal: AbortSignal,
+    allowResume: boolean,
+  ): Promise<{ readonly digest: string; readonly downloaded: number; readonly totalBytes: number }> {
+    let resumeOffset = 0;
+    if (allowResume) {
+      try {
+        const st = fs.statSync(archivePath);
+        if (st.isFile() && st.size > 0 && st.size <= maxArchiveBytes) resumeOffset = st.size;
+      } catch {
+        /* no existing partial */
+      }
+    }
+    if (resumeOffset === 0) {
+      fs.rmSync(archivePath, { force: true });
+    }
+    const headersPath = `${archivePath}.hdr-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+
+    const expectedTotalFromHeaders = (): number => {
+      if (asset.archiveBytes && asset.archiveBytes > 0) return asset.archiveBytes;
+      try {
+        const raw = fs.readFileSync(headersPath, "utf8").slice(-16_384);
+        const statusRe = /^HTTP\/[\d.]+\s+(\d{3})\b/gm;
+        let lastMatch: RegExpExecArray | null = null;
+        for (const m of raw.matchAll(statusRe)) lastMatch = m;
+        if (!lastMatch || lastMatch.index === undefined) return 0;
+        const statusCode = Number(lastMatch[1]);
+        const tail = raw.slice(lastMatch.index);
+        if (statusCode === 206) {
+          const rangeTotal = Number(/content-range:\s*bytes\s+\d+-\d+\/(\d+)/i.exec(tail)?.[1] ?? "");
+          if (Number.isFinite(rangeTotal) && rangeTotal > 0) return rangeTotal;
+        }
+        if (statusCode === 200) {
+          const len = Number(/content-length:\s*(\d+)/i.exec(tail)?.[1] ?? "");
+          if (Number.isFinite(len) && len > 0) return len;
+        }
+      } catch {
+        /* header dump not flushed yet */
+      }
+      return 0;
+    };
+
+    const initialTotal = asset.archiveBytes ?? 0;
     this.installProgress = {
       phase: "downloading",
-      downloadedBytes: 0,
-      totalBytes: asset.archiveBytes ?? 0,
-      percent: 0,
-      message: `正在下载 Antigravity v${asset.version}...`,
+      downloadedBytes: resumeOffset,
+      totalBytes: initialTotal || resumeOffset,
+      percent: initialTotal > 0 ? Math.min(99, Math.round((resumeOffset / initialTotal) * 100)) : 0,
+      message:
+        resumeOffset > 0
+          ? `正在断点续传 Antigravity v${asset.version}（已下载 ${(resumeOffset / 1024 / 1024).toFixed(1)} MB）...`
+          : `正在下载 Antigravity v${asset.version}...`,
     };
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const child = spawn(
-        curlBin,
-        [
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const args = [
           "-fS",
           "--connect-timeout",
           "15",
           "--max-filesize",
           String(maxArchiveBytes),
-          "-o",
-          archivePath,
-          asset.url,
-        ],
-        { stdio: ["ignore", "ignore", "pipe"], env: process.env },
-      );
-      let stderr = "";
-      child.stderr?.on("data", (c: Buffer) => {
-        stderr = (stderr + c.toString()).slice(-2000);
-      });
-      const totalBytes = asset.archiveBytes ?? 0;
-      const timer = setInterval(() => {
-        try {
-          const size = fs.statSync(archivePath).size;
-          const percent = totalBytes > 0 ? Math.min(99, Math.round((size / totalBytes) * 100)) : 0;
-          this.installProgress = {
-            phase: "downloading",
-            downloadedBytes: size,
-            totalBytes: totalBytes || size,
-            percent,
-            message: `正在下载 v${asset.version} (${percent}%)...`,
-          };
-        } catch {
-          /* 文件尚未创建 */
-        }
-      }, 500);
-      timer.unref?.();
+          "--dump-header",
+          headersPath,
+        ];
+        if (resumeOffset > 0) args.push("-C", String(resumeOffset));
+        args.push("-o", archivePath, asset.url);
+        const child = spawn(curlBin, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
+        let stderr = "";
+        child.stderr?.on("data", (c: Buffer) => {
+          stderr = (stderr + c.toString()).slice(-2000);
+        });
 
-      const cleanup = () => {
-        clearInterval(timer);
-        signal.removeEventListener("abort", onAbort);
-      };
-      const finishError = (err: Error & { code?: string }) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      };
-      const onAbort = () => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* already exited */
-        }
-        finishError(new Error("安装已取消"));
-      };
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-      child.on("error", (err: Error & { code?: string }) => finishError(err));
-      child.on("close", (code) => {
-        if (settled) return;
-        if (signal.aborted) {
+        const cleanup = () => {
+          clearInterval(timer);
+          signal.removeEventListener("abort", onAbort);
+        };
+        const finishError = (err: Error & { exitCode?: number }) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onAbort = () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* already exited */
+          }
           finishError(new Error("安装已取消"));
+        };
+        const timer = setInterval(() => {
+          try {
+            const size = fs.statSync(archivePath).size;
+            if (size > maxArchiveBytes) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                /* ignore */
+              }
+              finishError(new Error(`下载体积超出上限 (${size} > ${maxArchiveBytes} 字节)`));
+              return;
+            }
+            const totalBytes = expectedTotalFromHeaders();
+            const percent =
+              totalBytes > 0 ? Math.min(99, Math.round((size / totalBytes) * 100)) : 0;
+            this.installProgress = {
+              phase: "downloading",
+              downloadedBytes: size,
+              totalBytes: totalBytes || size,
+              percent,
+              message: `正在下载 v${asset.version} (${percent}%)...`,
+            };
+          } catch {
+            /* 文件尚未创建 */
+          }
+        }, 500);
+        timer.unref?.();
+
+        if (signal.aborted) {
+          onAbort();
           return;
         }
-        if (code !== 0) {
-          finishError(new Error(`curl 下载失败 (code=${code}): ${stderr.trim() || "unknown error"}`));
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve();
+        signal.addEventListener("abort", onAbort, { once: true });
+        child.on("error", (err: Error & { code?: string }) => finishError(err));
+        child.on("close", (code) => {
+          if (settled) return;
+          if (signal.aborted) {
+            finishError(new Error("安装已取消"));
+            return;
+          }
+          if (code !== 0) {
+            const err = new Error(
+              `curl 下载失败 (code=${code}): ${stderr.trim() || "unknown error"}`,
+            ) as Error & { exitCode?: number };
+            err.exitCode = code ?? undefined;
+            finishError(err);
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve();
+        });
       });
-    });
+    } finally {
+      try {
+        fs.rmSync(headersPath, { force: true });
+      } catch {
+        /* ignore header cleanup */
+      }
+    }
 
     const downloaded = fs.statSync(archivePath).size;
     const hash = crypto.createHash("sha512");
@@ -1192,25 +1295,34 @@ export class AntigravityManagedRuntimeService {
     const archiveFilename = asset.format === "tar.gz" ? "release.tar.gz" : asset.executable.name;
     const archivePath = path.join(stageDir, archiveFilename);
     const extractDir = path.join(stageDir, "extracted");
+    // 未下完的分片持久存放在独立 .downloads 目录，跨重试/取消可断点续传；校验通过移入 stageDir 后随暂存清理。
+    const downloadsDir = path.join(this.runtimeDir, ".downloads");
+    await fsp.mkdir(downloadsDir, { recursive: true, mode: 0o700 });
+    const partialArchivePath = path.join(
+      downloadsDir,
+      `${asset.version}-${asset.sha512.toLowerCase().slice(0, 16)}-${archiveFilename}`,
+    );
 
     try {
       const maxArchiveBytes =
         asset.archiveBytes && asset.archiveBytes > 0
           ? Math.min(asset.archiveBytes, MAX_DOWNLOAD_BYTES)
           : MAX_DOWNLOAD_BYTES;
+      this.pruneStalePartialDownloads(downloadsDir);
       const curlBin = this.resolveCurlBinary();
       let result: { readonly digest: string; readonly downloaded: number; readonly totalBytes: number } | null = null;
       if (curlBin) {
         try {
-          result = await this.downloadWithCurl(curlBin, asset, archivePath, maxArchiveBytes, signal);
+          result = await this.downloadWithCurl(curlBin, asset, partialArchivePath, maxArchiveBytes, signal);
         } catch (err) {
           if (signal.aborted || (err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw err;
-          fs.rmSync(archivePath, { force: true });
+          fs.rmSync(partialArchivePath, { force: true });
           result = null;
         }
       }
       if (!result) {
-        result = await this.downloadWithFetch(asset, archivePath, maxArchiveBytes, signal);
+        fs.rmSync(partialArchivePath, { force: true });
+        result = await this.downloadWithFetch(asset, partialArchivePath, maxArchiveBytes, signal);
       }
       const { digest, downloaded, totalBytes } = result;
 
@@ -1226,8 +1338,11 @@ export class AntigravityManagedRuntimeService {
         message: "正在校验 SHA-512 摘要...",
       };
       if (digest !== asset.sha512.toLowerCase()) {
+        // SHA-512 不通过说明续传拼接或源数据损坏：立即删除分片，防止下次续传永远复用坏数据。
+        fs.rmSync(partialArchivePath, { force: true });
         throw new Error(`SHA-512 校验失败（期望 ${asset.sha512.slice(0, 12)}…，实际 ${digest.slice(0, 12)}…）`);
       }
+      await fsp.rename(partialArchivePath, archivePath);
 
       if (signal.aborted) {
         throw new Error("安装已取消");

@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   formatAgyTurnFailureMessage,
+  evaluateAgyTurnOutcome,
   watchAgyTurnOutcome,
 } from "./turnOutcome.ts";
 
@@ -166,4 +167,56 @@ test("watchAgyTurnOutcome 识别内联媒体超预算与思考签名损坏并标
   } finally {
     cleanup();
   }
+});
+
+test("evaluateAgyTurnOutcome 识别 INVALID_MEDIA 历史媒体损坏标记 threadBroken，且不误伤普通 400", () => {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const step = (text: string) => ({ type: 17, payload: enc(text) });
+
+  // 1. 标准 API Error 文本（Gemini INVALID_MEDIA 原句）
+  const f1 = evaluateAgyTurnOutcome(
+    "end_turn",
+    step("Error 400, Message: Unable to process input: the file or media data is empty, corrupted, or malformed., Status: INVALID_ARGUMENT"),
+  );
+  assert.ok(f1);
+  assert.equal(f1.code, "INVALID_MEDIA");
+  assert.equal(f1.kind, "provider_error");
+  assert.equal(f1.threadBroken, true);
+  assert.equal(f1.retryable, true);
+  assert.match(formatAgyTurnFailureMessage(f1), /损坏的图片\/音视频.*INVALID_MEDIA/);
+
+  // 2. Go 结构化 Details map 字符串形式
+  const f2 = evaluateAgyTurnOutcome(
+    "end_turn",
+    step("Error 400, Message: input rejected, Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo reason:INVALID_MEDIA domain:cloudcode-pa.googleapis.com]]"),
+  );
+  assert.ok(f2);
+  assert.equal(f2.code, "INVALID_MEDIA");
+  assert.equal(f2.threadBroken, true);
+
+  // 3. 日志前缀混杂嵌套 JSON（含字符串内括号与转义引号）的 google.rpc.ErrorInfo
+  const f3 = evaluateAgyTurnOutcome(
+    "end_turn",
+    step('rpc failed payload={"request_id":"abc"} err={"error":{"code":400,"message":"media \\" {broken} \\" invalid","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"INVALID_MEDIA"}]}} trailing'),
+  );
+  assert.ok(f3);
+  assert.equal(f3.code, "INVALID_MEDIA");
+  assert.equal(f3.threadBroken, true);
+
+  // 4. 普通 400 INVALID_ARGUMENT 或非 INVALID_MEDIA reason 不误判为 threadBroken
+  const f4 = evaluateAgyTurnOutcome(
+    "end_turn",
+    step("Error 400, Message: prompt is too long, Status: INVALID_ARGUMENT"),
+  );
+  assert.ok(f4);
+  assert.notEqual(f4.code, "INVALID_MEDIA");
+  assert.equal(f4.threadBroken, undefined);
+
+  const f5 = evaluateAgyTurnOutcome(
+    "end_turn",
+    step('{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_ARGUMENT"}]}}'),
+  );
+  assert.ok(f5);
+  assert.equal(f5.threadBroken, undefined);
+  assert.notEqual(f5.code, "INVALID_MEDIA");
 });

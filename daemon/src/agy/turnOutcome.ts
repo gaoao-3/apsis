@@ -24,6 +24,12 @@ const INVALID_THINKING_SIGNATURE_RE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
 // 对齐上游 #57144：轨迹里累计的内联媒体超出单次请求预算时，后续每轮都会在发往模型前被直接拦截，需要重建会话以携带文本上下文恢复。
 const INLINE_MEDIA_BUDGET_EXCEEDED_RE = /\bmediaresolve: request inline media budget exceeded\b/;
+// Gemini 对会话原生历史中已存的空、损坏或畸形媒体回 400 INVALID_MEDIA / reason: INVALID_MEDIA；
+// 该坏媒体留在底层轨迹里，不重建原生会话会导致后续每条 prompt 都重复 400 卡死（对齐上游 #62364）。
+const INVALID_MEDIA_MESSAGE_RE =
+  /Unable to process input: the file or media data is empty, corrupted, or malformed\./;
+const INVALID_MEDIA_GO_DETAILS_RE =
+  /Status:\s*INVALID_ARGUMENT, Details: \[map\[[^\n]*\breason:INVALID_MEDIA\b/;
 const RESET_TIMESTAMP_RE = /\bquotaResetTimeStamp:([^\s\]]+)/;
 const RESET_DELAY_RE = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
 const RETRY_DELAY_RE = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
@@ -153,6 +159,69 @@ function parseResetAt(text: string, now: Date): string | null {
   return new Date(now.getTime() + delayMs).toISOString();
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isInvalidMediaErrorJson(parsed: unknown): boolean {
+  if (!isRecord(parsed) || !isRecord(parsed.error)) return false;
+  const err = parsed.error;
+  if (err.code !== 400 || err.status !== "INVALID_ARGUMENT" || !Array.isArray(err.details)) return false;
+  return err.details.some(
+    (detail) => isRecord(detail) && detail.reason === "INVALID_MEDIA",
+  );
+}
+
+/** 从混杂了日志前缀/Go map 的错误文本中稳妥提取平衡的 JSON 对象字符串（处理字符串内转义与括号）。 */
+function* embeddedJsonObjects(text: string): Generator<string> {
+  let yielded = 0;
+  for (let i = 0; i < text.length && yielded < 64; i++) {
+    if (text[i] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let j = i; j < Math.min(text.length, i + 65_536); j++) {
+      const ch = text[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          yielded++;
+          yield text.slice(i, j + 1);
+          break;
+        }
+      }
+    }
+  }
+}
+
+function hasEmbeddedInvalidMediaJson(text: string): boolean {
+  if (!text.includes("INVALID_MEDIA")) return false;
+  for (const json of embeddedJsonObjects(text)) {
+    if (!json.includes("INVALID_MEDIA")) continue;
+    try {
+      if (isInvalidMediaErrorJson(JSON.parse(json))) return true;
+    } catch {
+      /* ignore malformed JSON fragment */
+    }
+  }
+  return false;
+}
+
+function isInvalidMediaFailure(text: string, apiError: RegExpExecArray | null): boolean {
+  if (apiError && (apiError[1] !== "400" || apiError[3] !== "INVALID_ARGUMENT")) return false;
+  if (INVALID_MEDIA_MESSAGE_RE.test(text)) return true;
+  if (INVALID_MEDIA_GO_DETAILS_RE.test(text)) return true;
+  return hasEmbeddedInvalidMediaJson(text);
+}
+
 export function evaluateAgyTurnOutcome(
   stopReason: string | undefined,
   step: LastStepRow | undefined,
@@ -190,6 +259,17 @@ export function evaluateAgyTurnOutcome(
       kind: "provider_error",
       message: "Antigravity 会话累计的图片/音视频已超出单次请求上限，已重置底层会话；请重发消息携带文字上下文继续",
       code: "INLINE_MEDIA_BUDGET_EXCEEDED",
+      retryable: true,
+      resetAt: null,
+      threadBroken: true,
+    };
+  }
+  if (isInvalidMediaFailure(text, apiError)) {
+    return {
+      kind: "provider_error",
+      message:
+        "Antigravity 会话历史中包含空或损坏的图片/音视频，已重置底层会话；请重新发送消息携带文字上下文继续（重新发送时请暂时去掉原损坏附件）",
+      code: "INVALID_MEDIA",
       retryable: true,
       resetAt: null,
       threadBroken: true,

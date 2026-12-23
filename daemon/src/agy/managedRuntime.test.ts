@@ -628,6 +628,107 @@ test("syncUserConfigIntoProfile 保留自定义软链、尊重父目录软链并
   }
 });
 
+test("managedRuntime: 优先使用 curl 下载（继承环境代理、带体积上限参数）并走完整 SHA-512 校验与切换", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const archive = Buffer.from("FAKE_TAR_GZ_CURL_163");
+    const sha = crypto.createHash("sha512").update(archive).digest("hex");
+    const srcPath = path.join(dir, "fixture.tar.gz");
+    fs.writeFileSync(srcPath, archive);
+
+    const fakeCurl = path.join(dir, "fake-curl");
+    fs.writeFileSync(
+      fakeCurl,
+      `#!${process.execPath}\n` +
+        `const fs = require("node:fs");\n` +
+        `const args = process.argv.slice(2);\n` +
+        `if (!args.includes("-fS") || !args.includes("--max-filesize")) { console.error("missing flags: " + args.join(" ")); process.exit(9); }\n` +
+        `const out = args[args.indexOf("-o") + 1];\n` +
+        `fs.writeFileSync(out, fs.readFileSync(${JSON.stringify(srcPath)}));\n`,
+      "utf8",
+    );
+    fs.chmodSync(fakeCurl, 0o755);
+
+    let fetchCalled = 0;
+    let stopped = 0;
+    const service = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      curlBinaryPath: fakeCurl,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.6.3",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: sha,
+        archiveBytes: archive.length,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+      fetchImpl: (async () => {
+        fetchCalled += 1;
+        throw new Error("should not use fetch when curl succeeds");
+      }) as typeof fetch,
+      extractArchive: async (_archivePath, destDir) => {
+        fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho 1.6.3\n");
+      },
+      validateBinary: async () => {},
+      onBeforeRuntimeStop: () => {
+        stopped += 1;
+      },
+    });
+
+    const st = await service.startInstall();
+    assert.equal(st.install.phase, "ready");
+    assert.equal(st.activeVersion, "1.6.3");
+    assert.equal(fetchCalled, 0);
+    assert.equal(stopped, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test("managedRuntime: curl 二进制缺失（ENOENT）时自动回落 fetchImpl 完成安装", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const archive = Buffer.from("FAKE_TAR_GZ_FALLBACK");
+    const sha = crypto.createHash("sha512").update(archive).digest("hex");
+    let fetchCalled = 0;
+    const service = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      curlBinaryPath: path.join(dir, "missing-curl-binary"),
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.6.3",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: sha,
+        archiveBytes: archive.length,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+      fetchImpl: (async () => {
+        fetchCalled += 1;
+        return new Response(archive, { status: 200, headers: { "content-length": String(archive.length) } });
+      }) as typeof fetch,
+      extractArchive: async (_archivePath, destDir) => {
+        fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho 1.6.3\n");
+      },
+      validateBinary: async () => {},
+    });
+
+    const st = await service.startInstall();
+    assert.equal(st.install.phase, "ready");
+    assert.equal(st.activeVersion, "1.6.3");
+    assert.equal(fetchCalled, 1);
+  } finally {
+    cleanup();
+  }
+});
+
 test("syncManagedState 在外部修改 active.json 后刷新安装态与就绪文案", async () => {
   const { dir, cleanup } = makeTempDir();
   try {

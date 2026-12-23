@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -386,6 +386,8 @@ export interface AntigravityManagedRuntimeOptions {
   /** 测试可注入自定义动态清单拉取、fetch 或 tar 解压实现。 */
   readonly fetchLatestRelease?: (signal?: AbortSignal) => Promise<AntigravityCliReleaseAsset | null>;
   readonly fetchImpl?: typeof fetch;
+  /** 覆盖 curl 下载二进制路径（传 null 禁用 curl 优先下载；默认非 Windows 自动探测）。 */
+  readonly curlBinaryPath?: string | null;
   readonly extractArchive?: (
     archivePath: string,
     destDir: string,
@@ -432,6 +434,7 @@ export class AntigravityManagedRuntimeService {
   private installPromise: Promise<AntigravityRuntimeStatusSnapshot> | null = null;
   private latestReleaseCache: { readonly asset: AntigravityCliReleaseAsset | null; readonly at: number } | null = null;
   private pathCliCache: { readonly entry: { readonly executablePath: string; readonly version: string | null } | null; readonly at: number } | null = null;
+  private curlBinaryCache?: string | null;
   private installProgress: AntigravityInstallProgress = {
     phase: "idle",
     downloadedBytes: 0,
@@ -459,6 +462,7 @@ export class AntigravityManagedRuntimeService {
     this.discoverPathCliImpl = options.discoverPathCli ?? (() => defaultDiscoverPathAgy(this.platform));
     this.fetchLatestReleaseImpl = options.fetchLatestRelease;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    this.curlBinaryCache = options.curlBinaryPath;
     this.extractArchiveImpl = options.extractArchive ?? defaultExtractArchive;
     this.validateBinaryImpl = options.validateBinary ?? defaultValidateExtractedBinary;
     this.onBeforeRuntimeStop = options.onBeforeRuntimeStop;
@@ -988,6 +992,200 @@ export class AntigravityManagedRuntimeService {
     return asset.version;
   }
 
+  /** 探测可用的 curl（原生 fetch 默认忽略 HTTPS_PROXY 且大文件跨境极慢，curl 自动吃环境代理）。 */
+  private resolveCurlBinary(): string | null {
+    if (this.curlBinaryCache !== undefined) return this.curlBinaryCache;
+    // 测试注入了自定义 fetchImpl 时不走外部 curl，保证桩测试确定性
+    if (this.platform === "win32" || this.fetchImpl !== globalThis.fetch) {
+      this.curlBinaryCache = null;
+      return null;
+    }
+    const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+    dirs.push("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin");
+    for (const dir of dirs) {
+      const candidate = path.join(dir, "curl");
+      if (isExecutableFile(candidate)) {
+        this.curlBinaryCache = candidate;
+        return candidate;
+      }
+    }
+    this.curlBinaryCache = null;
+    return null;
+  }
+
+  private async downloadWithCurl(
+    curlBin: string,
+    asset: AntigravityCliReleaseAsset,
+    archivePath: string,
+    maxArchiveBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly digest: string; readonly downloaded: number; readonly totalBytes: number }> {
+    this.installProgress = {
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: asset.archiveBytes ?? 0,
+      percent: 0,
+      message: `正在下载 Antigravity v${asset.version}...`,
+    };
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const child = spawn(
+        curlBin,
+        [
+          "-fS",
+          "--connect-timeout",
+          "15",
+          "--max-filesize",
+          String(maxArchiveBytes),
+          "-o",
+          archivePath,
+          asset.url,
+        ],
+        { stdio: ["ignore", "ignore", "pipe"], env: process.env },
+      );
+      let stderr = "";
+      child.stderr?.on("data", (c: Buffer) => {
+        stderr = (stderr + c.toString()).slice(-2000);
+      });
+      const totalBytes = asset.archiveBytes ?? 0;
+      const timer = setInterval(() => {
+        try {
+          const size = fs.statSync(archivePath).size;
+          const percent = totalBytes > 0 ? Math.min(99, Math.round((size / totalBytes) * 100)) : 0;
+          this.installProgress = {
+            phase: "downloading",
+            downloadedBytes: size,
+            totalBytes: totalBytes || size,
+            percent,
+            message: `正在下载 v${asset.version} (${percent}%)...`,
+          };
+        } catch {
+          /* 文件尚未创建 */
+        }
+      }, 500);
+      timer.unref?.();
+
+      const cleanup = () => {
+        clearInterval(timer);
+        signal.removeEventListener("abort", onAbort);
+      };
+      const finishError = (err: Error & { code?: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onAbort = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already exited */
+        }
+        finishError(new Error("安装已取消"));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      child.on("error", (err: Error & { code?: string }) => finishError(err));
+      child.on("close", (code) => {
+        if (settled) return;
+        if (signal.aborted) {
+          finishError(new Error("安装已取消"));
+          return;
+        }
+        if (code !== 0) {
+          finishError(new Error(`curl 下载失败 (code=${code}): ${stderr.trim() || "unknown error"}`));
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve();
+      });
+    });
+
+    const downloaded = fs.statSync(archivePath).size;
+    const hash = crypto.createHash("sha512");
+    for await (const chunk of fs.createReadStream(archivePath)) {
+      hash.update(chunk as Buffer);
+    }
+    return { digest: hash.digest("hex"), downloaded, totalBytes: asset.archiveBytes || downloaded };
+  }
+
+  private async downloadWithFetch(
+    asset: AntigravityCliReleaseAsset,
+    archivePath: string,
+    maxArchiveBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly digest: string; readonly downloaded: number; readonly totalBytes: number }> {
+    this.installProgress = {
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: asset.archiveBytes ?? 0,
+      percent: 0,
+      message: `正在下载 Antigravity v${asset.version}...`,
+    };
+    const response = await this.fetchImpl(asset.url, { signal });
+    if (!response.ok || !response.body) {
+      throw new Error(`下载失败 (HTTP ${response.status})`);
+    }
+
+    const contentLengthHeader = Number(response.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxArchiveBytes) {
+      throw new Error(`下载体积超出官方校验上限 (${contentLengthHeader} > ${maxArchiveBytes} 字节)`);
+    }
+    const totalBytes =
+      Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+        ? contentLengthHeader
+        : (asset.archiveBytes ?? 0);
+    const hash = crypto.createHash("sha512");
+    const out = fs.createWriteStream(archivePath, { mode: 0o600 });
+    let downloaded = 0;
+
+    const bodyStream = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finishError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        bodyStream.destroy();
+        out.destroy();
+        reject(err);
+      };
+      const onAbort = () => finishError(new Error("安装已取消"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      bodyStream.on("data", (chunk: Buffer) => {
+        downloaded += chunk.length;
+        if (downloaded > maxArchiveBytes) {
+          finishError(new Error(`下载体积超出官方校验上限 (${maxArchiveBytes} 字节)`));
+          return;
+        }
+        hash.update(chunk);
+        const percent = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 0;
+        this.installProgress = {
+          phase: "downloading",
+          downloadedBytes: downloaded,
+          totalBytes: totalBytes || downloaded,
+          percent,
+          message: `正在下载 v${asset.version} (${percent}%)...`,
+        };
+      });
+      bodyStream.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
+      out.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
+      out.on("finish", () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      });
+      bodyStream.pipe(out);
+    });
+
+    return { digest: hash.digest("hex"), downloaded, totalBytes };
+  }
+
   private async runInstall(asset: AntigravityCliReleaseAsset, signal: AbortSignal): Promise<void> {
     await fsp.mkdir(this.runtimeDir, { recursive: true, mode: 0o700 });
     const stageDir = await fsp.mkdtemp(path.join(this.runtimeDir, ".install-"));
@@ -996,73 +1194,25 @@ export class AntigravityManagedRuntimeService {
     const extractDir = path.join(stageDir, "extracted");
 
     try {
-      this.installProgress = {
-        phase: "downloading",
-        downloadedBytes: 0,
-        totalBytes: asset.archiveBytes ?? 0,
-        percent: 0,
-        message: `正在下载 Antigravity v${asset.version}...`,
-      };
-      const response = await this.fetchImpl(asset.url, { signal });
-      if (!response.ok || !response.body) {
-        throw new Error(`下载失败 (HTTP ${response.status})`);
-      }
-
-      const contentLengthHeader = Number(response.headers.get("content-length") ?? "");
       const maxArchiveBytes =
         asset.archiveBytes && asset.archiveBytes > 0
           ? Math.min(asset.archiveBytes, MAX_DOWNLOAD_BYTES)
           : MAX_DOWNLOAD_BYTES;
-      if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxArchiveBytes) {
-        throw new Error(`下载体积超出官方校验上限 (${contentLengthHeader} > ${maxArchiveBytes} 字节)`);
+      const curlBin = this.resolveCurlBinary();
+      let result: { readonly digest: string; readonly downloaded: number; readonly totalBytes: number } | null = null;
+      if (curlBin) {
+        try {
+          result = await this.downloadWithCurl(curlBin, asset, archivePath, maxArchiveBytes, signal);
+        } catch (err) {
+          if (signal.aborted || (err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw err;
+          fs.rmSync(archivePath, { force: true });
+          result = null;
+        }
       }
-      const totalBytes =
-        Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
-          ? contentLengthHeader
-          : (asset.archiveBytes ?? 0);
-      const hash = crypto.createHash("sha512");
-      const out = fs.createWriteStream(archivePath, { mode: 0o600 });
-      let downloaded = 0;
-
-      const bodyStream = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const finishError = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener("abort", onAbort);
-          bodyStream.destroy();
-          out.destroy();
-          reject(err);
-        };
-        const onAbort = () => finishError(new Error("安装已取消"));
-        signal.addEventListener("abort", onAbort, { once: true });
-        bodyStream.on("data", (chunk: Buffer) => {
-          downloaded += chunk.length;
-          if (downloaded > maxArchiveBytes) {
-            finishError(new Error(`下载体积超出官方校验上限 (${maxArchiveBytes} 字节)`));
-            return;
-          }
-          hash.update(chunk);
-          const percent = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 0;
-          this.installProgress = {
-            phase: "downloading",
-            downloadedBytes: downloaded,
-            totalBytes: totalBytes || downloaded,
-            percent,
-            message: `正在下载 v${asset.version} (${percent}%)...`,
-          };
-        });
-        bodyStream.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
-        out.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
-        out.on("finish", () => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener("abort", onAbort);
-          resolve();
-        });
-        bodyStream.pipe(out);
-      });
+      if (!result) {
+        result = await this.downloadWithFetch(asset, archivePath, maxArchiveBytes, signal);
+      }
+      const { digest, downloaded, totalBytes } = result;
 
       if (signal.aborted) {
         throw new Error("安装已取消");
@@ -1075,7 +1225,6 @@ export class AntigravityManagedRuntimeService {
         percent: 99,
         message: "正在校验 SHA-512 摘要...",
       };
-      const digest = hash.digest("hex");
       if (digest !== asset.sha512.toLowerCase()) {
         throw new Error(`SHA-512 校验失败（期望 ${asset.sha512.slice(0, 12)}…，实际 ${digest.slice(0, 12)}…）`);
       }

@@ -1,6 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Orbit Acoustic Dish Mic: capsule with orbital receiver arc -->
-  <rect x="9.1" y="4.2" width="5.8" height="9.4" rx="2.9" fill="currentColor" fill-opacity="0.15"/>
-  <path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0"/>
-  <path d="M12 17.6v2.8M8.8 20.4h6.4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <circle cx="24" cy="24" r="21.5" fill="#DF9EB8"/>
+  <rect x="19.5" y="12.5" width="9" height="14.5" rx="4.5" fill="#FFFFFF"/><path d="M15.5 23.5A8.5 8.5 0 0 0 32.5 23.5" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/><line x1="24" y1="32" x2="24" y2="36" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
 </svg>

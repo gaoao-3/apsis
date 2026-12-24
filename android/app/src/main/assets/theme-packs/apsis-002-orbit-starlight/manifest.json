@@ -1,55 +1,57 @@
 {
   "schemaVersion": 4,
   "id": "apsis-002-orbit-starlight",
-  "version": "4.0.0",
+  "version": "4.2.0",
   "name": "星穹星轨 · 昼夜天文",
   "englishName": "CELESTIAL & ORBIT · DUAL",
   "author": "Apsis Original",
   "suggestedMode": "SYSTEM",
   "layoutArchetype": "ORBIT_FLOAT",
-  "materialStyle": "LIQUID_GLASS",
+  "materialStyle": "FROSTED_BLUR",
   "palette": {
-    "canvas": "#F7F5FC",
-    "card": "#FFFFFF",
-    "cardAlt": "#F1EDF9",
-    "fg": "#282338",
-    "muted": "#686082",
-    "accent": "#7C6DF2",
-    "accent2": "#C9487C",
-    "accent3": "#A67725",
-    "userBg": "#515FD4",
-    "userFg": "#FFFFFF",
-    "border": "#E4DDF5"
+    "canvas": "#FFFFFF",
+    "card": "#F7F4FD",
+    "cardAlt": "#FAF3F8",
+    "fg": "#342E48",
+    "muted": "#696080",
+    "accent": "#6657D6",
+    "accent2": "#BE5581",
+    "accent3": "#8D6A2E",
+    "userBg": "#FFFFFF",
+    "userFg": "#342E48",
+    "border": "#E7E1F6"
   },
   "darkPalette": {
-    "canvas": "#0B101B",
-    "card": "#131C2E",
-    "cardAlt": "#1A263D",
-    "fg": "#EDF2FB",
-    "muted": "#7F93B5",
-    "accent": "#E8B954",
-    "accent2": "#38D9C0",
-    "accent3": "#5B8DEF",
-    "userBg": "#1C2E4A",
-    "userFg": "#EDF2FB",
-    "border": "#3A4B69"
+    "canvas": "#0A0F1C",
+    "card": "#18233B",
+    "cardAlt": "#1F2D4A",
+    "fg": "#EEF2FB",
+    "muted": "#96A9C8",
+    "accent": "#E8BE63",
+    "accent2": "#48D4BD",
+    "accent3": "#7FA6F7",
+    "userBg": "#213252",
+    "userFg": "#F2F6FD",
+    "border": "#2C3E5E"
   },
   "stage": {
     "topSafeDp": 128,
-    "cardAlpha": 0.88,
-    "scrimAlpha": 0.1,
+    "cardAlpha": 0.96,
+    "scrimAlpha": 0.06,
     "wallpaperAlign": "TOP"
   },
   "composer": {
+    "style": "DEFAULT",
     "hintText": "和星穹画师一起构建灵感吧…",
     "darkHintText": "PERIGEE · 向星轨指挥舱下达指令…",
-    "bgAlpha": 0.44
+    "cornerDp": 22,
+    "bgAlpha": 0.92
   },
   "bubble": {
-    "style": "ORBIT_PRISM",
-    "cornerDp": 22,
-    "asymmetricTail": true,
-    "bgAlpha": 0.42
+    "style": "DEFAULT",
+    "cornerDp": 18,
+    "asymmetricTail": false,
+    "bgAlpha": 0.96
   },
   "copy": {
     "homeGreeting": "星穹画板已展开，构建灵感吧",
@@ -60,9 +62,9 @@
     "drawerBrand": "天文指挥舱"
   },
   "typography": {
-    "uiFontPreset": "apsis_mono_hybrid",
-    "codeFontPreset": "apsis_dot",
-    "lineHeightMultiplier": 1.04
+    "uiFontPreset": "sans",
+    "codeFontPreset": "apsis_mono",
+    "lineHeightMultiplier": 1.05
   },
   "assets": {
     "homeBg": "home_bg.webp",
@@ -83,7 +85,7 @@
     "bubbleCrest": "dark/bubble_crest.svg"
   },
   "icons": {
-    "tintMode": "AUTO",
+    "tintMode": "ORIGINAL",
     "menu": "icons/menu.svg",
     "workspace": "icons/workspace.svg",
     "host": "icons/host.svg",
@@ -135,5 +137,20 @@
         "quote": "星舰点火，全链路升空 🚀"
       }
     ]
+  },
+  "darkIcons": {
+    "tintMode": "ORIGINAL",
+    "menu": "dark/icons/menu.svg",
+    "workspace": "dark/icons/workspace.svg",
+    "host": "dark/icons/host.svg",
+    "plus": "dark/icons/plus.svg",
+    "send": "dark/icons/send.svg",
+    "stop": "dark/icons/stop.svg",
+    "mic": "dark/icons/mic.svg",
+    "newChat": "dark/icons/new_chat.svg",
+    "folder": "dark/icons/folder.svg",
+    "search": "dark/icons/search.svg",
+    "terminal": "dark/icons/terminal.svg",
+    "settings": "dark/icons/settings.svg"
   }
 }

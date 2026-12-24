@@ -1,8 +1,8 @@
 {
   "schemaVersion": 4,
-  "name": "星穹星轨 · 悬浮观测舱",
+  "name": "星穹星轨 · 柔雾观测舱 v4.2",
   "railDp": 14,
-  "gapDp": 9,
+  "gapDp": 10,
   "backdrop": {
     "kind": "CLEAN_WALLPAPER"
   },
@@ -12,11 +12,11 @@
   "topBar": {
     "heightDp": 38,
     "cornerDp": 20,
-    "surface": "LIQUID_GLASS",
+    "surface": "SOFT_TINT",
     "bezelTone": "BORDER",
-    "accentRightIcon": true,
+    "accentRightIcon": false,
     "bareTitle": false,
-    "bareButtons": false
+    "bareButtons": true
   },
   "home": [
     {
@@ -37,13 +37,17 @@
     },
     {
       "type": "spacer",
-      "heightDp": 36
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
     },
     {
       "type": "quick_dock",
       "heightDp": 42,
       "cornerDp": 18,
-      "surface": "LIQUID_GLASS",
+      "surface": "SOFT_TINT",
       "accentIcons": true,
       "actions": [
         "new_chat",
@@ -57,16 +61,16 @@
       "limit": 3,
       "style": "SPLIT_RAIL_CARDS",
       "title": "星轨 · 近期航迹",
-      "cornerDp": 18
+      "cornerDp": 16
     },
     {
       "type": "prompt_chips",
       "title": "点火指令",
       "cornerDp": 14,
       "prompts": [
-        "检视最近提交与分支状态",
-        "总结当前进度并规划下一步",
-        "执行测试确认链路稳定"
+        "检视分支与提交",
+        "总结进度与计划",
+        "运行测试确认稳定"
       ]
     }
   ],
@@ -84,36 +88,43 @@
   },
   "chat": {
     "backdrop": {
-      "kind": "CLEAN_WALLPAPER"
+      "kind": "SOLID_CANVAS"
     },
     "darkBackdrop": {
-      "kind": "CLEAN_WALLPAPER"
+      "kind": "SOLID_CANVAS"
     },
     "itemSpacingDp": 12,
     "stage": {
-      "kind": "NONE"
+      "kind": "INSET_CARD",
+      "insetHorizontalDp": 12,
+      "cornerDp": 24,
+      "wrapComposer": true,
+      "fillHex": "#F0ECFA",
+      "darkFillHex": "#121A2E",
+      "fillAlpha": 1.0,
+      "borderAlpha": 0.0
     },
     "headerStage": {
       "kind": "NONE"
     },
     "userBubble": {
-      "surface": "LIQUID_GLASS",
-      "cornerDp": 22,
-      "asymmetricTail": true,
+      "surface": "SOFT_TINT",
+      "cornerDp": 18,
+      "asymmetricTail": false,
       "fullWidth": false,
       "innerBezelTone": "ACCENT"
     },
     "aiBlock": {
-      "surface": "LIQUID_GLASS",
-      "cornerDp": 20,
+      "surface": "SOFT_TINT",
+      "cornerDp": 18,
       "showLeftRail": false,
       "railWidthDp": 2.0,
       "footerStyle": "ICON_ROW"
     },
     "composer": {
-      "surface": "LIQUID_GLASS",
+      "surface": "SOFT_TINT",
       "bezelTone": "BORDER",
-      "cornerDp": 24,
+      "cornerDp": 22,
       "headerStyle": "COMPACT_TELEMETRY",
       "keyCornerDp": 14,
       "keyHeightDp": 30,

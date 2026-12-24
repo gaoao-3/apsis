@@ -14,6 +14,7 @@ import {
   isStandaloneDisabledReplyText,
 } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
+import { readLatestAgyCompactionInfo } from "./telemetryReader.ts";
 import {
   buildAgyClientInfo,
   buildAgyPromptPayload,
@@ -4367,5 +4368,68 @@ test("drainQueue 在 steer 在途 prompt 未收口时不抢发下一条，最后
     assert.equal((session.queue as unknown[]).length, 0);
   } finally {
     cleanup();
+  }
+});
+
+test("readLatestAgyCompactionInfo 准确解码 step_type=23 压缩前/后 token 与摘要", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const encodeVarint = (n: number): number[] => {
+    const out: number[] = [];
+    let v = n >>> 0;
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    out.push(v);
+    return out;
+  };
+  const fieldVarint = (fn: number, val: number): number[] => [...encodeVarint((fn << 3) | 0), ...encodeVarint(val)];
+  const fieldBytes = (fn: number, bytes: Uint8Array | number[]): number[] => [
+    ...encodeVarint((fn << 3) | 2),
+    ...encodeVarint(bytes.length),
+    ...bytes,
+  ];
+  const makeUsageMeta = (input: number, cacheRead: number, output = 120): Uint8Array => {
+    const usage = [...fieldVarint(2, input), ...fieldVarint(5, cacheRead), ...fieldVarint(3, output)];
+    return new Uint8Array(fieldBytes(9, usage));
+  };
+  const makePayload23 = (summary: string): Uint8Array => {
+    const textBytes = Buffer.from(summary, "utf8");
+    const sub30 = fieldBytes(5, textBytes);
+    return new Uint8Array([...fieldVarint(1, 23), ...fieldBytes(30, sub30)]);
+  };
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-compact-db-"));
+  try {
+    const convDir = path.join(home, ".gemini", "antigravity-cli", "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+    const sid = "s-comp-meta-1";
+    const dbFile = path.join(convDir, `${sid}.db`);
+    const sqlite = new DatabaseSync(dbFile);
+    sqlite.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);
+      INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (1, 15, ?, NULL);
+      INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (2, 23, ?, ?);
+      INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (3, 15, ?, NULL);
+    `);
+    const insertUpdate = sqlite.prepare("UPDATE steps SET metadata = ? WHERE idx = ?");
+    insertUpdate.run(makeUsageMeta(2_923, 507_999, 300), 1);
+    sqlite
+      .prepare("UPDATE steps SET metadata = ?, step_payload = ? WHERE idx = 2")
+      .run(makeUsageMeta(5_194, 510_920, 5_111), makePayload23("## 核心摘要\n\n已保留 ACP 协议与真机截图结论。"));
+    insertUpdate.run(makeUsageMeta(20_058, 0, 527), 3);
+    sqlite.close();
+
+    const info = await readLatestAgyCompactionInfo(home, sid);
+    assert.ok(info);
+    assert.equal(info.stepIndex, 2);
+    assert.equal(info.tokensBefore, 516_114);
+    assert.equal(info.tokensAfter, 20_058);
+    assert.equal(info.summaryExcerpt, "核心摘要 已保留 ACP 协议与真机截图结论。");
+
+    // 传入 minStepIndex=2 时不再重复返回旧压缩记录
+    assert.equal(await readLatestAgyCompactionInfo(home, sid, null, 2), null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

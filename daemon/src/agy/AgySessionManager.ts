@@ -78,6 +78,7 @@ import {
 import {
   estimateContextBreakdownFromMessages,
   readAgySessionWorkspacePaths,
+  readLatestAgyCompactionInfo,
   readLatestAgyStepTelemetry,
 } from "./telemetryReader.ts";
 import {
@@ -150,6 +151,28 @@ const PROMPT_TIMEOUT_MS =
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
 /** ACP 原生 `/compact` 指令超时（实测 agy 1.6.3 约 5s 完成，留 3 分钟余量后回落摘要压缩）。 */
 const NATIVE_COMPACT_TIMEOUT_MS = 180_000;
+function formatAgyCompactionSystemText(input: {
+  readonly isAuto: boolean;
+  readonly tokensBefore: number | null;
+  readonly tokensAfter: number | null;
+  readonly summaryExcerpt?: string | null;
+  readonly fallbackNote?: string | null;
+}): string {
+  const header = input.isAuto ? "上下文已自动压缩" : "上下文已压缩";
+  const tokenPart =
+    input.tokensBefore !== null && input.tokensBefore > 0 && input.tokensAfter !== null && input.tokensAfter >= 0
+      ? `（${input.tokensBefore.toLocaleString()} → ${input.tokensAfter.toLocaleString()} tokens）`
+      : input.tokensBefore !== null && input.tokensBefore > 0
+        ? `（压缩前 ${input.tokensBefore.toLocaleString()} tokens）`
+        : input.tokensAfter !== null && input.tokensAfter >= 0
+          ? `（压缩后 ${input.tokensAfter.toLocaleString()} tokens）`
+          : "";
+  const excerpt = input.summaryExcerpt?.trim();
+  if (excerpt) return `${header}${tokenPart}：${excerpt.slice(0, 240)}`;
+  const fallback = input.fallbackNote?.trim();
+  if (fallback) return `${header}${tokenPart ? tokenPart.slice(0, -1) + `，${fallback}）` : `（${fallback}）`}`;
+  return `${header}${tokenPart}`;
+}
 /** agy 流空闲超时为 5m 且内部重试 2 次（约 10m 完全静默），卡死收尾线须大于两轮重试之和。 */
 const AGY_TURN_STALL_TIMEOUT_MS = 16 * 60_000;
 /** `session/close` 只用于让 agy 落盘会话，拿不到回包也必须继续杀进程。 */
@@ -1483,6 +1506,8 @@ interface ManagedAgySession {
   streamFlushDelayMs?: number | null;
   /** 当前正在进行的 ACP 自动历史压缩缓冲（`compaction_summary_chunk`）。 */
   compactionSummaryBuffer?: string;
+  /** 最近一次已播报过的 `step_type = 23` 压缩步骤索引（避免恢复会话时重复写入历史压缩行）。 */
+  lastSeenCompactionStepIdx?: number;
   /** 本会话是否调用过子代理/swarm/workflow 工具（用于空闲后加速回收整棵子进程树）。 */
   hasSubagentActivity: boolean;
   /** 等待当前回合结束后发出的消息队列。 */
@@ -3910,6 +3935,13 @@ export class AgySessionManager {
     if (next) this.startTurn(managed, next);
   }
 
+  private resolveManagedHomePath(managed: ManagedAgySession): string {
+    const account = managed.accountId
+      ? findAgyAccount(this.config.agyAccountsDir, managed.accountId)
+      : null;
+    return account?.homePath ?? os.homedir();
+  }
+
   async abortThread(threadId: string): Promise<void> {
     const managed = this.sessions.get(threadId);
     if (!managed) {
@@ -4066,20 +4098,55 @@ export class AgySessionManager {
         // 原生压缩保留了 agySessionId，清掉可能遗留的旧 contextSeed，避免后续重开新会话时误注入。
         this.db.updateThread(threadId, { contextSeed: null });
         const prevStats = this.db.getContextStats(threadId);
+        const liveManaged = this.sessions.get(threadId);
+        const effectiveSid = liveManaged?.sessionId ?? agySid;
+        const homePath = liveManaged
+          ? this.resolveManagedHomePath(liveManaged)
+          : this.resolveHomePathForAccount(summary.agyAccount ?? null);
+        const compactionInfo = effectiveSid
+          ? await readLatestAgyCompactionInfo(
+              homePath,
+              effectiveSid,
+              liveManaged?.profileDir,
+              liveManaged?.lastSeenCompactionStepIdx,
+            )
+          : null;
+        if (compactionInfo && liveManaged) {
+          liveManaged.lastSeenCompactionStepIdx = compactionInfo.stepIndex;
+        }
+        const tokensBefore =
+          compactionInfo?.tokensBefore && compactionInfo.tokensBefore > 0
+            ? compactionInfo.tokensBefore
+            : prevStats.contextTokens > 0
+              ? Math.round(prevStats.contextTokens)
+              : null;
+        const tokensAfter =
+          compactionInfo?.tokensAfter !== null &&
+          compactionInfo?.tokensAfter !== undefined &&
+          compactionInfo.tokensAfter >= 0
+            ? compactionInfo.tokensAfter
+            : null;
+        const nextContextTokens = tokensAfter ?? 0;
         const resetStats = {
           ...prevStats,
-          contextTokens: 0,
-          contextPercent: 0,
+          contextTokens: nextContextTokens,
+          contextPercent:
+            prevStats.contextWindow > 0
+              ? Math.min(100, Math.round((nextContextTokens / prevStats.contextWindow) * 1000) / 10)
+              : 0,
         };
         this.db.setContextStats(threadId, resetStats);
         this.bus.broadcastThread(threadId, {
           type: "context.updated",
           payload: { threadId, contextStats: resetStats },
         });
-        sysText =
-          prevStats.contextTokens > 0
-            ? `上下文已压缩（压缩前 ${prevStats.contextTokens.toLocaleString()} tokens，Antigravity 原生历史压缩）`
-            : "上下文已压缩（Antigravity 原生历史压缩，下轮自动恢复）";
+        sysText = formatAgyCompactionSystemText({
+          isAuto: false,
+          tokensBefore,
+          tokensAfter,
+          summaryExcerpt: compactionInfo?.summaryExcerpt ?? null,
+          fallbackNote: tokensAfter === null ? "Antigravity 原生历史压缩" : null,
+        });
       } else {
         const seed = options.buildSummarySeed(messages);
         if (!seed) {
@@ -5345,15 +5412,49 @@ export class AgySessionManager {
   ): Promise<void> {
     const sessionId = managed.sessionId;
     if (!sessionId) return;
-    const account = managed.accountId
-      ? findAgyAccount(this.config.agyAccountsDir, managed.accountId)
-      : null;
-    const homePath = account?.homePath ?? os.homedir();
+    const homePath = this.resolveManagedHomePath(managed);
 
     let telemetry = await readLatestAgyStepTelemetry(homePath, sessionId, managed.profileDir);
     if (!telemetry) {
       await new Promise((resolve) => setTimeout(resolve, 350));
       telemetry = await readLatestAgyStepTelemetry(homePath, sessionId, managed.profileDir);
+    }
+
+    // 同步检测 agy 内部自主触发的 `step_type = 23` 压缩步（agy 1.6.3 不发送 ACP compaction_update 事件）。
+    if (managed.lastSeenCompactionStepIdx === undefined) {
+      const existing = await readLatestAgyCompactionInfo(homePath, sessionId, managed.profileDir);
+      managed.lastSeenCompactionStepIdx = existing?.stepIndex ?? -1;
+    } else {
+      const newCompaction = await readLatestAgyCompactionInfo(
+        homePath,
+        sessionId,
+        managed.profileDir,
+        managed.lastSeenCompactionStepIdx,
+      );
+      if (newCompaction) {
+        managed.lastSeenCompactionStepIdx = newCompaction.stepIndex;
+        const sysMsg: ThreadMessage = {
+          id: crypto.randomUUID(),
+          threadId: managed.threadId,
+          role: "system",
+          text: formatAgyCompactionSystemText({
+            isAuto: true,
+            tokensBefore: newCompaction.tokensBefore,
+            tokensAfter: newCompaction.tokensAfter,
+            summaryExcerpt: newCompaction.summaryExcerpt,
+          }),
+          thinking: null,
+          toolCalls: [],
+          attachments: [],
+          usage: null,
+          createdAt: new Date().toISOString(),
+        };
+        this.db.appendMessage(sysMsg);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "message.committed",
+          payload: { threadId: managed.threadId, message: sysMsg },
+        });
+      }
     }
 
     const latest = this.db.getContextStats(managed.threadId);

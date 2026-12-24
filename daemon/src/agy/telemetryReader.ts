@@ -39,6 +39,13 @@ const CONTEXT_GROUP_TYPE_SKILLS = 5;
 const CONTEXT_GROUP_TYPE_SUBAGENTS = 6;
 const CONTEXT_GROUP_TYPE_CHAT_MESSAGES = 7;
 
+export interface AgyCompactionInfo {
+  readonly stepIndex: number;
+  readonly tokensBefore: number | null;
+  readonly tokensAfter: number | null;
+  readonly summaryExcerpt: string | null;
+}
+
 export interface AgyStepTelemetry {
   readonly stepIndex: number;
   readonly isCompaction: boolean;
@@ -715,7 +722,7 @@ export async function readLatestAgyStepTelemetry(
 
       return {
         stepIndex: stepMeta.stepIndex,
-        isCompaction: false,
+        isCompaction: row.step_type === 23,
         model: gen?.model ?? usage.model ?? null,
         inputTokens,
         cacheReadTokens,
@@ -731,6 +738,141 @@ export async function readLatestAgyStepTelemetry(
       };
     }
     return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function extractCompactionSummaryText(rawPayload: unknown): string | null {
+  const buf = asBytes(rawPayload);
+  if (!buf || buf.length === 0) return null;
+  const cursor: Cursor = { off: 0 };
+  while (cursor.off < buf.length) {
+    const tag = readVarint(buf, cursor, buf.length);
+    const fn = Number(tag >> 3n);
+    const wt = Number(tag & 7n);
+    if (fn === 0) break;
+    if (fn === 30 && wt === 2) {
+      const subEnd = readSubLimit(buf, cursor, buf.length);
+      while (cursor.off < subEnd) {
+        const sTag = readVarint(buf, cursor, subEnd);
+        const sFn = Number(sTag >> 3n);
+        const sWt = Number(sTag & 7n);
+        if (sFn === 0) break;
+        if (sFn === 5 && sWt === 2) {
+          const text = readString(buf, cursor, subEnd).trim();
+          if (!text) return null;
+          const cleaned = text
+            .replace(/^#+\s*/gm, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          return cleaned ? (cleaned.length > 240 ? `${cleaned.slice(0, 240)}…` : cleaned) : null;
+        }
+        skipField(buf, cursor, sWt, subEnd);
+      }
+      return null;
+    }
+    skipField(buf, cursor, wt, buf.length);
+  }
+  return null;
+}
+
+function sumStepContextTokens(rawMeta: unknown, idx: number): number | null {
+  const meta = decodeAgyStepMetadataBlob(rawMeta, idx);
+  const usage = meta.modelUsage;
+  if (!usage) return null;
+  const rawInput = usage.inputTokens;
+  const cacheRead = usage.cacheReadTokens;
+  if (rawInput <= 0 && cacheRead <= 0) return null;
+  // 与 readLatestAgyStepTelemetry 同口径：inputTokens 若已包含 cacheRead 则不重复相加
+  const nonCached = cacheRead > 0 && rawInput >= cacheRead ? rawInput - cacheRead : rawInput;
+  const total = nonCached + cacheRead;
+  return total > 0 ? total : null;
+}
+
+/**
+ * 读取指定 Antigravity 会话本地 `.db` 中最新一次 `step_type = 23` 压缩/检查点信息。
+ * 仅做只读查询；若传入 `minStepIndex`，则仅返回 `idx > minStepIndex` 的新压缩记录。
+ */
+export async function readLatestAgyCompactionInfo(
+  homePath: string,
+  sessionId: string,
+  profileDir?: string | null,
+  minStepIndex?: number,
+): Promise<AgyCompactionInfo | null> {
+  if ((!homePath && !profileDir?.trim()) || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const dbPath = resolveAgyConversationDbPath(homePath, sessionId, profileDir);
+  if (!isSqliteReadyForRead(dbPath)) return null;
+
+  const { DatabaseSync } = await import("node:sqlite");
+  let db: InstanceType<typeof DatabaseSync> | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+    } catch {
+      // ignore
+    }
+
+    const row = db
+      .prepare(
+        `SELECT idx,
+          CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata ELSE NULL END AS metadata,
+          CASE WHEN typeof(step_payload) = 'blob' AND length(step_payload) <= ? THEN step_payload ELSE NULL END AS step_payload
+         FROM steps
+         WHERE step_type = 23 AND idx > ?
+         ORDER BY idx DESC LIMIT 1`,
+      )
+      .get(MAX_TELEMETRY_BLOB_BYTES, MAX_TELEMETRY_BLOB_BYTES, minStepIndex ?? -1) as
+      | { idx: number; metadata: Uint8Array | null; step_payload: Uint8Array | null }
+      | undefined;
+
+    if (!row) return null;
+
+    let tokensBefore = sumStepContextTokens(row.metadata, row.idx);
+    if (tokensBefore === null) {
+      const prevRow = db
+        .prepare(
+          `SELECT idx,
+            CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata ELSE NULL END AS metadata
+           FROM steps
+           WHERE step_type = 15 AND idx < ?
+           ORDER BY idx DESC LIMIT 5`,
+        )
+        .all(MAX_TELEMETRY_BLOB_BYTES, row.idx) as Array<{ idx: number; metadata: Uint8Array | null }>;
+      for (const candidate of prevRow) {
+        tokensBefore = sumStepContextTokens(candidate.metadata, candidate.idx);
+        if (tokensBefore !== null) break;
+      }
+    }
+
+    let tokensAfter: number | null = null;
+    const nextRows = db
+      .prepare(
+        `SELECT idx,
+          CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata ELSE NULL END AS metadata
+         FROM steps
+         WHERE step_type = 15 AND idx > ?
+         ORDER BY idx ASC LIMIT 5`,
+      )
+      .all(MAX_TELEMETRY_BLOB_BYTES, row.idx) as Array<{ idx: number; metadata: Uint8Array | null }>;
+    for (const candidate of nextRows) {
+      tokensAfter = sumStepContextTokens(candidate.metadata, candidate.idx);
+      if (tokensAfter !== null) break;
+    }
+
+    return {
+      stepIndex: row.idx,
+      tokensBefore,
+      tokensAfter,
+      summaryExcerpt: extractCompactionSummaryText(row.step_payload),
+    };
   } catch {
     return null;
   } finally {

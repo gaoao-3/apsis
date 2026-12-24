@@ -1858,14 +1858,31 @@ private fun ComposerRightActionCluster(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (!voiceState.isActive) {
-            val showPreSendCompact =
+            val watchResumeCompact =
                 canCompact &&
                     !isRunning &&
                     !isCompacting &&
-                    hasContent &&
-                    contextStats.contextWindow > 0 &&
-                    contextStats.contextPercent >= 78.0 &&
+                    contextStats.contextTokens >= RESUME_COMPACT_MIN_TOKENS &&
                     onToggleCompactBeforeSend != null
+            var resumeCompactNowMs by remember(contextStats.lastRequestAt, watchResumeCompact) {
+                mutableStateOf(System.currentTimeMillis())
+            }
+            LaunchedEffect(watchResumeCompact, contextStats.lastRequestAt, contextStats.cacheTtlMs) {
+                if (!watchResumeCompact) return@LaunchedEffect
+                while (true) {
+                    resumeCompactNowMs = System.currentTimeMillis()
+                    delay(30_000L)
+                }
+            }
+            val showPreSendCompact =
+                watchResumeCompact &&
+                    shouldShowResumeCompactToggle(
+                        canCompact = canCompact,
+                        isRunning = isRunning,
+                        isCompacting = isCompacting,
+                        stats = contextStats,
+                        nowMs = resumeCompactNowMs,
+                    )
             AnimatedVisibility(
                 visible = showPreSendCompact,
                 enter = fadeIn(MotionTokens.FadeTween) +
@@ -1879,11 +1896,11 @@ private fun ComposerRightActionCluster(
                         .springPress(0.94f)
                         .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (compactBeforeSendArmed) palette.foreground.copy(alpha = 0.10f) else Color.Transparent,
+                            if (compactBeforeSendArmed) palette.accent.copy(alpha = 0.16f) else Color.Transparent,
                         )
                         .border(
                             width = 0.65.dp,
-                            color = if (compactBeforeSendArmed) palette.foreground.copy(alpha = 0.25f) else palette.separator.copy(alpha = 0.55f),
+                            color = if (compactBeforeSendArmed) palette.accent.copy(alpha = 0.55f) else palette.separator.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(9.dp),
                         )
                         .clickable {
@@ -1897,7 +1914,7 @@ private fun ComposerRightActionCluster(
                     KcIcon(
                         resId = R.drawable.ic_t3_compact,
                         size = 12.dp,
-                        tint = if (compactBeforeSendArmed) palette.foreground else palette.mutedText,
+                        tint = if (compactBeforeSendArmed) palette.accent else palette.mutedText,
                     )
                     Text(
                         text = if (compactBeforeSendArmed) "先压缩 $compactTok" else "压缩 $compactTok",
@@ -1906,7 +1923,7 @@ private fun ComposerRightActionCluster(
                             fontWeight = if (compactBeforeSendArmed) FontWeight.SemiBold else FontWeight.Medium,
                             fontFamily = LocalCodeFontFamily.current,
                         ),
-                        color = if (compactBeforeSendArmed) palette.foreground else palette.mutedText,
+                        color = if (compactBeforeSendArmed) palette.accent else palette.mutedText,
                         maxLines = 1,
                     )
                 }

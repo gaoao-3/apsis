@@ -2210,7 +2210,9 @@ private fun handleChatComposerSend(
     }
 
     val runClearBeforeSend = freshSessionArmed
-    val runCompactBeforeSend = !runClearBeforeSend && compactBeforeSendArmed && canCompact
+    val isManualCompactCmd = outgoing.trim().equals("/compact", ignoreCase = true) ||
+        outgoing.trim().startsWith("/compact ", ignoreCase = true)
+    val runCompactBeforeSend = !runClearBeforeSend && !isManualCompactCmd && compactBeforeSendArmed && canCompact
     onFreshSessionArmedChange(false)
     onCompactBeforeSendArmedChange(false)
     inputText.value = ""
@@ -2257,6 +2259,13 @@ private fun handleChatComposerSend(
                 } else {
                     Toast.makeText(context, "正在先压缩上下文再发送…", Toast.LENGTH_SHORT).show()
                     runCatching { store.api.compactThread(creds, threadId) }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                "先压缩失败（${err.message ?: "未知错误"}），继续发送消息",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                 }
             }
             onTriggerScrollToBottom()

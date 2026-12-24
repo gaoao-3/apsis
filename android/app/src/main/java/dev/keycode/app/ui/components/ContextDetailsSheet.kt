@@ -530,7 +530,6 @@ private fun ContextHeroGaugeCard(
         // Multi-segment telemetry bar
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             val trackColor = palette.separator.copy(alpha = 0.55f)
-            val thresholdColor = palette.warning.copy(alpha = 0.90f)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -574,15 +573,6 @@ private fun ContextHeroGaugeCard(
                         )
                     }
                 }
-                if (canCompact && windowKnown) {
-                    val markerX = size.width * 0.85f
-                    drawLine(
-                        color = thresholdColor,
-                        start = Offset(markerX, 0f),
-                        end = Offset(markerX, size.height),
-                        strokeWidth = 1.75.dp.toPx(),
-                    )
-                }
             }
 
             Row(
@@ -604,7 +594,6 @@ private fun ContextHeroGaugeCard(
                 Text(
                     text = when {
                         !windowKnown -> "窗口上限未上报"
-                        canCompact -> "自动压缩线 85%"
                         else -> "上限 ${fmtTokens(safeWindow)}"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
@@ -613,11 +602,8 @@ private fun ContextHeroGaugeCard(
             }
 
             val compactionHintText = when {
-                isCompacting -> "正在自动压缩早期历史并保留近期脉络…"
-                canCompact && windowKnown -> {
-                    val thresholdTokens = (safeWindow * 0.85).toInt()
-                    "约在 85%（${fmtTokens(thresholdTokens)}）自动压缩早期上下文"
-                }
+                isCompacting -> "正在压缩上下文并保留关键脉络…"
+                canCompact && windowKnown -> "需要时由引擎自动压缩早期上下文，也可随时手动压缩"
                 !canCompact && windowKnown && safePercent >= 80.0 ->
                     "上下文已接近上限，可随时开启新会话"
                 else -> null

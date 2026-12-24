@@ -253,6 +253,12 @@ class ChatTurnTimelineTest {
         assertEquals(86, autoNotice.savedPercent)
         assertEquals("已保留核心改动与真机验证记录", autoNotice.detailNote)
 
+        val shorthandNotice = parseCompactionSystemNotice("上下文已自动压缩（348k → 112k，Antigravity 原生历史压缩）")
+        assertTrue(shorthandNotice != null)
+        assertEquals("上下文已自动压缩", shorthandNotice!!.title)
+        assertEquals("348K → 112K", shorthandNotice.tokenDeltaLabel)
+        assertEquals(67, shorthandNotice.savedPercent)
+
         val manualNotice = parseCompactionSystemNotice("上下文已压缩（已浓缩 42 条历史消息，下一轮自动携带摘要衔接）")
         assertTrue(manualNotice != null)
         assertEquals("上下文已压缩", manualNotice!!.title)

@@ -1753,13 +1753,24 @@ private fun SteerSupersededAttemptRow(
 }
 
 private val COMPACTION_TOKEN_ARROW_REGEX = Regex(
-    """([0-9][0-9,]*)\s*(?:→|->)\s*([0-9][0-9,]*)\s*(?:tokens?)?""",
+    """([0-9][0-9,]*(?:\.[0-9]+)?\s*[kKmM]?)\s*(?:→|->)\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*[kKmM]?)\s*(?:tokens?)?""",
     RegexOption.IGNORE_CASE,
 )
 private val COMPACTION_TOKEN_SINGLE_REGEX = Regex(
-    """(压缩前|压缩后)\s*([0-9][0-9,]*)\s*(?:tokens?)?""",
+    """(压缩前|压缩后)\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*[kKmM]?)\s*(?:tokens?)?""",
     RegexOption.IGNORE_CASE,
 )
+
+private fun parseCompactionTokenCount(raw: String): Int? {
+    val clean = raw.replace(",", "").trim()
+    if (clean.isEmpty()) return null
+    val suffix = clean.lastOrNull()?.lowercaseChar()
+    return when (suffix) {
+        'k' -> clean.dropLast(1).trim().toDoubleOrNull()?.let { (it * 1_000.0).toInt() }
+        'm' -> clean.dropLast(1).trim().toDoubleOrNull()?.let { (it * 1_000_000.0).toInt() }
+        else -> clean.toDoubleOrNull()?.toInt()
+    }
+}
 
 internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
     val text = rawText.trim()
@@ -1783,8 +1794,8 @@ internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
     var tokenDeltaLabel: String? = null
     var savedPercent: Int? = null
     if (arrowMatch != null) {
-        val before = arrowMatch.groupValues[1].replace(",", "").toIntOrNull()
-        val after = arrowMatch.groupValues[2].replace(",", "").toIntOrNull()
+        val before = parseCompactionTokenCount(arrowMatch.groupValues[1])
+        val after = parseCompactionTokenCount(arrowMatch.groupValues[2])
         if (before != null && after != null && before > 0) {
             tokenDeltaLabel = "${dev.keycode.app.ui.components.formatTelemetryTokens(before)} → ${dev.keycode.app.ui.components.formatTelemetryTokens(after)}"
             if (after < before) {
@@ -1795,7 +1806,7 @@ internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
         val singleMatch = COMPACTION_TOKEN_SINGLE_REGEX.find(text)
         if (singleMatch != null) {
             val prefix = singleMatch.groupValues[1]
-            val count = singleMatch.groupValues[2].replace(",", "").toIntOrNull()
+            val count = parseCompactionTokenCount(singleMatch.groupValues[2])
             if (count != null && count > 0) {
                 tokenDeltaLabel = "$prefix ${dev.keycode.app.ui.components.formatTelemetryTokens(count)}"
             }
@@ -1808,7 +1819,7 @@ internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
     val parenNote = Regex("""[（(]([^）)]+)[）)]""").find(text)?.groupValues?.getOrNull(1)?.trim()
         ?.takeIf {
             !COMPACTION_TOKEN_ARROW_REGEX.containsMatchIn(it) &&
-                !COMPACTION_TOKEN_SINGLE_REGEX.matches(it)
+                !COMPACTION_TOKEN_SINGLE_REGEX.containsMatchIn(it)
         }
     val detailNote = colonNote.ifBlank { parenNote.orEmpty() }.takeIf { it.isNotBlank() }
 
@@ -1882,7 +1893,7 @@ internal fun LiveCompactionTimelineRow(
                 tint = palette.mutedText.copy(alpha = 0.85f),
             )
             Text(
-                text = "正在自动压缩上下文…$usageSuffix",
+                text = "正在压缩上下文…$usageSuffix",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Normal,
@@ -1916,7 +1927,7 @@ private fun CompactionSystemDivider(
     }
     val textColor = if (notice.isError) palette.danger else palette.mutedText
     val hasDetail = !notice.detailNote.isNullOrBlank()
-    val hasExpandableDetail = hasDetail && !notice.isError
+    val hasExpandableDetail = hasDetail && !notice.isError && (notice.detailNote?.length ?: 0) >= 16
 
     Column(
         modifier = modifier

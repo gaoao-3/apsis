@@ -77,6 +77,7 @@ interface SubscriptionState {
   persistedFingerprintByThread: Map<string, Map<string, string>>;
   notifiedRequestIds: Set<string>;
   subagentRegistry: HubSubagentRegistry;
+  lastTodosFingerprintByThread: Map<string, string>;
   suppressSettleUntilByThread: Map<string, number>;
   lastProjectedIdsByThread: Map<string, Set<string>>;
 }
@@ -511,6 +512,7 @@ export class AgyHubSessionManager {
         createdAt: new Date().toISOString(),
       };
       this.db.appendMessage(sysMsg);
+      this.clearThreadTodos(threadId);
       this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: sysMsg } });
       this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
       return { mode: "summary", message: sysMsg.text };
@@ -538,6 +540,7 @@ export class AgyHubSessionManager {
     this.db.clearPendingRequestsForThread(threadId);
     this.db.clearContextSeed(threadId);
     this.db.clearContextStats(threadId);
+    this.clearThreadTodos(threadId);
     this.db.updateThread(threadId, {
       agySessionId: null,
       status: "idle",
@@ -1148,6 +1151,7 @@ export class AgyHubSessionManager {
         persistedFingerprintByThread: new Map(),
         notifiedRequestIds: new Set(),
         subagentRegistry: new HubSubagentRegistry(cascadeId, this.client, this.translator),
+        lastTodosFingerprintByThread: new Map(),
         suppressSettleUntilByThread: new Map(),
         lastProjectedIdsByThread: new Map(),
       };
@@ -1173,6 +1177,7 @@ export class AgyHubSessionManager {
     sub.subagentRegistry.dispose();
     sub.suppressSettleUntilByThread.clear();
     sub.lastProjectedIdsByThread.clear();
+    sub.lastTodosFingerprintByThread.clear();
   }
 
   private ensureSubscribed(sub: SubscriptionState): void {
@@ -1311,6 +1316,7 @@ export class AgyHubSessionManager {
 
       const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
       sub.liveStreamByThread.set(threadId, proj.liveStream);
+      this.syncTodosForThread(sub, threadId);
       sub.lastProjectedIdsByThread.set(threadId, new Set([
         ...proj.settledMessages.map((d) => d.id),
         ...(proj.activeAssistantId ? [proj.activeAssistantId] : []),
@@ -1860,6 +1866,9 @@ export class AgyHubSessionManager {
     this.hydrateFingerprintCache(sub, threadId);
     sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
     sub.lastProjectedIdsByThread.set(threadId, validIds);
+    const revertedTodos = sub.reducer.extractTodos() ?? [];
+    this.db.setTodos(threadId, revertedTodos);
+    sub.lastTodosFingerprintByThread.set(threadId, JSON.stringify(revertedTodos));
     sub.initializedByThread.add(threadId);
     sub.liveStreamByThread.set(threadId, proj.liveStream);
     sub.lastLiveIdByThread.set(threadId, proj.activeAssistantId);
@@ -1882,6 +1891,7 @@ export class AgyHubSessionManager {
 
     // ---- Emit events ----
     this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: null } });
+    this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos: revertedTodos } });
     this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
     this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
     this.broadcastShellSnapshot();
@@ -1961,6 +1971,25 @@ export class AgyHubSessionManager {
     } catch {
       return [];
     }
+  }
+
+  private syncTodosForThread(sub: SubscriptionState, threadId: string): void {
+    const extracted = sub.reducer.extractTodos();
+    if (extracted === null) return;
+    const fp = JSON.stringify(extracted);
+    if (sub.lastTodosFingerprintByThread.get(threadId) === fp) return;
+    sub.lastTodosFingerprintByThread.set(threadId, fp);
+    if (JSON.stringify(this.db.getTodos(threadId)) !== fp) {
+      this.db.setTodos(threadId, extracted);
+    }
+    this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos: extracted } });
+    this.broadcastShellSnapshot();
+  }
+
+  private clearThreadTodos(threadId: string): void {
+    this.db.setTodos(threadId, []);
+    for (const s of this.subscriptions.values()) s.lastTodosFingerprintByThread.set(threadId, "[]");
+    this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos: [] } });
   }
 
   setTodos(threadId: string, todos: readonly TodoItem[]): void {

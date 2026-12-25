@@ -59,6 +59,7 @@ private val TOOL_DISPLAY_NAMES: Map<String, String> =
         "swarm" to "多代理群组",
         "run_workflow" to "编排工作流",
         "manage_task" to "管理后台任务",
+        "update_steps" to "更新任务计划",
         // 其它
         "screenshot" to "截图",
         "generate_image" to "生成图片",

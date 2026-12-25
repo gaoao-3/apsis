@@ -4,7 +4,9 @@ import type {
   LiveStreamState,
   ToolCallRecord,
 } from "../types.ts";
+import type { TodoItem } from "../types.ts";
 
+import { mapUpdateStepsToolCard, projectHubTodosFromSteps } from "./HubTodoProjector.ts";
 /**
  * Pure state container + mappers for Antigravity Hub `StreamAgentStateUpdates`.
  *
@@ -267,6 +269,10 @@ export class HubTrajectoryReducer {
       if (t) last = t;
     }
     return last;
+  }
+  /** Project current Todo list using Hub Web's exact update_steps projection rules. */
+  extractTodos(): TodoItem[] | null {
+    return projectHubTodosFromSteps(this.getSortedSteps());
   }
 
   projectTurns(threadId: string): HubTurnProjection {
@@ -700,6 +706,14 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
   let status = mapStepStatusToToolStatus(statusStr);
   const durationMs = durationFromMeta(step);
 
+  {
+    const toolMeta = asObj(step.metadata);
+    const tcMetaObj = toolMeta ? asObj(toolMeta.toolCall) : null;
+    const toolName = (asStr(tcMetaObj?.name) ?? "").trim().toLowerCase();
+    if (toolName === "update_steps" || toolName === "manage_steps") {
+      return mapUpdateStepsToolCard(toolCallId, statusStr, durationMs, step);
+    }
+  }
   if (type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const aq = asObj(step.askQuestion) ?? {};
     const qs = Array.isArray(aq.questions) ? aq.questions : [];

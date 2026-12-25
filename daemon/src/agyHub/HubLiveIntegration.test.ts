@@ -7,6 +7,7 @@ import { KeyCodeDatabase } from "../db.ts";
 import { EngineRouter } from "../engines.ts";
 import type { AgySessionManager } from "../agy/AgySessionManager.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { projectHubTodosFromSteps } from "./HubTodoProjector.ts";
 import { HubConnectClient } from "./HubConnectClient.ts";
 import { AgyHubSessionManager } from "./AgyHubSessionManager.ts";
 
@@ -503,6 +504,77 @@ test("LIVE end-to-end: Apsis EngineRouter <-> real agy --hub", { skip: !RUN_LIVE
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }
+  });
+
+  await t.test("Scenario H: Todo (update_steps) aligns with Hub Web projection and rolls back on revert", async () => {
+    const thread = db.createThread({
+      projectId: null,
+      title: "ITest H Todo",
+      cwd: "/tmp",
+      engine: "agy",
+      channelId: "agy-hub",
+      modelId: "gemini-4-neon-low",
+      thinkingLevel: "low",
+    });
+    createdThreadIds.push(thread.id);
+
+    await router.sendMessage({
+      threadId: thread.id,
+      text: "Call the update_steps tool to create a plan with exactly 3 tasks titled Alpha, Beta, Gamma: Alpha status in_progress, Beta status pending, Gamma status pending. Do not create files. After update_steps finishes, reply with exact text PLAN_V1_DONE.",
+      mode: "auto",
+    });
+    await waitFor(() => {
+      const s = db.getThreadSummary(thread.id);
+      if (s?.agySessionId) createdCascadeIds.add(s.agySessionId);
+      const asst = db.listMessages(thread.id).filter((m) => m.role === "assistant");
+      return s?.status === "idle" && !router.getLiveStream(thread.id) && asst.some((m) => (m.text ?? "").includes("PLAN_V1_DONE"));
+    }, 70_000, "Todo V1 turn completes");
+
+    const todosV1 = db.getTodos(thread.id);
+    console.log("[Scenario H] Todos after V1:", JSON.stringify(todosV1.map((t) => `${t.subject}:${t.status}`)));
+    assert.equal(todosV1.length, 3, `expected 3 todos from V1, got ${todosV1.length}`);
+    assert.equal(todosV1[0]!.status, "in_progress");
+    assert.equal(todosV1[1]!.status, "pending");
+
+    // Cross-check with independent projection from raw Hub RPC trajectory
+    const cid = db.getThreadSummary(thread.id)!.agySessionId!;
+    const rawTraj = await rawClientForTest.getCascadeTrajectory(cid);
+    const rawSteps = Array.isArray((rawTraj.trajectory as Record<string, unknown>)?.steps)
+      ? ((rawTraj.trajectory as Record<string, unknown>).steps as Record<string, unknown>[])
+      : [];
+    const independent = projectHubTodosFromSteps(rawSteps.map((s, i) => ({ index: i, step: s })));
+    assert.deepEqual(todosV1, independent, "db todos equal independent Hub Web projection");
+
+    // Turn 2: advance plan
+    await router.sendMessage({
+      threadId: thread.id,
+      text: "Call update_steps again marking Alpha as done and Beta as in_progress, keeping Gamma pending. After update_steps finishes, reply with exact text PLAN_V2_DONE.",
+      mode: "auto",
+    });
+    await waitFor(() => {
+      const s = db.getThreadSummary(thread.id);
+      const asst = db.listMessages(thread.id).filter((m) => m.role === "assistant");
+      return s?.status === "idle" && !router.getLiveStream(thread.id) && asst.some((m) => (m.text ?? "").includes("PLAN_V2_DONE"));
+    }, 70_000, "Todo V2 turn completes");
+
+    const todosV2 = db.getTodos(thread.id);
+    console.log("[Scenario H] Todos after V2:", JSON.stringify(todosV2.map((t) => `${t.subject}:${t.status}`)));
+    assert.equal(todosV2[0]!.status, "completed", "Alpha became completed in V2");
+    assert.equal(todosV2[1]!.status, "in_progress", "Beta became in_progress in V2");
+
+    // Revert Turn 2's user prompt -> Todo must roll back to V1 (exact Hub Web behavior)!
+    const u2 = db.listMessages(thread.id).filter((m) => m.role === "user").at(-1)!;
+    const revRes = await router.revertThreadToStep(thread.id, { messageId: u2.id, conversationOnly: true });
+    assert.equal(revRes.ok, true);
+
+    const todosAfterRevert = db.getTodos(thread.id);
+    console.log("[Scenario H] Todos after reverting V2:", JSON.stringify(todosAfterRevert.map((t) => `${t.subject}:${t.status}`)));
+    assert.deepEqual(todosAfterRevert, todosV1, "todos rolled back to exact V1 plan after reverting V2");
+
+    const emittedTodosUpdates = threadEvents.filter((e) => e.threadId === thread.id && e.type === "todos.updated");
+    assert.ok(emittedTodosUpdates.length >= 3, `expected >=3 todos.updated SSE events (V1, V2, revert), got ${emittedTodosUpdates.length}`);
+    assert.deepEqual(acpSpyCalls, []);
+    console.log("[Scenario H] PASS — Todo V1 -> V2 -> revert-to-V1 exact match & SSE pushed", emittedTodosUpdates.length, "times");
   });
 
   // Keep TS happy about createdThreadIds tracking.

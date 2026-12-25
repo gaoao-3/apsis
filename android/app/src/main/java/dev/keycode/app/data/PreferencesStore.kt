@@ -87,11 +87,20 @@ data class AppPreferences(
     /** 屏幕刷新率策略：auto（120Hz LTPO 智能高刷）或 system（跟随系统）。 */
     val frameRateMode: String = "auto",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColors: Boolean = true,
+    val dynamicColors: Boolean = false,
     /** 覆盖基础主题的强调色 ARGB（null 表示沿用默认）。 */
     val accentOverrideArgb: Long? = null,
     val contrastBoost: Float = 0f,
     val oledPureBlack: Boolean = false,
+    /** 简约主题系统 v2：深色 / 浅色独立预设 ID 与三色种子覆盖（背景 / 前景 / 强调色）。 */
+    val darkThemePresetId: String = dev.keycode.app.ui.theme.DEFAULT_DARK_PRESET_ID,
+    val lightThemePresetId: String = dev.keycode.app.ui.theme.DEFAULT_LIGHT_PRESET_ID,
+    val darkSeedBgArgb: Long? = null,
+    val darkSeedFgArgb: Long? = null,
+    val darkSeedPrimaryArgb: Long? = null,
+    val lightSeedBgArgb: Long? = null,
+    val lightSeedFgArgb: Long? = null,
+    val lightSeedPrimaryArgb: Long? = null,
     /** 当前激活的 Apsis 子主题包 ID（空字符串表示关闭，沿用默认主题）。 */
     val activeThemePackId: String = "",
     /** 是否展示底栏上沿扒栏挂件（若主题包包含 composer_peek）。 */
@@ -200,6 +209,14 @@ class PreferencesStore(
         val ACCENT_OVERRIDE_ARGB = longPreferencesKey("accent_override_argb")
         val CONTRAST_BOOST = floatPreferencesKey("contrast_boost")
         val OLED_PURE_BLACK = booleanPreferencesKey("oled_pure_black")
+        val DARK_THEME_PRESET_ID = stringPreferencesKey("dark_theme_preset_id")
+        val LIGHT_THEME_PRESET_ID = stringPreferencesKey("light_theme_preset_id")
+        val DARK_SEED_BG_ARGB = longPreferencesKey("dark_seed_bg_argb")
+        val DARK_SEED_FG_ARGB = longPreferencesKey("dark_seed_fg_argb")
+        val DARK_SEED_PRIMARY_ARGB = longPreferencesKey("dark_seed_primary_argb")
+        val LIGHT_SEED_BG_ARGB = longPreferencesKey("light_seed_bg_argb")
+        val LIGHT_SEED_FG_ARGB = longPreferencesKey("light_seed_fg_argb")
+        val LIGHT_SEED_PRIMARY_ARGB = longPreferencesKey("light_seed_primary_argb")
         val ACTIVE_THEME_PACK_ID = stringPreferencesKey("active_theme_pack_id")
         val THEME_PACK_SHOW_COMPOSER_PEEK = booleanPreferencesKey("theme_pack_show_composer_peek")
         val THEME_PACK_USE_ALT_AVATAR = booleanPreferencesKey("theme_pack_use_alt_avatar")
@@ -313,10 +330,20 @@ class PreferencesStore(
                 themeMode =
                     prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                         ?: ThemeMode.SYSTEM,
-                dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
+                dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: false,
                 accentOverrideArgb = prefs[Keys.ACCENT_OVERRIDE_ARGB],
                 contrastBoost = (prefs[Keys.CONTRAST_BOOST] ?: 0f).coerceIn(0f, 1f),
                 oledPureBlack = prefs[Keys.OLED_PURE_BLACK] ?: false,
+                darkThemePresetId = prefs[Keys.DARK_THEME_PRESET_ID]?.takeIf { it.isNotBlank() }
+                    ?: dev.keycode.app.ui.theme.DEFAULT_DARK_PRESET_ID,
+                lightThemePresetId = prefs[Keys.LIGHT_THEME_PRESET_ID]?.takeIf { it.isNotBlank() }
+                    ?: dev.keycode.app.ui.theme.DEFAULT_LIGHT_PRESET_ID,
+                darkSeedBgArgb = prefs[Keys.DARK_SEED_BG_ARGB],
+                darkSeedFgArgb = prefs[Keys.DARK_SEED_FG_ARGB],
+                darkSeedPrimaryArgb = prefs[Keys.DARK_SEED_PRIMARY_ARGB],
+                lightSeedBgArgb = prefs[Keys.LIGHT_SEED_BG_ARGB],
+                lightSeedFgArgb = prefs[Keys.LIGHT_SEED_FG_ARGB],
+                lightSeedPrimaryArgb = prefs[Keys.LIGHT_SEED_PRIMARY_ARGB],
                 activeThemePackId = dev.keycode.app.ui.theme.migrateLegacyThemePackId(
                     prefs[Keys.ACTIVE_THEME_PACK_ID].orEmpty(),
                 ),
@@ -701,6 +728,56 @@ class PreferencesStore(
 
     suspend fun setOledPureBlack(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.OLED_PURE_BLACK] = enabled }
+    }
+
+    suspend fun setMinimalThemePreset(isDark: Boolean, presetId: String) {
+        context.keyCodeDataStore.edit {
+            it[Keys.DYNAMIC_COLORS] = false
+            if (isDark) {
+                it[Keys.DARK_THEME_PRESET_ID] = presetId
+                it.remove(Keys.DARK_SEED_BG_ARGB)
+                it.remove(Keys.DARK_SEED_FG_ARGB)
+                it.remove(Keys.DARK_SEED_PRIMARY_ARGB)
+            } else {
+                it[Keys.LIGHT_THEME_PRESET_ID] = presetId
+                it.remove(Keys.LIGHT_SEED_BG_ARGB)
+                it.remove(Keys.LIGHT_SEED_FG_ARGB)
+                it.remove(Keys.LIGHT_SEED_PRIMARY_ARGB)
+            }
+        }
+    }
+
+    suspend fun setMinimalThemeSeed(
+        isDark: Boolean,
+        slot: String, // "bg" | "fg" | "primary"
+        argb: Long?,
+    ) {
+        context.keyCodeDataStore.edit { prefs ->
+            if (argb != null) prefs[Keys.DYNAMIC_COLORS] = false
+            val key = when {
+                isDark && slot == "bg" -> Keys.DARK_SEED_BG_ARGB
+                isDark && slot == "fg" -> Keys.DARK_SEED_FG_ARGB
+                isDark && slot == "primary" -> Keys.DARK_SEED_PRIMARY_ARGB
+                !isDark && slot == "bg" -> Keys.LIGHT_SEED_BG_ARGB
+                !isDark && slot == "fg" -> Keys.LIGHT_SEED_FG_ARGB
+                else -> Keys.LIGHT_SEED_PRIMARY_ARGB
+            }
+            if (argb == null) prefs.remove(key) else prefs[key] = argb
+        }
+    }
+
+    suspend fun resetMinimalThemeSeeds(isDark: Boolean) {
+        context.keyCodeDataStore.edit { prefs ->
+            if (isDark) {
+                prefs.remove(Keys.DARK_SEED_BG_ARGB)
+                prefs.remove(Keys.DARK_SEED_FG_ARGB)
+                prefs.remove(Keys.DARK_SEED_PRIMARY_ARGB)
+            } else {
+                prefs.remove(Keys.LIGHT_SEED_BG_ARGB)
+                prefs.remove(Keys.LIGHT_SEED_FG_ARGB)
+                prefs.remove(Keys.LIGHT_SEED_PRIMARY_ARGB)
+            }
+        }
     }
 
     suspend fun activateThemePack(

@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -50,5 +51,57 @@ class ThemeCustomizationTest {
         assertEquals(Color(0xFFE86A2CL), customized.accent)
         assertNotEquals(base.foreground, customized.foreground)
         assertNotEquals(base.border, customized.border)
+    }
+
+    @Test
+    fun `onyx dark and light defaults produce strictly ordered 7-tier surface ladders`() {
+        val dark = defaultPalette(dark = true)
+        assertEquals(Color(0xFF070708), dark.canvas)
+        assertEquals(Color(0xFFFFFFFF), dark.foreground)
+        // Dark surface tiers step monotonically brighter from canvas -> keySurface
+        org.junit.Assert.assertTrue(dark.canvas.luminance() < dark.frame.luminance())
+        org.junit.Assert.assertTrue(dark.frame.luminance() < dark.shell.luminance())
+        org.junit.Assert.assertTrue(dark.shell.luminance() < dark.card.luminance())
+        org.junit.Assert.assertTrue(dark.card.luminance() < dark.raised.luminance())
+        org.junit.Assert.assertTrue(dark.raised.luminance() < dark.selected.luminance())
+        org.junit.Assert.assertTrue(dark.selected.luminance() < dark.keySurface.luminance())
+
+        val light = defaultPalette(dark = false)
+        assertEquals(Color(0xFFFFFFFF), light.canvas)
+        assertEquals(Color(0xFF0A0A0C), light.foreground)
+        org.junit.Assert.assertTrue(light.shell.luminance() < light.canvas.luminance())
+        org.junit.Assert.assertTrue(light.selected.luminance() < light.shell.luminance())
+    }
+
+    @Test
+    fun `all curated dark and light presets pass WCAG text contrast and 3-seed overrides apply`() {
+        for (preset in MINIMAL_DARK_PRESETS + MINIMAL_LIGHT_PRESETS) {
+            val p = deriveMinimalPalette(
+                background = Color(preset.backgroundArgb),
+                foreground = Color(preset.foregroundArgb),
+                primary = Color(preset.primaryArgb),
+                isDark = preset.isDark,
+                enhancedContrast = false,
+            )
+            org.junit.Assert.assertTrue(
+                "Preset ${preset.name} foreground contrast too low",
+                minimalContrastRatio(p.foreground, p.card) >= 7.0f,
+            )
+            org.junit.Assert.assertTrue(
+                "Preset ${preset.name} accent contrast too low",
+                minimalContrastRatio(p.accent, p.card) >= 3.0f,
+            )
+        }
+
+        val vesperCustom = resolveMinimalBasePalette(
+            options = KeyCodeThemeOptions(
+                darkPresetId = "vesper",
+                darkSeeds = ThemeColorSeeds(primaryArgb = 0xFF10B981L),
+                contrastBoost = 0.55f,
+            ),
+            isDark = true,
+        )
+        assertEquals(Color(0xFF101010), vesperCustom.canvas)
+        assertEquals(Color(0xFF10B981), vesperCustom.accent)
     }
 }

@@ -99,6 +99,15 @@ class UsageAndContextFormatTest {
         assertFalse(expired!!.isWarm)
         assertEquals("提示词缓存可能已过期", expired.headline)
         assertFalse(isPromptCacheWarm(expiredStats, baseNow))
+
+        // 多步工具回合内 turnCachedTokens 累加值可能大于当前窗口占用，续聊重读量应封顶到 contextTokens
+        val multiStepStats = warmStats.copy(
+            contextTokens = 22_924,
+            turnCachedTokens = 39_310,
+        )
+        val clamped = evaluatePromptCacheWarmth(multiStepStats, baseNow)
+        assertNotNull(clamped)
+        assertEquals(22_924, clamped!!.cachedTokens)
     }
 
     @Test

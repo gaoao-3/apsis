@@ -105,7 +105,12 @@ fun KeyCodeTheme(
     }
     val context = LocalContext.current
     val packApplyPalette = activeThemePack != null && activeThemePack.overrides.applyPalette
-    val dynamicScheme = if (!packApplyPalette && dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val useDynamicScheme =
+        !packApplyPalette &&
+            dynamicColors &&
+            !themeOptions.hasCustomPresetOrSeeds(isDark) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val dynamicScheme = if (useDynamicScheme) {
         if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else {
         null
@@ -119,21 +124,27 @@ fun KeyCodeTheme(
     ) {
         val basePalette = when {
             dynamicScheme != null -> dynamicPalette(dynamicScheme, isDark)
-            else -> defaultPalette(isDark)
+            else -> resolveMinimalBasePalette(themeOptions, isDark)
         }
         val withPack = if (packApplyPalette && activeThemePack != null) {
             applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
         } else {
             basePalette
         }
-        // 子主题包接管色板时，仍尊重用户的 OLED 纯黑与对比度增强无障碍设置；未接管时应用全部基础定制项。
+        // 子主题包接管色板时，仍尊重用户的 OLED 纯黑与对比度增强无障碍设置；
+        // 使用简约基础主题时，三色种子与预设已由 resolveMinimalBasePalette 合成，仅叠加 OLED/对比度/旧强调色覆盖。
         val effectiveOptions = if (packApplyPalette) {
             KeyCodeThemeOptions(
                 contrastBoost = themeOptions.contrastBoost,
                 oledPureBlack = themeOptions.oledPureBlack,
             )
         } else {
-            themeOptions
+            val activeSeeds = if (isDark) themeOptions.darkSeeds else themeOptions.lightSeeds
+            KeyCodeThemeOptions(
+                accentOverrideArgb = if (activeSeeds.primaryArgb != null) null else themeOptions.accentOverrideArgb,
+                contrastBoost = themeOptions.contrastBoost,
+                oledPureBlack = themeOptions.oledPureBlack,
+            )
         }
         if (effectiveOptions.hasAdvancedOverrides) {
             applyThemeCustomization(withPack, effectiveOptions, isDark)

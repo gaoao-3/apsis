@@ -168,8 +168,14 @@ internal fun evaluatePromptCacheWarmth(
     stats: ContextStats,
     nowMs: Long = System.currentTimeMillis(),
 ): PromptCacheWarmth? {
-    val cachedTokens = if (stats.turnCachedTokens > 0) stats.turnCachedTokens else stats.totalCachedTokens
-    if (cachedTokens <= 0) return null
+    val rawCached = if (stats.turnCachedTokens > 0) stats.turnCachedTokens else stats.totalCachedTokens
+    if (rawCached <= 0) return null
+    // 多步工具调用回合内 turnCachedTokens 是多次请求的累计缓存读；单次续聊实际重读的前缀不会超过当前窗口占用。
+    val cachedTokens = if (stats.contextTokens > 0) {
+        rawCached.coerceAtMost(stats.contextTokens)
+    } else {
+        rawCached
+    }
     val lastIso = stats.lastRequestAt?.trim().takeUnless { it.isNullOrEmpty() } ?: return null
     val lastMs = runCatching { Instant.parse(lastIso).toEpochMilli() }.getOrNull() ?: return null
     val ttlMs = stats.cacheTtlMs.coerceAtLeast(60_000L)

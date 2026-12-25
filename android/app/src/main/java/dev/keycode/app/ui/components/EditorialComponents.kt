@@ -146,11 +146,16 @@ fun EditorialNavigationRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val interactionSource = remember { MutableInteractionSource() }
+    val bareIcon = iconContainer == Color.Transparent
     val badgeShape = RoundedCornerShape(10.dp)
-    val badgeModifier = Modifier
-        .size(34.dp)
-        .clip(badgeShape)
-        .background(iconContainer)
+    val badgeModifier = if (bareIcon) {
+        Modifier.size(24.dp)
+    } else {
+        Modifier
+            .size(34.dp)
+            .clip(badgeShape)
+            .background(iconContainer)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -159,9 +164,9 @@ fun EditorialNavigationRow(
                 indication = LocalIndication.current,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = if (bareIcon) 13.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (bareIcon) 12.dp else 14.dp),
     ) {
         Box(
             modifier = badgeModifier,
@@ -171,7 +176,7 @@ fun EditorialNavigationRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(if (bareIcon) 19.dp else 18.dp),
             )
         }
         Column(
@@ -231,7 +236,8 @@ fun EditorialSegmentedControl(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(palette.cardAlt)
+            .background(palette.well)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
             .padding(3.dp)
             .drawBehind {
                 val gapPx = 2.dp.toPx()
@@ -239,7 +245,7 @@ fun EditorialSegmentedControl(
                 val x = thumbProgressState.value * (slotWidth + gapPx)
                 val radiusPx = 9.dp.toPx()
                 drawRoundRect(
-                    color = palette.card,
+                    color = palette.keySurface,
                     topLeft = Offset(x, 0f),
                     size = Size(slotWidth, size.height),
                     cornerRadius = CornerRadius(radiusPx, radiusPx),

@@ -11,9 +11,20 @@ data class KeyCodeThemeOptions(
     val accentOverrideArgb: Long? = null,
     val contrastBoost: Float = 0f,
     val oledPureBlack: Boolean = false,
+    val darkPresetId: String = DEFAULT_DARK_PRESET_ID,
+    val lightPresetId: String = DEFAULT_LIGHT_PRESET_ID,
+    val darkSeeds: ThemeColorSeeds = ThemeColorSeeds.Empty,
+    val lightSeeds: ThemeColorSeeds = ThemeColorSeeds.Empty,
 ) {
     val hasAdvancedOverrides: Boolean
         get() = accentOverrideArgb != null || contrastBoost > 0.01f || oledPureBlack
+
+    fun hasCustomPresetOrSeeds(isDark: Boolean): Boolean =
+        if (isDark) {
+            darkPresetId != DEFAULT_DARK_PRESET_ID || darkSeeds.hasAny
+        } else {
+            lightPresetId != DEFAULT_LIGHT_PRESET_ID || lightSeeds.hasAny
+        }
 
     companion object {
         val Default = KeyCodeThemeOptions()
@@ -67,16 +78,22 @@ fun applyThemeCustomization(
         )
     }
 
-    // 2. OLED 纯黑模式（仅深色态生效）
+    // 2. OLED 纯黑模式（仅深色态生效，同时顺滑压暗 7 阶表面）
     if (isDark && options.oledPureBlack) {
         result = result.copy(
             canvas = Color.Black,
             chrome = Color.Black,
-            card = Color(0xFF121215),
-            cardAlt = Color(0xFF1B1B20),
-            groupedCard = Color(0xFF121215),
-            composer = Color(0xFF141418),
-            codeBackground = Color(0xFF0C0C0E),
+            frame = Color(0xFF08080A),
+            shell = Color(0xFF0B0B0E),
+            well = Color(0xFF0E0E12),
+            card = Color(0xFF101014),
+            cardAlt = Color(0xFF15151A),
+            groupedCard = Color(0xFF101014),
+            composer = Color(0xFF121217),
+            raised = Color(0xFF14141A),
+            selected = Color(0xFF1B1B22),
+            keySurface = Color(0xFF212228),
+            codeBackground = Color(0xFF0A0A0D),
         )
     }
 
@@ -85,11 +102,14 @@ fun applyThemeCustomization(
     if (boost > 0.01f) {
         val targetInk = if (isDark) Color.White else Color.Black
         val borderTarget = if (isDark) Color(0xFF6B7280) else Color(0xFF71717A)
+        val nextBorder = lerp(result.border, borderTarget, boost * 0.65f)
         result = result.copy(
             foreground = lerp(result.foreground, targetInk, boost * 0.55f),
             secondaryText = lerp(result.secondaryText, targetInk, boost * 0.45f),
             mutedText = lerp(result.mutedText, targetInk, boost * 0.40f),
-            border = lerp(result.border, borderTarget, boost * 0.65f),
+            placeholderText = lerp(result.placeholderText, targetInk, boost * 0.32f),
+            border = nextBorder,
+            hairline = nextBorder,
             separator = lerp(result.separator, borderTarget, boost * 0.55f),
         )
     }

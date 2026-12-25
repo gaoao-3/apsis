@@ -154,6 +154,18 @@ class ShareActivity : ComponentActivity() {
                     accentOverrideArgb = prefs.accentOverrideArgb,
                     contrastBoost = prefs.contrastBoost,
                     oledPureBlack = prefs.oledPureBlack,
+                    darkPresetId = prefs.darkThemePresetId,
+                    lightPresetId = prefs.lightThemePresetId,
+                    darkSeeds = dev.keycode.app.ui.theme.ThemeColorSeeds(
+                        backgroundArgb = prefs.darkSeedBgArgb,
+                        foregroundArgb = prefs.darkSeedFgArgb,
+                        primaryArgb = prefs.darkSeedPrimaryArgb,
+                    ),
+                    lightSeeds = dev.keycode.app.ui.theme.ThemeColorSeeds(
+                        backgroundArgb = prefs.lightSeedBgArgb,
+                        foregroundArgb = prefs.lightSeedFgArgb,
+                        primaryArgb = prefs.lightSeedPrimaryArgb,
+                    ),
                 ),
                 fontConfig = effectiveFontConfig,
                 activeThemePack = activeThemePack,

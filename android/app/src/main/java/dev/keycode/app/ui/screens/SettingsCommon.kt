@@ -43,7 +43,7 @@ internal fun SectionCard(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -52,14 +52,14 @@ internal fun SectionCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     ),
                     color = palette.mutedText,
                     maxLines = 1,
@@ -72,7 +72,7 @@ internal fun SectionCard(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = palette.accent,
+                        color = palette.secondaryText,
                         maxLines = 1,
                     )
                 }
@@ -83,7 +83,7 @@ internal fun SectionCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(palette.card)
-                .border(0.6.dp, palette.border.copy(alpha = 0.55f), shape),
+                .border(0.75.dp, palette.hairline, shape),
         ) {
             content()
         }

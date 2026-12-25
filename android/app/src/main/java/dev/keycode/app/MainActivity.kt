@@ -362,6 +362,18 @@ class MainActivity : ComponentActivity() {
                     accentOverrideArgb = state.preferences.accentOverrideArgb,
                     contrastBoost = state.preferences.contrastBoost,
                     oledPureBlack = state.preferences.oledPureBlack,
+                    darkPresetId = state.preferences.darkThemePresetId,
+                    lightPresetId = state.preferences.lightThemePresetId,
+                    darkSeeds = dev.keycode.app.ui.theme.ThemeColorSeeds(
+                        backgroundArgb = state.preferences.darkSeedBgArgb,
+                        foregroundArgb = state.preferences.darkSeedFgArgb,
+                        primaryArgb = state.preferences.darkSeedPrimaryArgb,
+                    ),
+                    lightSeeds = dev.keycode.app.ui.theme.ThemeColorSeeds(
+                        backgroundArgb = state.preferences.lightSeedBgArgb,
+                        foregroundArgb = state.preferences.lightSeedFgArgb,
+                        primaryArgb = state.preferences.lightSeedPrimaryArgb,
+                    ),
                 ),
                 fontConfig = effectiveFontConfig,
                 activeThemePack = activeThemePack,

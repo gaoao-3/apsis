@@ -38,7 +38,7 @@ fun ApsisModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         modifier = modifier,
-        containerColor = glassContainerColor ?: palette.canvas,
+        containerColor = glassContainerColor ?: palette.shell,
         contentColor = palette.foreground,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = if (showDragHandle) {

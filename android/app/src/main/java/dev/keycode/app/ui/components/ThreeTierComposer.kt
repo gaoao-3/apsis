@@ -3445,8 +3445,8 @@ fun ModelPickerSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(trackShape)
-                            .background(palette.cardAlt.copy(alpha = if (segDark) 0.85f else 0.90f))
-                            .border(0.65.dp, palette.separator.copy(alpha = 0.45f), trackShape)
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, trackShape)
                             .padding(3.dp),
                     ) {
                         val count = thinkingLevels.size.coerceAtLeast(1)
@@ -3467,10 +3467,10 @@ fun ModelPickerSheet(
                                         translationX = thumbIndexState.value * stepPx
                                     }
                                     .clip(itemShape)
-                                    .background(palette.card)
+                                    .background(palette.keySurface)
                                     .border(
-                                        0.65.dp,
-                                        palette.separator.copy(alpha = if (segDark) 0.65f else 0.55f),
+                                        0.75.dp,
+                                        palette.hairline,
                                         itemShape,
                                     ),
                             )
@@ -3545,81 +3545,85 @@ fun ModelPickerSheet(
             }
             LazyColumn(
                 modifier = Modifier.weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(filtered, key = { "${it.provider}:${it.id}" }) { m ->
                     val isSelected = m.provider == selectedProvider && m.id == selectedModelId
-                    ListItem(
-                        leadingContent = {
-                            ProviderBrandBadge(
-                                provider = m.provider,
-                                modelId = m.id,
-                                engine = driver,
-                                containerSize = 30.dp,
-                                iconSize = 18.dp,
-                            )
-                        },
-                        headlineContent = {
-                            Text(
-                                formatCleanModelName(m.name, m.id),
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) palette.accent else palette.foreground,
-                            )
-                        },
-                        supportingContent = {
-                            val cap = buildString {
-                                when (driver) {
-                                    "agy" -> {
-                                        append("Antigravity ACP")
-                                        if (m.id.isNotBlank() && m.id != m.name) {
-                                            append(" · ${m.id}")
-                                        }
-                                    }
-                                    "claude" -> {
-                                        append("Claude Code")
-                                        if (m.id.isNotBlank() && m.id != m.name) {
-                                            append(" · ${m.id}")
-                                        }
-                                    }
-                                    "codex" -> {
-                                        append("OpenAI Codex")
-                                        if (m.id.isNotBlank() && m.id != m.name) {
-                                            append(" · ${m.id}")
-                                        }
-                                    }
-                                    else -> {
-                                        append(modelGroupKey(m))
-                                        append(" · ${m.contextWindow / 1000}K")
-                                        if (m.reasoning) append(" · 推理")
-                                        if (m.supportsImage) append(" · 识图")
-                                    }
+                    val cap = buildString {
+                        when (driver) {
+                            "agy" -> {
+                                append("Antigravity")
+                                if (m.id.isNotBlank() && m.id != m.name) {
+                                    append(" · ${m.id}")
                                 }
                             }
-                            Text(cap, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                        },
-                        trailingContent = {
-                            if (isSelected) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = "当前选择",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            "claude" -> {
+                                append("Claude Code")
+                                if (m.id.isNotBlank() && m.id != m.name) {
+                                    append(" · ${m.id}")
+                                }
                             }
-                        },
+                            "codex" -> {
+                                append("OpenAI Codex")
+                                if (m.id.isNotBlank() && m.id != m.name) {
+                                    append(" · ${m.id}")
+                                }
+                            }
+                            else -> {
+                                append(modelGroupKey(m))
+                                append(" · ${m.contextWindow / 1000}K")
+                                if (m.reasoning) append(" · 推理")
+                                if (m.supportsImage) append(" · 识图")
+                            }
+                        }
+                    }
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .then(
-                                if (isSelected) {
-                                    Modifier
-                                        .background(palette.accentSoft.copy(alpha = 0.35f))
-                                        .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                } else {
-                                    Modifier
-                                },
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (isSelected) palette.selected else Color.Transparent)
+                            .clickable { onPick(m) }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProviderBrandBadge(
+                            provider = m.provider,
+                            modelId = m.id,
+                            engine = driver,
+                            containerSize = 26.dp,
+                            iconSize = 16.dp,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = formatCleanModelName(m.name, m.id),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            .clickable { onPick(m) },
-                    )
+                            Text(
+                                text = cap,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = "当前选择",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -155,23 +155,17 @@ fun SettingsRootScreen(
             )
 
             val dark = palette.canvas.luminance() < 0.18f
-            val violetTint = if (dark) Color(0xFFB794F4) else Color(0xFF7C3AED)
-            val roseTint = if (dark) Color(0xFFF472B6) else Color(0xFFDB2777)
-            val skyTint = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-            val tealTint = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-            val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
-            val indigoTint = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5)
-            val cyanTint = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
-            val amberTint = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
-            val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
-            val badgeAlpha = if (dark) 0.16f else 0.12f
-
+            val monoIconTint = palette.mutedText
             val activePack = LocalActiveThemePack.current
             val activePackLabel = activePack?.pack?.manifest?.name
                 ?.substringBefore(" (")
                 ?.substringBefore("（")
                 ?.trim()
                 ?.ifBlank { null }
+            val activePresetLabel = dev.keycode.app.ui.theme.findMinimalThemePreset(
+                presetId = if (dark) prefs.darkThemePresetId else prefs.lightThemePresetId,
+                isDark = dark,
+            ).name
             val activeHostName = state.hostname.ifBlank {
                 prefs.credentials?.hostname?.ifBlank { null } ?: "开发主机"
             }
@@ -184,13 +178,13 @@ fun SettingsRootScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // 顶部状态概览条：一眼看到当前外观主题包 + 主机在线延迟，点击直达对应子页
+                // 顶部状态概览条：一眼看到当前外观主题 + 主机在线延迟，点击直达对应子页
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.card)
-                        .border(0.6.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
                         .padding(horizontal = 12.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -204,24 +198,25 @@ fun SettingsRootScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        ThemePackAvatarOrFallback(size = 38.dp) {
+                        ThemePackAvatarOrFallback(size = 36.dp) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(palette.accentSoft),
+                                    .background(palette.well)
+                                    .border(0.75.dp, palette.hairline, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 KcIcon(
                                     resId = R.drawable.ic_apsis_mark,
-                                    size = 20.dp,
+                                    size = 19.dp,
                                     tint = Color.Unspecified,
                                 )
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = activePackLabel ?: "基础${if (dark) "深色" else "浅色"}",
+                                text = activePackLabel ?: activePresetLabel,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.foreground,
                                 maxLines = 1,
@@ -233,8 +228,10 @@ fun SettingsRootScreen(
                                     if (activePack != null) {
                                         val iconCnt = activePack.pack.customIconCountFor(isDark = dark)
                                         if (iconCnt > 0) append(" · $iconCnt 图标")
+                                    } else if (prefs.dynamicColors) {
+                                        append(" · 动态取色")
                                     } else {
-                                        append(" · 纯色外观")
+                                        append(" · 简约主题")
                                     }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -247,16 +244,16 @@ fun SettingsRootScreen(
 
                     Box(
                         modifier = Modifier
-                            .width(0.6.dp)
-                            .height(28.dp)
+                            .width(0.75.dp)
+                            .height(26.dp)
                             .background(palette.separator),
                     )
 
                     Row(
                         modifier = Modifier
                             .widthIn(max = 148.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isConnected) palette.success.copy(alpha = 0.14f) else palette.cardAlt)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.well)
                             .clickable(onClick = onOpenHost)
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -264,14 +261,14 @@ fun SettingsRootScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.5.dp)
                                 .clip(CircleShape)
                                 .background(if (isConnected) palette.success else palette.mutedText),
                         )
                         Column {
                             Text(
                                 text = activeHostName,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                 color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -286,37 +283,37 @@ fun SettingsRootScreen(
                     }
                 }
 
-                // 组 1: 外观与体验
-                SectionCard("外观与体验") {
+                // 组 1: 偏好设置
+                SectionCard("偏好设置") {
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Palette,
                         title = "外观与主题",
-                        subtitle = "基础深浅、子主题包、界面图标与刷新率",
-                        trailingValue = themeModeLabel,
-                        iconTint = violetTint,
-                        iconContainer = violetTint.copy(alpha = badgeAlpha),
+                        subtitle = "昼夜预设、三色种子、ThemePack 与刷新率",
+                        trailingValue = activePackLabel ?: activePresetLabel,
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenAppearance,
                     )
                     if (onOpenThemeWorkshop != null) {
-                        EditorialHairline(startIndent = 64.dp)
+                        EditorialHairline(startIndent = 52.dp)
                         EditorialNavigationRow(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "主题工坊",
-                            subtitle = "宿主机主题库、在线订阅源与链接/图种一键导入",
-                            trailingValue = "一键导入",
-                            iconTint = palette.accent,
-                            iconContainer = palette.accentSoft,
+                            subtitle = "宿主机主题库、订阅源与链接/图种导入",
+                            trailingValue = "导入",
+                            iconTint = monoIconTint,
+                            iconContainer = Color.Transparent,
                             onClick = onOpenThemeWorkshop,
                         )
                     }
-                    EditorialHairline(startIndent = 64.dp)
+                    EditorialHairline(startIndent = 52.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.TextFields,
                         title = "字体与排版",
                         subtitle = "界面与代码字体、字重与字号",
                         trailingValue = fontSizeLabel,
-                        iconTint = roseTint,
-                        iconContainer = roseTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenFonts,
                     )
                 }
@@ -328,66 +325,66 @@ fun SettingsRootScreen(
                         title = "对话与工作区",
                         subtitle = "标题总结、思考过程、代码换行与工作区模式",
                         trailingValue = workspaceLabel,
-                        iconTint = skyTint,
-                        iconContainer = skyTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenChat,
                     )
-                    EditorialHairline(startIndent = 64.dp)
+                    EditorialHairline(startIndent = 52.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Mic,
                         title = "语音输入与转写",
                         subtitle = "离线语音模型库、Whisper 接口与自动发送",
                         trailingValue = voiceEngineLabel,
-                        iconTint = tealTint,
-                        iconContainer = tealTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenVoice,
                     )
-                    EditorialHairline(startIndent = 64.dp)
+                    EditorialHairline(startIndent = 52.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.AccountTree,
                         title = "Git Worktrees 策略",
                         subtitle = "远端基线跟踪、子模块与分支命名前缀",
-                        iconTint = coralTint,
-                        iconContainer = coralTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onNavigateToWorktrees,
                     )
                 }
 
-                // 组 3: 引擎与主机
-                SectionCard("引擎与主机") {
+                // 组 3: 智能体与主机
+                SectionCard("智能体与主机") {
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Tune,
                         title = "Agent 管理",
                         subtitle = "实例开关、CLI 升级、Pi 插件与模型 API",
                         trailingValue = "${state.channels.size} 个",
-                        iconTint = indigoTint,
-                        iconContainer = indigoTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenChannels,
                     )
-                    EditorialHairline(startIndent = 64.dp)
+                    EditorialHairline(startIndent = 52.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Dns,
                         title = "主机与隧道",
                         subtitle = "当前主机、Tailscale 隧道、硬件监控与多主机",
                         trailingValue = hostTrailing,
-                        iconTint = cyanTint,
-                        iconContainer = cyanTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenHost,
                     )
                 }
 
-                // 组 4: 系统与更新
-                SectionCard("系统与更新") {
+                // 组 4: 系统
+                SectionCard("系统") {
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Notifications,
                         title = "通知与流体云实况",
                         subtitle = "后台保活、Android 16 实况胶囊与触感反馈",
                         trailingValue = if (notifEnabled) "已开启" else "已关闭",
-                        iconTint = amberTint,
-                        iconContainer = amberTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenNotifications,
                     )
-                    EditorialHairline(startIndent = 64.dp)
+                    EditorialHairline(startIndent = 52.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.SystemUpdate,
                         title = "更新中心",
@@ -397,8 +394,8 @@ fun SettingsRootScreen(
                             "统一管理客户端 APK、宿主机 Daemon 与 Agent CLI"
                         },
                         trailingValue = updateTrailing,
-                        iconTint = emeraldTint,
-                        iconContainer = emeraldTint.copy(alpha = badgeAlpha),
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
                         onClick = onOpenUpdates,
                     )
                 }

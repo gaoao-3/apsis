@@ -1730,6 +1730,13 @@ fun applyThemePackPalette(
     val userFg = ensureMinContrast(rawUserFg, userBg, 4.5f)
     val accentSoft = lerp(card, accent, if (isDark) 0.24f else 0.14f)
     val onAccentSoft = ensureMinContrast(fg, accentSoft, 4.5f)
+    val packFrame = lerp(canvas, card, 0.45f)
+    val packShell = lerp(canvas, card, 0.72f)
+    val packWell = lerp(card, canvas, if (isDark) 0.35f else 0.20f)
+    val packRaised = lerp(card, cardAlt, 0.55f)
+    val packSelected = lerp(cardAlt, accent, if (isDark) 0.16f else 0.10f)
+    val packKeySurface = if (isDark) lerp(cardAlt, Color.White, 0.08f) else lerp(card, Color.White, 0.65f)
+    val packPlaceholder = lerp(muted, canvas, 0.24f)
 
     return base.copy(
         canvas = canvas,
@@ -1753,6 +1760,14 @@ fun applyThemePackPalette(
         userBubbleText = userFg,
         codeBackground = if (isDark) lerp(canvas, Color.Black, 0.35f) else lerp(canvas, fg, 0.05f),
         codeText = fg,
+        frame = packFrame,
+        shell = packShell,
+        well = packWell,
+        raised = packRaised,
+        selected = packSelected,
+        keySurface = packKeySurface,
+        placeholderText = packPlaceholder,
+        hairline = border.copy(alpha = 0.72f),
     )
 }
 

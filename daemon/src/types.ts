@@ -193,6 +193,8 @@ export interface ToolCallRecord {
   readonly taskId?: string | null;
   readonly taskAction?: string | null;
   readonly taskLabel?: string | null;
+  /** 一次 invoke_subagent 可能批量派出多个子会话，这里记录全部子会话 conversationId。 */
+  readonly subagentIds?: readonly string[];
   /**
    * agy 的 `run_command` 带 `BypassSandbox: true` 时表示这条命令绕过终端沙盒、在宿主机执行。
    * 属于"沙盒被突破"的事实，界面必须标出来，不能混进普通工具调用。

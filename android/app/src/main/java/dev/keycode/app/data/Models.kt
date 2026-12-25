@@ -660,8 +660,41 @@ data class ToolCallRecord(
     val taskId: String? = null,
     val taskAction: String? = null,
     val taskLabel: String? = null,
+    val subagentIds: List<String>? = null,
     /** agy 用 `BypassSandbox: true` 把命令放到宿主机执行——绕过了终端沙盒，界面必须标出来。 */
     val bypassedSandbox: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class RevertAffectedFile(
+    val uri: String = "",
+    val path: String = "",
+    val lastTouchedStepIndex: Int? = null,
+    val actionType: String? = null,
+)
+
+@Immutable
+@Serializable
+data class RevertPreviewResponse(
+    val messageId: String = "",
+    val stepIndex: Int = 0,
+    val conversationOnly: Boolean = true,
+    val messagesToRemove: Int = 0,
+    val targetRole: String = "assistant",
+    val targetPreview: String = "",
+    val prefillText: String? = null,
+    val affectedFiles: List<RevertAffectedFile> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class RevertResultResponse(
+    val ok: Boolean = true,
+    val removedMessages: Int = 0,
+    val prefillText: String? = null,
+    val conversationOnly: Boolean = true,
+    val stepIndex: Int = 0,
 )
 
 @Immutable

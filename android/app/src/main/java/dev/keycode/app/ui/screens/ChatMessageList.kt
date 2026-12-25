@@ -64,6 +64,10 @@ import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Refresh
+import dev.keycode.app.ui.components.SubagentTreeCard
+import dev.keycode.app.ui.components.LocalRequestStepRevert
+import dev.keycode.app.ui.components.extractSubagentRootIds
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
@@ -605,17 +609,32 @@ private fun UserMessageBubbleItem(
                     )
                 },
             moreActions =
-                listOf(
-                    QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                        segmentText = copyableText
-                    },
-                    QuickAction(Icons.Rounded.Notes, "纯文本") {
-                        copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
-                    },
-                    QuickAction(Icons.Rounded.Share, "分享") {
-                        sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
-                    },
-                ),
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                            segmentText = copyableText
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.Notes, "纯文本") {
+                            copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.Share, "分享") {
+                            sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
+                        },
+                    )
+                    val revertCb = LocalRequestStepRevert.current
+                    if (revertCb != null && message.id.isNotBlank()) {
+                        add(
+                            QuickAction(Icons.Rounded.Refresh, "回退到此步") {
+                                menuAnchor = null
+                                revertCb(message.id, copyableText.take(80))
+                            },
+                        )
+                    }
+                },
             onDismiss = { menuAnchor = null },
         )
     }
@@ -719,6 +738,7 @@ private fun StandaloneAssistantMessageItem(
     onInsertToInput: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val revertFromMsg = LocalRequestStepRevert.current
     val palette = LocalKeyCodePalette.current
     var menuAnchor by remember { mutableStateOf<Offset?>(null) }
     var segmentText by remember { mutableStateOf<String?>(null) }
@@ -770,6 +790,13 @@ private fun StandaloneAssistantMessageItem(
             onOpenSubagent = onOpenSubagent,
             onOpenArtifact = onOpenArtifact,
         )
+        val subRootIds = remember(message.toolCalls) { extractSubagentRootIds(message.toolCalls) }
+        if (subRootIds.isNotEmpty() && onOpenSubagent != null) {
+            SubagentTreeCard(
+                rootChildIds = subRootIds,
+                onOpenSubagent = onOpenSubagent,
+            )
+        }
 
         val activeStandalonePack = LocalActiveThemePack.current
         if (message.text.isNotBlank()) {
@@ -808,6 +835,7 @@ private fun StandaloneAssistantMessageItem(
             usageAnimDurationMs = 620,
             onOpenSegment = { segmentText = copyableText },
             onQuoteText = onQuoteText,
+            onRevert = revertFromMsg?.let { cb -> { cb(message.id, copyableText.trim().take(80)) } },
         )
     }
 
@@ -823,6 +851,7 @@ private fun StandaloneAssistantMessageItem(
         onDirectQuote = onDirectQuote,
         onInsertToInput = onInsertToInput,
         onForkFromMessage = null,
+        onRevertFromMessage = revertFromMsg?.let { cb -> { cb(message.id, copyableText.trim().take(80)) } },
     )
 }
 
@@ -837,6 +866,7 @@ private fun AssistantReplyFooterRow(
     usageAnimDurationMs: Int = 520,
     onOpenSegment: () -> Unit,
     onQuoteText: ((String) -> Unit)?,
+    onRevert: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
@@ -956,6 +986,31 @@ private fun AssistantReplyFooterRow(
                             )
                         }
                     }
+                    if (onRevert != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(24.dp)
+                                .clip(chipShape)
+                                .background(palette.cardAlt)
+                                .border(1.dp, palette.border, chipShape)
+                                .clickable {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRevert()
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "回退",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .height(24.dp)
@@ -1037,6 +1092,19 @@ private fun AssistantReplyFooterRow(
                             )
                         }
                     }
+                    if (onRevert != null) {
+                        IconButton(
+                            onClick = onRevert,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_undo_revert,
+                                contentDescription = "回退到此步",
+                                tint = palette.mutedText,
+                                size = 16.dp,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -1106,6 +1174,7 @@ private fun AssistantReplyMenuAndSegmentOverlays(
     onDirectQuote: ((String) -> Unit)?,
     onInsertToInput: ((String) -> Unit)?,
     onForkFromMessage: (() -> Unit)? = null,
+    onRevertFromMessage: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     menuAnchor?.let { anchor ->
@@ -1184,6 +1253,13 @@ private fun AssistantReplyMenuAndSegmentOverlays(
                         add(
                             QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
                                 onForkFromMessage()
+                            },
+                        )
+                    }
+                    if (onRevertFromMessage != null) {
+                        add(
+                            QuickAction(Icons.Rounded.Refresh, "回退到此步") {
+                                onRevertFromMessage()
                             },
                         )
                     }
@@ -1307,6 +1383,7 @@ internal fun AssistantTurnItem(
     onForkFromMessage: ((messageId: String?, preview: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val revertFromMsg = LocalRequestStepRevert.current
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
     val fontSize = when (chatFontSize) {
@@ -1408,6 +1485,13 @@ internal fun AssistantTurnItem(
                 onOpenArtifact = onOpenArtifact,
             )
         }
+        val turnSubRootIds = remember(turn.steps) { extractSubagentRootIds(turn.steps.flatMap { it.toolCalls }) }
+        if (turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
+            SubagentTreeCard(
+                rootChildIds = turnSubRootIds,
+                onOpenSubagent = onOpenSubagent,
+            )
+        }
 
         // 最终回复正文（启用主题包时呈现灵动柔雾承载卡 + 陀螺仪微光描边 + 流式呼吸光晕）
         if (displayAnswerText.isNotBlank()) {
@@ -1504,6 +1588,7 @@ internal fun AssistantTurnItem(
                 usageAnimDurationMs = 520,
                 onOpenSegment = { segmentText = copyableAnswerText },
                 onQuoteText = onQuoteText,
+                onRevert = turn.finalAnswerMessageId?.let { mid -> revertFromMsg?.let { cb -> { cb(mid, copyableAnswerText.trim().take(80)) } } },
             )
         }
     }
@@ -1522,6 +1607,7 @@ internal fun AssistantTurnItem(
         onForkFromMessage = onForkFromMessage?.let { cb ->
             { cb(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80)) }
         },
+        onRevertFromMessage = turn.finalAnswerMessageId?.let { mid -> revertFromMsg?.let { cb -> { cb(mid, copyableAnswerText.trim().take(80)) } } },
     )
 }
 
@@ -1595,6 +1681,13 @@ internal fun LiveStreamItem(
             onOpenSubagent = onOpenSubagent,
             onOpenArtifact = onOpenArtifact,
         )
+        val liveSubRootIds = remember(toolCalls) { extractSubagentRootIds(toolCalls) }
+        if (liveSubRootIds.isNotEmpty() && onOpenSubagent != null) {
+            SubagentTreeCard(
+                rootChildIds = liveSubRootIds,
+                onOpenSubagent = onOpenSubagent,
+            )
+        }
         if (text.isNotBlank()) {
             Row(verticalAlignment = Alignment.Bottom) {
                 MarkdownView(

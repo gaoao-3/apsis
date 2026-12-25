@@ -2188,6 +2188,38 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+
+  // Hub 原生步骤回退：预览影响范围（消息条数与涉及文件）。
+  app.post("/api/threads/:id/revert-preview", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { messageId?: string; conversationOnly?: boolean };
+    if (!body.messageId?.trim()) return c.json({ error: "缺少 messageId" }, 400);
+    try {
+      const res = await ctx.engines.previewThreadRevert(id, {
+        messageId: body.messageId.trim(),
+        conversationOnly: body.conversationOnly !== false,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "预览回退失败" }, 400);
+    }
+  });
+
+  // Hub 原生步骤回退：执行对话回退或对话+文件回退，完成后广播 thread.reset。
+  app.post("/api/threads/:id/revert", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { messageId?: string; conversationOnly?: boolean };
+    if (!body.messageId?.trim()) return c.json({ error: "缺少 messageId" }, 400);
+    try {
+      const res = await ctx.engines.revertThreadToStep(id, {
+        messageId: body.messageId.trim(),
+        conversationOnly: body.conversationOnly !== false,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "步骤回退失败" }, 400);
+    }
+  });
   app.post("/api/threads/:id/model", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -2236,12 +2268,12 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   // 子代理的完整原生对话（只读）。agy 把子代理单独记在 brain/<id>/ 下，
   // 手机端点开任务项时按需拉取，不塞进父会话上下文；?full=1 时优先读 transcript_full.jsonl。
-  app.get("/api/threads/:id/subagent/:childId", (c) => {
+  app.get("/api/threads/:id/subagent/:childId", async (c) => {
     const threadId = c.req.param("id");
     const childId = c.req.param("childId");
     const full = c.req.query("full") === "1" || c.req.query("full") === "true";
     try {
-      const transcript = ctx.engines.readAgySubagentTranscript(threadId, childId, full);
+      const transcript = await ctx.engines.readAgySubagentTranscript(threadId, childId, full);
       return c.json(transcript);
     } catch (err) {
       if (err instanceof AgySubagentError) {

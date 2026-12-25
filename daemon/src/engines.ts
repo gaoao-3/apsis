@@ -529,13 +529,31 @@ export class EngineRouter {
 
   /** 列出 agy 会话下全部子代理的实时状态（含嵌套与 swarm/workflow）。 */
   listAgySubagents(threadId: string) {
+    if (this.isHubThread(threadId) && this.agyHub) return this.agyHub.listHubSubagents(threadId);
     if (this.isHubThread(threadId)) return { threadId, parentId: null, subagents: [] };
     return this.agy.listSubagents(threadId);
   }
 
   /** 读取 agy 子代理的原生完整对话（纯只读；full=true 时优先读 transcript_full.jsonl）。 */
-  readAgySubagentTranscript(threadId: string, childId: string, full = false) {
+  async readAgySubagentTranscript(threadId: string, childId: string, full = false) {
+    if (this.isHubThread(threadId) && this.agyHub) {
+      return this.agyHub.readHubSubagentTranscript(threadId, childId, full);
+    }
     return this.agy.readSubagentTranscript(threadId, childId, full);
+  }
+
+  async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");
+    }
+    return this.agyHub.previewRevertToMessage(threadId, input);
+  }
+
+  async revertThreadToStep(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");
+    }
+    return this.agyHub.revertToMessage(threadId, input);
   }
 
   /** 安全读取 agy 子代理在 brain 目录内生成的图片资源。 */

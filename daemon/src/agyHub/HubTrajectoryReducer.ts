@@ -44,6 +44,9 @@ export interface ProjectedMessageDraft {
   } | null;
   readonly createdAt: string;
   readonly acpMessageId: string | null;
+  /** 对应的 Hub 全局步骤起始索引（user 为该 USER_INPUT 的 index，assistant 为段落首步 index）。 */
+  readonly hubStepIndex?: number;
+  readonly hubStepEndIndex?: number;
 }
 
 export interface HubTurnProjection {
@@ -91,6 +94,7 @@ export class HubTrajectoryReducer {
   artifactSnapshots: HubArtifactSnapshot[] = [];
   fullyIdle = true;
   removedFromIndex: number | null = null;
+  trajectoryChanged = false;
 
   /** Apply one `update` object from `StreamAgentStateUpdatesResponse`. */
   applyUpdate(update: Record<string, unknown>): { changedStepCount: number } {
@@ -101,6 +105,15 @@ export class HubTrajectoryReducer {
     const loop = asStr(update.executorLoopStatus);
     if (loop) this.executorLoopStatus = loop;
     const tid = asStr(update.trajectoryId);
+    if (tid && this.trajectoryId && this.trajectoryId !== tid) {
+      // Hub PRUNE / Revert / Fork switches trajectoryId and replays the retained prefix.
+      // Drop stale sparse entries immediately so old steps never leak into new projection.
+      this.steps.clear();
+      this.totalLength = 0;
+      this.trajectoryChanged = true;
+      this.removedFromIndex = 0;
+      this.lastError = null;
+    }
     if (tid) this.trajectoryId = tid;
 
     if (typeof update.fullyIdle === "boolean") {
@@ -209,6 +222,9 @@ export class HubTrajectoryReducer {
     if (st) this.status = st;
     const tid = asStr(trajectoryObj.trajectoryId);
     if (tid) this.trajectoryId = tid;
+    this.fullyIdle = this.status === "CASCADE_RUN_STATUS_IDLE";
+    this.lastError = null;
+    this.trajectoryChanged = false;
   }
 
   get totalSteps(): number {
@@ -266,6 +282,7 @@ export class HubTrajectoryReducer {
     let accThinking: string[] = [];
     let accTools: ToolCallRecord[] = [];
     let accStart: number | null = null;
+    let accEndIndex = 0;
     let accCreatedAt: string | null = null;
     let accAcpId: string | null = null;
     let hasSubstantiveAssistant = false;
@@ -314,6 +331,8 @@ export class HubTrajectoryReducer {
             : null,
           createdAt: accCreatedAt ?? new Date().toISOString(),
           acpMessageId: accAcpId,
+          hubStepIndex: accStart,
+          hubStepEndIndex: accEndIndex,
         },
       });
       accText = [];
@@ -349,8 +368,31 @@ export class HubTrajectoryReducer {
             createdAt: stepCreatedAt(step),
             acpMessageId: null,
             usage: null,
+            hubStepIndex: index,
+            hubStepEndIndex: index,
           },
         });
+        continue;
+      }
+
+      // Skip pure internal noise that would clutter chat history.
+      const agentReply = extractAgentReply(step);
+      if (agentReply) {
+        if (accStart === null) {
+          accStart = index;
+          accCreatedAt = stepCreatedAt(step);
+        }
+        accEndIndex = index;
+        accTools.push({
+          toolCallId: `hub-agent-reply-${index}`,
+          toolName: "send_message",
+          argsSummary: agentReply.title ?? "子代理回信",
+          argsJson: JSON.stringify({ sender: agentReply.sender, direction: "from_subagent" }),
+          status: "completed",
+          resultText: agentReply.text,
+          durationMs: null,
+        });
+        hasSubstantiveAssistant = true;
         continue;
       }
 
@@ -361,6 +403,7 @@ export class HubTrajectoryReducer {
         accStart = index;
         accCreatedAt = stepCreatedAt(step);
       }
+      accEndIndex = index;
       if (type === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
         const pr = asObj(step.plannerResponse);
         if (pr) {
@@ -753,6 +796,54 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     };
   }
 
+  if (type === "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" || asObj(step.invokeSubagent)) {
+    const inv = asObj(step.invokeSubagent) ?? {};
+    const subs = Array.isArray(inv.subagents) ? inv.subagents : [];
+    const results = Array.isArray(inv.results) ? inv.results : [];
+    const subIds = results
+      .map((r) => asStr(asObj(r)?.conversationId))
+      .filter((s): s is string => Boolean(s));
+    const specs = subs.map((s) => asObj(s) ?? {});
+    const roles = specs.map((s) => asStr(s.role) ?? asStr(s.typeName)).filter((s): s is string => Boolean(s));
+    const firstPrompt =
+      (specs[0] ? asStr(specs[0].initialPrompt) : null) ??
+      parsePromptFromArgs(tcObj ? asStr(tcObj.argumentsJson) : null) ??
+      (roles[0] ?? "委派子任务");
+    const taskLabel =
+      roles.length === 0
+        ? firstPrompt.slice(0, 40)
+        : roles.length === 1
+          ? roles[0]
+          : `${roles[0]} 等 ${roles.length} 个`;
+    const toolStatus = mapStepStatusToToolStatus(statusStr);
+    const effectiveStatus: ToolCallRecord["status"] =
+      toolStatus === "error" ? "error" : subIds.length === 0 && toolStatus !== "running" ? "running" : toolStatus;
+    return {
+      toolCallId,
+      toolName: "invoke_subagent",
+      argsSummary: firstPrompt.replace(/\s+/g, " ").trim().slice(0, 200),
+      argsJson: JSON.stringify(
+        specs.length > 0
+          ? specs.map((s) => ({
+              role: asStr(s.role) ?? asStr(s.typeName) ?? null,
+              prompt: asStr(s.initialPrompt) ?? null,
+            }))
+          : { prompt: firstPrompt },
+      ),
+      status: effectiveStatus,
+      resultText:
+        subIds.length > 0
+          ? `已派发 ${subIds.length} 个子代理任务（可在下方子代理树查看实时进度或点「查看完整对话」）`
+          : null,
+      durationMs,
+      taskKind: "subagent",
+      taskId: subIds[0] ?? null,
+      subagentIds: subIds,
+      taskAction: "invoke",
+      taskLabel,
+    };
+  }
+
   // Generic tool-like step handling for all other Cortex tool step types:
   // find the primary camelCase payload key that isn't reserved metadata.
   const reserved = new Set(["type", "status", "metadata"]);
@@ -806,6 +897,84 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     ...(isSubagent ? { taskKind: "subagent" as const, taskId: toolCallId } : {}),
     ...(isBackground ? { taskKind: "background" as const, taskId: toolCallId } : {}),
   };
+}
+
+function parsePromptFromArgs(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    return asStr(o.Prompt) ?? asStr(o.prompt) ?? asStr(o.task) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface AgentReplyInfo {
+  readonly sender: string;
+  readonly recipient: string | null;
+  readonly title: string | null;
+  readonly text: string;
+}
+
+/** Extract subagent-to-parent reply messages (`SYSTEM_MESSAGE` with `agentMessage`). */
+export function extractAgentReply(step: HubStep): AgentReplyInfo | null {
+  if (asStr(step.type) !== "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") return null;
+  const sm = asObj(step.systemMessage);
+  if (!sm) return null;
+  const am = asObj(sm.agentMessage);
+  const sender = am ? asStr(am.sender) : null;
+  const eventType = asStr(sm.eventType);
+  if (!sender && eventType !== "agent_message") return null;
+
+  const render = asObj(sm.renderInfo);
+  const blocks = render && Array.isArray(render.contentBlocks) ? render.contentBlocks : [];
+  const mdParts = blocks
+    .map((b) => asStr(asObj(b)?.markdown) ?? asStr(asObj(b)?.text))
+    .filter((s): s is string => Boolean(s));
+  const rawMsg = asStr(sm.message);
+  const text =
+    mdParts.join("\n\n") ||
+    (am ? asStr(am.content) ?? asStr(am.text) : null) ||
+    (rawMsg ? rawMsg.replace(/^.*content=/, "").trim() : null) ||
+    "（子代理已返回）";
+
+  return {
+    sender: sender ?? "unknown",
+    recipient: am ? asStr(am.recipient) : null,
+    title: render ? asStr(render.title) : null,
+    text,
+  };
+}
+
+export interface SubagentChildDescriptor {
+  readonly conversationId: string;
+  readonly role: string | null;
+  readonly typeName: string | null;
+  readonly model: string | null;
+  readonly initialPrompt: string | null;
+}
+
+/** Extract child subagent conversation descriptors from an `INVOKE_SUBAGENT` step. */
+export function extractSubagentChildDescriptors(step: HubStep): SubagentChildDescriptor[] {
+  const inv = asObj(step.invokeSubagent);
+  if (!inv) return [];
+  const subs = Array.isArray(inv.subagents) ? inv.subagents : [];
+  const results = Array.isArray(inv.results) ? inv.results : [];
+  const out: SubagentChildDescriptor[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const ro = asObj(results[i]);
+    const cid = ro ? asStr(ro.conversationId) : null;
+    if (!cid) continue;
+    const so = i < subs.length ? asObj(subs[i]) ?? {} : {};
+    out.push({
+      conversationId: cid,
+      role: asStr(so.role) ?? asStr(so.roleName),
+      typeName: asStr(so.typeName),
+      model: asStr(so.model),
+      initialPrompt: asStr(so.initialPrompt),
+    });
+  }
+  return out;
 }
 
 function friendlyToolName(type: string, body: Record<string, unknown>): string {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -356,6 +357,152 @@ test("LIVE end-to-end: Apsis EngineRouter <-> real agy --hub", { skip: !RUN_LIVE
     assert.equal(switchedBack.channelId, "agy");
     assert.equal(switchedBack.agySessionId, null, "hub session id cleared when switching back to ACP");
     console.log("[Scenario E] PASS — ACP <-> Hub transport switching clean");
+  });
+
+  await t.test("Scenario F: subagent tree discovery, live child subscription, transcript read", async () => {
+    const ws = fs.mkdtempSync("/tmp/apsis-hub-itest-sub-");
+    try {
+      const thread = db.createThread({
+        projectId: null,
+        title: "ITest F Subagent",
+        cwd: ws,
+        engine: "agy",
+        channelId: "agy-hub",
+        modelId: "gemini-4-neon-medium",
+        thinkingLevel: "low",
+      });
+      createdThreadIds.push(thread.id);
+
+      await router.sendMessage({
+        threadId: thread.id,
+        text: "Delegate to exactly one subagent using invoke_subagent: ask the subagent to compute 12 times 13 and return only the number. Do not compute it yourself. When the subagent finishes and sends its result back to you, reply with that number.",
+        mode: "auto",
+      });
+
+      const snapshot = await waitForAsync(async () => {
+        const tid = thread.id;
+        const s = db.getThreadSummary(tid);
+        if (s?.agySessionId) createdCascadeIds.add(s.agySessionId);
+        const subs = router.listAgySubagents(tid).subagents;
+        for (const sub of subs) createdCascadeIds.add(sub.childId);
+        const msgs = db.listMessages(tid);
+        const hasFinalNum = msgs.some((m) => m.role === "assistant" && (m.text ?? "").includes("156"));
+        if (s?.status === "idle" && !router.getLiveStream(tid) && subs.length >= 1 && subs.some((x) => x.status === "completed") && hasFinalNum) {
+          return { subs, msgs };
+        }
+        return null;
+      }, 150_000, "Scenario F subagent completes, replies to parent and parent answers 156");
+
+      assert.ok(snapshot.subs.length >= 1);
+      const target = snapshot.subs[0]!;
+      assert.ok(/^[0-9a-f]{8}-/i.test(target.childId), `childId must be real conversation UUID, got ${target.childId}`);
+      assert.equal(target.depth, 1);
+      assert.equal(target.directParentId, db.getThreadSummary(thread.id)!.agySessionId);
+      assert.equal(target.status, "completed");
+
+      // Verify invoke_subagent toolCall in parent assistant messages carries matching taskId & label.
+      const parentToolCalls = snapshot.msgs.flatMap((m) => m.toolCalls);
+      const subTool = parentToolCalls.find((tc) => tc.taskKind === "subagent");
+      assert.ok(subTool, "invoke_subagent tool call present in assistant message");
+      assert.equal(subTool!.toolName, "invoke_subagent");
+      assert.equal(subTool!.taskId, target.childId, "taskId must equal child conversation UUID so Android sheet works");
+      assert.ok(subTool!.taskLabel && subTool!.taskLabel.length > 0, "taskLabel populated");
+
+      // Verify readAgySubagentTranscript via EngineRouter returns real child trajectory & telemetry.
+      const transcript = await router.readAgySubagentTranscript(thread.id, target.childId, false);
+      assert.equal(transcript.childId, target.childId);
+      assert.ok(transcript.steps.length > 0, "transcript steps non-empty");
+      assert.ok(transcript.steps.some((s) => s.kind === "agent"), "transcript has agent response steps");
+      assert.ok(transcript.telemetry, "transcript telemetry present");
+
+      console.log("[Scenario F] PASS — subagent tree:", JSON.stringify({ childId: target.childId.slice(0, 8), role: target.agentName, status: target.status, stepCount: target.stepCount, transcriptSteps: transcript.steps.length }));
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  await t.test("Scenario G: step revert conversation-only (keeps files, prunes UUID user msg) and conversation+file revert", async () => {
+    const ws = fs.mkdtempSync("/tmp/apsis-hub-itest-revert-");
+    try {
+      const thread = db.createThread({
+        projectId: null,
+        title: "ITest G Revert",
+        cwd: ws,
+        engine: "agy",
+        channelId: "agy-hub",
+        modelId: "gemini-4-neon-low",
+        thinkingLevel: "low",
+      });
+      createdThreadIds.push(thread.id);
+
+      const waitTurn = async (marker: string, label: string) => {
+        await waitFor(() => {
+          const s = db.getThreadSummary(thread.id);
+          const cid = s?.agySessionId;
+          if (cid) createdCascadeIds.add(cid);
+          const msgs = db.listMessages(thread.id);
+          return Boolean(s?.status === "idle" && !router.getLiveStream(thread.id) && msgs.some((m) => m.role === "assistant" && (m.text ?? "").includes(marker)));
+        }, 70_000, label);
+      };
+
+      // Turn 1 -> creates step_a.txt
+      await router.sendMessage({ threadId: thread.id, text: "Create file step_a.txt with content alpha and reply TURN1_DONE", mode: "auto" });
+      await waitTurn("TURN1_DONE", "Revert Turn 1 done");
+      assert.ok(fs.existsSync(`${ws}/step_a.txt`), "step_a.txt created on disk");
+
+      // Turn 2 -> creates step_b.txt
+      await router.sendMessage({ threadId: thread.id, text: "Create file step_b.txt with content beta and reply TURN2_DONE", mode: "auto" });
+      await waitTurn("TURN2_DONE", "Revert Turn 2 done");
+      assert.ok(fs.existsSync(`${ws}/step_b.txt`), "step_b.txt created on disk");
+
+      const nonSysBefore = db.listMessages(thread.id).filter((m) => m.role !== "system");
+      assert.equal(nonSysBefore.length, 4, `expected 4 non-system messages before revert, got ${nonSysBefore.length}`);
+      const u2 = nonSysBefore.filter((m) => m.role === "user").at(-1)!;
+
+      // G1: Preview + execute conversationOnly=true on u2
+      const prev1 = await router.previewThreadRevert(thread.id, { messageId: u2.id, conversationOnly: true });
+      assert.equal(prev1.messagesToRemove, 2, "preview should count u2 + its assistant reply");
+      assert.equal(prev1.affectedFiles.length, 0);
+
+      const res1 = await router.revertThreadToStep(thread.id, { messageId: u2.id, conversationOnly: true });
+      assert.equal(res1.ok, true);
+      assert.ok(res1.prefillText?.includes("step_b.txt"), "prefillText returns original user text");
+
+      const afterG1 = db.listMessages(thread.id).filter((m) => m.role !== "system");
+      assert.equal(afterG1.length, 2, `after G1 only u1 and a1 must remain, got ${afterG1.map((m) => m.role).join(",")}`);
+      assert.ok(!afterG1.some((m) => m.id === u2.id), "reverted UUID user message was deleted from DB");
+      assert.equal(fs.existsSync(`${ws}/step_b.txt`), true, "conversationOnly=true keeps step_b.txt on disk!");
+
+      // G1b: Continue conversation after revert — send Turn 3 without context corruption
+      await router.sendMessage({ threadId: thread.id, text: "Reply with exact text TURN3_AFTER_REVERT", mode: "auto" });
+      await waitTurn("TURN3_AFTER_REVERT", "Turn 3 after revert completes");
+      const afterTurn3Users = db.listMessages(thread.id).filter((m) => m.role === "user");
+      assert.equal(afterTurn3Users.length, 2, "2 user turns after revert + new turn (u1 and u3)");
+      assert.ok(!afterTurn3Users.some((m) => m.text.includes("step_b.txt")), "reverted user prompt does not reappear after next turn");
+
+      // G2: Conversation + file revert on a new turn that creates step_c.txt
+      await router.sendMessage({ threadId: thread.id, text: "Create file step_c.txt with content gamma and reply TURN4_DONE", mode: "auto" });
+      await waitTurn("TURN4_DONE", "Turn 4 creating step_c.txt done");
+      assert.ok(fs.existsSync(`${ws}/step_c.txt`), "step_c.txt created");
+
+      const u4 = db.listMessages(thread.id).filter((m) => m.role === "user").at(-1)!;
+      const prev2 = await router.previewThreadRevert(thread.id, { messageId: u4.id, conversationOnly: false });
+      console.log("[Scenario G] G2 affected files preview:", JSON.stringify(prev2.affectedFiles));
+
+      const res2 = await router.revertThreadToStep(thread.id, { messageId: u4.id, conversationOnly: false });
+      assert.equal(res2.ok, true);
+      await new Promise((r) => setTimeout(r, 2000));
+      const stepCAfter = fs.existsSync(`${ws}/step_c.txt`);
+      const afterG2Users = db.listMessages(thread.id).filter((m) => m.role === "user");
+      assert.equal(afterG2Users.length, 2, "after G2 u1 and u3 remain (u4 removed)");
+      assert.equal(stepCAfter, false, "Hub native conversationOnly=false must delete/revert step_c.txt");
+      console.log(`[Scenario G] G2 conversationOnly=false step_c.txt deleted as previewed: ${!stepCAfter}`);
+      assert.equal(router.getLiveStream(thread.id), null);
+      assert.deepEqual(acpSpyCalls, [], "no ACP leak in subagent/revert scenarios");
+      console.log("[Scenario G] PASS — conversationOnly revert prunes UUID user + keeps files; new turn after revert clean; file revert executed without error");
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
   });
 
   // Keep TS happy about createdThreadIds tracking.

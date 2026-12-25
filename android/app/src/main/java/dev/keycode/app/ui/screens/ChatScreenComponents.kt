@@ -252,6 +252,7 @@ internal fun ChatMessageStage(
     onOpenCheckpoints: () -> Unit,
     onOpenContextSheet: () -> Unit,
     onForkFromMessage: (String?, String) -> Unit,
+    onRequestRevert: ((String, String) -> Unit)? = null,
     onTriggerScrollToBottom: () -> Unit,
     onDismissAttachDrawer: () -> Unit,
     onDismissOverlays: () -> Unit,
@@ -398,6 +399,7 @@ internal fun ChatMessageStage(
                     onOpenCheckpoints = onOpenCheckpoints,
                     onOpenContextSheet = onOpenContextSheet,
                     onForkFromMessage = onForkFromMessage,
+                    onRequestRevert = onRequestRevert,
                     onTriggerScrollToBottom = onTriggerScrollToBottom,
                     onDismissAttachDrawer = onDismissAttachDrawer,
                     onDismissOverlays = onDismissOverlays,
@@ -602,6 +604,7 @@ private fun ChatTimelineList(
     onOpenCheckpoints: () -> Unit,
     onOpenContextSheet: () -> Unit,
     onForkFromMessage: (String?, String) -> Unit,
+    onRequestRevert: ((String, String) -> Unit)? = null,
     onTriggerScrollToBottom: () -> Unit,
     onDismissAttachDrawer: () -> Unit,
     onDismissOverlays: () -> Unit,
@@ -651,6 +654,8 @@ private fun ChatTimelineList(
 
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
+        dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
+        dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
     ) {
         LazyColumn(
             state = listState,
@@ -2353,6 +2358,8 @@ internal fun ChatScreenModalsHost(
     onShowWorktreeHandoffDialogChange: (Boolean) -> Unit,
     forkTarget: Pair<String?, String>?,
     onForkTargetChange: (Pair<String?, String>?) -> Unit,
+    revertTarget: Pair<String, String>?,
+    onRevertTargetChange: (Pair<String, String>?) -> Unit,
     previewingAttachment: AttachmentRef?,
     onPreviewingAttachmentChange: (AttachmentRef?) -> Unit,
     annotatingAttachment: AttachmentRef?,
@@ -2448,6 +2455,8 @@ internal fun ChatScreenModalsHost(
         onShowWorktreeHandoffDialogChange = onShowWorktreeHandoffDialogChange,
         forkTarget = forkTarget,
         onForkTargetChange = onForkTargetChange,
+        revertTarget = revertTarget,
+        onRevertTargetChange = onRevertTargetChange,
         previewingAttachment = previewingAttachment,
         onPreviewingAttachmentChange = onPreviewingAttachmentChange,
         annotatingAttachment = annotatingAttachment,
@@ -2934,6 +2943,8 @@ private fun ChatWorkspaceAndAttachmentModals(
     onShowWorktreeHandoffDialogChange: (Boolean) -> Unit,
     forkTarget: Pair<String?, String>?,
     onForkTargetChange: (Pair<String?, String>?) -> Unit,
+    revertTarget: Pair<String, String>?,
+    onRevertTargetChange: (Pair<String, String>?) -> Unit,
     previewingAttachment: AttachmentRef?,
     onPreviewingAttachmentChange: (AttachmentRef?) -> Unit,
     annotatingAttachment: AttachmentRef?,
@@ -3134,6 +3145,17 @@ private fun ChatWorkspaceAndAttachmentModals(
                 }
             },
             onDismiss = { onForkTargetChange(null) },
+        )
+    }
+
+    revertTarget?.let { (msgId, preview) ->
+        StepRevertDialog(
+            store = store,
+            threadId = threadId,
+            messageId = msgId,
+            previewText = preview,
+            onPrefill = { text -> inputText.value = text },
+            onDismiss = { onRevertTargetChange(null) },
         )
     }
 

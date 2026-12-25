@@ -42,6 +42,9 @@ export class HubModelTranslator {
   private byPlanModel = new Map<string, HubModelCatalogEntry>();
   private byModelId = new Map<string, HubModelCatalogEntry>();
   private defaultPlanModel: string | null = null;
+  getLabelForPlanModel(planModel: string): string | null {
+    return this.byPlanModel.get(planModel)?.name ?? null;
+  }
 
   updateFromConfigData(data: Record<string, unknown>): void {
     const rawList = Array.isArray(data.clientModelConfigs)

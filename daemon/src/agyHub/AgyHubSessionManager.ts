@@ -17,6 +17,9 @@ import type {
 } from "../types.ts";
 import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
 import { HubModelTranslator } from "./HubModelTranslator.ts";
+import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
+import { planRevertByMessage } from "./HubRevertPlanner.ts";
+import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
 import {
   HubTrajectoryReducer,
   type ProjectedMessageDraft,
@@ -73,6 +76,9 @@ interface SubscriptionState {
   flushTimerByThread: Map<string, ReturnType<typeof setTimeout>>;
   persistedFingerprintByThread: Map<string, Map<string, string>>;
   notifiedRequestIds: Set<string>;
+  subagentRegistry: HubSubagentRegistry;
+  suppressSettleUntilByThread: Map<string, number>;
+  lastProjectedIdsByThread: Map<string, Set<string>>;
 }
 
 function asObj(v: unknown): Record<string, unknown> | null {
@@ -108,6 +114,7 @@ export class AgyHubSessionManager {
   private readonly client: HubConnectClient;
   private readonly translator = new HubModelTranslator();
   private readonly enableSummarySync: boolean;
+  private pendingSummaryVerify = new Set<string>();
 
   private readonly subscriptions = new Map<string, SubscriptionState>();
   private readonly interactionMeta = new Map<string, PendingInteractionMeta>();
@@ -1042,7 +1049,42 @@ export class AgyHubSessionManager {
       return;
     }
 
-    // Brand-new hub conversation discovered from hub (or externally created) -> create Apsis thread.
+    // Cheap sync guard: summaries with explicit subagent hints are never promoted to sidebar threads.
+    const tm = asObj(sumObj.trajectoryMetadata) ?? {};
+    if (
+      asStr(sumObj.parentConversationId) ||
+      asObj(sumObj.subagentSpec) ||
+      asStr(tm.parentConversationId) ||
+      asStr(sumObj.source)?.includes("SUBAGENT")
+    ) {
+      return;
+    }
+
+    // Verify via local metadata (<5ms) before promoting an unknown cascade to a sidebar thread:
+    // Hub spawns asynchronous subagent conversations that share summaries stream; keep them inside
+    // the parent's subagent tree instead of creating standalone sidebar conversations.
+    if (!this.pendingSummaryVerify.has(cascadeId)) {
+      this.pendingSummaryVerify.add(cascadeId);
+      void this.client.getConversationMetadata(cascadeId)
+        .then((metaRes) => {
+          const meta = asObj(metaRes.metadata) ?? {};
+          if (asStr(meta.parentConversationId) || asObj(meta.subagentSpec)) return;
+          if (!this.findThreadIdByCascade(cascadeId)) {
+            this.createSyncedThreadFromSummary(cascadeId, title, cwd, statusStr, summaryPreview);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => this.pendingSummaryVerify.delete(cascadeId));
+    }
+  }
+
+  private createSyncedThreadFromSummary(
+    cascadeId: string,
+    title: string | null,
+    cwd: string,
+    statusStr: string,
+    summaryPreview: string | null,
+  ): void {
     const threadId = this.db.createThread({
       projectId: null,
       title: (title ?? "Hub 会话").slice(0, 120),
@@ -1063,7 +1105,6 @@ export class AgyHubSessionManager {
     });
     if (title) this.lastSyncedHubTitles.set(threadId, title);
 
-    // Start live subscription (initial slice backfills recent history into DB).
     const sub = this.getOrCreateSubscription(cascadeId, threadId);
     sub.threadIds.add(threadId);
     this.ensureSubscribed(sub);
@@ -1106,8 +1147,16 @@ export class AgyHubSessionManager {
         flushTimerByThread: new Map(),
         persistedFingerprintByThread: new Map(),
         notifiedRequestIds: new Set(),
+        subagentRegistry: new HubSubagentRegistry(cascadeId, this.client, this.translator),
+        suppressSettleUntilByThread: new Map(),
+        lastProjectedIdsByThread: new Map(),
       };
       this.subscriptions.set(cascadeId, sub);
+    }
+    if (sub.disposed) {
+      sub.disposed = false;
+      sub.subagentRegistry.dispose();
+      sub.subagentRegistry = new HubSubagentRegistry(cascadeId, this.client, this.translator);
     }
     if (sub.threadIds.size === 0) sub.disposed = false;
     sub.threadIds.add(threadId);
@@ -1121,6 +1170,9 @@ export class AgyHubSessionManager {
     for (const timer of sub.flushTimerByThread.values()) clearTimeout(timer);
     sub.flushTimerByThread.clear();
     sub.threadIds.clear();
+    sub.subagentRegistry.dispose();
+    sub.suppressSettleUntilByThread.clear();
+    sub.lastProjectedIdsByThread.clear();
   }
 
   private ensureSubscribed(sub: SubscriptionState): void {
@@ -1236,6 +1288,7 @@ export class AgyHubSessionManager {
   // ---- Projection reconciliation to SQLite + SSE/WS events ----
 
   private reconcileSubscription(sub: SubscriptionState): void {
+    sub.subagentRegistry.observeRoot(sub.reducer);
     for (const threadId of [...sub.threadIds]) {
       const summary = this.db.getThreadSummary(threadId);
       if (!summary) continue;
@@ -1258,6 +1311,10 @@ export class AgyHubSessionManager {
 
       const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
       sub.liveStreamByThread.set(threadId, proj.liveStream);
+      sub.lastProjectedIdsByThread.set(threadId, new Set([
+        ...proj.settledMessages.map((d) => d.id),
+        ...(proj.activeAssistantId ? [proj.activeAssistantId] : []),
+      ]));
 
       if (isInitialLoad) {
         for (const draft of proj.settledMessages) {
@@ -1398,6 +1455,8 @@ export class AgyHubSessionManager {
     const pending = this.db.getLatestPendingRequest(threadId);
     const hadAwaitingTurn = sub.awaitingTurnSinceByThread.has(threadId);
     let running = this.isCascadeBusy(sub);
+    const suppressUntil = sub.suppressSettleUntilByThread.get(threadId) ?? 0;
+    if (suppressUntil > Date.now() && !sub.awaitingTurnSinceByThread.has(threadId)) running = false;
     const awaiting = sub.awaitingTurnSinceByThread.get(threadId);
     if (awaiting && !pending) {
       if (running || sub.reducer.totalSteps > awaiting.baselineTotalSteps || sub.reducer.lastError) {
@@ -1492,18 +1551,21 @@ export class AgyHubSessionManager {
     threadId: string,
     proj: ReturnType<HubTrajectoryReducer["projectTurns"]>,
   ): void {
-    if (sub.reducer.removedFromIndex === null) return;
+    if (sub.reducer.removedFromIndex === null && !sub.reducer.trajectoryChanged) return;
     const validIds = new Set<string>(proj.settledMessages.map((m) => m.id));
     if (proj.activeAssistantId) validIds.add(proj.activeAssistantId);
+    const prevProjected = sub.lastProjectedIdsByThread.get(threadId) ?? new Set<string>();
     const existing = this.db.listMessages(threadId);
     let removed = 0;
     for (const m of existing) {
-      const isProjected = m.id.includes(":hub-u:") || m.id.includes(":hub-a:");
+      const isProjected =
+        prevProjected.has(m.id) || m.id.includes(":hub-u:") || m.id.includes(":hub-a:");
       if (isProjected && !validIds.has(m.id)) {
         this.db.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, m.id);
         removed++;
       }
     }
+    sub.reducer.trajectoryChanged = false;
     if (removed > 0) {
       sub.persistedFingerprintByThread.delete(threadId);
       sub.knownMessageIdsByThread.delete(threadId);
@@ -1620,6 +1682,285 @@ export class AgyHubSessionManager {
       type: "shell.snapshot",
       payload: { threads: this.db.listThreadSummaries(false) },
     });
+  }
+
+  // ---- Subagent tree & Step revert (Phase 2) ----
+
+  listHubSubagents(threadId: string): {
+    threadId: string;
+    parentId: string | null;
+    subagents: ReturnType<HubSubagentRegistry["listSummaries"]>["subagents"];
+  } {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || summary.engine !== "agy" || !summary.agySessionId) {
+      return { threadId, parentId: null, subagents: [] };
+    }
+    const cascadeId = summary.agySessionId;
+    let sub = this.subscriptions.get(cascadeId);
+    if (!sub || sub.disposed) {
+      sub = this.getOrCreateSubscription(cascadeId, threadId);
+      this.ensureSubscribed(sub);
+    }
+    const list = sub.subagentRegistry.listSummaries(cascadeId).subagents;
+    return { threadId, parentId: cascadeId, subagents: list };
+  }
+
+  async readHubSubagentTranscript(
+    threadId: string,
+    childId: string,
+    full = false,
+  ): Promise<AgySubagentTranscript> {
+    if (!childId || !/^[0-9a-f-]{32,36}$/i.test(childId.trim())) {
+      throw new AgySubagentError("INVALID_ID", "无效的子代理会话 ID");
+    }
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) throw new Error("当前会话尚未绑定 Hub 会话");
+    const cascadeId = summary.agySessionId;
+    let sub = this.subscriptions.get(cascadeId);
+    if (!sub || sub.disposed) {
+      sub = this.getOrCreateSubscription(cascadeId, threadId);
+      this.ensureSubscribed(sub);
+      await this.ensureHubReducerLoaded(sub, cascadeId);
+    }
+    sub.subagentRegistry.observeRoot(sub.reducer);
+    try {
+      return await sub.subagentRegistry.readTranscript(childId.trim(), full);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === "NOT_FOUND" || code === "INVALID_ID" || code === "FORBIDDEN") throw err;
+      throw new AgySubagentError("NOT_FOUND", err instanceof Error ? err.message : "读取子代理对话失败");
+    }
+  }
+
+  async previewRevertToMessage(
+    threadId: string,
+    input: { messageId: string; conversationOnly: boolean },
+  ): Promise<{
+    messageId: string;
+    stepIndex: number;
+    conversationOnly: boolean;
+    messagesToRemove: number;
+    targetRole: "user" | "assistant";
+    targetPreview: string;
+    prefillText: string | null;
+    affectedFiles: Array<{ uri: string; path: string; lastTouchedStepIndex: number | null; actionType?: string | null }>;
+  }> {
+    const summary = this.requireHubSummary(threadId);
+    const cascadeId = summary.agySessionId!;
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    await this.ensureHubReducerLoaded(sub, cascadeId);
+    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId);
+    const affectedFiles = await this.fetchAffectedFiles(cascadeId, plan.stepIndex, input.conversationOnly);
+    return {
+      messageId: input.messageId,
+      stepIndex: plan.stepIndex,
+      conversationOnly: input.conversationOnly,
+      messagesToRemove: plan.draftsToRemove.length,
+      targetRole: plan.targetRole,
+      targetPreview: plan.targetPreview,
+      prefillText: plan.prefillText,
+      affectedFiles,
+    };
+  }
+
+  async revertToMessage(
+    threadId: string,
+    input: { messageId: string; conversationOnly: boolean },
+  ): Promise<{
+    ok: true;
+    removedMessages: number;
+    prefillText: string | null;
+    conversationOnly: boolean;
+    stepIndex: number;
+  }> {
+    const summary = this.requireHubSummary(threadId);
+    const cascadeId = summary.agySessionId!;
+    let sub = this.subscriptions.get(cascadeId);
+    if (!sub || sub.disposed) {
+      sub = this.getOrCreateSubscription(cascadeId, threadId);
+      this.ensureSubscribed(sub);
+    }
+    await this.ensureHubReducerLoaded(sub, cascadeId);
+
+    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId);
+    const beforeProj = sub.reducer.projectTurns(threadId);
+    const beforeProjectedIds = new Set<string>([
+      ...beforeProj.settledMessages.map((d) => d.id),
+      ...(beforeProj.activeAssistantId ? [beforeProj.activeAssistantId] : []),
+    ]);
+
+    // Stop any active invocation before rewinding trajectory.
+    await this.client.cancelCascadeInvocation({ cascadeId }).catch(() => undefined);
+    this.localQueues.delete(threadId);
+
+    await this.client.revertToCascadeStep({
+      cascadeId,
+      stepIndex: plan.stepIndex,
+      conversationOnly: input.conversationOnly,
+    });
+
+    // Fetch canonical post-revert trajectory snapshot so DB & UI converge immediately
+    // without depending on stream frame ordering / transient RUNNING transitions.
+    const full = await this.client.getCascadeTrajectory(cascadeId);
+    const tr = asObj(full.trajectory) ?? full;
+
+    // ---- Atomic local DB & cache reconciliation (no awaits inside) ----
+    sub.reducer.loadTrajectory({ ...(tr as Record<string, unknown>), status: "CASCADE_RUN_STATUS_IDLE" });
+    sub.reducer.status = "CASCADE_RUN_STATUS_IDLE";
+    sub.reducer.fullyIdle = true;
+    sub.reducer.lastError = null;
+    sub.reducer.trajectoryChanged = false;
+    sub.reducer.removedFromIndex = null;
+
+    const proj = sub.reducer.projectTurns(threadId);
+    const validIds = new Set<string>(proj.settledMessages.map((d) => d.id));
+    if (proj.activeAssistantId) validIds.add(proj.activeAssistantId);
+
+    const existing = this.db.listMessages(threadId);
+    const deleteStmt = this.db.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?");
+    let removedCount = 0;
+    for (const m of existing) {
+      if (validIds.has(m.id)) continue;
+      const belongsToProjection =
+        beforeProjectedIds.has(m.id) ||
+        m.id.includes(":hub-u:") ||
+        m.id.includes(":hub-a:");
+      if (belongsToProjection) {
+        deleteStmt.run(threadId, m.id);
+        removedCount++;
+      }
+    }
+
+    for (const draft of proj.settledMessages) {
+      this.db.appendMessage(this.draftToThreadMessage(threadId, draft));
+    }
+
+    const separatorMsg: ThreadMessage = {
+      id: crypto.randomUUID(),
+      threadId,
+      role: "system",
+      text: input.conversationOnly
+        ? "已回退对话到此位置（工作区文件保持原状）"
+        : "已回退对话与文件修改到此位置",
+      thinking: null,
+      toolCalls: [],
+      attachments: [],
+      usage: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.appendMessage(separatorMsg);
+
+    // Clean pending requests & interaction metadata.
+    this.db.clearPendingRequestsForThread(threadId);
+    for (const reqId of [...this.interactionMeta.keys()]) {
+      if (reqId.startsWith(`hub-req-${threadId}-`)) this.interactionMeta.delete(reqId);
+    }
+
+    // Rebuild caches.
+    this.hydrateFingerprintCache(sub, threadId);
+    sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
+    sub.lastProjectedIdsByThread.set(threadId, validIds);
+    sub.initializedByThread.add(threadId);
+    sub.liveStreamByThread.set(threadId, proj.liveStream);
+    sub.lastLiveIdByThread.set(threadId, proj.activeAssistantId);
+    sub.lastStatusByThread.set(threadId, "idle");
+    sub.awaitingTurnSinceByThread.delete(threadId);
+    sub.suppressSettleUntilByThread.set(threadId, Date.now() + 10_000);
+    sub.subagentRegistry.observeRoot(sub.reducer);
+
+    this.db.updateThread(threadId, {
+      status: "idle",
+      lastError: null,
+      ...(proj.latestAssistantPreview ? { latestAssistantPreview: proj.latestAssistantPreview.slice(0, 120) } : {}),
+    });
+
+    const nextStats = sub.reducer.contextStats(this.db.getContextStats(threadId));
+    if (nextStats) {
+      this.db.setContextStats(threadId, nextStats);
+      this.bus.broadcastThread(threadId, { type: "context.updated", payload: { threadId, contextStats: nextStats } });
+    }
+
+    // ---- Emit events ----
+    this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: null } });
+    this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+    this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+    this.broadcastShellSnapshot();
+
+    return {
+      ok: true,
+      removedMessages: removedCount,
+      prefillText: plan.prefillText,
+      conversationOnly: input.conversationOnly,
+      stepIndex: plan.stepIndex,
+    };
+  }
+
+  private requireHubSummary(threadId: string): ThreadSummary & { agySessionId: string } {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || summary.engine !== "agy") throw new Error("当前会话不是 Antigravity 会话");
+    if (!this.isHubChannelId(summary.channelId)) throw new Error("当前会话未使用 Antigravity Hub 渠道，不支持步骤回退");
+    if (!summary.agySessionId) throw new Error("会话还没有 Hub 轨迹记录，暂无可回退步骤");
+    return summary as ThreadSummary & { agySessionId: string };
+  }
+
+  private async ensureHubReducerLoaded(sub: SubscriptionState, cascadeId: string): Promise<void> {
+    if (sub.reducer.totalSteps > 0) return;
+    const full = await this.client.getCascadeTrajectory(cascadeId);
+    const tr = asObj(full.trajectory) ?? full;
+    sub.reducer.loadTrajectory({ ...(tr as Record<string, unknown>), status: asStr((tr as Record<string, unknown>).status) ?? "CASCADE_RUN_STATUS_IDLE" });
+  }
+
+  private async fetchAffectedFiles(
+    cascadeId: string,
+    stepIndex: number,
+    conversationOnly: boolean,
+  ): Promise<Array<{ uri: string; path: string; lastTouchedStepIndex: number | null; actionType?: string | null }>> {
+    if (conversationOnly) return [];
+    try {
+      const raw = await this.client.unary("GetTrajectoryFileDiffs", { conversationId: cascadeId });
+      const diffs = Array.isArray((raw as Record<string, unknown>).diffs)
+        ? ((raw as Record<string, unknown>).diffs as unknown[])
+        : [];
+      let previewActions = new Map<string, string>();
+      try {
+        const prev = await this.client.unary("GetRevertPreview", {
+          cascadeId,
+          stepIndex,
+          conversationOnly: false,
+        });
+        const cps = Array.isArray((prev as Record<string, unknown>).codeEditPreviews)
+          ? ((prev as Record<string, unknown>).codeEditPreviews as unknown[])
+          : [];
+        for (const cp of cps) {
+          const cpo = asObj(cp);
+          const uri = cpo ? asStr(cpo.fileUri) : null;
+          const act = cpo ? asStr(cpo.actionType) : null;
+          if (uri && act) previewActions.set(uri, act);
+        }
+      } catch {
+        previewActions = new Map();
+      }
+
+      const out: Array<{ uri: string; path: string; lastTouchedStepIndex: number | null; actionType?: string | null }> = [];
+      for (const d of diffs) {
+        const dobj = asObj(d);
+        if (!dobj) continue;
+        const uri = asStr(dobj.uri) ?? "";
+        const ts = typeof dobj.lastTouchedStepIndex === "number" ? dobj.lastTouchedStepIndex : null;
+        if (ts !== null && ts <= stepIndex) continue;
+        if (uri === "") continue;
+        const p = uri.startsWith("file://") ? decodeURIComponent(uri.slice(7)) : uri;
+        out.push({
+          uri,
+          path: p,
+          lastTouchedStepIndex: ts,
+          ...(previewActions.get(uri) ? { actionType: previewActions.get(uri) } : {}),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   setTodos(threadId: string, todos: readonly TodoItem[]): void {

@@ -400,6 +400,36 @@ class KeyCodeApi {
         }.getOrNull()
     }
 
+    suspend fun previewThreadRevert(
+        creds: ConnectionCredentials,
+        threadId: String,
+        messageId: String,
+        conversationOnly: Boolean,
+    ): RevertPreviewResponse {
+        val tid = java.net.URLEncoder.encode(threadId, "UTF-8")
+        val body = buildJsonObject {
+            put("messageId", JsonPrimitive(messageId))
+            put("conversationOnly", JsonPrimitive(conversationOnly))
+        }.toString()
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$tid/revert-preview", body, false, true)
+        return KeyCodeJson.instance.decodeFromString(RevertPreviewResponse.serializer(), raw)
+    }
+
+    suspend fun revertThreadToStep(
+        creds: ConnectionCredentials,
+        threadId: String,
+        messageId: String,
+        conversationOnly: Boolean,
+    ): RevertResultResponse {
+        val tid = java.net.URLEncoder.encode(threadId, "UTF-8")
+        val body = buildJsonObject {
+            put("messageId", JsonPrimitive(messageId))
+            put("conversationOnly", JsonPrimitive(conversationOnly))
+        }.toString()
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$tid/revert", body, false, true)
+        return KeyCodeJson.instance.decodeFromString(RevertResultResponse.serializer(), raw)
+    }
+
     suspend fun clearThreadContext(
         creds: ConnectionCredentials,
         threadId: String,

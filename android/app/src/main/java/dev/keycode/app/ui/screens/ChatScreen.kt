@@ -316,6 +316,7 @@ fun ChatScreen(
     var showCheckpointsSheet by remember { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
+    var revertTarget by remember(threadId) { mutableStateOf<Pair<String, String>?>(null) }
     var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
     val activeCredsForPreview = store.currentCreds()
@@ -1087,6 +1088,7 @@ fun ChatScreen(
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onOpenContextSheet = { showContextSheet = true },
                 onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
+                onRequestRevert = if (thread?.channelId == "agy-hub") ({ msgId: String, preview: String -> revertTarget = msgId to preview }) else null,
                 onTriggerScrollToBottom = {
                     stickToBottom = true
                     forceScrollTrigger = SystemClock.uptimeMillis()
@@ -1581,6 +1583,8 @@ fun ChatScreen(
         onShowWorktreeHandoffDialogChange = { showWorktreeHandoffDialog = it },
         forkTarget = forkTarget,
         onForkTargetChange = { forkTarget = it },
+        revertTarget = revertTarget,
+        onRevertTargetChange = { revertTarget = it },
         previewingAttachment = previewingAttachment,
         onPreviewingAttachmentChange = { previewingAttachment = it },
         annotatingAttachment = annotatingAttachment,

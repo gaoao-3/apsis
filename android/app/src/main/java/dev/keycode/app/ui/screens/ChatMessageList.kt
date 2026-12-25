@@ -453,7 +453,7 @@ private fun UserMessageBubbleItem(
         isZenBubble -> 14.dp
         isAtelierBubble -> 18.dp
         hasTailSpace -> 21.dp
-        else -> 15.dp
+        else -> 13.dp
     }
     Box(
         modifier =
@@ -902,22 +902,17 @@ private fun AssistantReplyFooterRow(
             Text(
                 text = String.format(
                     Locale.US,
-                    "输入 %s · 缓存 %s (%.0f%%) · %s %s",
+                    "%s · %.0f%% · %s",
                     fmtTokenNum(animInput),
-                    fmtTokenNum(animCached),
                     hitRate,
-                    outputLabel,
                     fmtTokenNum(animOutput),
                 ),
-                style = if (isBentoFooter) {
-                    MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                        fontSize = 10.5.sp,
-                    )
-                } else {
-                    MaterialTheme.typography.labelSmall
-                },
-                color = palette.mutedText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = if (isBentoFooter) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else MaterialTheme.typography.labelSmall.fontFamily,
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = palette.mutedText.copy(alpha = 0.65f),
             )
         } else {
             Spacer(Modifier.width(1.dp))
@@ -1438,23 +1433,23 @@ internal fun AssistantTurnItem(
         val isZenTurn = activeTurnPack?.layoutTokens?.useZenManuscript == true
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (isZenTurn) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(palette.accent),
                 )
             } else {
-                LivingAiAvatarBadge(isStreaming = turn.isStreaming, size = 24.dp) {
-                    dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                LivingAiAvatarBadge(isStreaming = turn.isStreaming, size = 20.dp) {
+                    dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 20.dp) {
                         ProviderBrandIcon(
                             provider = null,
                             modelId = modelName,
                             engine = driver,
-                            size = 19.dp,
+                            size = 16.dp,
                         )
                     }
                 }
@@ -1467,8 +1462,11 @@ internal fun AssistantTurnItem(
             }
             Text(
                 text = turnTitle,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = palette.secondaryText,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.mutedText,
             )
             if (turn.isStreaming) {
                 LivingStreamingDot(color = palette.accent)

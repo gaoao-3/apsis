@@ -949,6 +949,44 @@ fun LivingAiReplySurface(
         return
     }
 
+    // 全局对齐 agy web 极简无框正文：回复正文直接铺在画布上，去掉厚重底框与描边；
+    // 仅保留主题包配色、禅意导引线及流式输出时的柔和强调色脉动竖线。
+    if (tokens.aiCardChrome != ThemePackAiCardChrome.ZEN_FRAMELESS) {
+        Box(
+            modifier = modifier
+                .drawWithContent {
+                    if (isStreaming && size.height > 8f) {
+                        val glow = streamGlowState?.value ?: 0.6f
+                        val x = 1.dp.toPx()
+                        drawLine(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    palette.accent.copy(alpha = (0.45f + glow * 0.45f).coerceAtMost(0.92f)),
+                                    palette.accent.copy(alpha = (0.12f + glow * 0.20f).coerceAtMost(0.35f)),
+                                ),
+                                startY = 2.dp.toPx(),
+                                endY = (size.height - 2.dp.toPx()).coerceAtLeast(4f),
+                            ),
+                            start = Offset(x, 2.dp.toPx()),
+                            end = Offset(x, (size.height - 2.dp.toPx()).coerceAtLeast(4f)),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawContent()
+                }
+                .padding(
+                    start = if (isStreaming) 10.dp else 0.dp,
+                    end = 0.dp,
+                    top = 2.dp,
+                    bottom = 2.dp,
+                ),
+        ) {
+            content()
+        }
+        return
+    }
+
     val corner = when (tokens.aiCardChrome) {
         ThemePackAiCardChrome.ATELIER_RAIL,
         ThemePackAiCardChrome.BENTO_MODULE,

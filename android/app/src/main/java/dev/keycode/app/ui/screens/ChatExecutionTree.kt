@@ -746,6 +746,15 @@ internal fun AssistantExecutionTree(
         activeTool?.let { resolveToolIconSpec(it) } ?: stackedSpecs.firstOrNull() ?: TreeIcons.Graph
     }
 
+    val triggerLabel = remember(totalDurationMs, rootTitle, failedCount, isActive) {
+        when {
+            failedCount > 0 -> rootTitle
+            isActive -> rootTitle
+            totalDurationMs >= 1_000L -> "已工作 ${formatTreeDuration(totalDurationMs)}"
+            else -> rootTitle
+        }
+    }
+
     val motionScheduler = LocalMotionScheduler.current
 
     Column(
@@ -753,12 +762,12 @@ internal fun AssistantExecutionTree(
             .fillMaxWidth()
             .padding(bottom = 2.dp),
     ) {
-        // t3code WorkLog 极简裸单行触发头：零背景胶囊、零边框、零彩色进度条，单枚 muted 图标 + 语义摘要 + 轻耗时
+        // agy web `pW` 极简裸行触发头：无底框、无右侧冗余耗时徽章，chevron 紧贴文字右侧 4dp
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 28.dp)
+                    .heightIn(min = 30.dp)
                     .graphicsLayer {
                         val sh = errorShakeState.value
                         if (sh > 0.001f) {
@@ -766,80 +775,58 @@ internal fun AssistantExecutionTree(
                             translationX = sin(sh * 5f * PI).toFloat() * 3.dp.toPx() * damp
                         }
                     }
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
                         manualExpanded = !expanded
                     }
-                    .padding(horizontal = 2.dp, vertical = 3.dp),
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier.size(22.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    isActive -> WorkingDotGrid(
+            when {
+                isActive -> Box(
+                    modifier = Modifier.size(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WorkingDotGrid(
                         color = palette.mutedText,
-                        dotSize = 2.4.dp,
-                        gap = 1.6.dp,
-                    )
-                    failedCount > 0 -> Icon(
-                        imageVector = Icons.Rounded.Error,
-                        contentDescription = null,
-                        tint = palette.danger,
-                        modifier = Modifier.size(14.5.dp),
-                    )
-                    else -> KcIcon(
-                        resId = leadIconSpec.iconRes,
-                        size = 15.dp,
-                        tint = palette.mutedText,
+                        dotSize = 2.2.dp,
+                        gap = 1.5.dp,
                     )
                 }
+                failedCount > 0 -> Icon(
+                    imageVector = Icons.Rounded.Error,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(14.5.dp),
+                )
             }
 
             Text(
-                text = rootTitle,
+                text = triggerLabel,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Normal,
                 ),
-                color =
-                    when {
-                        failedCount > 0 -> palette.danger
-                        isActive -> palette.secondaryText
-                        else -> palette.secondaryText
-                    },
+                color = if (failedCount > 0) palette.danger else palette.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1f, fill = false)
                     .graphicsLayer {
                         val flow = activeFlowState?.value
                         if (flow != null) {
-                            alpha = 0.52f + 0.48f * (0.5f + 0.5f * sin(flow * 2f * PI).toFloat())
+                            alpha = 0.56f + 0.44f * (0.5f + 0.5f * sin(flow * 2f * PI).toFloat())
                         }
                     },
             )
 
-            if (totalDurationMs > 0L) {
-                Text(
-                    text = formatTreeDuration(totalDurationMs),
-                    style =
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                        ),
-                    color = palette.mutedText.copy(alpha = 0.72f),
-                )
-            }
-
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = if (expanded) "收起执行日志" else "展开执行日志",
-                tint = palette.mutedText.copy(alpha = 0.65f),
+                tint = palette.mutedText.copy(alpha = 0.72f),
                 modifier =
                     Modifier
                         .size(14.dp)
@@ -847,7 +834,7 @@ internal fun AssistantExecutionTree(
             )
         }
 
-        // t3code WorkLog 展开态：扁平左对齐裸行流（零树枝连线、零多余缩进、每行共享 22dp 左侧单色图标列）
+        // agy web 展开态：pl-2 (8dp) 轻缩进极简列表，无重型树枝与繁琐徽章
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(180, easing = FastOutSlowInEasing)) +
@@ -859,8 +846,8 @@ internal fun AssistantExecutionTree(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                        .padding(start = 8.dp, top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 visibleSteps.forEach { step ->
                     if (step.hasThinking) {
@@ -1342,19 +1329,16 @@ private fun TreeThinkingBranchRow(
                     color = palette.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            } else {
-                Spacer(Modifier.weight(1f))
             }
-            Text(
-                text = "${countLabel}字",
-                style =
-                    MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                    ),
-                color = palette.mutedText.copy(alpha = 0.72f),
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "收起思考" else "展开思考",
+                tint = palette.mutedText.copy(alpha = 0.68f),
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 90f else 0f },
             )
         }
 

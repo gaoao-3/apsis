@@ -1482,30 +1482,15 @@ private fun ComposerLeftToolStrip(
                 modifier = Modifier
                     .springPress(0.95f)
                     .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else toolChipShape)
-                    .background(
-                        if (isT3MinimalComposer) Color.Transparent else palette.cardAlt.copy(alpha = 0.72f),
-                    )
-                    .then(
-                        if (isT3MinimalComposer || isSoftTintComposer) {
-                            Modifier
-                        } else if (isY2kWindow) {
-                            Modifier.border(
-                                1.0.dp,
-                                palette.accent.copy(alpha = if (dark) 0.44f else 0.34f),
-                                toolChipShape,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable {
-                        modelHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenModelPicker()
-                    }
-                    .padding(
-                        horizontal = if (isT3MinimalComposer) 5.dp else 9.dp,
-                        vertical = if (isT3MinimalComposer) 5.dp else 6.dp,
-                    ),
+                .background(Color.Transparent)
+                .clickable {
+                    modelHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenModelPicker()
+                }
+                .padding(
+                    horizontal = 5.dp,
+                    vertical = 5.dp,
+                ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1652,22 +1637,18 @@ private fun ComposerAgyModeChip(
         }
     Box {
         ComposerMetaChip(
-            prefix = if (isModePending || isT3MinimalComposer) null else "模式",
+            prefix = null,
             text = modeLabel,
-            textColor = if (isT3MinimalComposer && !isModePending && resolvedModeId != "auto") {
-                if (resolvedModeId == "yolo") palette.secondaryText else modeColor
-            } else {
-                modeColor
+            textColor = when {
+                isModePending || (resolvedModeId == "auto" && !agySandboxAvailable) -> palette.warning
+                resolvedModeId == "yolo" -> palette.secondaryText
+                else -> palette.secondaryText
             },
-            containerColor = if (isT3MinimalComposer) Color.Transparent else modeContainerColor,
-            borderColor = if (isT3MinimalComposer) Color.Transparent else modeBorderColor,
+            containerColor = if (isModePending) palette.warning.copy(alpha = 0.14f) else Color.Transparent,
+            borderColor = if (isModePending) palette.warning.copy(alpha = 0.32f) else Color.Transparent,
             leadingIconRes = modeIconRes,
-            leadingIconTintOverride = if (isT3MinimalComposer && !isModePending) {
-                if (resolvedModeId == "yolo") palette.success else modeColor
-            } else {
-                null
-            },
-            compactGhost = isT3MinimalComposer,
+            leadingIconTintOverride = if (isModePending) palette.warning else if (resolvedModeId == "yolo") palette.success else modeColor,
+            compactGhost = true,
             showDropdownArrow = !isModePending,
             onClick = { onShowModeMenuChange(true) },
         )

@@ -146,7 +146,7 @@ import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.LocalLiveSubagentsById
 import dev.keycode.app.ui.components.ModelPickerSheet
 import dev.keycode.app.ui.components.NextStepExtractor
-import dev.keycode.app.ui.components.NextStepSuggestionStrip
+import dev.keycode.app.ui.components.NextStepSuggestion
 import dev.keycode.app.ui.components.OfflineOutboxDrawerRow
 import dev.keycode.app.ui.components.PendingCitation
 import dev.keycode.app.ui.components.PreviewBrowserDialog
@@ -615,25 +615,6 @@ private fun ChatTimelineList(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
-    val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
-        ?.takeIf { !it.isStreaming && thread?.status != "running" && thread?.status != "waiting" }
-    val nextStepSuggestions = remember(
-        lastCompletedTurn?.id,
-        lastCompletedTurn?.finalAnswerText,
-        lastCompletedTurn?.totalToolCalls,
-        lastCompletedTurn?.failedToolCount,
-    ) {
-        if (lastCompletedTurn == null) {
-            emptyList()
-        } else {
-            NextStepExtractor.extractContextual(
-                finalAnswerText = lastCompletedTurn.finalAnswerText,
-                toolCalls = lastCompletedTurn.steps.flatMap { it.toolCalls },
-                failedToolCount = lastCompletedTurn.failedToolCount,
-            )
-        }
-    }
-
     // 标准无壁纸模式上方已由 TopChromeEdgeMask 做柔和遮罩，无需为整屏 LazyColumn 开启昂贵的
     // CompositingStrategy.Offscreen + BlendMode.DstIn 离屏 FBO，显著降低 120Hz 滚动 GPU 带宽。
     val needsOffscreenTopFade = hasChatPackWallpaper || isFolioStage || isInsetChatStage
@@ -942,25 +923,6 @@ private fun ChatTimelineList(
                     LiveCompactionTimelineRow(
                         contextStats = detail?.contextStats,
                         onClick = onOpenContextSheet,
-                    )
-                }
-            }
-
-            if (lastCompletedTurn != null && nextStepSuggestions.isNotEmpty()) {
-                item(key = "next-step-suggestions:${lastCompletedTurn.id}", contentType = "next_suggestions") {
-                    NextStepSuggestionStrip(
-                        suggestions = nextStepSuggestions,
-                        visible = true,
-                        onSendSuggestion = { prompt ->
-                            onTriggerScrollToBottom()
-                            store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
-                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onFillSuggestion = { prompt ->
-                            inputText.value = prompt
-                            Toast.makeText(context, "已填入输入框，可修改后发送", Toast.LENGTH_SHORT).show()
-                        },
                     )
                 }
             }
@@ -1522,6 +1484,8 @@ internal fun ChatBottomDockContainer(
     onLaunchWebParse: (String) -> Unit,
     onRefreshProcesses: () -> Unit,
     onRecycleIdleProcesses: () -> Unit,
+    promptSuggestions: List<NextStepSuggestion> = emptyList(),
+    promptSuggestionKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1631,6 +1595,8 @@ internal fun ChatBottomDockContainer(
             onOpenFiles = onOpenFiles,
             onOpenWebParse = onOpenWebParse,
             onLaunchWebParse = onLaunchWebParse,
+            promptSuggestions = promptSuggestions,
+            promptSuggestionKey = promptSuggestionKey,
         )
     }
 }
@@ -1692,6 +1658,8 @@ private fun ChatComposerDockSection(
     onOpenFiles: (String) -> Unit,
     onOpenWebParse: (String?) -> Unit,
     onLaunchWebParse: (String) -> Unit,
+    promptSuggestions: List<NextStepSuggestion> = emptyList(),
+    promptSuggestionKey: String? = null,
 ) {
     val context = LocalContext.current
     Column(
@@ -1781,6 +1749,14 @@ private fun ChatComposerDockSection(
         ThreeTierComposer(
             attachOverlayExtraHeightOut = attachOverlayExtraHeightPx,
             dismissAttachDrawerNonce = dismissAttachDrawerNonce,
+            promptSuggestions = promptSuggestions,
+            promptSuggestionKey = promptSuggestionKey,
+            onSendPromptSuggestion = { prompt ->
+                onTriggerScrollToBottom()
+                store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                }
+            },
             attachedTopContent = if (attachedDrawerEntries.isNotEmpty()) {
                 {
                     ComposerAttachedDrawerStack(entries = attachedDrawerEntries)

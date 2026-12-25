@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -340,6 +341,10 @@ fun ThreeTierComposer(
     attachOverlayExtraHeightOut: IntArray? = null,
     /** 递增时收起附件弹出层（例如点击聊天列表空白处）。 */
     dismissAttachDrawerNonce: Int = 0,
+    /** t3code 风格：直接嵌入输入框空白态的下一步幽灵建议与物理键帽（点击填入，长按直发）。 */
+    promptSuggestions: List<NextStepSuggestion> = emptyList(),
+    promptSuggestionKey: String? = null,
+    onSendPromptSuggestion: ((String) -> Unit)? = null,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -863,6 +868,19 @@ fun ThreeTierComposer(
                     onInputFocusChange = { isInputFocused = it },
                     onSend = onSend,
                     scope = scope,
+                    promptSuggestions = if (
+                        !isRunning &&
+                        !isCompacting &&
+                        !voiceState.isActive &&
+                        pendingAttachments.isEmpty() &&
+                        pendingCitations.isEmpty()
+                    ) {
+                        promptSuggestions
+                    } else {
+                        emptyList()
+                    },
+                    promptSuggestionKey = promptSuggestionKey,
+                    onSendPromptSuggestion = onSendPromptSuggestion,
                 )
             }
 
@@ -1029,10 +1047,19 @@ private fun ComposerEditorRow(
     onInputFocusChange: (Boolean) -> Unit,
     onSend: (mode: String) -> Unit,
     scope: CoroutineScope,
+    promptSuggestions: List<NextStepSuggestion> = emptyList(),
+    promptSuggestionKey: String? = null,
+    onSendPromptSuggestion: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    var suggestionIdx by remember(promptSuggestionKey, promptSuggestions.size) { mutableIntStateOf(0) }
+    val activeSuggestion = if (promptSuggestions.isNotEmpty()) {
+        promptSuggestions[suggestionIdx.mod(promptSuggestions.size)]
+    } else {
+        null
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1292,14 +1319,69 @@ private fun ComposerEditorRow(
                     ),
                     decorationBox = { innerTextField ->
                         if (text.isEmpty()) {
-                            val packHint = activeComposerPack?.effectiveComposerHint
-                            Text(
-                                text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (activeSuggestion != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        androidx.compose.animation.AnimatedContent(
+                                            targetState = activeSuggestion,
+                                            transitionSpec = {
+                                                (fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(180)) { it / 3 }) togetherWith
+                                                    (fadeOut(tween(120)) + androidx.compose.animation.slideOutVertically(tween(120)) { -it / 3 })
+                                            },
+                                            label = "t3-ghost-suggestion",
+                                        ) { sug ->
+                                            Text(
+                                                text = sug.prompt,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontSize = 14.5.sp,
+                                                ),
+                                                color = palette.mutedText.copy(alpha = 0.72f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (promptSuggestions.size > 1) {
+                                        T3SuggestionKeycap(
+                                            text = "${(suggestionIdx.mod(promptSuggestions.size)) + 1}/${promptSuggestions.size}",
+                                            emphasized = false,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
+                                            },
+                                        )
+                                    }
+                                    T3SuggestionKeycap(
+                                        text = "填入",
+                                        emphasized = true,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTextChange(activeSuggestion.prompt)
+                                            inputFocus.requestFocus()
+                                            keyboard?.show()
+                                        },
+                                        onLongClick = onSendPromptSuggestion?.let { sendCb ->
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                sendCb(activeSuggestion.prompt)
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                val packHint = activeComposerPack?.effectiveComposerHint
+                                Text(
+                                    text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         innerTextField()
                     },
@@ -1330,6 +1412,54 @@ private fun ComposerEditorRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun T3SuggestionKeycap(
+    text: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(6.dp)
+    val borderColor = palette.foreground.copy(alpha = if (emphasized) 0.18f else 0.12f)
+    val bottomBevelColor = palette.foreground.copy(alpha = if (emphasized) 0.28f else 0.18f)
+    val bgColor = palette.foreground.copy(alpha = if (emphasized) 0.06f else 0.03f)
+    Box(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(0.75.dp, borderColor, shape)
+            .drawWithContent {
+                drawContent()
+                val stroke = 2.dp.toPx()
+                drawLine(
+                    color = bottomBevelColor,
+                    start = androidx.compose.ui.geometry.Offset(0f, size.height - stroke * 0.5f),
+                    end = androidx.compose.ui.geometry.Offset(size.width, size.height - stroke * 0.5f),
+                    strokeWidth = stroke,
+                )
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            color = if (emphasized) palette.foreground.copy(alpha = 0.86f) else palette.mutedText,
+            maxLines = 1,
+        )
     }
 }
 

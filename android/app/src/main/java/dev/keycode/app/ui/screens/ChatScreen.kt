@@ -1389,6 +1389,25 @@ fun ChatScreen(
                 )
             }
 
+            val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
+                ?.takeIf { !it.isStreaming && !isThreadBusy && !freshSessionArmed }
+            val nextStepSuggestions = remember(
+                lastCompletedTurn?.id,
+                lastCompletedTurn?.finalAnswerText,
+                lastCompletedTurn?.totalToolCalls,
+                lastCompletedTurn?.failedToolCount,
+            ) {
+                if (lastCompletedTurn == null) {
+                    emptyList()
+                } else {
+                    NextStepExtractor.extractContextual(
+                        finalAnswerText = lastCompletedTurn.finalAnswerText,
+                        toolCalls = lastCompletedTurn.steps.flatMap { it.toolCalls },
+                        failedToolCount = lastCompletedTurn.failedToolCount,
+                    )
+                }
+            }
+
             ChatBottomDockContainer(
                 store = store,
                 state = state,
@@ -1398,6 +1417,8 @@ fun ChatScreen(
                 detail = detail,
                 messagesSize = messages.size,
                 inputText = inputText,
+                promptSuggestions = nextStepSuggestions,
+                promptSuggestionKey = lastCompletedTurn?.id,
                 pendingAttachments = pendingAttachments,
                 pendingCitations = pendingCitations,
                 stagedImageBytes = stagedImageBytes,

@@ -1747,12 +1747,67 @@ data class AgyStoredConversationInfo(
 
 @Immutable
 @Serializable
+data class AgyStorageReclaimPolicy(
+    val enabled: Boolean = false,
+    val mode: String = "compact_and_clean",
+    val maxAgeDays: Int = 14,
+    val keepRecentCount: Int = 20,
+    val minSizeMb: Int = 0,
+    val intervalHours: Int = 24,
+    val protectPinned: Boolean = true,
+    val lastRunAt: String? = null,
+    val lastRunStatus: String? = null,
+    val lastRunSummary: String? = null,
+    val lastFreedBytes: Long = 0L,
+    val lastReclaimedCount: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class AgyStorageReclaimPolicyResponse(
+    val ok: Boolean = true,
+    val policy: AgyStorageReclaimPolicy = AgyStorageReclaimPolicy(),
+)
+
+@Immutable
+@Serializable
+data class AgyStorageReclaimCandidate(
+    val id: String = "",
+    val title: String = "",
+    val sizeBytes: Long = 0L,
+    val updatedAt: String? = null,
+    val isSubagent: Boolean = false,
+    val action: String = "clean",
+)
+
+@Immutable
+@Serializable
+data class AgyStorageReclaimRunResult(
+    val ok: Boolean = true,
+    val dryRun: Boolean = true,
+    val mode: String = "compact_and_clean",
+    val dataDirs: List<String> = emptyList(),
+    val matchedMainCount: Int = 0,
+    val matchedSubagentCount: Int = 0,
+    val orphanBrainCount: Int = 0,
+    val estimatedFreedBytes: Long = 0L,
+    val freedBytes: Long = 0L,
+    val compactOutput: String? = null,
+    val cleanOutput: String? = null,
+    val summary: String = "",
+    val sampleItems: List<AgyStorageReclaimCandidate> = emptyList(),
+    val policy: AgyStorageReclaimPolicy = AgyStorageReclaimPolicy(),
+)
+
+@Immutable
+@Serializable
 data class AgyStorageSummary(
     val dataDir: String? = null,
     val totalBytes: Long = 0L,
     val conversationCount: Int = 0,
     val subagentCount: Int = 0,
     val topConversations: List<AgyStoredConversationInfo> = emptyList(),
+    val reclaimPolicy: AgyStorageReclaimPolicy? = null,
 )
 
 @Immutable

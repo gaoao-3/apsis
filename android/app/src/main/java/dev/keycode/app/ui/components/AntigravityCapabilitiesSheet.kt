@@ -86,6 +86,8 @@ import dev.keycode.app.data.AgyCustomizationContentResponse
 import dev.keycode.app.data.AgyCustomizationItem
 import dev.keycode.app.data.AgyMcpServerInfo
 import dev.keycode.app.data.AgyPluginInfo
+import dev.keycode.app.data.AgyStorageReclaimPolicy
+import dev.keycode.app.data.AgyStorageReclaimRunResult
 import dev.keycode.app.data.AgyStorageSummary
 import dev.keycode.app.data.AgyStoredConversationInfo
 import dev.keycode.app.data.HubMarketplaceCatalog
@@ -267,9 +269,18 @@ fun AntigravityCapabilitiesSheet(
     var compactingSessionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmCompactAll by remember { mutableStateOf(false) }
     var compactOutput by remember { mutableStateOf<String?>(null) }
+    var reclaimPolicy by remember(cacheKey) { mutableStateOf(overview?.storage?.reclaimPolicy ?: AgyStorageReclaimPolicy()) }
+    var reclaimSaving by remember { mutableStateOf(false) }
+    var reclaimRunning by remember { mutableStateOf(false) }
+    var reclaimResult by remember(cacheKey) { mutableStateOf<AgyStorageReclaimRunResult?>(null) }
+    var confirmReclaimNow by remember { mutableStateOf(false) }
     var changelogExpanded by remember { mutableStateOf(false) }
     var changelogLoading by remember { mutableStateOf(false) }
     var changelogText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(overview?.storage?.reclaimPolicy) {
+        overview?.storage?.reclaimPolicy?.let { reclaimPolicy = it }
+    }
 
     // Hub Marketplace & Permissions state
     var marketplaceCatalog by remember(cacheKey) { mutableStateOf<HubMarketplaceCatalog?>(null) }
@@ -765,6 +776,41 @@ fun AntigravityCapabilitiesSheet(
                                     }
                                 },
                                 onRefreshPermissions = { permissionsReloadNonce++ },
+                                reclaimPolicy = reclaimPolicy,
+                                reclaimSaving = reclaimSaving,
+                                reclaimRunning = reclaimRunning,
+                                reclaimResult = reclaimResult,
+                                onUpdateReclaimPolicy = { nextPolicy ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        reclaimPolicy = nextPolicy
+                                        reclaimSaving = true
+                                        runCatching {
+                                            store.api.updateAgyStorageReclaimPolicy(creds, nextPolicy)
+                                        }.onSuccess { saved ->
+                                            reclaimPolicy = saved
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "保存回收策略失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        reclaimSaving = false
+                                    }
+                                },
+                                onDryRunReclaim = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        reclaimRunning = true
+                                        runCatching {
+                                            store.api.runAgyStorageReclaim(creds, dryRun = true)
+                                        }.onSuccess { res ->
+                                            reclaimResult = res
+                                            reclaimPolicy = res.policy
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "预演回收失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        reclaimRunning = false
+                                    }
+                                },
+                                onRequestReclaimNow = { confirmReclaimNow = true },
                                 compactingAll = compactingAll,
                                 compactingSessionIds = compactingSessionIds,
                                 compactOutput = compactOutput,
@@ -858,6 +904,47 @@ fun AntigravityCapabilitiesSheet(
                 }
             }
         }
+    }
+
+    if (confirmReclaimNow) {
+        AlertDialog(
+            onDismissRequest = { confirmReclaimNow = false },
+            title = { Text("立即回收旧会话？") },
+            text = {
+                Text(
+                    "将按当前策略（${formatReclaimModeLabel(reclaimPolicy.mode)} · 超过 ${reclaimPolicy.maxAgeDays} 天 · 保留最近 ${reclaimPolicy.keepRecentCount} 个主会话）回收本地 Antigravity 旧会话与孤立缓存。\n\n运行中与已置顶会话自动跳过，Apsis 聊天记录不受影响。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmReclaimNow = false
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            reclaimRunning = true
+                            runCatching {
+                                store.api.runAgyStorageReclaim(creds, dryRun = false)
+                            }.onSuccess { res ->
+                                reclaimResult = res
+                                reclaimPolicy = res.policy
+                                Toast.makeText(context, res.summary, Toast.LENGTH_LONG).show()
+                                triggerReload(force = false)
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "回收失败", Toast.LENGTH_LONG).show()
+                            }
+                            reclaimRunning = false
+                        }
+                    },
+                ) {
+                    Text("确认回收")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReclaimNow = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     if (confirmCompactAll) {
@@ -2199,6 +2286,13 @@ private fun AgyStorageTabContent(
     onSelectPermissionPreset: (String) -> Unit,
     onRevokePluginGrant: (grantId: String, pluginName: String) -> Unit,
     onRefreshPermissions: () -> Unit,
+    reclaimPolicy: AgyStorageReclaimPolicy,
+    reclaimSaving: Boolean,
+    reclaimRunning: Boolean,
+    reclaimResult: AgyStorageReclaimRunResult?,
+    onUpdateReclaimPolicy: (AgyStorageReclaimPolicy) -> Unit,
+    onDryRunReclaim: () -> Unit,
+    onRequestReclaimNow: () -> Unit,
     compactingAll: Boolean,
     compactingSessionIds: Set<String>,
     compactOutput: String?,
@@ -2227,6 +2321,17 @@ private fun AgyStorageTabContent(
                 onSelectPreset = onSelectPermissionPreset,
                 onRevokeGrant = onRevokePluginGrant,
                 onRefresh = onRefreshPermissions,
+            )
+        }
+        item(key = "storage-reclaim") {
+            AgyStorageReclaimCard(
+                policy = reclaimPolicy,
+                saving = reclaimSaving,
+                running = reclaimRunning,
+                result = reclaimResult,
+                onUpdatePolicy = onUpdateReclaimPolicy,
+                onDryRun = onDryRunReclaim,
+                onRequestRunNow = onRequestReclaimNow,
             )
         }
         item(key = "storage-summary") {

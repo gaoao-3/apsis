@@ -64,4 +64,14 @@ class HubCapabilitiesMarketplaceTest {
         )
         assertEquals(null, dev.keycode.app.ui.screens.cleanQuotaGroupDescription("   "))
     }
+
+    @Test
+    fun formatsReclaimModeAndIntervalLabels() {
+        assertEquals("仅压缩", formatReclaimModeLabel("compact"))
+        assertEquals("深度清理", formatReclaimModeLabel("clean"))
+        assertEquals("压缩+清理", formatReclaimModeLabel("compact_and_clean"))
+        assertEquals("每 12 时", formatReclaimIntervalLabel(12))
+        assertEquals("每天", formatReclaimIntervalLabel(24))
+        assertEquals("每 3 天", formatReclaimIntervalLabel(72))
+    }
 }

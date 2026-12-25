@@ -58,6 +58,7 @@ import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgyAccountLoginService } from "./agy/accountLogin.ts";
 import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
+import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
@@ -127,6 +128,7 @@ export interface AppContext {
   readonly github?: GitHubService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
+  readonly agyReclaim?: AgyStorageReclaimService;
   /** 应用内 Antigravity 登录/登出服务；未注入时路由层自建一个。 */
   readonly agyLogin?: AgyAccountLoginService;
   readonly agentUpdater?: AgentUpdateService;
@@ -716,6 +718,24 @@ export function createApiRouter(ctx: AppContext): Hono {
       },
     });
   const hubCapsBridge = new HubCapabilitiesBridge();
+  const agyReclaim =
+    ctx.agyReclaim ??
+    new AgyStorageReclaimService({
+      dataDir: ctx.config.dataDir,
+      db: ctx.db,
+      capabilities: agyCapabilities,
+      resolveTargetRoots: () => {
+        const hostHome = os.homedir();
+        const managedRt = ctx.engines.getAntigravityManagedRuntime();
+        const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+        const targets: Array<{ readonly cliRoot: string; readonly profileDir: string | null; readonly homePath: string }> = [];
+        if (profileDir) {
+          targets.push({ cliRoot: path.join(profileDir, "antigravity-acp"), profileDir, homePath: hostHome });
+        }
+        targets.push({ cliRoot: path.join(hostHome, ".gemini", "antigravity-cli"), profileDir: null, homePath: hostHome });
+        return targets;
+      },
+    });
 
   // Antigravity 能力中心：聚合 MCP、插件、工作区/全局 Rules & Skills & Hooks、存储占用与 CLI 版本。
   /** ACP 官方会话清单（session/list），无活动 agy 进程时回落空列表并标出来源。 */
@@ -753,7 +773,13 @@ export function createApiRouter(ctx: AppContext): Hono {
         force,
       });
       const overview = await hubCapsBridge.enrichOverview(rawOverview, hubClient);
-      return c.json(overview);
+      return c.json({
+        ...overview,
+        storage: {
+          ...overview.storage,
+          reclaimPolicy: agyReclaim.getPolicy(),
+        },
+      });
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : "读取 Antigravity 能力中心失败" },
@@ -1078,6 +1104,35 @@ export function createApiRouter(ctx: AppContext): Hono {
           ? "当前为独立托管运行时，未安装 agy CLI 批量压缩工具；请在具体聊天会话中使用 /compact 或上下文面板压缩当前对话"
           : raw;
       return c.json({ error: friendly }, 400);
+    }
+  });
+
+  app.get("/api/antigravity/storage/reclaim", (c) => {
+    return c.json({ policy: agyReclaim.getPolicy() });
+  });
+
+  app.put("/api/antigravity/storage/reclaim", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const policy = agyReclaim.updatePolicy(body);
+    return c.json({ ok: true, policy });
+  });
+
+  app.post("/api/antigravity/storage/reclaim/run", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dryRun?: boolean;
+      policyOverride?: Record<string, unknown>;
+    };
+    try {
+      const result = await agyReclaim.run({
+        dryRun: body.dryRun === true,
+        policyOverride: body.policyOverride,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "旧会话回收失败" },
+        400,
+      );
     }
   });
 

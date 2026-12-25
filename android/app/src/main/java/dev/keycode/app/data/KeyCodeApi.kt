@@ -2521,6 +2521,56 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchAgyStorageReclaimPolicy(
+        creds: ConnectionCredentials,
+    ): AgyStorageReclaimPolicy =
+        request<AgyStorageReclaimPolicyResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/storage/reclaim",
+            fastRead = true,
+        ).policy
+
+    suspend fun updateAgyStorageReclaimPolicy(
+        creds: ConnectionCredentials,
+        policy: AgyStorageReclaimPolicy,
+    ): AgyStorageReclaimPolicy {
+        val payload = buildJsonObject {
+            put("enabled", JsonPrimitive(policy.enabled))
+            put("mode", JsonPrimitive(policy.mode))
+            put("maxAgeDays", JsonPrimitive(policy.maxAgeDays))
+            put("keepRecentCount", JsonPrimitive(policy.keepRecentCount))
+            put("minSizeMb", JsonPrimitive(policy.minSizeMb))
+            put("intervalHours", JsonPrimitive(policy.intervalHours))
+            put("protectPinned", JsonPrimitive(policy.protectPinned))
+        }
+        return request<AgyStorageReclaimPolicyResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/antigravity/storage/reclaim",
+            payload.toString(),
+        ).policy
+    }
+
+    suspend fun runAgyStorageReclaim(
+        creds: ConnectionCredentials,
+        dryRun: Boolean = true,
+    ): AgyStorageReclaimRunResult {
+        val payload = buildJsonObject {
+            put("dryRun", JsonPrimitive(dryRun))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/storage/reclaim/run",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
     suspend fun fetchAgyChangelog(
         creds: ConnectionCredentials,
     ): AgyChangelogResponse =

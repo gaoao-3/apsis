@@ -118,6 +118,7 @@ export interface AgyStorageSummary {
   readonly conversationCount: number;
   readonly subagentCount: number;
   readonly topConversations: readonly AgyStoredConversationInfo[];
+  readonly reclaimPolicy?: import("./AgyStorageReclaimService.ts").AgyStorageReclaimPolicy | null;
 }
 
 export interface AgyCapabilitiesOverview {
@@ -1000,6 +1001,38 @@ export class AgyCapabilitiesService {
     this.pluginsCache = null;
   }
 
+  private async runConversationsCli(
+    cliArgs: readonly string[],
+    opts?: { readonly homePath?: string; readonly profileDir?: string | null; readonly timeoutMs?: number },
+  ): Promise<{ readonly stdout: string; readonly stderr: string }> {
+    const managedAcpDir = opts?.profileDir?.trim()
+      ? path.join(opts.profileDir.trim(), "antigravity-acp")
+      : null;
+    const timeoutMs = opts?.timeoutMs ?? 30_000;
+    if (managedAcpDir && fs.existsSync(managedAcpDir)) {
+      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-agy-conv-"));
+      const tmpGemini = path.join(tmpHome, ".gemini");
+      const linkPath = path.join(tmpGemini, "antigravity-cli");
+      try {
+        fs.mkdirSync(tmpGemini, { recursive: true });
+        createDirectoryLinkSync(managedAcpDir, linkPath);
+        return await this.runCli(cliArgs, { homePath: tmpHome, timeoutMs });
+      } finally {
+        // 务必先摘除软链再删临时 HOME，避免误伤真实托管会话目录
+        try {
+          removeLinkSync(linkPath);
+        } catch {
+          /* ignore */
+        }
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+      }
+    }
+    return await this.runCli(cliArgs, {
+      homePath: opts?.homePath ?? this.hostHome,
+      timeoutMs,
+    });
+  }
+
   async compactConversations(opts?: {
     readonly homePath?: string;
     readonly profileDir?: string | null;
@@ -1018,46 +1051,53 @@ export class AgyCapabilitiesService {
       cliArgs.push(clean);
     }
 
-    const managedAcpDir = opts?.profileDir?.trim()
-      ? path.join(opts.profileDir.trim(), "antigravity-acp")
-      : null;
-    let stdout = "";
-    let stderr = "";
-    if (managedAcpDir && fs.existsSync(managedAcpDir)) {
-      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-agy-compact-"));
-      const tmpGemini = path.join(tmpHome, ".gemini");
-      const linkPath = path.join(tmpGemini, "antigravity-cli");
-      try {
-        fs.mkdirSync(tmpGemini, { recursive: true });
-        createDirectoryLinkSync(managedAcpDir, linkPath);
-        const res = await this.runCli(cliArgs, {
-          homePath: tmpHome,
-          timeoutMs: 30_000,
-        });
-        stdout = res.stdout;
-        stderr = res.stderr;
-      } finally {
-        // 务必先摘除软链再删临时 HOME，避免误伤真实托管会话目录
-        try {
-          removeLinkSync(linkPath);
-        } catch {
-          /* ignore */
-        }
-        fs.rmSync(tmpHome, { recursive: true, force: true });
-      }
-    } else {
-      const res = await this.runCli(cliArgs, {
-        homePath: opts?.homePath ?? this.hostHome,
-        timeoutMs: 30_000,
-      });
-      stdout = res.stdout;
-      stderr = res.stderr;
-    }
+    const { stdout, stderr } = await this.runConversationsCli(cliArgs, {
+      homePath: opts?.homePath,
+      profileDir: opts?.profileDir,
+      timeoutMs: 30_000,
+    });
     const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "压缩任务已执行";
     return {
       ok: true,
       dryRun: Boolean(opts?.dryRun),
       undo: Boolean(opts?.undo),
+      output: combined.slice(0, 4_000),
+    };
+  }
+
+  async cleanConversations(opts?: {
+    readonly homePath?: string;
+    readonly profileDir?: string | null;
+    readonly sessionIds?: readonly string[];
+    readonly olderThan?: string;
+    readonly keepRecent?: number;
+    readonly minSize?: string;
+    readonly dryRun?: boolean;
+  }): Promise<{ readonly ok: true; readonly dryRun: boolean; readonly output: string }> {
+    const cliArgs: string[] = ["conversations", "clean", "--yes"];
+    if (opts?.dryRun) cliArgs.push("--dry-run");
+    if (opts?.olderThan?.trim()) cliArgs.push("--older-than", opts.olderThan.trim());
+    if (typeof opts?.keepRecent === "number" && Number.isFinite(opts.keepRecent) && opts.keepRecent > 0) {
+      cliArgs.push("--keep-recent", String(Math.round(opts.keepRecent)));
+    }
+    if (opts?.minSize?.trim()) cliArgs.push("--min-size", opts.minSize.trim());
+    for (const rawId of opts?.sessionIds ?? []) {
+      const clean = rawId.trim().toLowerCase();
+      if (!UUID_RE.test(clean)) {
+        throw new Error(`非法的会话 ID: ${rawId}`);
+      }
+      cliArgs.push(clean);
+    }
+
+    const { stdout, stderr } = await this.runConversationsCli(cliArgs, {
+      homePath: opts?.homePath,
+      profileDir: opts?.profileDir,
+      timeoutMs: 45_000,
+    });
+    const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "清理任务已执行";
+    return {
+      ok: true,
+      dryRun: Boolean(opts?.dryRun),
       output: combined.slice(0, 4_000),
     };
   }

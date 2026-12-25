@@ -3,12 +3,15 @@ import { createNodeWebSocket } from "@hono/node-ws";
 import { Hono } from "hono";
 import crypto from "node:crypto";
 import os from "node:os";
+import path from "node:path";
 import qrcode from "qrcode-terminal";
 import { ensureArtifactCliDir } from "./artifacts.ts";
 import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
+import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
 import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { buildAgyToolHandlers } from "./agy/toolHandlers.ts";
@@ -206,6 +209,39 @@ function main(): void {
   });
   const github = new GitHubService();
   const activity = new ActivityService(db);
+  const agyCapabilities = new AgyCapabilitiesService({
+    resolveAgyBin: () => {
+      const installed = engines.getAntigravityManagedRuntime().resolveInstallation();
+      if (installed && installed.harnessPath === null) {
+        return installed.executablePath;
+      }
+      return runtimeConfig.agyBin || "agy";
+    },
+  });
+  const agyReclaim = new AgyStorageReclaimService({
+    dataDir: runtimeConfig.dataDir,
+    db,
+    capabilities: agyCapabilities,
+    resolveTargetRoots: () => {
+      const targets: Array<{ readonly cliRoot: string; readonly profileDir: string | null; readonly homePath: string }> = [];
+      const hostHome = os.homedir();
+      const managedRt = engines.getAntigravityManagedRuntime();
+      const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+      if (profileDir) {
+        targets.push({
+          cliRoot: path.join(profileDir, "antigravity-acp"),
+          profileDir,
+          homePath: hostHome,
+        });
+      }
+      targets.push({
+        cliRoot: path.join(hostHome, ".gemini", "antigravity-cli"),
+        profileDir: null,
+        homePath: hostHome,
+      });
+      return targets;
+    },
+  });
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -268,6 +304,8 @@ function main(): void {
       doctor,
       github,
       activity,
+      agyCapabilities,
+      agyReclaim,
       titleService,
       environmentId,
       localArtifactToken,
@@ -303,12 +341,15 @@ function main(): void {
       scheduler.start();
       // 按用户配置的周期（默认 30 分钟，可自由调整/关闭）串行自动刷新 Antigravity 账号额度
       engines.startAgyQuotaAutoRefresh();
+      // 按用户策略（默认关闭，开启后定期巡检）自动回收超期旧会话与孤立缓存
+      agyReclaim.start();
     },
   );
 
   injectWebSocket(server);
 
   const gracefulStop = () => {
+    agyReclaim.stop();
     scheduler.stop();
     messageQueue?.dispose();
     terminal.disposeAll();

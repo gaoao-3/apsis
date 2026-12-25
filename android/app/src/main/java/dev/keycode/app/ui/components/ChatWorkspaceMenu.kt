@@ -73,6 +73,7 @@ fun ChatTopRightExtensionOrb(
     useBentoHardBezel: Boolean = false,
     dslTopBar: dev.keycode.app.ui.theme.DslTopBarSpec? = null,
     dslBezelColor: androidx.compose.ui.graphics.Color? = null,
+    forceBare: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -81,6 +82,7 @@ fun ChatTopRightExtensionOrb(
     val effectiveSize = when {
         dslTopBar != null -> dslTopBar.heightDp.dp
         useBentoHardBezel -> 38.dp
+        forceBare -> 40.dp
         else -> 44.dp
     }
     val effectiveShape = if (dslTopBar != null) {
@@ -89,7 +91,12 @@ fun ChatTopRightExtensionOrb(
         shape
     }
 
-    val bareBtn = dslTopBar?.bareButtons == true
+    val bareBtn = dslTopBar?.bareButtons == true || forceBare
+    val bareIconSize = when {
+        dslTopBar?.bareButtons == true -> 28.dp
+        forceBare -> 19.dp
+        else -> 18.dp
+    }
     Box(
         modifier = modifier
             .size(effectiveSize)
@@ -132,7 +139,7 @@ fun ChatTopRightExtensionOrb(
             val iconTint = if (useAccentTint) palette.accent else palette.foreground
             ThemePackIconOrFallback(
                 slot = ThemePackIconSlot.WORKSPACE,
-                size = if (bareBtn) 28.dp else 18.dp,
+                size = bareIconSize,
                 tint = iconTint,
                 contentDescription = "打开工作区拓展",
             ) {
@@ -140,7 +147,7 @@ fun ChatTopRightExtensionOrb(
                     imageVector = Icons.Rounded.GridView,
                     contentDescription = "打开工作区拓展",
                     tint = iconTint,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(if (forceBare) 19.dp else 18.dp),
                 )
             }
         }
@@ -148,7 +155,7 @@ fun ChatTopRightExtensionOrb(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(9.dp)
+                    .padding(if (forceBare) 7.dp else 9.dp)
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(badgeColor),

@@ -130,6 +130,7 @@ fun Modifier.dslSurface(
     borderWidthDp: Dp = 1.5.dp,
     focused: Boolean = false,
 ): Modifier {
+    val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(cornerDp)
     return when (kind) {
         DslSurfaceKind.DOUBLE_BEZEL -> bentoDoubleBezelSurface(
@@ -147,17 +148,20 @@ fun Modifier.dslSurface(
             borderWidthDp = borderWidthDp,
         )
 
-        DslSurfaceKind.SOLID_CARD -> bentoHardSurface(
-            shape = shape,
-            bgColor = bgColor,
-            borderColor = borderColor,
-            borderWidthDp = 1.dp,
-        )
+        DslSurfaceKind.SOLID_CARD -> this
+            .clip(shape)
+            .background(bgColor)
+            .border(0.75.dp, borderColor.copy(alpha = if (dark) 0.55f else 0.72f), shape)
+
+        DslSurfaceKind.TONAL_FLAT -> this
+            .clip(shape)
+            .background(bgColor)
+            .border(0.75.dp, palette.hairline, shape)
 
         DslSurfaceKind.SOFT_TINT -> this
             .clip(shape)
             .background(bgColor.copy(alpha = if (dark) 0.90f else 0.94f))
-            .border(0.5.dp, borderColor.copy(alpha = if (dark) 0.16f else 0.12f), shape)
+            .border(0.6.dp, palette.hairline, shape)
 
         DslSurfaceKind.FROSTED -> this
             .clip(shape)
@@ -169,6 +173,8 @@ fun Modifier.dslSurface(
         } else {
             liquidGlassPill(shape = shape, dark = dark, baseColor = bgColor)
         }
+
+        DslSurfaceKind.BARE -> this.clip(shape)
 
         DslSurfaceKind.FRAMELESS_RAIL -> this
     }
@@ -669,14 +675,14 @@ private fun DslHomeRecentThreads(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val heading = node.title ?: when (node.style) {
-                DslRecentStyle.INDEX_LIST -> "INDEX // 最近会话"
+                DslRecentStyle.INDEX_LIST -> "最近会话"
+                DslRecentStyle.QUIET_FLAT -> "近期"
                 else -> "继续最近会话"
             }
             Text(
                 text = heading,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = if (node.style == DslRecentStyle.INDEX_LIST) LocalCodeFontFamily.current else MaterialTheme.typography.labelMedium.fontFamily,
+                    fontWeight = FontWeight.Medium,
                 ),
                 color = palette.mutedText,
                 modifier = Modifier.padding(start = 2.dp),
@@ -697,7 +703,7 @@ private fun DslHomeRecentThreads(
 
                 DslRecentStyle.SOFT_PILL_CARDS -> {
                     val pillShape = RoundedCornerShape(node.cornerDp.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         items.forEachIndexed { idx, item ->
                             val tintBg = if (idx % 2 == 0) palette.card else palette.cardAlt
                             Row(
@@ -706,6 +712,7 @@ private fun DslHomeRecentThreads(
                                     .springPress(0.98f)
                                     .clip(pillShape)
                                     .background(tintBg.copy(alpha = if (dark) 0.88f else 0.94f))
+                                    .border(0.6.dp, palette.hairline, pillShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         actions.onOpenThread(item.id)
@@ -716,24 +723,13 @@ private fun DslHomeRecentThreads(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (idx == 0) palette.accent.copy(alpha = if (dark) 0.24f else 0.16f)
-                                            else (activePack.effectiveAccent2Color ?: palette.accent).copy(alpha = if (dark) 0.22f else 0.15f),
+                                            if (idx == 0) palette.accent
+                                            else (activePack.effectiveAccent2Color ?: palette.accent).copy(alpha = 0.72f),
                                         ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (idx == 0) palette.accent
-                                                else (activePack.effectiveAccent2Color ?: palette.accent),
-                                            ),
-                                    )
-                                }
+                                )
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -741,25 +737,31 @@ private fun DslHomeRecentThreads(
                                     Text(
                                         text = item.title,
                                         style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 14.sp,
                                         ),
                                         color = palette.foreground,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = item.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    val displaySub = stripTrailingRelTime(item.subtitle, item.relTime)
+                                    if (displaySub.isNotBlank()) {
+                                        Text(
+                                            text = displaySub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 if (item.relTime.isNotBlank()) {
                                     Text(
                                         text = item.relTime,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                         color = palette.mutedText.copy(alpha = 0.85f),
                                     )
                                 }
@@ -769,15 +771,13 @@ private fun DslHomeRecentThreads(
                 }
 
                 DslRecentStyle.SINGLE_CARD -> {
+                    val cardShape = RoundedCornerShape(node.cornerDp.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .bentoHardSurface(
-                                shape = RoundedCornerShape(node.cornerDp.dp),
-                                bgColor = palette.card,
-                                borderColor = palette.border,
-                                borderWidthDp = 1.dp,
-                            ),
+                            .clip(cardShape)
+                            .background(palette.card.copy(alpha = if (dark) 0.90f else 0.94f))
+                            .border(0.75.dp, palette.hairline, cardShape),
                     ) {
                         items.forEachIndexed { idx, item ->
                             if (idx > 0) EditorialHairline(startIndent = 14.dp, endIndent = 14.dp)
@@ -785,31 +785,47 @@ private fun DslHomeRecentThreads(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { actions.onOpenThread(item.id) }
-                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
                                     Text(
                                         text = item.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 14.sp,
+                                        ),
                                         color = palette.foreground,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val displaySub = stripTrailingRelTime(item.subtitle, item.relTime)
+                                    if (displaySub.isNotBlank()) {
+                                        Text(
+                                            text = displaySub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (item.relTime.isNotBlank()) {
                                     Text(
-                                        text = item.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = item.relTime,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                         color = palette.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,
-                                    tint = palette.mutedText,
-                                    modifier = Modifier.size(16.dp),
+                                    tint = palette.mutedText.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                         }
@@ -824,21 +840,21 @@ private fun DslHomeRecentThreads(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { actions.onOpenThread(item.id) }
-                                    .padding(horizontal = 2.dp, vertical = 9.dp),
+                                    .padding(horizontal = 2.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
                                     text = String.format(java.util.Locale.US, "%02d", idx + 1),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = LocalCodeFontFamily.current,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
                                     ),
-                                    color = palette.accent,
+                                    color = palette.mutedText,
                                 )
                                 Text(
                                     text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
                                     color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -846,7 +862,44 @@ private fun DslHomeRecentThreads(
                                 )
                                 Text(
                                     text = item.relTime.ifBlank { "最近" },
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = palette.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                DslRecentStyle.QUIET_FLAT -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        items.forEachIndexed { idx, item ->
+                            if (idx > 0) EditorialHairline()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { actions.onOpenThread(item.id) }
+                                    .padding(horizontal = 2.dp, vertical = 10.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Normal,
+                                        fontSize = 14.5.sp,
+                                    ),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = item.relTime.ifBlank { "最近" },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                     color = palette.mutedText,
                                 )
                             }
@@ -855,6 +908,16 @@ private fun DslHomeRecentThreads(
                 }
             }
         }
+    }
+}
+
+private fun stripTrailingRelTime(subtitle: String, relTime: String): String {
+    if (relTime.isBlank()) return subtitle
+    val suffix = " · $relTime"
+    return when {
+        subtitle == relTime -> ""
+        subtitle.endsWith(suffix) -> subtitle.removeSuffix(suffix)
+        else -> subtitle
     }
 }
 
@@ -893,10 +956,10 @@ private fun DslHomePromptChips(
         ) {
             node.prompts.forEach { prompt ->
                 val shape = RoundedCornerShape(node.cornerDp.dp)
-                val chipSurface = if (activePack.layoutDsl?.topBar?.surface == DslSurfaceKind.SOFT_TINT) {
-                    DslSurfaceKind.SOFT_TINT
-                } else {
-                    DslSurfaceKind.SOLID_CARD
+                val chipSurface = when (activePack.layoutDsl?.topBar?.surface) {
+                    DslSurfaceKind.SOFT_TINT -> DslSurfaceKind.SOFT_TINT
+                    DslSurfaceKind.TONAL_FLAT, DslSurfaceKind.BARE -> DslSurfaceKind.TONAL_FLAT
+                    else -> DslSurfaceKind.SOLID_CARD
                 }
                 Box(
                     modifier = Modifier

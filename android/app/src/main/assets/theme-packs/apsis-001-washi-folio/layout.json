@@ -16,24 +16,12 @@
     "bezelTone": "BORDER",
     "accentRightIcon": true,
     "bareTitle": false,
-    "bareButtons": false
+    "bareButtons": true
   },
   "home": [
     {
       "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 32
+      "heightDp": 176
     },
     {
       "type": "quick_dock",
@@ -100,10 +88,10 @@
       "innerBezelTone": "ACCENT"
     },
     "aiBlock": {
-      "surface": "SOFT_TINT",
+      "surface": "FRAMELESS_RAIL",
       "cornerDp": 16,
       "showLeftRail": true,
-      "railWidthDp": 2.5,
+      "railWidthDp": 2.0,
       "footerStyle": "ICON_ROW"
     },
     "composer": {

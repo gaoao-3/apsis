@@ -391,9 +391,19 @@ fun Modifier.livingUserBubble(
                             drawOutline(
                                 outline = outline,
                                 color = accentColor.copy(alpha = if (isDark) 0.36f else 0.28f),
-                                style = Stroke(width = 1.0.dp.toPx(), join = StrokeJoin.Round),
+                                style = Stroke(width = 0.75.dp.toPx(), join = StrokeJoin.Round),
                             )
                         }
+
+                        dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT -> {
+                            drawOutline(
+                                outline = outline,
+                                color = accentColor.copy(alpha = if (isDark) 0.22f else 0.16f),
+                                style = Stroke(width = 0.75.dp.toPx(), join = StrokeJoin.Round),
+                            )
+                        }
+
+                        dev.keycode.app.ui.theme.DslSurfaceKind.BARE -> Unit
 
                         dev.keycode.app.ui.theme.DslSurfaceKind.FRAMELESS_RAIL -> {
                             val railW = 2.8.dp.toPx()

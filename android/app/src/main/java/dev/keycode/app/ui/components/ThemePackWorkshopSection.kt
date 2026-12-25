@@ -299,21 +299,28 @@ fun ThemePackWorkshopSection(
             var activeSubTab by rememberSaveable(activePack.id) { mutableIntStateOf(0) }
             val subTabs = remember { listOf("主题联动", "壁纸图标") }
             val boundLayout = activePack.manifest.resolvedLayout
+            val activeDsl = activePack.layoutDsl
+            val activeHeaderTrailing = if (activeDsl != null) {
+                listOfNotNull("Schema v4", modeBadge).joinToString(" · ")
+            } else {
+                listOfNotNull(boundLayout.label, modeBadge).joinToString(" · ")
+            }
 
             WorkshopSectionCard(
                 title = "当前主题 · ${activePack.manifest.name}",
-                trailingLabel = listOfNotNull(boundLayout.label, modeBadge).joinToString(" · "),
+                trailingLabel = activeHeaderTrailing,
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // 紧凑 2 分区切换胶囊
+                    // 紧凑 2 分区切换胶囊（与外观页 CompactBinaryPill 同源）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(palette.cardAlt.copy(alpha = 0.72f))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -326,7 +333,7 @@ fun ThemePackWorkshopSection(
                                     .background(if (selected) palette.card else Color.Transparent)
                                     .border(
                                         width = if (selected) 0.75.dp else 0.dp,
-                                        color = if (selected) palette.border else Color.Transparent,
+                                        color = if (selected) palette.hairline else Color.Transparent,
                                         shape = RoundedCornerShape(9.dp),
                                     )
                                     .clickable {
@@ -343,7 +350,7 @@ fun ThemePackWorkshopSection(
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (selected) palette.accent else palette.secondaryText,
+                                    color = if (selected) palette.foreground else palette.mutedText,
                                     maxLines = 1,
                                 )
                             }
@@ -471,17 +478,22 @@ private fun ThemePackGallerySectionCard(
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    // Card A: 子主题包画廊、导入/打包/导出与冷启动轮换
+    // Card A: 统一主题与 Schema v4 骨架画廊、导入/打包/导出与冷启动轮换
+    val v4Count = remember(packs) { packs.count { it.layoutDsl != null } }
     WorkshopSectionCard(
-        title = "子主题包",
-        trailingLabel = if (packs.isNotEmpty()) "${packs.size} 套可用" else null,
+        title = "主题包与骨架",
+        trailingLabel = if (packs.isNotEmpty()) {
+            if (v4Count > 0) "Schema v4 · ${packs.size} 套" else "${packs.size} 套可用"
+        } else {
+            null
+        },
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "内置深浅二合一昼夜主题包，随系统自动切换昼夜壁纸、配色与图标；亦支持导入 .zip / .png 图种或相册图片。",
+                text = "极简静墨与 Schema v4 主题包统一切换，自动继承 7 阶表面与昼夜壁纸；支持导入 .zip / .png 图种或相册图片。",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.mutedText,
             )
@@ -532,64 +544,51 @@ private fun ThemePackGallerySectionCard(
                 }
             }
 
-            // 操作栏：导入主题 / 打包编辑 / 图种卡
+            // 操作栏：Onyx 统一色调胶囊按钮（导入主题 / 打包器 / 图种卡）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
+                WorkshopTonalActionPill(
+                    icon = Icons.Rounded.AddPhotoAlternate,
+                    label = if (busy) "处理中…" else if (activePack != null) "导入主题" else "导入主题包 / 相册",
+                    emphasized = true,
+                    enabled = !busy,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onImportPack()
                     },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1.15f),
-                ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (busy) "处理中…" else if (activePack != null) "导入主题" else "导入主题包 / 相册",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                )
 
                 if (activePack != null) {
-                    OutlinedButton(
+                    WorkshopTonalActionPill(
+                        icon = Icons.Rounded.Edit,
+                        label = "打包器",
+                        emphasized = false,
+                        enabled = !busy,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenStudio()
                         },
-                        enabled = !busy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("打包器", maxLines = 1)
-                    }
+                    )
 
-                    OutlinedButton(
+                    WorkshopTonalActionPill(
+                        icon = Icons.Rounded.Share,
+                        label = "图种卡",
+                        emphasized = false,
+                        enabled = !busy,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onExportPng(activePack)
                         },
-                        enabled = !busy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(0.95f),
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("图种卡", maxLines = 1)
-                    }
+                    )
                 }
             }
 
-            // 收藏夹随机轮换栏（Kmeer 经典玩法）
+            // 收藏夹随机轮换栏
             val starredCount = remember(packs, prefs.favoriteThemePackIds) {
                 packs.count { it.id in prefs.favoriteThemePackIds }
             }
@@ -597,15 +596,16 @@ private fun ThemePackGallerySectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.cardAlt.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .background(palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "冷启动随机轮换收藏（已收藏 $starredCount 套）",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                         color = palette.foreground,
                     )
                     Text(
@@ -626,7 +626,7 @@ private fun ThemePackGallerySectionCard(
                         },
                         modifier = Modifier.size(34.dp),
                     ) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = "立即随机换一套", tint = palette.accent, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "立即随机换一套", tint = palette.secondaryText, modifier = Modifier.size(18.dp))
                     }
                 }
                 Switch(
@@ -741,14 +741,14 @@ private fun ThemePackLinkageTabContent(
         }
     }
 
-    HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
+    HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
 
     val currentEnvLevel = ThemePackEnvironmentLevel.fromKey(prefs.themePackEnvironmentLevel)
     val packAtmo = activePack.manifest.environment.atmosphereFor(isDark).let {
         if (it != ThemePackAtmosphereKind.NONE) it
         else if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -766,19 +766,44 @@ private fun ThemePackLinkageTabContent(
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.well)
+                .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             ThemePackEnvironmentLevel.entries.forEach { lvl ->
-                FilterChip(
-                    selected = currentEnvLevel == lvl,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch { store.prefs.setThemePackEnvironmentLevel(lvl.key) }
-                    },
-                    label = { Text(lvl.label, maxLines = 1) },
-                    modifier = Modifier.weight(1f),
-                )
+                val selected = currentEnvLevel == lvl
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.card else Color.Transparent)
+                        .border(
+                            width = if (selected) 0.75.dp else 0.dp,
+                            color = if (selected) palette.hairline else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .clickable {
+                            if (!selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setThemePackEnvironmentLevel(lvl.key) }
+                            }
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = lvl.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (selected) palette.foreground else palette.mutedText,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -801,9 +826,10 @@ private fun ThemePackLinkageTabContent(
         )
     }
 
-    HorizontalDivider(color = palette.separator.copy(alpha = 0.65f))
+    HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
 
-    // 主题绑定骨架与内置参数铭牌（只读，由主题包 manifest 统一定义）
+    // 主题绑定骨架与内置参数铭牌（准确识别 Schema v4 layout.json 与 legacy v3 archetype）
+    val dsl = activePack.layoutDsl
     val stageSpec = activePack.manifest.stage
     val bubbleSpec = activePack.manifest.bubble
     val composerSpec = activePack.manifest.composer
@@ -822,35 +848,59 @@ private fun ThemePackLinkageTabContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.cardAlt.copy(alpha = 0.62f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.well)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = "绑定骨架：${boundLayout.label} · ${boundLayout.subtitle}",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = palette.foreground,
-        )
-        Text(
-            text = "材质与输入框：${boundMaterial.label} · ${boundComposer.label}",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = palette.accent,
-        )
-        Text(
-            text = buildString {
-                append("内置参数：留白 ${stageSpec.topSafeDp}dp · 遮罩 ${(stageSpec.scrimAlpha * 100).roundToInt()}%")
-                append(" · 卡片 ${(stageSpec.cardAlpha * 100).roundToInt()}% · 圆角 ${bubbleSpec.cornerDp}dp")
-                if (activePack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark) != null) {
-                    append(" · 底栏 ${(composerSpec.bgAlpha * 100).roundToInt()}%")
-                }
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.mutedText,
-        )
+        if (dsl != null) {
+            Text(
+                text = "Schema v4 骨架 · ${dsl.name.ifBlank { boundLayout.label }}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.foreground,
+            )
+            val topDesc = if (dsl.topBar.bareTitle && dsl.topBar.bareButtons) "极简无框" else dsl.topBar.surface.key
+            Text(
+                text = "顶栏 $topDesc · 消息 ${dsl.chat.aiBlock.surface.key} · 输入框 ${dsl.chat.composer.surface.key}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryText,
+            )
+            Text(
+                text = "首页 ${dsl.home.size} 积木 · 抽屉 ${dsl.drawer.dockStyle.key} · 气泡圆角 ${dsl.chat.userBubble.cornerDp}dp · 7 阶表面已同步",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.mutedText,
+            )
+        } else {
+            Text(
+                text = "v3 绑定骨架：${boundLayout.label} · ${boundLayout.subtitle}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.foreground,
+            )
+            Text(
+                text = "材质与输入框：${boundMaterial.label} · ${boundComposer.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryText,
+            )
+            Text(
+                text = buildString {
+                    append("内置参数：留白 ${stageSpec.topSafeDp}dp · 遮罩 ${(stageSpec.scrimAlpha * 100).roundToInt()}%")
+                    append(" · 卡片 ${(stageSpec.cardAlpha * 100).roundToInt()}% · 圆角 ${bubbleSpec.cornerDp}dp")
+                    if (activePack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark) != null) {
+                        append(" · 底栏 ${(composerSpec.bgAlpha * 100).roundToInt()}%")
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.mutedText,
+            )
+        }
     }
 
-    OutlinedButton(
+    WorkshopTonalActionPill(
+        icon = Icons.Rounded.ContentCopy,
+        label = "复制当前主题为本地副本",
+        emphasized = false,
+        enabled = !busy,
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onBusyChange(true)
@@ -865,15 +915,8 @@ private fun ThemePackLinkageTabContent(
                 }
             }
         },
-        enabled = !busy,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         modifier = Modifier.fillMaxWidth(),
-    ) {
-        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text("复制当前主题为本地副本", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-    }
+    )
 }
 
 @Composable
@@ -1149,13 +1192,55 @@ private fun ThemePackAssetsTabContent(
 }
 
 @Composable
+private fun WorkshopTonalActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    emphasized: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(12.dp)
+    val bg = if (emphasized) palette.selected else palette.well
+    val border = if (emphasized) palette.border else palette.hairline
+    val contentColor = if (enabled) palette.foreground else palette.mutedText
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.75.dp, border, shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (emphasized) palette.foreground else palette.secondaryText,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun WorkshopSectionCard(
     title: String,
     trailingLabel: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -1163,13 +1248,13 @@ private fun WorkshopSectionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = palette.mutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1178,8 +1263,11 @@ private fun WorkshopSectionCard(
             if (!trailingLabel.isNullOrBlank()) {
                 Text(
                     text = trailingLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = palette.accent,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Normal,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = palette.mutedText,
                     maxLines = 1,
                 )
             }
@@ -1189,7 +1277,7 @@ private fun WorkshopSectionCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(palette.card)
-                .border(0.6.dp, palette.border.copy(alpha = 0.55f), shape),
+                .border(0.75.dp, palette.hairline, shape),
             content = content,
         )
     }
@@ -1204,35 +1292,117 @@ private fun ThemePackDisableCard(
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = Modifier
-            .width(104.dp)
+            .width(114.dp)
             .height(164.dp)
             .clip(shape)
-            .background(palette.cardAlt)
+            .background(palette.canvas)
             .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) palette.accent else palette.border,
+                width = if (selected) 2.dp else 0.75.dp,
+                color = if (selected) palette.accent else palette.hairline,
                 shape = shape,
             )
             .clickable(onClick = onClick)
-            .padding(10.dp),
+            .padding(9.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // 顶部标签与选中角标
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Block,
-                contentDescription = null,
-                tint = if (selected) palette.accent else palette.mutedText,
-                modifier = Modifier.size(28.dp),
-            )
-            Spacer(Modifier.height(8.dp))
             Text(
-                text = "不使用\n主题包",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (selected) palette.accent else palette.foreground,
-                lineHeight = 16.sp,
+                text = "极简",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.secondaryText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.well)
+                    .border(0.6.dp, palette.hairline, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "已启用",
+                    tint = palette.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        // 中段：微缩静墨无框骨架示意（顶栏 + 两条无框列表 + 底栏输入胶囊 + 5 阶色点）
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp, 2.5.dp).clip(CircleShape).background(palette.mutedText.copy(alpha = 0.5f)))
+                Box(Modifier.size(28.dp, 3.dp).clip(CircleShape).background(palette.foreground.copy(alpha = 0.72f)))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(palette.mutedText.copy(alpha = 0.45f)))
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.card)
+                    .border(0.6.dp, palette.hairline, RoundedCornerShape(8.dp))
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(Modifier.fillMaxWidth(0.78f).height(4.dp).clip(CircleShape).background(palette.foreground.copy(alpha = 0.70f)))
+                Box(Modifier.fillMaxWidth(0.54f).height(3.5.dp).clip(CircleShape).background(palette.mutedText.copy(alpha = 0.45f)))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(palette.shell, palette.card, palette.raised, palette.selected, palette.accent).forEach { c ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(c)
+                            .border(0.4.dp, palette.hairline, CircleShape),
+                    )
+                }
+            }
+        }
+
+        // 底部标题
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = "静墨 · 极简",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+            )
+            Text(
+                text = "默认无框骨架",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = palette.mutedText,
+                maxLines = 1,
             )
         }
     }
@@ -1293,9 +1463,9 @@ private fun ThemePackGalleryCard(
                 ),
         )
 
-        // 左上角标签
+        // 左上角标签（标识 Schema v4 骨架与昼夜模式）
         val badgeText = buildString {
-            append(if (pack.isBuiltIn) "官方" else "本地")
+            append(if (pack.layoutDsl != null) "v4" else if (pack.isBuiltIn) "官方" else "本地")
             when {
                 pack.isDualMode -> append("·昼夜")
                 pack.manifest.suggestedMode == ThemeMode.DARK -> append("·深")

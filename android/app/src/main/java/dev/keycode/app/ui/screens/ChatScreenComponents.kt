@@ -1020,14 +1020,21 @@ internal fun ChatTopChromeBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val dslTop = chatDsl?.topBar
+                val isBareMinimal = activeThemePack == null && dslTop == null && !isBentoStudio
                 val topBarControlSize = when {
                     dslTop != null -> dslTop.heightDp.dp
                     isBentoStudio -> 38.dp
+                    isBareMinimal -> 40.dp
                     else -> 44.dp
                 }
                 val topBarBezel = dslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeThemePack, dark) }
                     ?: bentoPrimaryBezelColor(dark, palette.border)
-                val bareTopBtn = dslTop?.bareButtons == true
+                val bareTopBtn = dslTop?.bareButtons == true || isBareMinimal
+                val bareBtnIconSize = when {
+                    dslTop?.bareButtons == true -> 28.dp
+                    isBareMinimal -> 20.dp
+                    else -> 19.dp
+                }
 
                 Box(
                     modifier = Modifier
@@ -1060,12 +1067,12 @@ internal fun ChatTopChromeBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isDrawerRoot && onOpenDrawer != null) {
-                        KcIcon(resId = R.drawable.ic_kc_menu, size = if (bareTopBtn) 28.dp else 19.dp, tint = palette.foreground)
+                        KcIcon(resId = R.drawable.ic_kc_menu, size = bareBtnIconSize, tint = palette.foreground)
                         if (attentionCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(9.dp)
+                                    .padding(if (isBareMinimal) 7.dp else 9.dp)
                                     .size(7.dp)
                                     .clip(CircleShape)
                                     .background(palette.warning),
@@ -1076,7 +1083,7 @@ internal fun ChatTopChromeBar(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "返回",
                             tint = palette.foreground,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(if (isBareMinimal) 20.dp else 18.dp),
                         )
                     }
                 }
@@ -1094,6 +1101,7 @@ internal fun ChatTopChromeBar(
                     topBarTokens = topBarTokens,
                     dslTop = dslTop,
                     isBentoStudio = isBentoStudio,
+                    isBareMinimal = isBareMinimal,
                     dark = dark,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1112,6 +1120,7 @@ internal fun ChatTopChromeBar(
                         useBentoHardBezel = isBentoStudio,
                         dslTopBar = dslTop,
                         dslBezelColor = if (dslTop != null) topBarBezel else null,
+                        forceBare = isBareMinimal,
                     )
                 }
             }
@@ -1148,12 +1157,13 @@ private fun ChatTopBarTitleCapsule(
     topBarTokens: ThemePackLayoutTokens?,
     dslTop: DslTopBarSpec?,
     isBentoStudio: Boolean,
+    isBareMinimal: Boolean = false,
     dark: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val bareTopTitle = dslTop?.bareTitle == true
+    val bareTopTitle = dslTop?.bareTitle == true || isBareMinimal
     Box(
         modifier = modifier
             .height(topBarControlSize)
@@ -1206,7 +1216,7 @@ private fun ChatTopBarTitleCapsule(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (!isBentoStudio && dslTop == null) {
+        if (!isBentoStudio && dslTop == null && !isBareMinimal) {
             ThemePackTopbarBackgroundLayer(
                 shape = topBarCapsuleShape,
                 modifier = Modifier.matchParentSize(),

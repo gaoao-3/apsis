@@ -454,7 +454,8 @@ fun BentoDrawerDockKey(
                 if (softTint) {
                     Modifier
                         .clip(shape)
-                        .background(palette.cardAlt.copy(alpha = 0.86f))
+                        .background(palette.well)
+                        .border(0.6.dp, palette.hairline, shape)
                 } else {
                     Modifier.bentoHardSurface(
                         shape = shape,

@@ -37,6 +37,8 @@ enum class DslSurfaceKind(val key: String) {
     DOUBLE_BEZEL("DOUBLE_BEZEL"),
     SOLID_CARD("SOLID_CARD"),
     SOFT_TINT("SOFT_TINT"),
+    TONAL_FLAT("TONAL_FLAT"),
+    BARE("BARE"),
     FRAMELESS_RAIL("FRAMELESS_RAIL"),
     FROSTED("FROSTED"),
     ;
@@ -92,6 +94,7 @@ enum class DslRecentStyle(val key: String) {
     SOFT_PILL_CARDS("SOFT_PILL_CARDS"),
     SINGLE_CARD("SINGLE_CARD"),
     INDEX_LIST("INDEX_LIST"),
+    QUIET_FLAT("QUIET_FLAT"),
     ;
 
     companion object {
@@ -384,8 +387,9 @@ data class ThemePackLayoutDsl(
      */
     fun toLayoutTokens(fallbackArchetype: ThemePackLayoutArchetype): ThemePackLayoutTokens {
         val aiChrome = when (chat.aiBlock.surface) {
-            DslSurfaceKind.FRAMELESS_RAIL -> ThemePackAiCardChrome.ZEN_FRAMELESS
+            DslSurfaceKind.FRAMELESS_RAIL, DslSurfaceKind.BARE -> ThemePackAiCardChrome.ZEN_FRAMELESS
             DslSurfaceKind.SOFT_TINT -> ThemePackAiCardChrome.SOFT_TINT
+            DslSurfaceKind.TONAL_FLAT -> ThemePackAiCardChrome.FOLIO_CARD
             DslSurfaceKind.HARD_BEZEL, DslSurfaceKind.DOUBLE_BEZEL -> ThemePackAiCardChrome.BENTO_MODULE
             DslSurfaceKind.LIQUID_GLASS, DslSurfaceKind.FROSTED -> ThemePackAiCardChrome.FLOATING_ISLAND
             DslSurfaceKind.SOLID_CARD ->
@@ -416,11 +420,17 @@ data class ThemePackLayoutDsl(
             userBubbleCornerOverrideDp = chat.userBubble.cornerDp,
             userBubbleSymmetrical = !chat.userBubble.asymmetricTail,
             userBubbleBorderWidthDp = when (chat.userBubble.surface) {
+                DslSurfaceKind.BARE -> 0.0f
                 DslSurfaceKind.SOFT_TINT -> 0.5f
-                DslSurfaceKind.SOLID_CARD -> 1.0f
+                DslSurfaceKind.TONAL_FLAT -> 0.75f
+                DslSurfaceKind.SOLID_CARD -> 0.75f
                 else -> 1.5f
             },
-            userBubbleAccentBorder = chat.userBubble.surface != DslSurfaceKind.SOFT_TINT,
+            userBubbleAccentBorder = chat.userBubble.surface !in setOf(
+                DslSurfaceKind.SOFT_TINT,
+                DslSurfaceKind.TONAL_FLAT,
+                DslSurfaceKind.BARE,
+            ),
             userBubbleAlphaMultiplier = 1.0f,
             composerCornerDp = chat.composer.cornerDp,
             composerHorizontalMarginDp = railDp,
@@ -438,7 +448,8 @@ data class ThemePackLayoutDsl(
             useFolioStageSheet = false,
             useSplitOrbitDrawer = false,
             useRightThumbRail = false,
-            useZenManuscript = chat.aiBlock.surface == DslSurfaceKind.FRAMELESS_RAIL,
+            useZenManuscript = chat.aiBlock.surface == DslSurfaceKind.FRAMELESS_RAIL ||
+                chat.aiBlock.surface == DslSurfaceKind.BARE,
             useBentoStudio = false,
         )
     }
@@ -681,7 +692,7 @@ fun parseThemePackLayoutDslJson(raw: String): ThemePackLayoutDsl? {
             }
 
             "spacer" -> DslHomeNode.Spacer(
-                heightDp = (el.dslInt("heightDp") ?: 8).coerceIn(2, 48),
+                heightDp = (el.dslInt("heightDp") ?: 8).coerceIn(2, 360),
             )
 
             else -> null

@@ -15,33 +15,13 @@
     "surface": "SOFT_TINT",
     "bezelTone": "BORDER",
     "accentRightIcon": false,
-    "bareTitle": false,
+    "bareTitle": true,
     "bareButtons": true
   },
   "home": [
     {
       "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
-    },
-    {
-      "type": "spacer",
-      "heightDp": 48
+      "heightDp": 264
     },
     {
       "type": "quick_dock",
@@ -59,7 +39,7 @@
     {
       "type": "recent_threads",
       "limit": 3,
-      "style": "SPLIT_RAIL_CARDS",
+      "style": "SINGLE_CARD",
       "title": "星轨 · 近期航迹",
       "cornerDp": 16
     },

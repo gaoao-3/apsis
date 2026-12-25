@@ -246,4 +246,41 @@ class ThemePackLayoutDslTest {
         assertEquals("chat_fg.png", roundTrip.assets.chatFg)
         assertEquals("dark/chat_fg.png", roundTrip.darkAssets.chatFg)
     }
+
+    @Test
+    fun parsesMinimalTonalFlatBareQuietFlatAndLargeSingleSpacer() {
+        val raw = """
+            {
+              "schemaVersion": 4,
+              "name": "静墨极简",
+              "railDp": 14,
+              "topBar": { "heightDp": 40, "cornerDp": 12, "surface": "BARE", "bareTitle": true, "bareButtons": true },
+              "home": [
+                { "type": "spacer", "heightDp": 264 },
+                { "type": "spacer", "heightDp": 999 },
+                { "type": "recent_threads", "limit": 4, "style": "QUIET_FLAT", "title": "近期" }
+              ],
+              "chat": {
+                "userBubble": { "surface": "TONAL_FLAT", "cornerDp": 16, "asymmetricTail": false },
+                "aiBlock": { "surface": "BARE", "showLeftRail": false },
+                "composer": { "surface": "TONAL_FLAT", "cornerDp": 22, "headerStyle": "NONE", "sendStyle": "CIRCLE_ORB" }
+              }
+            }
+        """.trimIndent()
+
+        val dsl = parseThemePackLayoutDslJson(raw)!!
+        assertEquals(DslSurfaceKind.BARE, dsl.topBar.surface)
+        assertEquals(264, (dsl.home[0] as DslHomeNode.Spacer).heightDp)
+        assertEquals(360, (dsl.home[1] as DslHomeNode.Spacer).heightDp)
+        assertEquals(DslRecentStyle.QUIET_FLAT, (dsl.home[2] as DslHomeNode.RecentThreads).style)
+        assertEquals(DslSurfaceKind.TONAL_FLAT, dsl.chat.userBubble.surface)
+        assertEquals(DslSurfaceKind.BARE, dsl.chat.aiBlock.surface)
+        assertEquals(DslSurfaceKind.TONAL_FLAT, dsl.chat.composer.surface)
+
+        val tokens = dsl.toLayoutTokens(ThemePackLayoutArchetype.FOLIO_STAGE)
+        assertEquals(ThemePackAiCardChrome.ZEN_FRAMELESS, tokens.aiCardChrome)
+        assertEquals(true, tokens.useZenManuscript)
+        assertEquals(0.75f, tokens.userBubbleBorderWidthDp, 0.001f)
+        assertEquals(false, tokens.userBubbleAccentBorder)
+    }
 }

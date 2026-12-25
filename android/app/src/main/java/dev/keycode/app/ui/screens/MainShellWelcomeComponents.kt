@@ -38,10 +38,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -282,6 +285,29 @@ internal fun WelcomeClassicScrollBody(
 ) {
     val palette = LocalKeyCodePalette.current
 
+    if (activeHomePack == null && !hasHomePackWallpaper && !isBentoHome && !isFolioHome && !isZenHome) {
+        WelcomeOnyxMinimalScrollBody(
+            selectedProject = selectedProject,
+            projectsCount = projects.size,
+            threads = threads,
+            lastVisitedThread = lastVisitedThread,
+            recentThreads = recentThreads,
+            usageHeadline = usageHeadline,
+            hostLabel = hostLabel,
+            hostBadgeColor = hostBadgeColor,
+            hostOnline = hostOnline,
+            latencyMs = latencyMs,
+            onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenCapabilities = onOpenCapabilities,
+            onOpenAppearance = onOpenAppearance,
+            onOpenUsage = onOpenUsage,
+            onOpenHost = onOpenHost,
+            onOpenExistingThread = onOpenExistingThread,
+            onLaunchPrompt = onLaunchPrompt,
+        )
+        return
+    }
+
     if (!isBentoHome) {
         Spacer(Modifier.height(10.dp))
     }
@@ -395,6 +421,368 @@ internal fun WelcomeClassicScrollBody(
                 onOpenUsage = onOpenUsage,
                 onOpenHost = onOpenHost,
                 onSwitchHost = onSwitchHost,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WelcomeOnyxMinimalScrollBody(
+    selectedProject: ProjectRecord?,
+    projectsCount: Int,
+    threads: List<ThreadSummary>,
+    lastVisitedThread: ThreadSummary?,
+    recentThreads: List<ThreadSummary>,
+    usageHeadline: String,
+    hostLabel: String,
+    hostBadgeColor: Color,
+    hostOnline: Boolean,
+    latencyMs: Long?,
+    onOpenScheduledTasks: () -> Unit,
+    onOpenCapabilities: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenHost: () -> Unit,
+    onOpenExistingThread: (String) -> Unit,
+    onLaunchPrompt: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val activeThreads = remember(threads) {
+        threads.filter { it.archivedAt.isNullOrBlank() && (it.status == "running" || it.status == "waiting") }.take(4)
+    }
+    val activeIds = remember(activeThreads) { activeThreads.map { it.id }.toSet() }
+    val quietRecent = remember(lastVisitedThread, recentThreads, threads, activeIds) {
+        buildList {
+            if (lastVisitedThread != null && lastVisitedThread.id !in activeIds) {
+                add(lastVisitedThread)
+            }
+            recentThreads.forEach { t ->
+                if (t.id !in activeIds && none { it.id == t.id }) add(t)
+            }
+            threads
+                .filter { it.archivedAt.isNullOrBlank() && it.id !in activeIds }
+                .sortedByDescending { it.updatedAt }
+                .forEach { t ->
+                    if (size < 7 && none { it.id == t.id }) add(t)
+                }
+        }.take(7)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        // 顶部无框快捷行（对齐 agy web 移动端极简列表骨架）
+        MinimalHomeNavRow(
+            icon = Icons.Rounded.AutoAwesome,
+            label = "能力与插件",
+            trailing = selectedProject?.name,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpenCapabilities()
+            },
+        )
+        MinimalHomeNavRow(
+            icon = Icons.Rounded.Schedule,
+            label = "定时巡检",
+            trailing = null,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpenScheduledTasks()
+            },
+        )
+        MinimalHomeNavRow(
+            icon = Icons.Rounded.Palette,
+            label = "外观与主题",
+            trailing = "静墨",
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpenAppearance()
+            },
+        )
+
+        // 轻量化单行状态与用量微条（替代厚重 Bento 卡片）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenHost()
+                    }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (hostOnline) hostBadgeColor else palette.warning),
+                )
+                val statusSummary = buildString {
+                    append(hostLabel.ifBlank { "宿主机" })
+                    latencyMs?.let { append(" · ${it}ms") }
+                    append(" · $projectsCount 项目")
+                }
+                Text(
+                    text = statusSummary,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        fontSize = 11.5.sp,
+                    ),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = usageHeadline.ifBlank { "用量" },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.5.sp,
+                ),
+                color = palette.secondaryText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenUsage()
+                    }
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            )
+        }
+
+        EditorialHairline()
+
+        if (activeThreads.isNotEmpty()) {
+            Text(
+                text = "进行中",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                ),
+                color = palette.mutedText,
+                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp, start = 2.dp),
+            )
+            activeThreads.forEach { thread ->
+                MinimalHomeThreadRow(
+                    thread = thread,
+                    highlightRecent = false,
+                    onClick = { onOpenExistingThread(thread.id) },
+                )
+            }
+        }
+
+        if (quietRecent.isNotEmpty()) {
+            Text(
+                text = "近期",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                ),
+                color = palette.mutedText,
+                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp, start = 2.dp),
+            )
+            quietRecent.forEach { thread ->
+                MinimalHomeThreadRow(
+                    thread = thread,
+                    highlightRecent = lastVisitedThread != null && thread.id == lastVisitedThread.id,
+                    onClick = { onOpenExistingThread(thread.id) },
+                )
+            }
+        } else if (activeThreads.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                KcIcon(
+                    resId = R.drawable.ic_apsis_mark,
+                    size = 34.dp,
+                    tint = Color.Unspecified,
+                )
+                Text(
+                    text = "今天想构建什么？",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp,
+                    ),
+                    color = palette.foreground,
+                )
+                Text(
+                    text = if (selectedProject != null) {
+                        "当前工作区：${selectedProject.name} · 直接在下方键入即可发起会话"
+                    } else {
+                        "左上角打开侧边栏选择或添加宿主机项目"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                Spacer(Modifier.height(4.dp))
+                val quickPrompts = listOf(
+                    "检查当前 Git 变更并总结要点",
+                    "运行测试并排查所有报错",
+                    "梳理当前项目核心架构",
+                )
+                quickPrompts.forEach { prompt ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .clickable { onLaunchPrompt(prompt) }
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalHomeNavRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    trailing: String?,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.secondaryText,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.Normal,
+                fontSize = 15.sp,
+            ),
+            color = palette.foreground,
+            modifier = Modifier.weight(1f),
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = palette.mutedText.copy(alpha = 0.65f),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun MinimalHomeThreadRow(
+    thread: ThreadSummary,
+    highlightRecent: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 10.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when {
+            thread.status == "running" -> RunningPulse(color = palette.accent, size = 7.dp)
+            thread.status == "waiting" -> StatusDot(palette.warning)
+            highlightRecent -> Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent),
+            )
+        }
+        Text(
+            text = thread.title.ifBlank { "未命名会话" },
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (highlightRecent || thread.status == "running") FontWeight.Medium else FontWeight.Normal,
+                fontSize = 14.5.sp,
+            ),
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!thread.worktreePath.isNullOrBlank()) {
+            Text(
+                text = "WT",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.secondaryText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(palette.well)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        if (relTime.isNotBlank()) {
+            Text(
+                text = relTime,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontSize = 12.sp,
+                ),
+                color = palette.mutedText,
             )
         }
     }
@@ -1358,15 +1746,27 @@ internal fun WelcomeTopChromeBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val homeDslTop = homeDsl?.topBar
+            val isBareMinimal = activeHomePack == null && homeDslTop == null && !isBentoHome
             val homeTopSize = when {
                 homeDslTop != null -> homeDslTop.heightDp.dp
                 isBentoHome -> 38.dp
+                isBareMinimal -> 40.dp
                 else -> 44.dp
             }
             val homeTopBezel = homeDslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeHomePack, dark) }
                 ?: bentoPrimaryBezelColor(dark, palette.border)
-            val homeBareBtn = homeDslTop?.bareButtons == true
-            val homeBareTitle = homeDslTop?.bareTitle == true
+            val homeBareBtn = homeDslTop?.bareButtons == true || isBareMinimal
+            val homeBareTitle = homeDslTop?.bareTitle == true || isBareMinimal
+            val homeLeftIconSize = when {
+                homeDslTop?.bareButtons == true -> 28.dp
+                isBareMinimal -> 20.dp
+                else -> 19.dp
+            }
+            val homeRightIconSize = when {
+                homeDslTop?.bareButtons == true -> 28.dp
+                isBareMinimal -> 19.dp
+                else -> 18.dp
+            }
             Box(
                 modifier = Modifier
                     .size(homeTopSize)
@@ -1394,12 +1794,12 @@ internal fun WelcomeTopChromeBar(
                     .clickable(onClick = onOpenDrawer),
                 contentAlignment = Alignment.Center,
             ) {
-                KcIcon(resId = R.drawable.ic_kc_menu, size = if (homeBareBtn) 28.dp else 19.dp, tint = palette.foreground)
+                KcIcon(resId = R.drawable.ic_kc_menu, size = homeLeftIconSize, tint = palette.foreground)
                 if (attentionCount > 0) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(9.dp)
+                            .padding(if (isBareMinimal) 7.dp else 9.dp)
                             .size(7.dp)
                             .clip(CircleShape)
                             .background(palette.warning),
@@ -1469,10 +1869,12 @@ internal fun WelcomeTopChromeBar(
                     .clickable { onOpenNewThreadSheet(selectedProjectId) },
                 contentAlignment = Alignment.Center,
             ) {
-                ThemePackTopbarBackgroundLayer(
-                    shape = homeTopBarCapsuleShape,
-                    modifier = Modifier.matchParentSize(),
-                )
+                if (!homeBareTitle && activeHomePack != null) {
+                    ThemePackTopbarBackgroundLayer(
+                        shape = homeTopBarCapsuleShape,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
                 val topHostTitle = hostLabel.ifBlank { activeHomePack?.effectiveDrawerBrand ?: "Apsis" }
                 val topSubParts = buildList {
                     if (welcomeChannel != null) add(welcomeChannel)
@@ -1494,8 +1896,8 @@ internal fun WelcomeTopChromeBar(
                             text = topHostTitle,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
-                                lineHeight = 16.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 17.sp,
                             ),
                             color = palette.foreground,
                             maxLines = 1,
@@ -1513,9 +1915,9 @@ internal fun WelcomeTopChromeBar(
                         Text(
                             text = topSubParts.joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = LocalCodeFontFamily.current,
-                                fontSize = 10.sp,
-                                lineHeight = 12.5.sp,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
                             ),
                             color = palette.mutedText,
                             maxLines = 1,
@@ -1560,13 +1962,13 @@ internal fun WelcomeTopChromeBar(
                 ) {
                     KcIcon(
                         resId = R.drawable.ic_kc_host,
-                        size = if (homeBareBtn) 28.dp else 18.dp,
+                        size = homeRightIconSize,
                         tint = if (homeDslTop?.accentRightIcon ?: isBentoHome) palette.accent else palette.foreground,
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(9.dp)
+                            .padding(if (isBareMinimal) 7.dp else 9.dp)
                             .size(7.dp)
                             .clip(CircleShape)
                             .background(hostDotColor),
@@ -1772,11 +2174,13 @@ internal fun WelcomeHeroComposerDock(
 
         val isY2kHome = LocalComposerStyle.current == ThemePackComposerStyle.Y2K_WINDOW
         val homeDslComp = homeDsl?.chat?.composer
+        val isOnyxMinimalHomeComp = activeHomePack == null && homeDslComp == null && !isBentoHome && !isY2kHome
         val useStructuredHomeComp = isBentoHome || homeDslComp != null
         val heroComposerCornerDp = when {
             homeDslComp != null -> homeDslComp.cornerDp.dp
             isBentoHome -> (homeTokens?.composerCornerDp ?: 16).dp
             isY2kHome -> 20.dp
+            isOnyxMinimalHomeComp -> 22.dp
             else -> (homeTokens?.composerCornerDp ?: 28).dp
         }
         val heroComposerShape = RoundedCornerShape(heroComposerCornerDp)
@@ -1808,6 +2212,14 @@ internal fun WelcomeHeroComposerDock(
                             innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                             borderWidthDp = 1.5.dp,
                         )
+                        isOnyxMinimalHomeComp -> Modifier
+                            .clip(heroComposerShape)
+                            .background(palette.composer)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (heroFocused || heroVoiceState.isActive) palette.border else palette.hairline,
+                                shape = heroComposerShape,
+                            )
                         else -> Modifier.liquidGlassComposer(
                             shape = heroComposerShape,
                             focused = heroFocused || heroVoiceState.isActive,

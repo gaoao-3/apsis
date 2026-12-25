@@ -1585,13 +1585,14 @@ private fun DrawerHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val isPureOnyxDrawer = activeDrawerPack == null
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .springPress(0.90f)
                     .clip(CircleShape)
-                    .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
-                    .border(0.75.dp, palette.border, CircleShape)
+                    .background(if (isPureOnyxDrawer) palette.well else palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
+                    .border(0.75.dp, if (isPureOnyxDrawer) palette.hairline else palette.border, CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onAddProject()
@@ -1609,8 +1610,16 @@ private fun DrawerHeaderBar(
                 modifier = Modifier
                     .springPress(0.94f)
                     .clip(CircleShape)
-                    .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
-                    .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
+                    .background(
+                        if (isPureOnyxDrawer) palette.well
+                        else palette.accent.copy(alpha = if (dark) 0.18f else 0.12f),
+                    )
+                    .border(
+                        0.75.dp,
+                        if (isPureOnyxDrawer) palette.hairline
+                        else palette.accent.copy(alpha = if (dark) 0.34f else 0.28f),
+                        CircleShape,
+                    )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onStartNewChat()
@@ -1622,14 +1631,14 @@ private fun DrawerHeaderBar(
                 KcIcon(
                     resId = R.drawable.ic_kc_new_chat,
                     size = 14.dp,
-                    tint = palette.accent,
+                    tint = if (isPureOnyxDrawer) palette.foreground else palette.accent,
                 )
                 Text(
                     text = "新对话",
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     ),
-                    color = palette.accent,
+                    color = if (isPureOnyxDrawer) palette.foreground else palette.accent,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -1841,24 +1850,34 @@ private fun DrawerBottomToolsDock(
             .fillMaxWidth()
             .then(
                 if (useGridDrawerDock) {
-                    Modifier.bentoHardSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        bgColor = palette.card,
-                        borderColor = palette.border,
-                        borderWidthDp = 1.25.dp,
-                    )
+                    val gridShape = RoundedCornerShape(14.dp)
+                    val isSoftGrid = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
+                        activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+                    if (isSoftGrid) {
+                        Modifier
+                            .clip(gridShape)
+                            .background(palette.card.copy(alpha = if (dark) 0.90f else 0.94f))
+                            .border(0.75.dp, palette.hairline, gridShape)
+                    } else {
+                        Modifier.bentoHardSurface(
+                            shape = gridShape,
+                            bgColor = palette.card,
+                            borderColor = palette.border,
+                            borderWidthDp = 1.25.dp,
+                        )
+                    }
                 } else {
-                    val dockShape = if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp)
+                    val dockShape = if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(14.dp)
                     Modifier
                         .clip(dockShape)
                         .background(
                             if (isSplitOrbitDrawer) {
                                 palette.card.copy(alpha = drawerIslandAlpha)
                             } else {
-                                palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                                palette.well
                             },
                         )
-                        .border(0.75.dp, palette.border, dockShape)
+                        .border(0.75.dp, palette.hairline, dockShape)
                 },
             ),
     ) {
@@ -1915,7 +1934,7 @@ private fun DrawerBottomToolsDock(
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.5.sp,
-                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.Medium,
                     ),
                     color = connColor,
@@ -1930,23 +1949,10 @@ private fun DrawerBottomToolsDock(
         }
 
         if (useGridDrawerDock) {
-            val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
-            @Composable
-            fun DockBadge(bgHex: Long, content: @Composable () -> Unit) {
-                if (isSoftDock) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color(bgHex)),
-                        contentAlignment = Alignment.Center,
-                    ) { content() }
-                } else {
-                    content()
-                }
-            }
-            val dockGlyphTint = if (isSoftDock) Color.White else palette.accent
-            val dockGlyphSize = if (isSoftDock) 12.dp else 14.dp
+            val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
+                activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+            val dockGlyphTint = if (isSoftDock) palette.secondaryText else palette.accent
+            val dockGlyphSize = 14.5.dp
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1960,14 +1966,12 @@ private fun DrawerBottomToolsDock(
                     BentoDrawerDockKey(
                         softTint = isSoftDock,
                         icon = {
-                            DockBadge(if (dark) 0xFFD978A0 else 0xFFF49FC0) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoveToInbox,
-                                    contentDescription = "电脑接力",
-                                    tint = dockGlyphTint,
-                                    modifier = Modifier.size(dockGlyphSize),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.MoveToInbox,
+                                contentDescription = "电脑接力",
+                                tint = dockGlyphTint,
+                                modifier = Modifier.size(dockGlyphSize),
+                            )
                         },
                         label = "接力",
                         modifier = Modifier.weight(1f),
@@ -1979,14 +1983,12 @@ private fun DrawerBottomToolsDock(
                     BentoDrawerDockKey(
                         softTint = isSoftDock,
                         icon = {
-                            DockBadge(if (dark) 0xFFDC996C else 0xFFF5B98C) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = "定时巡检",
-                                    tint = dockGlyphTint,
-                                    modifier = Modifier.size(dockGlyphSize),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = "定时巡检",
+                                tint = dockGlyphTint,
+                                modifier = Modifier.size(dockGlyphSize),
+                            )
                         },
                         label = "巡检",
                         modifier = Modifier.weight(1f),
@@ -1998,14 +2000,12 @@ private fun DrawerBottomToolsDock(
                     BentoDrawerDockKey(
                         softTint = isSoftDock,
                         icon = {
-                            DockBadge(if (dark) 0xFF9885DF else 0xFFB7A5F6) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "能力中心",
-                                    tint = dockGlyphTint,
-                                    modifier = Modifier.size(dockGlyphSize),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "能力中心",
+                                tint = dockGlyphTint,
+                                modifier = Modifier.size(dockGlyphSize),
+                            )
                         },
                         label = "能力",
                         modifier = Modifier.weight(1f),
@@ -2022,9 +2022,7 @@ private fun DrawerBottomToolsDock(
                     BentoDrawerDockKey(
                         softTint = isSoftDock,
                         icon = {
-                            DockBadge(if (dark) 0xFF66BEA2 else 0xFF86D8BE) {
-                                KcIcon(resId = R.drawable.ic_kc_usage, size = dockGlyphSize, tint = dockGlyphTint)
-                            }
+                            KcIcon(resId = R.drawable.ic_kc_usage, size = dockGlyphSize, tint = dockGlyphTint)
                         },
                         label = "用量",
                         modifier = Modifier.weight(1f),
@@ -2036,9 +2034,7 @@ private fun DrawerBottomToolsDock(
                     BentoDrawerDockKey(
                         softTint = isSoftDock,
                         icon = {
-                            DockBadge(if (dark) 0xFF6BADE6 else 0xFF8CC8F8) {
-                                KcIcon(resId = R.drawable.ic_kc_globe, size = dockGlyphSize, tint = dockGlyphTint)
-                            }
+                            KcIcon(resId = R.drawable.ic_kc_globe, size = dockGlyphSize, tint = dockGlyphTint)
                         },
                         label = "浏览",
                         modifier = Modifier.weight(1f),
@@ -2052,18 +2048,16 @@ private fun DrawerBottomToolsDock(
                         icon = {
                             ThemePackIconOrFallback(
                                 slot = ThemePackIconSlot.SETTINGS,
-                                size = if (isSoftDock) 20.dp else 14.dp,
-                                tint = palette.accent,
+                                size = 15.dp,
+                                tint = dockGlyphTint,
                                 contentDescription = "设置",
                             ) {
-                                DockBadge(if (dark) 0xFF7C98E4 else 0xFF9BB4F8) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = "设置",
-                                        tint = dockGlyphTint,
-                                        modifier = Modifier.size(dockGlyphSize),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "设置",
+                                    tint = dockGlyphTint,
+                                    modifier = Modifier.size(dockGlyphSize),
+                                )
                             }
                         },
                         label = "设置",
@@ -2813,6 +2807,7 @@ private fun GeminiWelcomeCanvas(
                     top = when {
                         homeDsl != null -> (homeDsl.topBar.heightDp + 18).dp
                         isBentoHome -> 56.dp
+                        activeHomePack == null -> 58.dp
                         else -> 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp)
                     },
                     bottom = 176.dp,

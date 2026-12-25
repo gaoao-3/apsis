@@ -52,7 +52,19 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -836,10 +848,10 @@ fun ThreeTierComposer(
                         .padding(
                             start = 14.dp,
                             end = 10.dp,
-                            top = if (isT3MobileResting) 7.dp else if (showTopTelemetryHeader && !isT3MinimalComposer) 8.dp else 10.dp,
-                            bottom = if (isT3MobileResting) 5.dp else 7.dp,
+                            top = if (isT3MobileResting) 9.dp else if (showTopTelemetryHeader && !isT3MinimalComposer) 8.dp else 10.dp,
+                            bottom = if (isT3MobileResting) 6.dp else 7.dp,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (isT3MobileResting) 2.dp else 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isT3MobileResting) 4.dp else 5.dp),
                 ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
@@ -1055,10 +1067,29 @@ private fun ComposerEditorRow(
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var suggestionIdx by remember(promptSuggestionKey, promptSuggestions.size) { mutableIntStateOf(0) }
-    val activeSuggestion = if (promptSuggestions.isNotEmpty()) {
+    var suggestionSwipeDir by remember(promptSuggestionKey) { mutableIntStateOf(1) }
+    var dismissedSuggestionKey by remember { mutableStateOf<String?>(null) }
+    val currentSuggestionScopeKey = promptSuggestionKey ?: "__current__"
+    val activeSuggestion = if (
+        promptSuggestions.isNotEmpty() &&
+        dismissedSuggestionKey != currentSuggestionScopeKey
+    ) {
         promptSuggestions[suggestionIdx.mod(promptSuggestions.size)]
     } else {
         null
+    }
+    var textFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length)))
+    }
+    val effectiveTextFieldValue = if (text == textFieldValue.text) {
+        textFieldValue
+    } else {
+        TextFieldValue(text = text, selection = TextRange(text.length))
+    }
+    SideEffect {
+        if (textFieldValue.text != text) {
+            textFieldValue = effectiveTextFieldValue
+        }
     }
     Column(
         modifier = Modifier
@@ -1245,11 +1276,28 @@ private fun ComposerEditorRow(
                 val isSendOnEnter = enterBehavior == "send"
                 val showQuickClear = text.length >= 24 || text.contains('\n')
                 val haptic = LocalHapticFeedback.current
+                val acceptActiveSuggestion: () -> Unit = {
+                    activeSuggestion?.let { sug ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val accepted = sug.prompt
+                        textFieldValue = TextFieldValue(
+                            text = accepted,
+                            selection = TextRange(accepted.length),
+                        )
+                        onTextChange(accepted)
+                        inputFocus.requestFocus()
+                        keyboard?.show()
+                    }
+                }
 
                 BasicTextField(
-                    value = text,
-                    onValueChange = { next ->
-                        onTextChange(next)
+                    value = effectiveTextFieldValue,
+                    onValueChange = { nextValue ->
+                        textFieldValue = nextValue
+                        val next = nextValue.text
+                        if (next != text) {
+                            onTextChange(next)
+                        }
                         val atIdx = next.lastIndexOf('@')
                         if (atIdx != -1 && (atIdx == 0 || next[atIdx - 1].isWhitespace())) {
                             val after = next.substring(atIdx + 1)
@@ -1273,10 +1321,22 @@ private fun ComposerEditorRow(
                         .fillMaxWidth()
                         .padding(end = if (showQuickClear) 28.dp else 0.dp)
                         .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
-                        .defaultMinSize(minHeight = 28.dp)
+                        .defaultMinSize(minHeight = 30.dp)
                         .focusRequester(inputFocus)
                         .onFocusChanged { onInputFocusChange(it.isFocused) }
                         .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && text.isEmpty() && activeSuggestion != null) {
+                                when {
+                                    event.key == Key.Tab && !event.isShiftPressed -> {
+                                        acceptActiveSuggestion()
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    event.key == Key.Escape -> {
+                                        dismissedSuggestionKey = currentSuggestionScopeKey
+                                        return@onPreviewKeyEvent true
+                                    }
+                                }
+                            }
                             if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
                                 if (isSendOnEnter) {
                                     if (event.isShiftPressed) {
@@ -1318,72 +1378,117 @@ private fun ComposerEditorRow(
                         },
                     ),
                     decorationBox = { innerTextField ->
-                        if (text.isEmpty()) {
-                            if (activeSuggestion != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        androidx.compose.animation.AnimatedContent(
-                                            targetState = activeSuggestion,
-                                            transitionSpec = {
-                                                (fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(180)) { it / 3 }) togetherWith
-                                                    (fadeOut(tween(120)) + androidx.compose.animation.slideOutVertically(tween(120)) { -it / 3 })
-                                            },
-                                            label = "t3-ghost-suggestion",
-                                        ) { sug ->
-                                            Text(
-                                                text = sug.prompt,
-                                                style = MaterialTheme.typography.bodyLarge.copy(
-                                                    fontSize = 14.5.sp,
-                                                ),
-                                                color = palette.mutedText.copy(alpha = 0.72f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 30.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            innerTextField()
+                            if (text.isEmpty()) {
+                                if (activeSuggestion != null) {
+                                    val density = LocalDensity.current
+                                    val swipeThresholdPx = with(density) { 26.dp.toPx() }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (promptSuggestions.size > 1) {
+                                                    Modifier.pointerInput(currentSuggestionScopeKey, promptSuggestions.size) {
+                                                        var accDx = 0f
+                                                        var triggered = false
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = {
+                                                                accDx = 0f
+                                                                triggered = false
+                                                            },
+                                                            onDragEnd = {
+                                                                accDx = 0f
+                                                                triggered = false
+                                                            },
+                                                            onDragCancel = {
+                                                                accDx = 0f
+                                                                triggered = false
+                                                            },
+                                                        ) { _, dragAmount ->
+                                                            if (triggered) return@detectHorizontalDragGestures
+                                                            accDx += dragAmount
+                                                            if (accDx <= -swipeThresholdPx) {
+                                                                triggered = true
+                                                                suggestionSwipeDir = 1
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
+                                                            } else if (accDx >= swipeThresholdPx) {
+                                                                triggered = true
+                                                                suggestionSwipeDir = -1
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                suggestionIdx = (suggestionIdx - 1).mod(promptSuggestions.size)
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(modifier = Modifier.weight(1f, fill = false)) {
+                                                AnimatedContent(
+                                                    targetState = activeSuggestion,
+                                                    transitionSpec = {
+                                                        val dir = suggestionSwipeDir
+                                                        (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { dir * (it / 8).coerceIn(10, 28) }) togetherWith
+                                                            (fadeOut(tween(120)) + slideOutHorizontally(tween(120)) { -dir * (it / 8).coerceIn(10, 28) })
+                                                    },
+                                                    label = "t3-ghost-suggestion",
+                                                ) { sug ->
+                                                    Text(
+                                                        text = sug.prompt,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        color = palette.mutedText.copy(alpha = 0.78f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            T3InlineTabKeycap(
+                                                onClick = acceptActiveSuggestion,
+                                                onLongClick = onSendPromptSuggestion?.let { sendCb ->
+                                                    {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        sendCb(activeSuggestion.prompt)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (promptSuggestions.size > 1) {
+                                            T3SuggestionMicroDots(
+                                                count = promptSuggestions.size,
+                                                activeIndex = suggestionIdx.mod(promptSuggestions.size),
+                                                onCycle = {
+                                                    suggestionSwipeDir = 1
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
+                                                },
                                             )
                                         }
                                     }
-                                    if (promptSuggestions.size > 1) {
-                                        T3SuggestionKeycap(
-                                            text = "${(suggestionIdx.mod(promptSuggestions.size)) + 1}/${promptSuggestions.size}",
-                                            emphasized = false,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
-                                            },
-                                        )
-                                    }
-                                    T3SuggestionKeycap(
-                                        text = "填入",
-                                        emphasized = true,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onTextChange(activeSuggestion.prompt)
-                                            inputFocus.requestFocus()
-                                            keyboard?.show()
-                                        },
-                                        onLongClick = onSendPromptSuggestion?.let { sendCb ->
-                                            {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                sendCb(activeSuggestion.prompt)
-                                            }
-                                        },
+                                } else {
+                                    val packHint = activeComposerPack?.effectiveComposerHint
+                                    Text(
+                                        text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                            } else {
-                                val packHint = activeComposerPack?.effectiveComposerHint
-                                Text(
-                                    text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = palette.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
-                        innerTextField()
                     },
                 )
 
@@ -1416,50 +1521,123 @@ private fun ComposerEditorRow(
 }
 
 @Composable
-private fun T3SuggestionKeycap(
-    text: String,
-    emphasized: Boolean,
+private fun T3InlineTabKeycap(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(6.dp)
-    val borderColor = palette.foreground.copy(alpha = if (emphasized) 0.18f else 0.12f)
-    val bottomBevelColor = palette.foreground.copy(alpha = if (emphasized) 0.28f else 0.18f)
-    val bgColor = palette.foreground.copy(alpha = if (emphasized) 0.06f else 0.03f)
+    val shape = RoundedCornerShape(5.dp)
+    val borderColor = palette.foreground.copy(alpha = 0.14f)
+    val bottomBevelColor = palette.foreground.copy(alpha = 0.22f)
+    val glyphColor = palette.mutedText.copy(alpha = 0.85f)
     Box(
         modifier = Modifier
-            .height(22.dp)
-            .clip(shape)
-            .background(bgColor)
-            .border(0.75.dp, borderColor, shape)
-            .drawWithContent {
-                drawContent()
-                val stroke = 2.dp.toPx()
-                drawLine(
-                    color = bottomBevelColor,
-                    start = androidx.compose.ui.geometry.Offset(0f, size.height - stroke * 0.5f),
-                    end = androidx.compose.ui.geometry.Offset(size.width, size.height - stroke * 0.5f),
-                    strokeWidth = stroke,
-                )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "采纳建议"
             }
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 6.dp),
+            .padding(start = 7.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
-            color = if (emphasized) palette.foreground.copy(alpha = 0.86f) else palette.mutedText,
-            maxLines = 1,
-        )
+        Box(
+            modifier = Modifier
+                .width(24.dp)
+                .height(18.dp)
+                .clip(shape)
+                .border(0.75.dp, borderColor, shape)
+                .drawWithContent {
+                    drawContent()
+                    val stroke = 1.5.dp.toPx()
+                    drawLine(
+                        color = bottomBevelColor,
+                        start = Offset(0f, size.height - stroke * 0.5f),
+                        end = Offset(size.width, size.height - stroke * 0.5f),
+                        strokeWidth = stroke,
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(width = 11.dp, height = 9.dp)) {
+                val strokeW = 1.25.dp.toPx()
+                val cy = size.height * 0.5f
+                val arrowEnd = size.width * 0.68f
+                val headSpan = size.height * 0.28f
+                drawLine(
+                    color = glyphColor,
+                    start = Offset(size.width * 0.10f, cy),
+                    end = Offset(arrowEnd, cy),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                val chevron = Path().apply {
+                    moveTo(arrowEnd - headSpan, cy - headSpan)
+                    lineTo(arrowEnd, cy)
+                    lineTo(arrowEnd - headSpan, cy + headSpan)
+                }
+                drawPath(
+                    path = chevron,
+                    color = glyphColor,
+                    style = Stroke(
+                        width = strokeW,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+                drawLine(
+                    color = glyphColor,
+                    start = Offset(size.width * 0.90f, size.height * 0.18f),
+                    end = Offset(size.width * 0.90f, size.height * 0.82f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun T3SuggestionMicroDots(
+    count: Int,
+    activeIndex: Int,
+    onCycle: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = "切换建议"
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onCycle,
+            )
+            .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+    ) {
+        repeat(count.coerceAtMost(4)) { idx ->
+            val isActive = idx == activeIndex
+            val dotWidth by animateDpAsState(
+                targetValue = if (isActive) 10.dp else 3.5.dp,
+                animationSpec = tween(180),
+                label = "suggestion-dot-width",
+            )
+            Box(
+                modifier = Modifier
+                    .width(dotWidth)
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(
+                        palette.mutedText.copy(alpha = if (isActive) 0.55f else 0.22f),
+                    ),
+            )
+        }
     }
 }
 

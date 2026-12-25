@@ -467,13 +467,14 @@ fun AgyAccountQuotaCard(
             }
         }
 
-        if (!isArchived && quota != null && quota.credits.isNotEmpty()) {
+        val validCredits = quota?.credits.orEmpty().filter { !it.creditAmount.isNullOrBlank() }
+        if (!isArchived && validCredits.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                quota.credits.forEach { credit ->
+                validCredits.forEach { credit ->
                     QuotaPill(
                         text = formatCreditLabel(credit),
                         bg = palette.chrome,
@@ -484,7 +485,13 @@ fun AgyAccountQuotaCard(
         }
 
         if (!isArchived && quota != null) {
-            val checkedLabel = formatQuotaCheckedAgo(quota.checkedAt)
+            val checkedLabel = buildList {
+                if (quota.source == "hub") {
+                    val ms = quota.latencyMs?.takeIf { it > 0L }
+                    add(if (ms != null) "Hub 实时 · ${ms}ms" else "Hub 实时")
+                }
+                formatQuotaCheckedAgo(quota.checkedAt)?.let { add(it) }
+            }.joinToString(" · ").takeIf { it.isNotBlank() }
             val warningError = quota.error?.takeIf { it.isNotBlank() && quota.groups.isNotEmpty() }
             if (checkedLabel != null || warningError != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

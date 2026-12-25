@@ -77,10 +77,43 @@ export class EngineRouter {
     this.agyHub = agyHub;
     if (this.agyHub) {
       const hubClient = this.agyHub.getClient();
-      this.agy.setHubQuotaProvider(async (account) => {
+      const hostHome = path.resolve(os.homedir());
+      let cachedHubIdentity: { readonly email: string; readonly at: number } | null = null;
+      this.agy.setHubQuotaProvider(async (account, previous) => {
+        const isHostHome = path.resolve(account.homePath) === hostHome;
+        const acctEmail = account.email.trim().toLowerCase();
+        const now = Date.now();
+        // 非宿主目录的影子账号先用 30s 缓存的 Hub 邮箱快速拦截，避免每轮 10s 刷新产生多余 RPC
+        if (!isHostHome && cachedHubIdentity && now - cachedHubIdentity.at < 30_000) {
+          if (cachedHubIdentity.email && acctEmail && cachedHubIdentity.email !== acctEmail) {
+            return null;
+          }
+        }
         const alive = await hubClient.checkHealth().catch(() => false);
         if (!alive) return null;
         const t0 = Date.now();
+        if (!isHostHome) {
+          const userStatus = await hubClient.getUserStatus().catch(() => null);
+          const usObj =
+            userStatus && typeof userStatus.userStatus === "object" && userStatus.userStatus !== null
+              ? (userStatus.userStatus as Record<string, unknown>)
+              : null;
+          const hubEmail = typeof usObj?.email === "string" ? usObj.email.trim().toLowerCase() : "";
+          cachedHubIdentity = { email: hubEmail, at: Date.now() };
+          if (hubEmail && acctEmail && hubEmail !== acctEmail) {
+            return null;
+          }
+          const quotaSummary = await hubClient.retrieveUserQuotaSummary();
+          const latencyMs = Math.max(1, Date.now() - t0);
+          return parseHubQuotaResponse({
+            accountId: account.id,
+            quotaSummary,
+            userStatus,
+            previous,
+            requestedAtMs: Date.now(),
+            latencyMs,
+          });
+        }
         const [quotaSummary, userStatus] = await Promise.all([
           hubClient.retrieveUserQuotaSummary(),
           hubClient.getUserStatus().catch(() => null),
@@ -91,15 +124,12 @@ export class EngineRouter {
             ? (userStatus.userStatus as Record<string, unknown>)
             : null;
         const hubEmail = typeof usObj?.email === "string" ? usObj.email.trim().toLowerCase() : "";
-        const acctEmail = account.email.trim().toLowerCase();
-        const isHostHome = path.resolve(account.homePath) === path.resolve(os.homedir());
-        if (!isHostHome && hubEmail && acctEmail && hubEmail !== acctEmail) {
-          return null;
-        }
+        if (hubEmail) cachedHubIdentity = { email: hubEmail, at: Date.now() };
         return parseHubQuotaResponse({
           accountId: account.id,
           quotaSummary,
           userStatus,
+          previous,
           requestedAtMs: Date.now(),
           latencyMs,
         });

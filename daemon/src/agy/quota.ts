@@ -520,7 +520,10 @@ interface QuotaCacheMap {
   [accountId: string]: AgyAccountQuota;
 }
 
-export type HubQuotaProvider = (account: AgyAccount) => Promise<AgyAccountQuota | null>;
+export type HubQuotaProvider = (
+  account: AgyAccount,
+  previous?: AgyAccountQuota | null,
+) => Promise<AgyAccountQuota | null>;
 
 /**
  * 解析 `agy --hub` 的 `RetrieveUserQuotaSummary` + 可选 `GetUserStatus` 响应为标准 [AgyAccountQuota]。
@@ -706,7 +709,7 @@ export function parseHubQuotaResponse(opts: {
     planName,
     availablePromptCredits,
     availableFlowCredits,
-    modelQuotas,
+    modelQuotas: modelQuotas.length > 0 ? modelQuotas : (opts.previous?.modelQuotas ?? []),
   };
 }
 
@@ -914,7 +917,7 @@ export class AgyQuotaService {
 
       const promise = (async (): Promise<AgyAccountQuota | null> => {
         try {
-          const hubQuota = await this.hubQuotaProvider!(account);
+          const hubQuota = await this.hubQuotaProvider!(account, existing);
           if (hubQuota && hubQuota.groups.length > 0 && !hubQuota.error) {
             this.persistEntry(hubQuota);
             return hubQuota;
@@ -956,7 +959,7 @@ export class AgyQuotaService {
     // 优先走 agy --hub Connect-RPC 59ms 快路径（仅当 Hub 登录邮箱/主目录匹配该账号时命中，否则自动回退 CLI）
     if (this.hubQuotaProvider) {
       try {
-        const hubQuota = await this.hubQuotaProvider(account);
+        const hubQuota = await this.hubQuotaProvider(account, previous);
         if (hubQuota && hubQuota.groups.length > 0 && !hubQuota.error) {
           this.persistEntry(hubQuota);
           return hubQuota;

@@ -633,7 +633,7 @@ internal fun HubMarketplaceDetailSheet(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "此插件涉及云端账号 OAuth 授权。安装后若需登录，请按 `--hub` 官方授权码流程在浏览器打开登录链接并粘贴一次性授权码完成绑定。",
+                        text = "此插件涉及云端账号 OAuth 授权。安装后若需登录，请按 agy --hub 官方授权码流程在浏览器打开登录链接并粘贴一次性授权码完成绑定。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText,
                     )
@@ -642,7 +642,7 @@ internal fun HubMarketplaceDetailSheet(
 
             if ((detail?.sidecarsCount ?: 0) > 0) {
                 Text(
-                    text = "注：此插件包含 ${detail?.sidecarsCount} 个 Sidecar 组件；根据官方文档，`agy --hub` 模式仅运行其技能与 MCP 工具，不启动桌面端 Sidecar 面板。",
+                    text = "注：此插件包含 ${detail?.sidecarsCount} 个 Sidecar 组件；根据官方文档，agy --hub 模式仅运行其技能与 MCP 工具，不启动桌面端 Sidecar 面板。",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mutedText,
                 )

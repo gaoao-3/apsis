@@ -385,8 +385,9 @@ fun UsageScreen(
                         .clickable(enabled = !isSpinning) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (activeTab == UsageMainTab.QUOTA) {
-                                if (orderedAgyAccounts.isNotEmpty()) {
-                                    scope.launch { store.loadAgyQuotas(force = true) }
+                                scope.launch {
+                                    store.loadAgyQuotas(force = true)
+                                    liveClockMs = System.currentTimeMillis()
                                 }
                             } else {
                                 scope.launch {
@@ -2792,26 +2793,27 @@ private fun RefinedAgyAccountCard(
         val validCredits = remember(quota) {
             quota?.credits.orEmpty().filter { !it.creditAmount.isNullOrBlank() }
         }
-        val showPlanNameFallback = !quota?.planName.isNullOrBlank() && quota?.planTier.isNullOrBlank()
-        val hasExtraCredits = !isArchived && quota != null && (
+        val extraQuota = if (!isArchived) quota else null
+        val showPlanNameFallback = extraQuota != null && !extraQuota.planName.isNullOrBlank() && extraQuota.planTier.isNullOrBlank()
+        val hasExtraCredits = extraQuota != null && (
             validCredits.isNotEmpty() ||
-                quota.availablePromptCredits != null ||
-                quota.availableFlowCredits != null ||
+                extraQuota.availablePromptCredits != null ||
+                extraQuota.availableFlowCredits != null ||
                 showPlanNameFallback
         )
-        if (hasExtraCredits && quota != null) {
+        if (hasExtraCredits) {
             HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (showPlanNameFallback) {
-                    quota.planName?.let { QuotaPill("方案 $it", palette.well, palette.secondaryText) }
+                    extraQuota.planName?.let { QuotaPill("方案 $it", palette.well, palette.secondaryText) }
                 }
-                quota.availablePromptCredits?.let {
+                extraQuota.availablePromptCredits?.let {
                     QuotaPill("Prompt $it", palette.well, palette.secondaryText)
                 }
-                quota.availableFlowCredits?.let {
+                extraQuota.availableFlowCredits?.let {
                     QuotaPill("Flow $it", palette.well, palette.secondaryText)
                 }
                 validCredits.forEach { credit ->

@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -43,6 +44,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -2474,14 +2477,20 @@ private fun RefinedAgyAccountCard(
                     }
                 }
                 val checkedLabel = formatQuotaCheckedAgo(quota?.checkedAt)
+                val hubSourceTag = if (quota?.source == "hub") {
+                    if (quota.latencyMs != null && quota.latencyMs > 0L) "Hub · ${quota.latencyMs}ms" else "Hub 直连"
+                } else {
+                    null
+                }
                 val sub = buildList {
                     account.email.takeIf { it.isNotBlank() && it != account.displayName() }?.let { add(it) }
+                    if (hubSourceTag != null) add(hubSourceTag)
                     if (checkedLabel != null) add(checkedLabel)
                 }.joinToString(" · ")
                 if (sub.isNotBlank()) {
                     Text(
                         text = sub,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2561,15 +2570,110 @@ private fun RefinedAgyAccountCard(
             }
         }
 
-        if (!isArchived && quota != null && quota.credits.isNotEmpty()) {
+        if (!isArchived && quota != null && quota.modelQuotas.isNotEmpty()) {
+            var modelsExpanded by remember(account.id) { mutableStateOf(false) }
+            HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { modelsExpanded = !modelsExpanded }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "模型级余量 (${quota.modelQuotas.size})",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = palette.secondaryText,
+                    )
+                    Icon(
+                        imageVector = if (modelsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (modelsExpanded) "收起模型余量" else "展开模型余量",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                AnimatedVisibility(visible = modelsExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        quota.modelQuotas.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                pair.forEach { mq ->
+                                    val mqColor = quotaLevelColor(mq.remainingFraction, palette)
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(palette.well)
+                                            .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(mqColor),
+                                        )
+                                        Text(
+                                            text = mq.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = palette.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = formatQuotaPercent(mq.remainingFraction),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = mqColor,
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val hasExtraCredits = !isArchived && quota != null && (
+            quota.credits.isNotEmpty() ||
+                quota.availablePromptCredits != null ||
+                quota.availableFlowCredits != null ||
+                !quota.planName.isNullOrBlank()
+        )
+        if (hasExtraCredits && quota != null) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                quota.planName?.takeIf { it.isNotBlank() }?.let {
+                    QuotaPill("方案 $it", palette.well, palette.secondaryText)
+                }
+                quota.availablePromptCredits?.let {
+                    QuotaPill("Prompt $it", palette.well, palette.secondaryText)
+                }
+                quota.availableFlowCredits?.let {
+                    QuotaPill("Flow $it", palette.well, palette.secondaryText)
+                }
                 quota.credits.forEach { credit ->
                     val label = if (credit.creditType.equals("GOOGLE_ONE_AI", ignoreCase = true)) "AI 积分" else credit.creditType
                     val amt = credit.creditAmount?.trim().takeUnless { it.isNullOrEmpty() } ?: "0"
-                    QuotaPill("$label: $amt", palette.cardAlt, palette.secondaryText)
+                    QuotaPill("$label: $amt", palette.well, palette.secondaryText)
                 }
             }
         }
@@ -2583,23 +2687,34 @@ private fun RefinedQuotaGroupSection(
 ) {
     val bottleneck = group.buckets.minOfOrNull { it.remainingFraction }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = group.displayName,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (bottleneck != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "瓶颈 ${formatQuotaPercent(bottleneck)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
+                    text = group.displayName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (bottleneck != null) {
+                    Text(
+                        text = "瓶颈 ${formatQuotaPercent(bottleneck)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = palette.mutedText,
+                    )
+                }
+            }
+            group.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                Text(
+                    text = desc,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

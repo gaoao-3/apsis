@@ -465,6 +465,125 @@ export class HubConnectClient {
     return this.unary("UpdatePermissionSettings", input, { idempotent: true });
   }
 
+  retrieveUserQuotaSummary(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("RetrieveUserQuotaSummary", input, { idempotent: true, timeoutMs: 10_000 });
+  }
+
+  getUserStatus(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetUserStatus", input, { idempotent: true, timeoutMs: 10_000 });
+  }
+
+  getMcpServerStates(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetMcpServerStates", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  getAllPlugins(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetAllPlugins", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  getAllSkills(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetAllSkills", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  getAllRules(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetAllRules", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  searchMarketplace(
+    query = "",
+  ): Promise<Record<string, unknown>> {
+    return this.unary("SearchMarketplace", { query }, { idempotent: true, timeoutMs: 12_000 });
+  }
+
+  getMarketplaceFeatured(): Promise<Record<string, unknown>> {
+    return this.unary("GetMarketplaceFeatured", {}, { idempotent: true, timeoutMs: 12_000 });
+  }
+
+  getMarketplaceCustomization(
+    id: string,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetMarketplaceCustomization", { id }, { idempotent: true, timeoutMs: 12_000 });
+  }
+
+  getMarketplacePluginUpdates(): Promise<Record<string, unknown>> {
+    return this.unary("GetMarketplacePluginUpdates", {}, { idempotent: true, timeoutMs: 10_000 });
+  }
+
+  installCustomization(input: {
+    readonly id: string;
+    readonly bundleId?: string;
+    readonly isUpgrade?: boolean;
+    readonly excludedMemberIds?: readonly string[];
+  }): Promise<Record<string, unknown>> {
+    return this.unary("InstallCustomization", input, { idempotent: false, timeoutMs: 60_000 });
+  }
+
+  deletePlugin(pluginId: string): Promise<Record<string, unknown>> {
+    return this.unary("DeletePlugin", { pluginId }, { idempotent: false, timeoutMs: 20_000 });
+  }
+
+  listCustomMarketplaces(): Promise<Record<string, unknown>> {
+    return this.unary("ListCustomMarketplaces", {}, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  addCustomMarketplace(input: {
+    readonly source: string;
+    readonly gitRef?: string;
+    readonly sparsePaths?: readonly string[];
+    readonly autoSync?: boolean;
+    readonly validateOnly?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "AddCustomMarketplace",
+      {
+        source: input.source,
+        gitRef: input.gitRef ?? "",
+        sparsePaths: input.sparsePaths ?? [],
+        autoSync: input.autoSync ?? false,
+        validateOnly: input.validateOnly ?? false,
+      },
+      { idempotent: false, timeoutMs: 30_000 },
+    );
+  }
+
+  syncCustomMarketplace(name: string): Promise<Record<string, unknown>> {
+    return this.unary("SyncCustomMarketplace", { name }, { idempotent: true, timeoutMs: 30_000 });
+  }
+
+  removeCustomMarketplace(name: string): Promise<Record<string, unknown>> {
+    return this.unary("RemoveCustomMarketplace", { name }, { idempotent: false, timeoutMs: 15_000 });
+  }
+
+  listPluginPermissionGrants(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("ListPluginPermissionGrants", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  revokePluginPermissionGrant(
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("RevokePluginPermissionGrant", input, { idempotent: false, timeoutMs: 10_000 });
+  }
+
+  listPluginAuthProviders(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("ListPluginAuthProviders", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
   requestAgentStatePageUpdate(input: {
     conversationId: string;
     subscriberId: string;

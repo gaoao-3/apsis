@@ -31,6 +31,14 @@ export interface AgyQuotaCredit {
   readonly minimumCreditAmountForUsage: string | null;
 }
 
+export interface AgyModelQuotaItem {
+  readonly modelId: string;
+  readonly label: string;
+  readonly remainingFraction: number;
+  readonly resetTime: string | null;
+  readonly tagTitle: string | null;
+}
+
 export interface AgyAccountQuota {
   readonly accountId: string;
   readonly planTier: string | null;
@@ -40,6 +48,13 @@ export interface AgyAccountQuota {
   readonly credits: readonly AgyQuotaCredit[];
   readonly checkedAt: string;
   readonly error: string | null;
+  /** 查询来源：`hub`（59ms Connect-RPC 快路径）或 `cli`（agy usage 子进程）。 */
+  readonly source?: "hub" | "cli";
+  readonly latencyMs?: number | null;
+  readonly planName?: string | null;
+  readonly availablePromptCredits?: number | null;
+  readonly availableFlowCredits?: number | null;
+  readonly modelQuotas?: readonly AgyModelQuotaItem[];
 }
 
 export interface AgyRuntimeSpec {
@@ -505,10 +520,200 @@ interface QuotaCacheMap {
   [accountId: string]: AgyAccountQuota;
 }
 
+export type HubQuotaProvider = (account: AgyAccount) => Promise<AgyAccountQuota | null>;
+
+/**
+ * 解析 `agy --hub` 的 `RetrieveUserQuotaSummary` + 可选 `GetUserStatus` 响应为标准 [AgyAccountQuota]。
+ * 纯函数，零副作用，便于单测验证。
+ */
+export function parseHubQuotaResponse(opts: {
+  readonly accountId: string;
+  readonly quotaSummary: Record<string, unknown> | null;
+  readonly userStatus?: Record<string, unknown> | null;
+  readonly previous?: AgyAccountQuota | null;
+  readonly requestedAtMs: number;
+  readonly latencyMs?: number | null;
+}): AgyAccountQuota | null {
+  const checkedAt = new Date(opts.requestedAtMs).toISOString();
+  const root =
+    opts.quotaSummary && typeof opts.quotaSummary.response === "object" && opts.quotaSummary.response !== null
+      ? (opts.quotaSummary.response as Record<string, unknown>)
+      : opts.quotaSummary;
+  const rawGroups = Array.isArray(root?.groups) ? root.groups : [];
+  const groups: AgyQuotaGroup[] = [];
+
+  for (const rawGroup of rawGroups) {
+    if (!rawGroup || typeof rawGroup !== "object") continue;
+    const g = rawGroup as Record<string, unknown>;
+    const displayName = typeof g.displayName === "string" ? g.displayName.trim() : "";
+    if (!displayName) continue;
+    const groupDesc = typeof g.description === "string" && g.description.trim() ? g.description.trim() : null;
+    const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+    const buckets: AgyQuotaBucket[] = [];
+    for (const rawBucket of rawBuckets) {
+      if (!rawBucket || typeof rawBucket !== "object") continue;
+      const b = rawBucket as Record<string, unknown>;
+      const fraction =
+        typeof b.remainingFraction === "number" ? clampFraction(b.remainingFraction) : null;
+      if (fraction === null) continue;
+      const bucketDisplay =
+        typeof b.displayName === "string" && b.displayName.trim() ? b.displayName.trim() : "Limit";
+      const windowRaw = typeof b.window === "string" ? b.window.trim().toLowerCase() : "";
+      const window: AgyQuotaWindowKind =
+        windowRaw === "5h" || windowRaw === "weekly"
+          ? windowRaw
+          : detectWindowKind(`${windowRaw} ${bucketDisplay}`);
+      const bucketId =
+        typeof b.bucketId === "string" && b.bucketId.trim()
+          ? b.bucketId.trim()
+          : `${slugifyId(displayName)}-${window}-${buckets.length}`;
+      const resetTime = parseResetTimestamp(
+        typeof b.resetTime === "string" ? b.resetTime : undefined,
+        window,
+        fraction,
+        opts.requestedAtMs,
+      );
+      const description =
+        typeof b.description === "string" && b.description.trim() ? b.description.trim() : null;
+      buckets.push({
+        bucketId,
+        displayName: bucketDisplay,
+        window,
+        remainingFraction: fraction,
+        resetTime,
+        description,
+      });
+    }
+    if (buckets.length > 0) {
+      groups.push({ displayName, description: groupDesc, buckets });
+    }
+  }
+
+  const us =
+    opts.userStatus && typeof opts.userStatus.userStatus === "object" && opts.userStatus.userStatus !== null
+      ? (opts.userStatus.userStatus as Record<string, unknown>)
+      : opts.userStatus;
+  const userTierObj =
+    us && typeof us.userTier === "object" && us.userTier !== null
+      ? (us.userTier as Record<string, unknown>)
+      : null;
+  const planStatusObj =
+    us && typeof us.planStatus === "object" && us.planStatus !== null
+      ? (us.planStatus as Record<string, unknown>)
+      : null;
+  const planInfoObj =
+    planStatusObj && typeof planStatusObj.planInfo === "object" && planStatusObj.planInfo !== null
+      ? (planStatusObj.planInfo as Record<string, unknown>)
+      : null;
+
+  const planTier =
+    (typeof userTierObj?.name === "string" && userTierObj.name.trim()) ||
+    opts.previous?.planTier ||
+    null;
+  const planTierId =
+    (typeof userTierObj?.id === "string" && userTierObj.id.trim()) ||
+    opts.previous?.planTierId ||
+    null;
+  const planName =
+    (typeof planInfoObj?.planName === "string" && planInfoObj.planName.trim()) ||
+    opts.previous?.planName ||
+    null;
+  const availablePromptCredits =
+    typeof planStatusObj?.availablePromptCredits === "number" && Number.isFinite(planStatusObj.availablePromptCredits)
+      ? planStatusObj.availablePromptCredits
+      : (opts.previous?.availablePromptCredits ?? null);
+  const availableFlowCredits =
+    typeof planStatusObj?.availableFlowCredits === "number" && Number.isFinite(planStatusObj.availableFlowCredits)
+      ? planStatusObj.availableFlowCredits
+      : (opts.previous?.availableFlowCredits ?? null);
+
+  const credits: AgyQuotaCredit[] = [];
+  if (Array.isArray(userTierObj?.availableCredits)) {
+    for (const rawCred of userTierObj.availableCredits) {
+      if (!rawCred || typeof rawCred !== "object") continue;
+      const c = rawCred as Record<string, unknown>;
+      const creditType = typeof c.creditType === "string" ? c.creditType.trim() : "";
+      if (!creditType) continue;
+      credits.push({
+        creditType,
+        creditAmount:
+          typeof c.creditAmount === "string" || typeof c.creditAmount === "number"
+            ? String(c.creditAmount)
+            : null,
+        minimumCreditAmountForUsage:
+          typeof c.minimumCreditAmountForUsage === "string" || typeof c.minimumCreditAmountForUsage === "number"
+            ? String(c.minimumCreditAmountForUsage)
+            : null,
+      });
+    }
+  }
+
+  const modelQuotas: AgyModelQuotaItem[] = [];
+  const seenModels = new Set<string>();
+  const cfgData =
+    us && typeof us.cascadeModelConfigData === "object" && us.cascadeModelConfigData !== null
+      ? (us.cascadeModelConfigData as Record<string, unknown>)
+      : null;
+  if (Array.isArray(cfgData?.clientModelConfigs)) {
+    for (const rawCfg of cfgData.clientModelConfigs) {
+      if (!rawCfg || typeof rawCfg !== "object") continue;
+      const cfg = rawCfg as Record<string, unknown>;
+      const qi =
+        typeof cfg.quotaInfo === "object" && cfg.quotaInfo !== null
+          ? (cfg.quotaInfo as Record<string, unknown>)
+          : null;
+      const fraction =
+        typeof qi?.remainingFraction === "number" ? clampFraction(qi.remainingFraction) : null;
+      if (fraction === null) continue;
+      const label = typeof cfg.label === "string" ? cfg.label.trim() : "";
+      const modelId = typeof cfg.modelId === "string" && cfg.modelId.trim() ? cfg.modelId.trim() : label;
+      if (!modelId || seenModels.has(modelId)) continue;
+      seenModels.add(modelId);
+      // 合并同一模型家族不同思考档位（如 Neon High/XHigh/Medium/Low 共享同一 quotaInfo），避免 23 行冗余
+      const familyKey = label.replace(/\s*\((?:Low|Medium|High|XHigh|Extra)\)\s*$/i, "").trim() || label;
+      if (seenModels.has(`family:${familyKey}`)) continue;
+      seenModels.add(`family:${familyKey}`);
+      const resetTime = parseResetTimestamp(
+        typeof qi?.resetTime === "string" ? qi.resetTime : undefined,
+        "other",
+        fraction,
+        opts.requestedAtMs,
+      );
+      modelQuotas.push({
+        modelId,
+        label: familyKey,
+        remainingFraction: fraction,
+        resetTime,
+        tagTitle: typeof cfg.tagTitle === "string" && cfg.tagTitle.trim() ? cfg.tagTitle.trim() : null,
+      });
+    }
+  }
+
+  if (groups.length === 0) return null;
+
+  return {
+    accountId: opts.accountId,
+    planTier,
+    planTierId,
+    projectId: opts.previous?.projectId ?? null,
+    groups,
+    credits: credits.length > 0 ? credits : (opts.previous?.credits ?? []),
+    checkedAt,
+    error: null,
+    source: "hub",
+    latencyMs: opts.latencyMs ?? null,
+    planName,
+    availablePromptCredits,
+    availableFlowCredits,
+    modelQuotas,
+  };
+}
+
 export interface AgyQuotaServiceOptions {
   readonly dataDir: string;
   readonly resolveRuntime: () => AgyRuntimeSpec;
   readonly runUsageImpl?: (homePath: string, runtime: AgyRuntimeSpec) => Promise<string>;
+  readonly queryHubQuotaImpl?: HubQuotaProvider;
   readonly nowImpl?: () => number;
   readonly ttlMs?: number;
 }
@@ -527,6 +732,7 @@ export class AgyQuotaService {
   private readonly settingsFile: string;
   private readonly resolveRuntime: () => AgyRuntimeSpec;
   private readonly runUsageImpl: (homePath: string, runtime: AgyRuntimeSpec) => Promise<string>;
+  private hubQuotaProvider: HubQuotaProvider | null;
   private readonly nowImpl: () => number;
   private readonly fixedTtlMs: number | null;
   private refreshIntervalMinutes: number | null = null;
@@ -538,8 +744,13 @@ export class AgyQuotaService {
     this.settingsFile = path.join(options.dataDir, "agy-quota-settings.json");
     this.resolveRuntime = options.resolveRuntime;
     this.runUsageImpl = options.runUsageImpl ?? defaultRunUsageViaAgy;
+    this.hubQuotaProvider = options.queryHubQuotaImpl ?? null;
     this.nowImpl = options.nowImpl ?? (() => Date.now());
     this.fixedTtlMs = options.ttlMs ?? null;
+  }
+
+  setHubQuotaProvider(provider: HubQuotaProvider | null): void {
+    this.hubQuotaProvider = provider;
   }
 
   getRefreshIntervalMinutes(): number {
@@ -675,6 +886,20 @@ export class AgyQuotaService {
   ): Promise<AgyAccountQuota> {
     const requestedAtMs = this.nowImpl();
     const checkedAt = new Date(requestedAtMs).toISOString();
+
+    // 优先走 agy --hub Connect-RPC 59ms 快路径（仅当 Hub 登录邮箱/主目录匹配该账号时命中，否则自动回退 CLI）
+    if (this.hubQuotaProvider) {
+      try {
+        const hubQuota = await this.hubQuotaProvider(account);
+        if (hubQuota && hubQuota.groups.length > 0 && !hubQuota.error) {
+          this.persistEntry(hubQuota);
+          return hubQuota;
+        }
+      } catch {
+        // Hub 未就绪或超时时静默回退官方 CLI
+      }
+    }
+
     try {
       const stdout = await this.runUsageImpl(account.homePath, this.resolveRuntime());
       const groups = parseAgyUsage(stdout, requestedAtMs);
@@ -691,6 +916,8 @@ export class AgyQuotaService {
         credits: previous?.credits ?? [],
         checkedAt,
         error: null,
+        source: "cli",
+        latencyMs: Math.max(0, this.nowImpl() - requestedAtMs),
       };
       this.persistEntry(quota);
       return quota;
@@ -772,6 +999,12 @@ function parseCacheFile(file: string): QuotaCacheMap {
       credits: Array.isArray(entry.credits) ? entry.credits : [],
       checkedAt: entry.checkedAt,
       error: typeof entry.error === "string" ? entry.error : null,
+      ...(entry.source === "hub" || entry.source === "cli" ? { source: entry.source } : {}),
+      ...(typeof entry.latencyMs === "number" ? { latencyMs: entry.latencyMs } : {}),
+      ...(typeof entry.planName === "string" ? { planName: entry.planName } : {}),
+      ...(typeof entry.availablePromptCredits === "number" ? { availablePromptCredits: entry.availablePromptCredits } : {}),
+      ...(typeof entry.availableFlowCredits === "number" ? { availableFlowCredits: entry.availableFlowCredits } : {}),
+      ...(Array.isArray(entry.modelQuotas) ? { modelQuotas: entry.modelQuotas } : {}),
     };
   }
   return out;

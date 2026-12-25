@@ -29,6 +29,8 @@ const SAFE_NAME_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLI_TIMEOUT_MS = 12_000;
 
+export type AgyMcpRuntimeStatus = "ready" | "error" | "connecting" | "disabled" | "unknown";
+
 export interface AgyMcpServerInfo {
   readonly name: string;
   readonly transport: "stdio" | "http" | "sse" | "plugin";
@@ -38,6 +40,12 @@ export interface AgyMcpServerInfo {
   readonly envKeys: readonly string[];
   readonly source: string;
   readonly readOnly: boolean;
+  /** 来自 agy --hub `GetMcpServerStates` 的实时运行态（Hub 离线时省略）。 */
+  readonly runtimeStatus?: AgyMcpRuntimeStatus;
+  readonly serverVersion?: string | null;
+  readonly toolsCount?: number;
+  readonly toolNames?: readonly string[];
+  readonly toolErrors?: readonly string[];
 }
 
 export interface AgyPluginHookDetail {
@@ -59,6 +67,17 @@ export interface AgyPluginInfo {
   readonly mcpServers: readonly string[];
   readonly hooks: readonly string[];
   readonly hookDetails?: readonly AgyPluginHookDetail[];
+  /** 来自 agy --hub `GetAllPlugins` 与更新检查的富元数据。 */
+  readonly displayName?: string | null;
+  readonly description?: string | null;
+  readonly readme?: string | null;
+  readonly logoUrl?: string | null;
+  readonly isBuiltin?: boolean;
+  readonly marketplaceId?: string | null;
+  readonly updateAvailableVersion?: string | null;
+  readonly sidecarsCount?: number;
+  readonly homepage?: string | null;
+  readonly repository?: string | null;
 }
 
 export type AgyCustomizationKind = "rule" | "skill" | "hook" | "agent" | "command";
@@ -109,6 +128,10 @@ export interface AgyCapabilitiesOverview {
   readonly plugins: readonly AgyPluginInfo[];
   readonly customizations: readonly AgyCustomizationItem[];
   readonly storage: AgyStorageSummary;
+  /** 是否已直连本机 agy --hub 实时控制面。 */
+  readonly hubConnected?: boolean;
+  /** 来自 Hub `GetPermissionSettings` 的全局权限预设。 */
+  readonly hubPermissionPreset?: string | null;
 }
 
 export interface AddAgyMcpServerInput {
@@ -753,6 +776,10 @@ export class AgyCapabilitiesService {
     } catch {
       return null;
     }
+  }
+
+  invalidatePluginsCache(): void {
+    this.pluginsCache = null;
   }
 
   async listPlugins(force = false): Promise<AgyPluginInfo[]> {

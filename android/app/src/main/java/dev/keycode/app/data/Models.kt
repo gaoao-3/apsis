@@ -318,6 +318,16 @@ data class AgyQuotaCredit(
 
 @Immutable
 @Serializable
+data class AgyModelQuotaItem(
+    val modelId: String,
+    val label: String,
+    val remainingFraction: Double,
+    val resetTime: String? = null,
+    val tagTitle: String? = null,
+)
+
+@Immutable
+@Serializable
 data class AgyAccountQuota(
     val accountId: String,
     val planTier: String? = null,
@@ -327,6 +337,12 @@ data class AgyAccountQuota(
     val credits: List<AgyQuotaCredit> = emptyList(),
     val checkedAt: String = "",
     val error: String? = null,
+    val source: String? = null,
+    val latencyMs: Long? = null,
+    val planName: String? = null,
+    val availablePromptCredits: Int? = null,
+    val availableFlowCredits: Int? = null,
+    val modelQuotas: List<AgyModelQuotaItem> = emptyList(),
 )
 
 @Serializable
@@ -1656,6 +1672,11 @@ data class AgyMcpServerInfo(
     val envKeys: List<String> = emptyList(),
     val source: String = "global",
     val readOnly: Boolean = false,
+    val runtimeStatus: String? = null, // "ready" | "error" | "connecting" | "disabled" | "unknown"
+    val serverVersion: String? = null,
+    val toolsCount: Int? = null,
+    val toolNames: List<String> = emptyList(),
+    val toolErrors: List<String> = emptyList(),
 )
 
 @Immutable
@@ -1670,6 +1691,16 @@ data class AgyPluginInfo(
     val rules: List<String> = emptyList(),
     val mcpServers: List<String> = emptyList(),
     val hooks: List<String> = emptyList(),
+    val displayName: String? = null,
+    val description: String? = null,
+    val readme: String? = null,
+    val logoUrl: String? = null,
+    val isBuiltin: Boolean = false,
+    val marketplaceId: String? = null,
+    val updateAvailableVersion: String? = null,
+    val sidecarsCount: Int = 0,
+    val homepage: String? = null,
+    val repository: String? = null,
 )
 
 @Immutable
@@ -1734,6 +1765,124 @@ data class AgyCapabilitiesOverview(
     val plugins: List<AgyPluginInfo> = emptyList(),
     val customizations: List<AgyCustomizationItem> = emptyList(),
     val storage: AgyStorageSummary = AgyStorageSummary(),
+    val hubConnected: Boolean = false,
+    val hubPermissionPreset: String? = null,
+)
+
+// --- Antigravity Hub 插件商店、自定义市场与全局权限 ---
+
+@Immutable
+@Serializable
+data class HubMarketplaceGroup(
+    val id: String = "",
+    val displayName: String = "",
+    val description: String = "",
+    val count: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class HubMarketplaceItem(
+    val id: String = "",
+    val marketplace: String = "",
+    val displayName: String = "",
+    val description: String = "",
+    val logoUrl: String? = null,
+    val version: String? = null,
+    val author: String? = null,
+    val homepage: String? = null,
+    val repository: String? = null,
+    val featured: Boolean = false,
+    val categoryIds: List<String> = emptyList(),
+    val installed: Boolean = false,
+    val installedPluginName: String? = null,
+    val installedVersion: String? = null,
+    val updateAvailable: Boolean = false,
+    val latestVersion: String? = null,
+    val isBuiltin: Boolean = false,
+    val requiresOAuthHint: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubCustomMarketplaceInfo(
+    val name: String = "",
+    val source: String = "",
+    val gitRef: String = "",
+    val autoSync: Boolean = false,
+    val pluginCount: Int = 0,
+    val lastSyncedAt: String? = null,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubMarketplaceCatalog(
+    val hubConnected: Boolean = false,
+    val totalCount: Int = 0,
+    val featuredIds: List<String> = emptyList(),
+    val groups: List<HubMarketplaceGroup> = emptyList(),
+    val items: List<HubMarketplaceItem> = emptyList(),
+    val customMarketplaces: List<HubCustomMarketplaceInfo> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubMarketplaceItemDetail(
+    val item: HubMarketplaceItem = HubMarketplaceItem(),
+    val readme: String? = null,
+    val skills: List<String> = emptyList(),
+    val mcpServers: List<String> = emptyList(),
+    val sidecarsCount: Int = 0,
+    val suggestedPrompts: List<String> = emptyList(),
+    val authProviders: List<String> = emptyList(),
+)
+
+@Serializable
+data class HubMarketplaceInstallResponse(
+    val ok: Boolean = true,
+    val id: String = "",
+    val isUpgrade: Boolean = false,
+    val requiresOAuthHint: Boolean = false,
+)
+
+@Serializable
+data class HubPluginUninstallResponse(
+    val ok: Boolean = true,
+    val pluginId: String = "",
+)
+
+@Serializable
+data class HubAddCustomMarketplaceResponse(
+    val ok: Boolean = true,
+    val marketplaces: List<HubCustomMarketplaceInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubPermissionPresetOption(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubPluginPermissionGrant(
+    val id: String = "",
+    val pluginName: String = "",
+    val scope: String = "",
+    val description: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubPermissionsState(
+    val hubConnected: Boolean = false,
+    val globalPreset: String? = null,
+    val availablePresets: List<HubPermissionPresetOption> = emptyList(),
+    val pluginGrants: List<HubPluginPermissionGrant> = emptyList(),
 )
 
 @Serializable

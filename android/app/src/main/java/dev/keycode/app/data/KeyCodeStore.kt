@@ -2311,10 +2311,26 @@ class KeyCodeStore(private val appContext: Context) {
                     }
                     if (patchById.isNotEmpty() || res.refreshIntervalMinutes != null) {
                         _state.update { cur ->
-                            cur.copy(
-                                agyAccounts = cur.agyAccounts.map { acc ->
+                            val updatedAccounts = if (cur.agyAccounts.isEmpty() && patchById.isNotEmpty()) {
+                                patchById.values.map { q ->
+                                    AgyAccountInfo(
+                                        id = q.accountId,
+                                        email = q.planName ?: "Antigravity Hub",
+                                        enabled = true,
+                                        isDefault = true,
+                                        label = "Hub 本机账号",
+                                        healthStatus = "ok",
+                                        quota = q,
+                                    )
+                                }
+                            } else {
+                                cur.agyAccounts.map { acc ->
                                     patchById[acc.id]?.let { acc.copy(quota = it) } ?: acc
-                                },
+                                }
+                            }
+                            cur.copy(
+                                agyAccounts = updatedAccounts,
+                                defaultAgyAccountId = cur.defaultAgyAccountId ?: updatedAccounts.firstOrNull()?.id,
                                 agyQuotaRefreshIntervalMinutes = res.refreshIntervalMinutes ?: cur.agyQuotaRefreshIntervalMinutes,
                             )
                         }

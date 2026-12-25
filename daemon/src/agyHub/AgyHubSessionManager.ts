@@ -157,6 +157,10 @@ export class AgyHubSessionManager {
       });
   }
 
+  getClient(): HubConnectClient {
+    return this.client;
+  }
+
   isHubChannelId(channelId: string | null | undefined): boolean {
     if (!channelId) return false;
     if (channelId === this.channelId) {

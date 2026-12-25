@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -86,6 +87,9 @@ import dev.keycode.app.data.AgyMcpServerInfo
 import dev.keycode.app.data.AgyPluginInfo
 import dev.keycode.app.data.AgyStorageSummary
 import dev.keycode.app.data.AgyStoredConversationInfo
+import dev.keycode.app.data.HubMarketplaceCatalog
+import dev.keycode.app.data.HubMarketplaceItem
+import dev.keycode.app.data.HubPermissionsState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
@@ -191,9 +195,10 @@ private fun copyTextToClipboard(context: Context, label: String, text: String) {
 
 private enum class AgyCapTab(val label: String) {
     MCP("MCP"),
-    PLUGINS("插件"),
+    PLUGINS("已装"),
+    MARKETPLACE("商店"),
     CUSTOMIZATIONS("规则技能"),
-    STORAGE("存储 CLI"),
+    STORAGE("权限存储"),
 }
 
 private data class CustomizationModalRequest(
@@ -265,6 +270,45 @@ fun AntigravityCapabilitiesSheet(
     var changelogLoading by remember { mutableStateOf(false) }
     var changelogText by remember { mutableStateOf<String?>(null) }
 
+    // Hub Marketplace & Permissions state
+    var marketplaceCatalog by remember(cacheKey) { mutableStateOf<HubMarketplaceCatalog?>(null) }
+    var marketplaceLoading by remember { mutableStateOf(false) }
+    var marketplaceError by remember { mutableStateOf<String?>(null) }
+    var marketplaceReloadNonce by remember { mutableIntStateOf(0) }
+    var forceMarketplaceReload by remember { mutableStateOf(false) }
+    var viewingMarketplaceItem by remember { mutableStateOf<HubMarketplaceItem?>(null) }
+    var showCustomMarketplacesDialog by remember { mutableStateOf(false) }
+    var customMarketplaceBusy by remember { mutableStateOf(false) }
+    var viewingPluginReadme by remember { mutableStateOf<AgyPluginInfo?>(null) }
+    var pendingUninstallPlugin by remember { mutableStateOf<AgyPluginInfo?>(null) }
+    var hubPermissions by remember(cacheKey) { mutableStateOf<HubPermissionsState?>(null) }
+    var permissionsLoading by remember { mutableStateOf(false) }
+    var permissionsUpdating by remember { mutableStateOf(false) }
+    var permissionsReloadNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(activeTab, cacheKey, marketplaceReloadNonce) {
+        if (activeTab != AgyCapTab.MARKETPLACE && marketplaceReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        val force = forceMarketplaceReload
+        forceMarketplaceReload = false
+        if (!force && marketplaceCatalog != null && marketplaceReloadNonce == 0) return@LaunchedEffect
+        marketplaceLoading = true
+        marketplaceError = null
+        runCatching { store.api.fetchHubMarketplace(creds, force = force) }
+            .onSuccess { marketplaceCatalog = it }
+            .onFailure { marketplaceError = it.message ?: "加载插件商店失败" }
+        marketplaceLoading = false
+    }
+
+    LaunchedEffect(activeTab, cacheKey, permissionsReloadNonce) {
+        if (activeTab != AgyCapTab.STORAGE && permissionsReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        permissionsLoading = true
+        runCatching { store.api.fetchHubPermissions(creds) }
+            .onSuccess { hubPermissions = it }
+        permissionsLoading = false
+    }
+
     LaunchedEffect(cacheKey, reloadNonce) {
         val cached = AgyCapabilitiesOverviewCache.get(cacheKey)
         if (cached != null && overview == null) {
@@ -334,6 +378,9 @@ fun AntigravityCapabilitiesSheet(
                         overview?.cliVersion?.let { ver ->
                             append("agy v$ver · ")
                         }
+                        if (overview?.hubConnected == true) {
+                            append("Hub 直连 · ")
+                        }
                         val ws = overview?.workspacePath?.substringAfterLast('/')
                         if (!ws.isNullOrBlank()) {
                             append("项目：$ws")
@@ -346,7 +393,7 @@ fun AntigravityCapabilitiesSheet(
                     }
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.secondaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -357,10 +404,16 @@ fun AntigravityCapabilitiesSheet(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         triggerReload(force = true)
+                        if (activeTab == AgyCapTab.MARKETPLACE) {
+                            forceMarketplaceReload = true
+                            marketplaceReloadNonce++
+                        } else if (activeTab == AgyCapTab.STORAGE) {
+                            permissionsReloadNonce++
+                        }
                     },
-                    enabled = !refreshing,
+                    enabled = !refreshing && !marketplaceLoading,
                 ) {
-                    if (refreshing) {
+                    if (refreshing || marketplaceLoading) {
                         CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(
@@ -381,26 +434,27 @@ fun AntigravityCapabilitiesSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // 4-Tab selector
+            // 5-Tab selector（静墨低对比选中态）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 AgyCapTab.entries.forEach { tab ->
                     val selected = activeTab == tab
                     val count = when (tab) {
                         AgyCapTab.MCP -> overview?.mcpServers?.size
                         AgyCapTab.PLUGINS -> overview?.plugins?.size
+                        AgyCapTab.MARKETPLACE -> marketplaceCatalog?.totalCount?.takeIf { it > 0 }
                         AgyCapTab.CUSTOMIZATIONS -> overview?.customizations?.size
                         AgyCapTab.STORAGE -> null
                     }
-                    val label = if (count != null) "${tab.label} ($count)" else tab.label
+                    val label = if (count != null) "${tab.label} $count" else tab.label
                     val shape = RoundedCornerShape(999.dp)
-                    val bg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.card
-                    val borderColor = if (selected) palette.accent else palette.border
-                    val textColor = if (selected) palette.accent else palette.secondaryText
+                    val bg = if (selected) palette.selected else palette.well
+                    val borderColor = if (selected) palette.border else palette.hairline
+                    val textColor = if (selected) palette.foreground else palette.secondaryText
                     Box(
                         modifier = Modifier
                             .clip(shape)
@@ -415,7 +469,8 @@ fun AntigravityCapabilitiesSheet(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontFeatureSettings = "tnum",
                             ),
                             color = textColor,
                             maxLines = 1,
@@ -540,7 +595,33 @@ fun AntigravityCapabilitiesSheet(
                             AgyPluginsTabContent(
                                 modifier = Modifier.weight(1f),
                                 plugins = data.plugins,
+                                hubConnected = data.hubConnected,
                                 mutatingKeys = mutatingKeys,
+                                onOpenMarketplace = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeTab = AgyCapTab.MARKETPLACE
+                                },
+                                onOpenReadme = { plugin -> viewingPluginReadme = plugin },
+                                onUpgradePlugin = { plugin ->
+                                    val mpId = plugin.marketplaceId ?: return@AgyPluginsTabContent
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        val key = "plugin:${plugin.name}"
+                                        mutatingKeys = mutatingKeys + key
+                                        runCatching {
+                                            store.api.installHubMarketplacePlugin(creds, mpId, isUpgrade = true)
+                                        }.onSuccess {
+                                            Toast.makeText(context, "已升级 ${plugin.displayName ?: plugin.name}", Toast.LENGTH_SHORT).show()
+                                            triggerReload(force = true)
+                                            forceMarketplaceReload = true
+                                            marketplaceReloadNonce++
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "升级插件失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        mutatingKeys = mutatingKeys - key
+                                    }
+                                },
+                                onRequestUninstall = { plugin -> pendingUninstallPlugin = plugin },
                                 onTogglePlugin = { plugin, enabled ->
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -561,6 +642,48 @@ fun AntigravityCapabilitiesSheet(
                                         mutatingKeys = mutatingKeys - key
                                     }
                                 },
+                            )
+                        }
+
+                        AgyCapTab.MARKETPLACE -> {
+                            HubMarketplaceTabContent(
+                                modifier = Modifier.weight(1f),
+                                catalog = marketplaceCatalog,
+                                loading = marketplaceLoading,
+                                errorMsg = marketplaceError,
+                                mutatingIds = mutatingKeys,
+                                onRetry = {
+                                    forceMarketplaceReload = true
+                                    marketplaceReloadNonce++
+                                },
+                                onInstallOrUpgrade = { item ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        mutatingKeys = mutatingKeys + item.id
+                                        runCatching {
+                                            store.api.installHubMarketplacePlugin(
+                                                creds = creds,
+                                                id = item.id,
+                                                isUpgrade = item.updateAvailable,
+                                            )
+                                        }.onSuccess { res ->
+                                            val msg = buildString {
+                                                append(if (res.isUpgrade) "已升级 " else "已安装 ")
+                                                append(item.displayName)
+                                                if (res.requiresOAuthHint) append("（如需 OAuth 授权请在详情中查看指引）")
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            triggerReload(force = true)
+                                            forceMarketplaceReload = true
+                                            marketplaceReloadNonce++
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        mutatingKeys = mutatingKeys - item.id
+                                    }
+                                },
+                                onOpenDetail = { item -> viewingMarketplaceItem = item },
+                                onOpenCustomMarketplaces = { showCustomMarketplacesDialog = true },
                             )
                         }
 
@@ -606,6 +729,41 @@ fun AntigravityCapabilitiesSheet(
                                 modifier = Modifier.weight(1f),
                                 storage = data.storage,
                                 homePath = data.homePath,
+                                hubPermissions = hubPermissions,
+                                permissionsLoading = permissionsLoading,
+                                permissionsUpdating = permissionsUpdating,
+                                onSelectPermissionPreset = { presetId ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        permissionsUpdating = true
+                                        runCatching {
+                                            store.api.updateHubGlobalPermissionPreset(creds, presetId)
+                                        }.onSuccess { updated ->
+                                            hubPermissions = updated
+                                            Toast.makeText(context, "已更新 Hub 全局权限预设", Toast.LENGTH_SHORT).show()
+                                            triggerReload(force = false)
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新权限预设失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        permissionsUpdating = false
+                                    }
+                                },
+                                onRevokePluginGrant = { grantId, pluginName ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        permissionsUpdating = true
+                                        runCatching {
+                                            store.api.revokeHubPluginGrant(creds, grantId, pluginName)
+                                        }.onSuccess { updated ->
+                                            hubPermissions = updated
+                                            Toast.makeText(context, "已撤销插件权限", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "撤销失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        permissionsUpdating = false
+                                    }
+                                },
+                                onRefreshPermissions = { permissionsReloadNonce++ },
                                 compactingAll = compactingAll,
                                 compactingSessionIds = compactingSessionIds,
                                 compactOutput = compactOutput,
@@ -794,6 +952,153 @@ fun AntigravityCapabilitiesSheet(
             onDismiss = { viewingCustom = null },
         )
     }
+
+    viewingPluginReadme?.let { plugin ->
+        HubPluginReadmeDialog(
+            plugin = plugin,
+            onDismiss = { viewingPluginReadme = null },
+        )
+    }
+
+    viewingMarketplaceItem?.let { item ->
+        HubMarketplaceDetailSheet(
+            store = store,
+            item = item,
+            busy = item.id in mutatingKeys || ("plugin:${item.installedPluginName}" in mutatingKeys),
+            onInstallOrUpgrade = { target ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    mutatingKeys = mutatingKeys + target.id
+                    runCatching {
+                        store.api.installHubMarketplacePlugin(creds, target.id, isUpgrade = target.updateAvailable)
+                    }.onSuccess { res ->
+                        Toast.makeText(
+                            context,
+                            if (res.isUpgrade) "已升级 ${target.displayName}" else "已安装 ${target.displayName}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        viewingMarketplaceItem = null
+                        triggerReload(force = true)
+                        forceMarketplaceReload = true
+                        marketplaceReloadNonce++
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                    }
+                    mutatingKeys = mutatingKeys - target.id
+                }
+            },
+            onUninstall = { pluginName ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    val key = "plugin:$pluginName"
+                    mutatingKeys = mutatingKeys + key
+                    runCatching { store.api.uninstallHubPlugin(creds, pluginName) }
+                        .onSuccess {
+                            Toast.makeText(context, "已卸载插件 $pluginName", Toast.LENGTH_SHORT).show()
+                            viewingMarketplaceItem = null
+                            triggerReload(force = true)
+                            forceMarketplaceReload = true
+                            marketplaceReloadNonce++
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "卸载失败", Toast.LENGTH_LONG).show()
+                        }
+                    mutatingKeys = mutatingKeys - key
+                }
+            },
+            onDismiss = { viewingMarketplaceItem = null },
+        )
+    }
+
+    pendingUninstallPlugin?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingUninstallPlugin = null },
+            title = { Text("卸载插件？") },
+            text = { Text("将从宿主机 Antigravity 中卸载「${target.displayName ?: target.name}」。之后可随时在商店重新安装。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUninstallPlugin = null
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            val key = "plugin:${target.name}"
+                            mutatingKeys = mutatingKeys + key
+                            runCatching { store.api.uninstallHubPlugin(creds, target.name) }
+                                .onSuccess {
+                                    Toast.makeText(context, "已卸载 ${target.displayName ?: target.name}", Toast.LENGTH_SHORT).show()
+                                    triggerReload(force = true)
+                                    forceMarketplaceReload = true
+                                    marketplaceReloadNonce++
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "卸载失败", Toast.LENGTH_LONG).show()
+                                }
+                            mutatingKeys = mutatingKeys - key
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("确认卸载")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUninstallPlugin = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showCustomMarketplacesDialog) {
+        HubCustomMarketplacesDialog(
+            marketplaces = marketplaceCatalog?.customMarketplaces.orEmpty(),
+            busy = customMarketplaceBusy,
+            onAdd = { source, gitRef, autoSync ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    customMarketplaceBusy = true
+                    runCatching { store.api.addHubCustomMarketplace(creds, source, gitRef, autoSync) }
+                        .onSuccess {
+                            Toast.makeText(context, "已添加自定义市场源", Toast.LENGTH_SHORT).show()
+                            forceMarketplaceReload = true
+                            marketplaceReloadNonce++
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "添加市场源失败", Toast.LENGTH_LONG).show()
+                        }
+                    customMarketplaceBusy = false
+                }
+            },
+            onSync = { name ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    customMarketplaceBusy = true
+                    runCatching { store.api.syncHubCustomMarketplace(creds, name) }
+                        .onSuccess {
+                            Toast.makeText(context, "已同步市场：$name", Toast.LENGTH_SHORT).show()
+                            forceMarketplaceReload = true
+                            marketplaceReloadNonce++
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "同步失败", Toast.LENGTH_LONG).show()
+                        }
+                    customMarketplaceBusy = false
+                }
+            },
+            onRemove = { name ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    customMarketplaceBusy = true
+                    runCatching { store.api.removeHubCustomMarketplace(creds, name) }
+                        .onSuccess {
+                            Toast.makeText(context, "已移除市场：$name", Toast.LENGTH_SHORT).show()
+                            forceMarketplaceReload = true
+                            marketplaceReloadNonce++
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "移除失败", Toast.LENGTH_LONG).show()
+                        }
+                    customMarketplaceBusy = false
+                }
+            },
+            onDismiss = { showCustomMarketplacesDialog = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -962,41 +1267,76 @@ private fun AgyMcpTabContent(
             items(servers, key = { "${it.source}:${it.name}" }) { server ->
                 val busy = "mcp:${server.name}" in mutatingKeys
                 val isPluginProvided = server.readOnly && server.source.startsWith("plugin:")
+                var toolsExpanded by remember(server.name) { mutableStateOf(false) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .apsisSheetCard()
                         .then(if (isPluginProvided) Modifier.clickable(onClick = onJumpToPlugins) else Modifier)
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                // Hub 实时运行态指示灯
+                                server.runtimeStatus?.let { st ->
+                                    val dotColor = when (st) {
+                                        "ready" -> palette.success
+                                        "error" -> palette.danger
+                                        "connecting" -> palette.warning
+                                        else -> palette.mutedText
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor),
+                                    )
+                                }
                                 Text(
                                     text = server.name,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 AgyCapPill(
                                     text = server.transport.uppercase(Locale.US),
                                     color = if (server.transport == "plugin") palette.secondaryText else palette.accent,
                                 )
-                                if (server.source.startsWith("plugin:")) {
-                                    AgyCapPill(
-                                        text = server.source.removePrefix("plugin:"),
-                                        color = palette.success,
-                                    )
+                            }
+                            val runtimeLine = buildList {
+                                when (server.runtimeStatus) {
+                                    "ready" -> add("运行就绪")
+                                    "error" -> add("连接异常")
+                                    "connecting" -> add("连接中")
+                                    "disabled" -> add("已停用")
                                 }
+                                server.toolsCount?.let { cnt -> if (cnt > 0 || server.runtimeStatus == "ready") add("$cnt 工具") }
+                                server.serverVersion?.takeIf { it.isNotBlank() }?.let { add("v$it") }
+                                if (server.source.startsWith("plugin:")) {
+                                    add("插件 ${server.source.removePrefix("plugin:")}")
+                                }
+                            }.joinToString(" · ")
+                            if (runtimeLine.isNotBlank()) {
+                                Text(
+                                    text = runtimeLine,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = if (server.runtimeStatus == "error") palette.danger else palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         if (busy) {
@@ -1040,13 +1380,51 @@ private fun AgyMcpTabContent(
                             )
                         }
                     }
-                    if (isPluginProvided) {
+                    if (server.toolErrors.isNotEmpty()) {
                         Text(
-                            text = "由插件 ${server.source.removePrefix("plugin:")} 托管 · 点击前往「插件」页开关",
+                            text = "异常：${server.toolErrors.first()}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
+                            color = palette.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    } else if (server.commandOrUrl.isNotBlank()) {
+                    }
+                    if (server.toolNames.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.well)
+                                .border(0.6.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                .clickable { toolsExpanded = !toolsExpanded }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "已注册工具 (${server.toolNames.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = palette.secondaryText,
+                            )
+                            Icon(
+                                imageVector = if (toolsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        AnimatedVisibility(visible = toolsExpanded) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                server.toolNames.forEach { tName ->
+                                    HubMicroBadge(tName, palette.foreground)
+                                }
+                            }
+                        }
+                    }
+                    if (!isPluginProvided && server.commandOrUrl.isNotBlank()) {
                         val cmdLine = buildString {
                             append(server.commandOrUrl)
                             if (server.args.isNotEmpty()) {
@@ -1089,7 +1467,12 @@ private fun AgyMcpTabContent(
 private fun AgyPluginsTabContent(
     modifier: Modifier,
     plugins: List<AgyPluginInfo>,
+    hubConnected: Boolean,
     mutatingKeys: Set<String>,
+    onOpenMarketplace: () -> Unit,
+    onOpenReadme: (AgyPluginInfo) -> Unit,
+    onUpgradePlugin: (AgyPluginInfo) -> Unit,
+    onRequestUninstall: (AgyPluginInfo) -> Unit,
     onTogglePlugin: (AgyPluginInfo, Boolean) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1098,6 +1481,42 @@ private fun AgyPluginsTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (hubConnected) {
+            item(key = "plugins-store-banner") {
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(palette.well)
+                        .border(0.75.dp, palette.hairline, shape)
+                        .clickable(onClick = onOpenMarketplace)
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "浏览官方与合作插件商店",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "111 个官方插件一键安装、升级与自定义市场源",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
         if (plugins.isEmpty()) {
             item(key = "plugins-empty") {
                 Box(
@@ -1108,7 +1527,7 @@ private fun AgyPluginsTabContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "未发现已安装的 Antigravity 插件。\n可在宿主机终端通过 `agy plugin install` 安装插件。",
+                        text = "未发现已安装的 Antigravity 插件。\n可切换到「商店」标签一键浏览并安装。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText,
                     )
@@ -1127,28 +1546,41 @@ private fun AgyPluginsTabContent(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        HubPluginLogoBox(
+                            logoUrl = plugin.logoUrl,
+                            fallbackName = plugin.displayName ?: plugin.name,
+                            size = 36.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Text(
-                                    text = plugin.name,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    text = plugin.displayName ?: plugin.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (plugin.version.isNotBlank()) {
-                                    AgyCapPill(
-                                        text = "v${plugin.version}",
-                                        color = palette.accent,
-                                    )
+                                if (plugin.isBuiltin) {
+                                    HubMicroBadge("内置", palette.secondaryText)
+                                } else if (plugin.version.isNotBlank()) {
+                                    HubMicroBadge("v${plugin.version}", palette.mutedText)
                                 }
                             }
-                            if (plugin.source.isNotBlank()) {
+                            if (!plugin.description.isNullOrBlank()) {
+                                Text(
+                                    text = plugin.description,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                    color = palette.mutedText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (plugin.source.isNotBlank()) {
                                 Text(
                                     text = plugin.source,
                                     style = MaterialTheme.typography.labelSmall,
@@ -1173,33 +1605,53 @@ private fun AgyPluginsTabContent(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (plugin.skills.isNotEmpty()) {
-                            AgyCapPill("技能 ${plugin.skills.size}", palette.accent)
+                            HubMicroBadge("技能 ${plugin.skills.size}", palette.secondaryText)
                         }
                         if (plugin.rules.isNotEmpty()) {
-                            AgyCapPill("规则 ${plugin.rules.size}", palette.success)
+                            HubMicroBadge("规则 ${plugin.rules.size}", palette.secondaryText)
                         }
                         if (plugin.mcpServers.isNotEmpty()) {
-                            AgyCapPill("MCP ${plugin.mcpServers.size}", palette.warning)
+                            HubMicroBadge("MCP ${plugin.mcpServers.size}", palette.accent)
                         }
                         if (plugin.hooks.isNotEmpty()) {
-                            AgyCapPill("Hook ${plugin.hooks.size}", palette.secondaryText)
+                            HubMicroBadge("Hook ${plugin.hooks.size}", palette.secondaryText)
+                        }
+                        if (plugin.sidecarsCount > 0) {
+                            HubMicroBadge("Sidecar ${plugin.sidecarsCount}（仅桌面端）", palette.mutedText)
                         }
                     }
 
-                    val details = buildList {
-                        if (plugin.skills.isNotEmpty()) add("Skills: ${plugin.skills.joinToString(", ")}")
-                        if (plugin.rules.isNotEmpty()) add("Rules: ${plugin.rules.joinToString(", ")}")
-                        if (plugin.mcpServers.isNotEmpty()) add("MCP: ${plugin.mcpServers.joinToString(", ")}")
-                    }
-                    if (details.isNotEmpty()) {
-                        Text(
-                            text = details.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = LocalCodeFontFamily.current,
-                                fontSize = 11.sp,
-                            ),
-                            color = palette.secondaryText,
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!plugin.readme.isNullOrBlank()) {
+                            HubTonalMiniButton(
+                                label = "查看说明",
+                                emphasized = false,
+                                onClick = { onOpenReadme(plugin) },
+                            )
+                        }
+                        if (!plugin.updateAvailableVersion.isNullOrBlank() && !plugin.marketplaceId.isNullOrBlank()) {
+                            HubTonalMiniButton(
+                                label = "升级至 v${plugin.updateAvailableVersion}",
+                                emphasized = true,
+                                onClick = { onUpgradePlugin(plugin) },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (hubConnected && !plugin.isBuiltin) {
+                            Text(
+                                text = "卸载",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.danger,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !busy) { onRequestUninstall(plugin) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1736,6 +2188,12 @@ private fun AgyStorageTabContent(
     modifier: Modifier,
     storage: AgyStorageSummary,
     homePath: String,
+    hubPermissions: HubPermissionsState?,
+    permissionsLoading: Boolean,
+    permissionsUpdating: Boolean,
+    onSelectPermissionPreset: (String) -> Unit,
+    onRevokePluginGrant: (grantId: String, pluginName: String) -> Unit,
+    onRefreshPermissions: () -> Unit,
     compactingAll: Boolean,
     compactingSessionIds: Set<String>,
     compactOutput: String?,
@@ -1756,6 +2214,16 @@ private fun AgyStorageTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "hub-permissions") {
+            HubPermissionsSectionCard(
+                permissions = hubPermissions,
+                loading = permissionsLoading,
+                updating = permissionsUpdating,
+                onSelectPreset = onSelectPermissionPreset,
+                onRevokeGrant = onRevokePluginGrant,
+                onRefresh = onRefreshPermissions,
+            )
+        }
         item(key = "storage-summary") {
             Column(
                 modifier = Modifier

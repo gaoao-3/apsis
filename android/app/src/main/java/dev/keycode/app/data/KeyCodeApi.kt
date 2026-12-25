@@ -2359,6 +2359,140 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchHubMarketplace(
+        creds: ConnectionCredentials,
+        query: String = "",
+        force: Boolean = false,
+    ): HubMarketplaceCatalog {
+        val qs = buildList {
+            if (query.isNotBlank()) add("query=${enc(query.trim())}")
+            if (force) add("force=1")
+        }.joinToString("&")
+        val path = if (qs.isEmpty()) "/api/antigravity/marketplace" else "/api/antigravity/marketplace?$qs"
+        return request(creds.baseUrl, creds.accessToken, "GET", path)
+    }
+
+    suspend fun fetchHubMarketplaceItem(
+        creds: ConnectionCredentials,
+        id: String,
+    ): HubMarketplaceItemDetail =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/marketplace/item?id=${enc(id)}")
+
+    suspend fun installHubMarketplacePlugin(
+        creds: ConnectionCredentials,
+        id: String,
+        isUpgrade: Boolean = false,
+    ): HubMarketplaceInstallResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(id))
+            put("isUpgrade", JsonPrimitive(isUpgrade))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/marketplace/install",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun uninstallHubPlugin(
+        creds: ConnectionCredentials,
+        pluginId: String,
+    ): HubPluginUninstallResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/antigravity/plugins/${enc(pluginId)}",
+            longOp = true,
+        )
+
+    suspend fun addHubCustomMarketplace(
+        creds: ConnectionCredentials,
+        source: String,
+        gitRef: String = "",
+        autoSync: Boolean = true,
+    ): HubAddCustomMarketplaceResponse {
+        val payload = buildJsonObject {
+            put("source", JsonPrimitive(source.trim()))
+            if (gitRef.isNotBlank()) put("gitRef", JsonPrimitive(gitRef.trim()))
+            put("autoSync", JsonPrimitive(autoSync))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/marketplaces",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun syncHubCustomMarketplace(
+        creds: ConnectionCredentials,
+        name: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/marketplaces/${enc(name)}/sync",
+            "{}",
+            longOp = true,
+        )
+
+    suspend fun removeHubCustomMarketplace(
+        creds: ConnectionCredentials,
+        name: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/antigravity/marketplaces/${enc(name)}",
+        )
+
+    suspend fun fetchHubPermissions(
+        creds: ConnectionCredentials,
+    ): HubPermissionsState =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/permissions")
+
+    suspend fun updateHubGlobalPermissionPreset(
+        creds: ConnectionCredentials,
+        globalPreset: String,
+    ): HubPermissionsState {
+        val payload = buildJsonObject {
+            put("globalPreset", JsonPrimitive(globalPreset))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/antigravity/permissions",
+            payload.toString(),
+        )
+    }
+
+    suspend fun revokeHubPluginGrant(
+        creds: ConnectionCredentials,
+        grantId: String,
+        pluginName: String,
+    ): HubPermissionsState {
+        val payload = buildJsonObject {
+            put("grantId", JsonPrimitive(grantId))
+            put("pluginName", JsonPrimitive(pluginName))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/antigravity/plugins/grants",
+            payload.toString(),
+        )
+    }
+
     suspend fun compactAgyConversations(
         creds: ConnectionCredentials,
         threadId: String? = null,

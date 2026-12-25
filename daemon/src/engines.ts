@@ -1,10 +1,17 @@
+import os from "node:os";
+import path from "node:path";
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
-import type { AgyAccountQuota, AgyRuntimeSpec } from "./agy/quota.ts";
+import type { HubConnectClient } from "./agyHub/HubConnectClient.ts";
+import {
+  parseHubQuotaResponse,
+  type AgyAccountQuota,
+  type AgyRuntimeSpec,
+} from "./agy/quota.ts";
 import {
   CliHarnessSessionManager,
   type CliHarnessDriver,
@@ -68,6 +75,64 @@ export class EngineRouter {
     this.harness = harness ?? new CliHarnessSessionManager(config, db, bus, channels);
     this.titleService = titleService;
     this.agyHub = agyHub;
+    if (this.agyHub) {
+      const hubClient = this.agyHub.getClient();
+      this.agy.setHubQuotaProvider(async (account) => {
+        const alive = await hubClient.checkHealth().catch(() => false);
+        if (!alive) return null;
+        const t0 = Date.now();
+        const [quotaSummary, userStatus] = await Promise.all([
+          hubClient.retrieveUserQuotaSummary(),
+          hubClient.getUserStatus().catch(() => null),
+        ]);
+        const latencyMs = Math.max(1, Date.now() - t0);
+        const usObj =
+          userStatus && typeof userStatus.userStatus === "object" && userStatus.userStatus !== null
+            ? (userStatus.userStatus as Record<string, unknown>)
+            : null;
+        const hubEmail = typeof usObj?.email === "string" ? usObj.email.trim().toLowerCase() : "";
+        const acctEmail = account.email.trim().toLowerCase();
+        const isHostHome = path.resolve(account.homePath) === path.resolve(os.homedir());
+        if (!isHostHome && hubEmail && acctEmail && hubEmail !== acctEmail) {
+          return null;
+        }
+        return parseHubQuotaResponse({
+          accountId: account.id,
+          quotaSummary,
+          userStatus,
+          requestedAtMs: Date.now(),
+          latencyMs,
+        });
+      });
+    }
+  }
+
+  getHubClient(): HubConnectClient | null {
+    return this.agyHub?.getClient() ?? null;
+  }
+
+  async queryHubDirectQuota(): Promise<AgyAccountQuota | null> {
+    const hubClient = this.getHubClient();
+    if (!hubClient) return null;
+    const alive = await hubClient.checkHealth().catch(() => false);
+    if (!alive) return null;
+    const t0 = Date.now();
+    try {
+      const [quotaSummary, userStatus] = await Promise.all([
+        hubClient.retrieveUserQuotaSummary(),
+        hubClient.getUserStatus().catch(() => null),
+      ]);
+      const latencyMs = Math.max(1, Date.now() - t0);
+      return parseHubQuotaResponse({
+        accountId: "hub-default",
+        quotaSummary,
+        userStatus,
+        requestedAtMs: Date.now(),
+        latencyMs,
+      });
+    } catch {
+      return null;
+    }
   }
 
   setTitleService(titleService: ThreadTitleService): void {

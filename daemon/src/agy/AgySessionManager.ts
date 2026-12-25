@@ -60,6 +60,7 @@ import { AcpSessionRuntime, buildPromptBlocks } from "../acp/runtime.ts";
 import {
   type AgyAccountQuota,
   type AgyRuntimeSpec,
+  type HubQuotaProvider,
   AgyQuotaService,
   calibrateAgyUsageMarkdown,
   isAgyAcpUsageMarkdown,
@@ -1881,6 +1882,10 @@ export class AgySessionManager {
       if (cached) out.push(cached);
     }
     return out;
+  }
+
+  setHubQuotaProvider(provider: HubQuotaProvider | null): void {
+    this.quota.setHubQuotaProvider(provider);
   }
 
   async queryAccountQuota(accountId: string, force = false): Promise<AgyAccountQuota | null> {

@@ -53,6 +53,7 @@ import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
+import { HubCapabilitiesBridge } from "./agyHub/HubCapabilitiesBridge.ts";
 import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgyAccountLoginService } from "./agy/accountLogin.ts";
@@ -714,6 +715,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         return ctx.config.agyBin || "agy";
       },
     });
+  const hubCapsBridge = new HubCapabilitiesBridge();
 
   // Antigravity 能力中心：聚合 MCP、插件、工作区/全局 Rules & Skills & Hooks、存储占用与 CLI 版本。
   /** ACP 官方会话清单（session/list），无活动 agy 进程时回落空列表并标出来源。 */
@@ -739,13 +741,14 @@ export function createApiRouter(ctx: AppContext): Hono {
     const profileDir = managedInstall !== null ? managedRt.profileDir : null;
     const managedVersion = managedInstall?.version ?? null;
     try {
-      const overview = await agyCapabilities.getOverview({
+      const rawOverview = await agyCapabilities.getOverview({
         homePath,
         profileDir,
         managedVersion,
         workspacePath,
         force,
       });
+      const overview = await hubCapsBridge.enrichOverview(rawOverview, ctx.engines.getHubClient());
       return c.json(overview);
     } catch (err) {
       return c.json(
@@ -855,9 +858,178 @@ export function createApiRouter(ctx: AppContext): Hono {
     try {
       const profileDir = ctx.engines.getAntigravityManagedRuntime().profileDir;
       await agyCapabilities.togglePlugin(name, enabled, { profileDir });
+      hubCapsBridge.invalidateCache();
       return c.json({ ok: true, name, enabled });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换插件状态失败" }, 400);
+    }
+  });
+
+  // ---- Antigravity Hub 插件商店、自定义市场与全局权限控制面 ----
+  app.get("/api/antigravity/marketplace", async (c) => {
+    const query = c.req.query("query") ?? "";
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    try {
+      const catalog = await hubCapsBridge.getMarketplaceCatalog(ctx.engines.getHubClient(), {
+        query,
+        force,
+      });
+      return c.json(catalog);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Antigravity 插件商店失败" },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/marketplace/item", async (c) => {
+    const id = c.req.query("id")?.trim() ?? "";
+    try {
+      const detail = await hubCapsBridge.getMarketplaceItemDetail(ctx.engines.getHubClient(), id);
+      return c.json(detail);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取插件详情失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/marketplace/install", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      isUpgrade?: boolean;
+    };
+    try {
+      const res = await hubCapsBridge.installMarketplacePlugin(ctx.engines.getHubClient(), {
+        id: body.id ?? "",
+        isUpgrade: body.isUpgrade === true,
+      });
+      agyCapabilities.invalidatePluginsCache();
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "安装或升级插件失败" },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/antigravity/plugins/:pluginId", async (c) => {
+    const pluginId = c.req.param("pluginId");
+    try {
+      const res = await hubCapsBridge.uninstallPlugin(ctx.engines.getHubClient(), pluginId);
+      agyCapabilities.invalidatePluginsCache();
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "卸载插件失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/marketplaces", async (c) => {
+    try {
+      const marketplaces = await hubCapsBridge.listCustomMarketplaces(ctx.engines.getHubClient());
+      return c.json({ marketplaces });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取自定义市场失败" },
+        502,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/marketplaces", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      source?: string;
+      gitRef?: string;
+      autoSync?: boolean;
+    };
+    try {
+      const res = await hubCapsBridge.addCustomMarketplace(ctx.engines.getHubClient(), {
+        source: body.source ?? "",
+        gitRef: body.gitRef,
+        autoSync: body.autoSync,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "添加自定义市场失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/marketplaces/:name/sync", async (c) => {
+    const name = c.req.param("name");
+    try {
+      const res = await hubCapsBridge.syncCustomMarketplace(ctx.engines.getHubClient(), name);
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "同步自定义市场失败" },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/antigravity/marketplaces/:name", async (c) => {
+    const name = c.req.param("name");
+    try {
+      const res = await hubCapsBridge.removeCustomMarketplace(ctx.engines.getHubClient(), name);
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "移除自定义市场失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/permissions", async (c) => {
+    try {
+      const permissions = await hubCapsBridge.getPermissions(ctx.engines.getHubClient());
+      return c.json(permissions);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub 权限配置失败" },
+        502,
+      );
+    }
+  });
+
+  app.put("/api/antigravity/permissions", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      globalPreset?: string;
+      preset?: string;
+    };
+    try {
+      const permissions = await hubCapsBridge.updateGlobalPermissionPreset(
+        ctx.engines.getHubClient(),
+        body.globalPreset ?? body.preset ?? "",
+      );
+      return c.json(permissions);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "更新 Hub 权限预设失败" },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/antigravity/plugins/grants", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const permissions = await hubCapsBridge.revokePluginGrant(ctx.engines.getHubClient(), body);
+      return c.json(permissions);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "撤销插件权限失败" },
+        400,
+      );
     }
   });
 
@@ -1035,9 +1207,11 @@ export function createApiRouter(ctx: AppContext): Hono {
         accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
       });
     }
-    const quotas = cachedOnly
+    const rawQuotas = cachedOnly
       ? ctx.engines.getCachedAgyQuotas()
       : await ctx.engines.queryAllAgyQuotas(force);
+    const hubQuota = rawQuotas.length === 0 ? await ctx.engines.queryHubDirectQuota() : null;
+    const quotas = hubQuota ? [hubQuota] : rawQuotas;
     return c.json({
       quotas,
       accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
@@ -1058,7 +1232,9 @@ export function createApiRouter(ctx: AppContext): Hono {
         refreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
       });
     }
-    const quotas = await ctx.engines.queryAllAgyQuotas(true);
+    const rawQuotas = await ctx.engines.queryAllAgyQuotas(true);
+    const hubQuota = rawQuotas.length === 0 ? await ctx.engines.queryHubDirectQuota() : null;
+    const quotas = hubQuota ? [hubQuota] : rawQuotas;
     return c.json({
       quotas,
       accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),

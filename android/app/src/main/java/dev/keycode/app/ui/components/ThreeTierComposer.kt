@@ -724,6 +724,7 @@ fun ThreeTierComposer(
                         composerBoundsInWindow = next
                     }
                 }
+                .background(palette.canvas.copy(alpha = if (dark) 0.95f else 0.97f), composerShape)
                 .then(
                     when {
                         dslComp != null -> Modifier.dslSurface(
@@ -828,12 +829,12 @@ fun ThreeTierComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = if (isT3MinimalComposer) 14.dp else 15.dp,
-                            end = if (isT3MinimalComposer) 10.dp else 12.dp,
-                            top = if (isT3MobileResting) 8.dp else if (showTopTelemetryHeader && !isT3MinimalComposer) 9.dp else 11.dp,
-                            bottom = if (isT3MobileResting) 6.dp else if (isT3MinimalComposer) 8.dp else 9.dp,
+                            start = 14.dp,
+                            end = 10.dp,
+                            top = if (isT3MobileResting) 7.dp else if (showTopTelemetryHeader && !isT3MinimalComposer) 8.dp else 10.dp,
+                            bottom = if (isT3MobileResting) 5.dp else 7.dp,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 6.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isT3MobileResting) 2.dp else 4.dp),
                 ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
@@ -1384,9 +1385,9 @@ private fun ComposerLeftToolStrip(
         )
         Box(
             modifier = Modifier
-                .size(if (isT3MinimalComposer) 30.dp else if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
+                .size(if (isT3MinimalComposer) 28.dp else if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
                 .springPress(0.90f)
-                .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
+                .clip(if (isT3MinimalComposer) CircleShape else if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
                 .background(
                     when {
                         showAttachMenu && isT3MinimalComposer -> palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
@@ -2090,10 +2091,10 @@ private fun ComposerRightActionCluster(
                         val canSendNow = mode == "send"
                         val useGradient = dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
                             (dslComp == null && !isBentoComposer && isY2kWindow)
-                        val useT3MonochromeOrb = isT3MinimalComposer && activeComposerPack == null
+                        val useT3MonochromeOrb = isT3MinimalComposer && !useGradient
                         val sendBg =
                             when {
-                                !canSendNow -> SolidColor(palette.foreground.copy(alpha = if (dark) 0.11f else 0.09f))
+                                !canSendNow -> SolidColor(palette.foreground.copy(alpha = if (dark) 0.14f else 0.10f))
                                 useGradient -> Brush.linearGradient(
                                     listOf(palette.accent, activeComposerPack?.effectiveAccent2Color ?: palette.success),
                                 )
@@ -2101,7 +2102,7 @@ private fun ComposerRightActionCluster(
                                 else -> SolidColor(palette.accent)
                             }
                         val sendTint = when {
-                            !canSendNow -> palette.mutedText.copy(alpha = 0.50f)
+                            !canSendNow -> palette.mutedText.copy(alpha = 0.52f)
                             useT3MonochromeOrb -> palette.canvas
                             else -> palette.onAccent
                         }
@@ -2109,7 +2110,7 @@ private fun ComposerRightActionCluster(
                             modifier = Modifier
                                 .then(
                                     if (isT3MinimalComposer) {
-                                        Modifier.size(32.dp)
+                                        Modifier.size(30.dp)
                                     } else if (useStructuredComposer) {
                                         Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight)
                                     } else {
@@ -2633,10 +2634,10 @@ private fun ComposerTopTelemetryHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (bareStrip) 8.dp else if (isBentoHeader) 12.dp else 15.dp,
-                    end = if (bareStrip) 6.dp else 12.dp,
-                    top = if (bareStrip) 5.dp else if (isBentoHeader) 5.dp else 7.dp,
-                    bottom = if (bareStrip) 1.dp else if (isBentoHeader) 5.dp else 7.dp,
+                    start = if (bareStrip) 10.dp else if (isBentoHeader) 12.dp else 15.dp,
+                    end = if (bareStrip) 10.dp else 12.dp,
+                    top = if (bareStrip) 3.dp else if (isBentoHeader) 5.dp else 7.dp,
+                    bottom = if (bareStrip) 0.dp else if (isBentoHeader) 5.dp else 7.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2809,15 +2810,16 @@ private fun ComposerTopTelemetryHeader(
                 ) {
                     Text(
                         text = if (contextStats.contextWindow > 0) {
-                            "上下文 ${formatTelemetryTokens(contextStats.contextTokens)} / ${formatTelemetryTokens(contextStats.contextWindow)}"
+                            "${formatTelemetryTokens(contextStats.contextTokens)} / ${formatTelemetryTokens(contextStats.contextWindow)}"
                         } else {
                             "上下文窗口"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
+                            fontSize = if (bareStrip) 10.sp else 11.sp,
+                            fontFeatureSettings = "tnum",
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                        color = if (bareStrip) fgMuted else fgPrimary,
+                        color = if (bareStrip) fgMuted.copy(alpha = 0.62f) else fgPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -1,0 +1,565 @@
+import { spawn } from "node:child_process";
+import { gunzipSync } from "node:zlib";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/**
+ * Connect-RPC client for a local `agy --hub` LanguageServerService HTTP endpoint.
+ *
+ * `agy --hub` serves Connect unary JSON (`application/json`) and Connect
+ * server-streaming envelopes (`application/connect+json`, 5-byte header:
+ * [flags: 1 byte][length: 4 bytes BE][payload]) guarded by the CSRF token stored
+ * in `<appDataDir>/daemon/hub_<port>.json`.
+ */
+
+export const DEFAULT_HUB_DESCRIPTOR_PATH = path.join(
+  os.homedir(),
+  ".gemini",
+  "antigravity-cli",
+  "daemon",
+  "hub_4400.json",
+);
+
+const SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService/";
+const DEFAULT_TIMEOUT_MS = 15_000;
+const STREAM_TIMEOUT_MS = 0; // streams have no fixed deadline; they are aborted by caller
+
+export interface HubDiscoveryOptions {
+  /** Path to hub_<port>.json discovery file. Ignored when baseUrl is provided. */
+  readonly hubDescriptorPath?: string;
+  /** Explicit base URL (e.g. http://127.0.0.1:4400). Useful for tests or fixed ports. */
+  readonly baseUrl?: string;
+  /** Explicit CSRF token. Falls back to descriptor file. */
+  readonly csrfToken?: string;
+  /** Binary used to auto-launch `agy --hub` when autoStart is enabled. */
+  readonly agyBin?: string;
+  /** Preferred port when launching `agy --hub --hub-port <port>`. */
+  readonly hubPort?: number;
+  /** Allow client to launch `agy --hub` detached if it is not running. Default false. */
+  readonly autoStart?: boolean;
+  /** Max time to wait for auto-started hub to become healthy. */
+  readonly startupTimeoutMs?: number;
+}
+
+interface ResolvedEndpoint {
+  baseUrl: string;
+  csrfToken: string;
+}
+
+export class HubRpcError extends Error {
+  readonly code: string;
+  readonly httpStatus: number;
+  readonly details: unknown;
+
+  constructor(message: string, code = "unknown", httpStatus = 0, details?: unknown) {
+    super(message);
+    this.name = "HubRpcError";
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.details = details;
+  }
+}
+
+export interface ConnectStreamFrame {
+  readonly flags: number;
+  readonly payload: Buffer;
+}
+
+/**
+ * Incremental parser for Connect streaming envelopes.
+ * Consumes as many complete frames as possible from `chunk` (which may contain
+ * the remainder of a previously partial frame) and returns any trailing bytes.
+ */
+export function parseConnectFrames(
+  pending: Buffer,
+  onFrame: (frame: ConnectStreamFrame) => void,
+): Buffer {
+  let offset = 0;
+  while (pending.length - offset >= 5) {
+    const flags = pending[offset] ?? 0;
+    const length = pending.readUInt32BE(offset + 1);
+    const frameEnd = offset + 5 + length;
+    if (pending.length < frameEnd) break;
+    const payload = Buffer.from(pending.subarray(offset + 5, frameEnd));
+    onFrame({ flags, payload });
+    offset = frameEnd;
+  }
+  return offset === 0 ? pending : Buffer.from(pending.subarray(offset));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isFetchNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === "AbortError" || err.name === "TimeoutError") return false;
+  const cause = (err as { cause?: { code?: string } }).cause;
+  const code = cause?.code;
+  return (
+    err instanceof TypeError ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "EPIPE" ||
+    code === "UND_ERR_SOCKET"
+  );
+}
+
+export class HubConnectClient {
+  private readonly options: HubDiscoveryOptions;
+  private endpoint: ResolvedEndpoint | null = null;
+  private startupPromise: Promise<ResolvedEndpoint> | null = null;
+
+  constructor(options: HubDiscoveryOptions = {}) {
+    this.options = options;
+  }
+
+  get descriptorPath(): string {
+    return this.options.hubDescriptorPath ?? DEFAULT_HUB_DESCRIPTOR_PATH;
+  }
+
+  invalidateConnection(): void {
+    this.endpoint = null;
+  }
+
+  private readDescriptor(): HubDescriptorFile {
+    try {
+      const raw = fs.readFileSync(this.descriptorPath, "utf8");
+      return JSON.parse(raw) as HubDescriptorFile;
+    } catch {
+      return {};
+    }
+  }
+
+  private async resolveEndpoint(): Promise<ResolvedEndpoint> {
+    if (this.options.baseUrl) {
+      const csrfToken =
+        this.options.csrfToken ?? this.readDescriptor().csrfToken ?? "";
+      return {
+        baseUrl: this.options.baseUrl.replace(/\/+$/, ""),
+        csrfToken,
+      };
+    }
+    const desc = this.readDescriptor();
+    if (!desc.httpPort) {
+      throw new HubRpcError(
+        `未找到 agy --hub 发现文件 (${this.descriptorPath}) 或缺少 httpPort`,
+        "unavailable",
+      );
+    }
+    return {
+      baseUrl: `http://127.0.0.1:${desc.httpPort}`,
+      csrfToken: desc.csrfToken ?? "",
+    };
+  }
+
+  private async getEndpoint(forceRefresh = false): Promise<ResolvedEndpoint> {
+    if (!forceRefresh && this.endpoint) return this.endpoint;
+    this.endpoint = await this.resolveEndpoint();
+    return this.endpoint;
+  }
+
+  async checkHealth(): Promise<boolean> {
+    try {
+      const ep = await this.getEndpoint();
+      const res = await fetch(`${ep.baseUrl}/healthz`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) {
+        if (res.status === 401) this.invalidateConnection();
+        return false;
+      }
+      const body = (await res.json()) as { status?: string };
+      return body.status === "ok";
+    } catch {
+      return false;
+    }
+  }
+
+  /** Ensures a healthy hub is reachable, launching `agy --hub` if configured. */
+  async ensureHubRunning(): Promise<void> {
+    if (await this.checkHealth()) return;
+    if (!this.options.autoStart) {
+      throw new HubRpcError("agy --hub 未在运行（autoStart 未开启）", "unavailable");
+    }
+    if (!this.startupPromise) {
+      this.startupPromise = this.launchAndWait().finally(() => {
+        this.startupPromise = null;
+      });
+    }
+    await this.startupPromise;
+  }
+
+  private async launchAndWait(): Promise<ResolvedEndpoint> {
+    const port = this.options.hubPort ?? 4400;
+    const bin = this.options.agyBin ?? process.env.AGY_HUB_BIN ?? "agy";
+    const child = spawn(bin, ["--hub", "--hub-port", String(port)], {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      },
+    });
+    child.unref();
+
+    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 20_000);
+    while (Date.now() < deadline) {
+      await sleep(500);
+      this.invalidateConnection();
+      if (await this.checkHealth()) {
+        return this.getEndpoint(true);
+      }
+    }
+    throw new HubRpcError(`启动 agy --hub 超时 (port=${port})`, "deadline_exceeded");
+  }
+
+  async unary<T = Record<string, unknown>>(
+    method: string,
+    payload: unknown = {},
+    opts: {
+      readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
+      readonly idempotent?: boolean;
+    } = {},
+  ): Promise<T> {
+    await this.ensureHubRunning();
+    const idempotent = opts.idempotent !== false;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    let refreshedAuth = false;
+    let rediscovered = false;
+
+    for (let attempt = 0; ; attempt++) {
+      const ep = await this.getEndpoint(attempt > 0);
+      const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
+      if (opts.signal) signals.push(opts.signal);
+      const signal = AbortSignal.any(signals);
+
+      try {
+        const res = await fetch(`${ep.baseUrl}${SERVICE_PREFIX}${method}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": ep.csrfToken,
+          },
+          body: JSON.stringify(payload ?? {}),
+          signal,
+        });
+
+        if (res.status === 401 && !refreshedAuth) {
+          refreshedAuth = true;
+          this.invalidateConnection();
+          continue;
+        }
+        if (!res.ok) {
+          throw await toRpcError(res);
+        }
+        const text = await res.text();
+        if (!text) return {} as T;
+        return JSON.parse(text) as T;
+      } catch (err) {
+        if (err instanceof HubRpcError) throw err;
+        if (
+          isFetchNetworkError(err) &&
+          idempotent &&
+          !rediscovered &&
+          !opts.signal?.aborted
+        ) {
+          rediscovered = true;
+          this.invalidateConnection();
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async *stream<T = Record<string, unknown>>(
+    method: string,
+    payload: unknown = {},
+    opts: { readonly signal?: AbortSignal } = {},
+  ): AsyncGenerator<T, void, unknown> {
+    await this.ensureHubRunning();
+
+    for (let authAttempt = 0; authAttempt < 2; authAttempt++) {
+      const ep = await this.getEndpoint(authAttempt > 0);
+      const inner = Buffer.from(JSON.stringify(payload ?? {}), "utf8");
+      const framed = Buffer.alloc(5 + inner.length);
+      framed[0] = 0;
+      framed.writeUInt32BE(inner.length, 1);
+      inner.copy(framed, 5);
+
+      const res = await fetch(`${ep.baseUrl}${SERVICE_PREFIX}${method}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/connect+json",
+          Accept: "application/connect+json",
+          "Connect-Protocol-Version": "1",
+          "Connect-Accept-Encoding": "identity",
+          "x-antigravity-csrf-token": ep.csrfToken,
+        },
+        body: framed,
+        signal: opts.signal ?? AbortSignal.timeout(STREAM_TIMEOUT_MS || 2_147_000_000),
+      });
+
+      if (res.status === 401 && authAttempt === 0) {
+        await res.body?.cancel().catch(() => undefined);
+        this.invalidateConnection();
+        continue;
+      }
+      if (!res.ok) {
+        throw await toRpcError(res);
+      }
+      if (!res.body) {
+        throw new HubRpcError("流式响应缺少 body", "internal", res.status);
+      }
+
+      const reader = res.body.getReader();
+      let pending: Buffer = Buffer.alloc(0);
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (value && value.byteLength > 0) {
+            pending =
+              pending.length > 0
+                ? Buffer.concat([pending, Buffer.from(value)])
+                : Buffer.from(value);
+            const frames: ConnectStreamFrame[] = [];
+            pending = parseConnectFrames(pending, (f) => frames.push(f));
+            for (const f of frames) {
+              const decoded = decodeStreamFrame(f, res.status);
+              if (decoded.error) throw decoded.error;
+              if (decoded.hasItem) yield decoded.item as T;
+              if (decoded.end) return;
+            }
+          }
+          if (done) return;
+        }
+      } finally {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel errors on closed streams.
+        }
+      }
+    }
+  }
+
+  // ---- Typed RPC conveniences ----
+
+  startCascade(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.unary("StartCascade", input, { idempotent: true, timeoutMs: 30_000 });
+  }
+
+  sendUserCascadeMessage(
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    // Always pass clientMessageId from caller so a single idempotent retry is safe.
+    return this.unary("SendUserCascadeMessage", input, {
+      idempotent: true,
+      timeoutMs: 30_000,
+    });
+  }
+
+  cancelCascadeInvocation(
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("CancelCascadeInvocation", input, {
+      idempotent: true,
+      timeoutMs: 15_000,
+    });
+  }
+
+  handleCascadeUserInteraction(input: {
+    cascadeId: string;
+    interaction: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    return this.unary("HandleCascadeUserInteraction", input, {
+      idempotent: true,
+      timeoutMs: 15_000,
+    });
+  }
+
+  registerInteraction(input: {
+    interaction: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    return this.unary("RegisterInteraction", input, {
+      idempotent: true,
+      timeoutMs: 15_000,
+    });
+  }
+
+  revertToCascadeStep(input: {
+    cascadeId: string;
+    stepIndex: number;
+    overrideConfig?: Record<string, unknown>;
+    conversationOnly?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary("RevertToCascadeStep", input, {
+      idempotent: false,
+      timeoutMs: 30_000,
+    });
+  }
+
+  deleteCascadeTrajectory(cascadeId: string): Promise<Record<string, unknown>> {
+    return this.unary("DeleteCascadeTrajectory", { cascadeId }, { idempotent: true });
+  }
+
+  deleteCascadeSummary(cascadeId: string): Promise<Record<string, unknown>> {
+    return this.unary("JetboxDeleteSummary", { cascadeId }, { idempotent: true });
+  }
+
+  getConversationMetadata(
+    conversationId: string,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetConversationMetadata", { conversationId });
+  }
+
+  getCascadeTrajectory(
+    cascadeId: string,
+    verbosity = 2,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetCascadeTrajectory", {
+      cascadeId,
+      trajectoryVerbosity: verbosity,
+    });
+  }
+
+  getCascadeTrajectorySteps(
+    cascadeId: string,
+    stepOffset: number,
+    verbosity = 2,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetCascadeTrajectorySteps", {
+      cascadeId,
+      trajectoryVerbosity: verbosity,
+      stepOffset,
+    });
+  }
+
+  getCascadeModelConfigData(): Promise<Record<string, unknown>> {
+    return this.unary("GetCascadeModelConfigData", {}, { timeoutMs: 20_000 });
+  }
+
+  getAvailableModels(): Promise<Record<string, unknown>> {
+    return this.unary("GetAvailableModels", {}, { timeoutMs: 20_000 });
+  }
+
+  getPermissionSettings(): Promise<Record<string, unknown>> {
+    return this.unary("GetPermissionSettings", {});
+  }
+
+  setAgentWorkspacePermissions(
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("SetAgentWorkspacePermissions", input, { idempotent: true });
+  }
+
+  updatePermissionSettings(
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.unary("UpdatePermissionSettings", input, { idempotent: true });
+  }
+
+  requestAgentStatePageUpdate(input: {
+    conversationId: string;
+    subscriberId: string;
+    stepPageBounds: { startIndex: number; endIndexExclusive?: number };
+  }): Promise<Record<string, unknown>> {
+    return this.unary("RequestAgentStatePageUpdate", input, {
+      idempotent: true,
+      timeoutMs: 15_000,
+    });
+  }
+
+  streamAgentStateUpdates(
+    input: {
+      readonly conversationId: string;
+      readonly subscriberId: string;
+      readonly initialStepsPageBounds?: {
+        readonly startIndex: number;
+        readonly endIndexExclusive?: number;
+      };
+      readonly trajectoryVerbosity?: number;
+      readonly disableRehydration?: boolean;
+      readonly enableLatencyTelemetry?: boolean;
+    },
+    opts: { readonly signal?: AbortSignal } = {},
+  ): AsyncGenerator<Record<string, unknown>, void, unknown> {
+    return this.stream("StreamAgentStateUpdates", input, opts);
+  }
+
+  jetboxSubscribeToSummaries(
+    input: Record<string, unknown> = {},
+    opts: { readonly signal?: AbortSignal } = {},
+  ): AsyncGenerator<Record<string, unknown>, void, unknown> {
+    return this.stream("JetboxSubscribeToSummaries", input, opts);
+  }
+}
+
+interface DecodedStreamFrame {
+  readonly hasItem: boolean;
+  readonly item?: unknown;
+  readonly end: boolean;
+  readonly error?: HubRpcError;
+}
+
+function decodeStreamFrame(
+  frame: ConnectStreamFrame,
+  httpStatus: number,
+): DecodedStreamFrame {
+  if (frame.flags & 0x02) {
+    const text = frame.payload.toString("utf8").trim();
+    if (!text || text === "{}") return { hasItem: false, end: true };
+    const endObj = JSON.parse(text) as {
+      error?: { code?: string; message?: string; details?: unknown };
+    };
+    if (endObj.error) {
+      return {
+        hasItem: false,
+        end: true,
+        error: new HubRpcError(
+          endObj.error.message ?? "stream ended with error",
+          endObj.error.code ?? "unknown",
+          httpStatus,
+          endObj.error.details,
+        ),
+      };
+    }
+    return { hasItem: false, end: true };
+  }
+  const data = frame.flags & 0x01 ? gunzipSync(frame.payload) : frame.payload;
+  return { hasItem: true, item: JSON.parse(data.toString("utf8")), end: false };
+}
+
+interface HubDescriptorFile {
+  readonly pid?: number;
+  readonly httpPort?: number;
+  readonly csrfToken?: string;
+  readonly lsVersion?: string;
+  readonly subclientType?: string;
+}
+
+async function toRpcError(res: Response): Promise<HubRpcError> {
+  const text = await res.text();
+  let code = "unknown";
+  let message = text || `HTTP ${res.status}`;
+  let details: unknown;
+  try {
+    const parsed = JSON.parse(text) as {
+      code?: string;
+      message?: string;
+      details?: unknown;
+    };
+    if (parsed.code) code = parsed.code;
+    if (parsed.message) message = parsed.message;
+    details = parsed.details;
+  } catch {
+    // Keep raw text as message.
+  }
+  return new HubRpcError(message, code, res.status, details);
+}

@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import { isAgySandboxAvailable } from "../agy/AgySessionManager.ts";
@@ -115,6 +118,26 @@ export function buildBuiltinChannels(now = new Date().toISOString()): ChannelRec
       createdAt: now,
       updatedAt: now,
     },
+    {
+      id: "agy-hub",
+      driver: "agy",
+      name: "Antigravity Hub",
+      description: "直连本地 agy --hub 常驻服务：与桌面网页双向实时共享会话、原生 Trajectory 流与交互问答",
+      enabled: true,
+      isDefault: false,
+      isBuiltin: true,
+      sortOrder: 4,
+      config: {
+        transport: "hub",
+        defaultPermission: "follow",
+        defaultMode: "accept-edits",
+        defaultModelId: "gemini-4-neon-medium",
+      },
+      capabilities: getDriverCapabilities("agy"),
+      lastProbe: null,
+      createdAt: now,
+      updatedAt: now,
+    },
   ];
 }
 
@@ -140,6 +163,7 @@ function normalizeConfig(input?: ChannelConfig | null): ChannelConfig {
     ...(input.defaultThinkingLevel ? { defaultThinkingLevel: input.defaultThinkingLevel } : {}),
     ...(input.defaultMode?.trim() ? { defaultMode: input.defaultMode.trim() } : {}),
     ...(input.defaultPermission ? { defaultPermission: input.defaultPermission } : {}),
+    ...(input.transport === "acp" || input.transport === "hub" ? { transport: input.transport } : {}),
     ...(input.defaultAccountId?.trim() ? { defaultAccountId: input.defaultAccountId.trim() } : {}),
   };
 }
@@ -335,12 +359,63 @@ export class ChannelRegistry {
     this.db.deleteChannel(id);
   }
 
+  private async probeHubEndpoint(): Promise<ChannelProbeResult> {
+    const startedAt = Date.now();
+    const checkedAt = new Date().toISOString();
+    const descPath = path.join(
+      os.homedir(),
+      ".gemini",
+      "antigravity-cli",
+      "daemon",
+      "hub_4400.json",
+    );
+    try {
+      const res = await fetch("http://127.0.0.1:4400/healthz", {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = (await res.json()) as { status?: string };
+      let version: string | null = null;
+      try {
+        const desc = JSON.parse(fs.readFileSync(descPath, "utf8")) as { lsVersion?: string };
+        version = desc.lsVersion ?? null;
+      } catch {
+        // version is optional
+      }
+      if (body.status !== "ok") throw new Error(`hub 未就绪: ${body.status ?? "unknown"}`);
+      return {
+        available: true,
+        binPath: "agy --hub (:4400)",
+        version,
+        latencyMs: Date.now() - startedAt,
+        checkedAt,
+        detail: `本地常驻服务已连接 · ${version ? `v${version}` : "Health OK"}`,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        available: false,
+        binPath: "agy --hub (:4400)",
+        version: null,
+        latencyMs: Date.now() - startedAt,
+        checkedAt,
+        detail: "发送消息时会尝试自动拉起 agy --hub",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async probeChannel(id: string): Promise<{
     readonly channel: ChannelRecord;
     readonly probe: ChannelProbeResult;
   }> {
     const channel = this.db.getChannel(id);
     if (!channel) throw new Error("渠道不存在");
+    if (channel.config.transport === "hub") {
+      const probe = await this.probeHubEndpoint();
+      this.db.updateChannelProbe(id, probe);
+      return { channel: this.db.getChannel(id) ?? channel, probe };
+    }
 
     const runtime = this.resolveRuntime(channel);
     if (channel.driver === "agy" && !channel.config.binPath?.trim() && this.agyRuntimeProvider) {
@@ -368,6 +443,7 @@ export class ChannelRegistry {
   ): Promise<ChannelProbeResult> {
     const defaultBin = this.defaultBinFor(driver);
     const norm = normalizeConfig(config);
+    if (norm.transport === "hub") return this.probeHubEndpoint();
     if (driver === "agy" && !norm.binPath?.trim() && this.agyRuntimeProvider) {
       const managedStatus = this.agyRuntimeProvider().getStatus();
       if (managedStatus.installed && managedStatus.executablePath) {

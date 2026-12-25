@@ -39,10 +39,10 @@ test("ChannelRegistry 首次启动自动注入内置 pi / agy / claude / codex �
     const registry = new ChannelRegistry(makeConfig(tmpDir), db);
 
     const channels = registry.listChannels();
-    assert.equal(channels.length, 4);
+    assert.equal(channels.length, 5);
     assert.deepEqual(
       channels.map((c) => c.id),
-      ["pi", "agy", "claude", "codex"],
+      ["pi", "agy", "claude", "codex", "agy-hub"],
     );
     assert.equal(channels[0]?.isBuiltin, true);
     assert.equal(channels[0]?.isDefault, true);
@@ -50,6 +50,9 @@ test("ChannelRegistry 首次启动自动注入内置 pi / agy / claude / codex �
     assert.equal(channels[1]?.isDefault, false);
     assert.equal(channels[2]?.isBuiltin, true);
     assert.equal(channels[3]?.isBuiltin, true);
+    assert.equal(channels[4]?.config.transport, "hub");
+    const updatedHub = registry.updateChannel("agy-hub", { config: { transport: "hub", defaultMode: "default" } });
+    assert.equal(updatedHub.config.transport, "hub");
 
     assert.equal(registry.getDefaultChannel().id, "pi");
   } finally {
@@ -97,6 +100,7 @@ test("ChannelRegistry 支持创建、设默认、停用校验与删除保护", (
     registry.updateChannel("agy", { enabled: false });
     registry.updateChannel("claude", { enabled: false });
     registry.updateChannel("codex", { enabled: false });
+    registry.updateChannel("agy-hub", { enabled: false });
     assert.throws(() => registry.updateChannel(created.id, { enabled: false }), /至少需要保留一个启用的渠道/);
 
     // 重新启用 pi 后删除自定义渠道，默认会自动回落

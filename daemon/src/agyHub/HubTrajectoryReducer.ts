@@ -1,0 +1,887 @@
+import type {
+  AttachmentRef,
+  ContextStats,
+  LiveStreamState,
+  ToolCallRecord,
+} from "../types.ts";
+
+/**
+ * Pure state container + mappers for Antigravity Hub `StreamAgentStateUpdates`.
+ *
+ * Hub sends partial `update` patches. Step patches carry `indices` mapping each
+ * entry in `steps` to its global trajectory step index. We maintain a sparse
+ * index->step map and project user/assistant turns into Apsis messages.
+ */
+
+export type HubStep = Record<string, unknown>;
+
+export interface HubTurnBoundary {
+  readonly index: number;
+  readonly startStepIndex: number;
+  readonly startTime?: string;
+}
+
+export interface HubArtifactSnapshot {
+  readonly artifactName: string;
+  readonly artifactAbsoluteUri: string;
+  readonly lastEdited?: string;
+}
+
+export interface ProjectedMessageDraft {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly thinking: string | null;
+  readonly toolCalls: readonly ToolCallRecord[];
+  readonly rawMedia: readonly { name: string; mimeType: string; uri: string }[];
+  readonly usage: {
+    readonly inputTokens: number;
+    readonly cachedTokens: number;
+    readonly outputTokens: number;
+    readonly thinkingTokens?: number;
+    readonly responseTokens?: number;
+    readonly costUsd: number;
+  } | null;
+  readonly createdAt: string;
+  readonly acpMessageId: string | null;
+}
+
+export interface HubTurnProjection {
+  /** Historical / settled messages (already upserted to DB by caller). */
+  readonly settledMessages: readonly ProjectedMessageDraft[];
+  /** Active streaming turn state, null when hub is idle. */
+  readonly liveStream: LiveStreamState | null;
+  /** Deterministic message id reserved for the active streaming turn. */
+  readonly activeAssistantId: string | null;
+  /** Last assistant text preview for sidebar summaries. */
+  readonly latestAssistantPreview: string | null;
+  /** Earliest user message text for smart title fallback. */
+  readonly firstUserText: string | null;
+}
+
+function asObj(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function asStr(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+function asNum(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+export class HubTrajectoryReducer {
+  private readonly steps = new Map<number, HubStep>();
+  private totalLength = 0;
+  private turns: HubTurnBoundary[] = [];
+  getTurns(): readonly HubTurnBoundary[] {
+    return this.turns;
+  }
+
+  status = "CASCADE_RUN_STATUS_UNSPECIFIED";
+  executableStatus: string | null = null;
+  executorLoopStatus: string | null = null;
+  trajectoryId: string | null = null;
+  lastError: string | null = null;
+  contextWindowUsage: Record<string, unknown> | null = null;
+  activeHook: Record<string, unknown> | null = null;
+  artifactSnapshots: HubArtifactSnapshot[] = [];
+  fullyIdle = true;
+  removedFromIndex: number | null = null;
+
+  /** Apply one `update` object from `StreamAgentStateUpdatesResponse`. */
+  applyUpdate(update: Record<string, unknown>): { changedStepCount: number } {
+    const st = asStr(update.status);
+    if (st) this.status = st;
+    const ex = asStr(update.executableStatus);
+    if (ex) this.executableStatus = ex;
+    const loop = asStr(update.executorLoopStatus);
+    if (loop) this.executorLoopStatus = loop;
+    const tid = asStr(update.trajectoryId);
+    if (tid) this.trajectoryId = tid;
+
+    if (typeof update.fullyIdle === "boolean") {
+      this.fullyIdle = update.fullyIdle;
+    } else if (st === "CASCADE_RUN_STATUS_IDLE") {
+      this.fullyIdle = true;
+    } else if (st === "CASCADE_RUN_STATUS_RUNNING" || st === "CASCADE_RUN_STATUS_BUSY") {
+      this.fullyIdle = false;
+    }
+
+    if ("activeHook" in update) {
+      this.activeHook = asObj(update.activeHook);
+    }
+
+    const cw = asObj(update.contextWindowUsage);
+    if (cw) this.contextWindowUsage = cw;
+
+    const tu = asObj(update.turnsUpdate);
+    if (tu && Array.isArray(tu.turns)) {
+      this.turns = (tu.turns as unknown[])
+        .map((raw): HubTurnBoundary | null => {
+          const o = asObj(raw);
+          if (!o) return null;
+          const startStepIndex = asNum(o.startStepIndex) ?? 0;
+          return {
+            index: asNum(o.index) ?? 0,
+            startStepIndex,
+            ...(asStr(o.startTime) ? { startTime: asStr(o.startTime)! } : {}),
+          };
+        })
+        .filter((t): t is HubTurnBoundary => t !== null);
+    }
+
+    const asu = asObj(update.artifactSnapshotsUpdate);
+    if (asu && Array.isArray(asu.artifactSnapshots)) {
+      this.artifactSnapshots = (asu.artifactSnapshots as unknown[])
+        .map((raw): HubArtifactSnapshot | null => {
+          const o = asObj(raw);
+          if (!o) return null;
+          const name = asStr(o.artifactName) ?? "artifact";
+          const uri = asStr(o.artifactAbsoluteUri) ?? "";
+          if (!uri) return null;
+          return {
+            artifactName: name,
+            artifactAbsoluteUri: uri,
+            ...(asStr(o.lastEdited) ? { lastEdited: asStr(o.lastEdited)! } : {}),
+          };
+        })
+        .filter((a): a is HubArtifactSnapshot => a !== null);
+    }
+
+    const m = asObj(update.mainTrajectoryUpdate);
+    const su = m ? asObj(m.stepsUpdate) : null;
+    let changed = 0;
+    this.removedFromIndex = null;
+    if (su) {
+      const tl = asNum(su.totalLength);
+      if (tl !== null) {
+        if (tl < this.totalLength && tl >= 0) {
+          for (const k of [...this.steps.keys()]) {
+            if (k >= tl) {
+              this.steps.delete(k);
+              this.removedFromIndex =
+                this.removedFromIndex === null ? k : Math.min(this.removedFromIndex, k);
+            }
+          }
+        }
+        this.totalLength = tl;
+      }
+      const stepsRaw = Array.isArray(su.steps) ? (su.steps as unknown[]) : [];
+      const idxRaw = Array.isArray(su.indices) ? (su.indices as unknown[]) : null;
+      const bounds = asObj(su.pageBounds);
+      let fallbackIdx = asNum(bounds?.startIndex) ?? 0;
+      if (fallbackIdx < 0) fallbackIdx = Math.max(0, this.totalLength + fallbackIdx);
+
+      for (let i = 0; i < stepsRaw.length; i++) {
+        const stepObj = asObj(stepsRaw[i]);
+        if (!stepObj) continue;
+        const fromIdx = idxRaw ? asNum(idxRaw[i]) : null;
+        const idx = fromIdx ?? fallbackIdx + i;
+        this.steps.set(idx, stepObj);
+        changed++;
+      }
+      if (tl === null && this.totalLength < this.steps.size) {
+        this.totalLength = Math.max(...this.steps.keys()) + 1;
+      }
+    }
+
+    // If hub reports non-running status and explicit idle without fullyIdle field,
+    // ensure settled projection becomes final.
+    return { changedStepCount: changed };
+  }
+
+  /** Load a full trajectory snapshot (`GetCascadeTrajectory` response). */
+  loadTrajectory(trajectoryObj: Record<string, unknown>): void {
+    const steps = Array.isArray(trajectoryObj.steps)
+      ? (trajectoryObj.steps as unknown[])
+      : [];
+    this.steps.clear();
+    for (let i = 0; i < steps.length; i++) {
+      const so = asObj(steps[i]);
+      if (so) this.steps.set(i, so);
+    }
+    this.totalLength = steps.length;
+    const st = asStr(trajectoryObj.status);
+    if (st) this.status = st;
+    const tid = asStr(trajectoryObj.trajectoryId);
+    if (tid) this.trajectoryId = tid;
+  }
+
+  get totalSteps(): number {
+    return this.totalLength || (this.steps.size ? Math.max(...this.steps.keys()) + 1 : 0);
+  }
+
+  getSortedSteps(): Array<{ index: number; step: HubStep }> {
+    return [...this.steps.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([index, step]) => ({ index, step }));
+  }
+
+  /** Steps currently waiting for user input (`requestedInteraction` or WAITING status). */
+  getPendingInteractions(): Array<{
+    index: number;
+    step: HubStep;
+    interaction: Record<string, unknown>;
+  }> {
+    const out: Array<{
+      index: number;
+      step: HubStep;
+      interaction: Record<string, unknown>;
+    }> = [];
+    for (const { index, step } of this.getSortedSteps()) {
+      const req = asObj(step.requestedInteraction);
+      const isWaiting = asStr(step.status) === "CORTEX_STEP_STATUS_WAITING";
+      if (req || (isWaiting && asStr(step.type) === "CORTEX_STEP_TYPE_ASK_QUESTION")) {
+        const aq = asObj(step.askQuestion) ?? {};
+        out.push({ index, step, interaction: req ?? { askQuestion: aq } });
+      }
+    }
+    return out;
+  }
+
+  getLastUserInputText(): string | null {
+    let last: string | null = null;
+    for (const { step } of this.getSortedSteps()) {
+      if (step.type !== "CORTEX_STEP_TYPE_USER_INPUT") continue;
+      const t = extractUserInputText(step);
+      if (t) last = t;
+    }
+    return last;
+  }
+
+  projectTurns(threadId: string): HubTurnProjection {
+    const sorted = this.getSortedSteps();
+
+    // Build ordered segments: user steps + following assistant segments.
+    type Segment =
+      | { kind: "user"; draft: ProjectedMessageDraft; stepIndex: number }
+      | { kind: "assistant"; draft: ProjectedMessageDraft; stepIndex: number };
+
+    const segments: Segment[] = [];
+    let accText: string[] = [];
+    let accThinking: string[] = [];
+    let accTools: ToolCallRecord[] = [];
+    let accStart: number | null = null;
+    let accCreatedAt: string | null = null;
+    let accAcpId: string | null = null;
+    let hasSubstantiveAssistant = false;
+    let accInTok = 0;
+    let accCachedTok = 0;
+    let accOutTok = 0;
+    let accThinkTok = 0;
+    let accRespTok = 0;
+    let accHasUsage = false;
+    const resetAccUsage = (): void => {
+      accInTok = 0; accCachedTok = 0; accOutTok = 0;
+      accThinkTok = 0; accRespTok = 0; accHasUsage = false;
+    };
+
+    const flushAssistant = (): void => {
+      if (accStart === null || !hasSubstantiveAssistant) {
+        accText = [];
+        accThinking = [];
+        accTools = [];
+        accStart = null;
+        accCreatedAt = null;
+        accAcpId = null;
+        hasSubstantiveAssistant = false;
+        return;
+        resetAccUsage();
+      }
+      segments.push({
+        kind: "assistant",
+        stepIndex: accStart,
+        draft: {
+          id: `${threadId}:hub-a:${accStart}`,
+          role: "assistant",
+          text: accText.join("\n\n"),
+          thinking: accThinking.length > 0 ? accThinking.join("\n\n---\n\n") : null,
+          toolCalls: accTools,
+          rawMedia: [],
+          usage: accHasUsage
+            ? {
+                inputTokens: accInTok,
+                cachedTokens: accCachedTok,
+                outputTokens: accOutTok,
+                thinkingTokens: accThinkTok,
+                responseTokens: accRespTok,
+                costUsd: 0,
+              }
+            : null,
+          createdAt: accCreatedAt ?? new Date().toISOString(),
+          acpMessageId: accAcpId,
+        },
+      });
+      accText = [];
+      accThinking = [];
+      accTools = [];
+      accStart = null;
+      accCreatedAt = null;
+      accAcpId = null;
+      hasSubstantiveAssistant = false;
+      resetAccUsage();
+    };
+
+    const sortedLastStepIndex =
+      sorted.length > 0 ? (sorted[sorted.length - 1]?.index ?? -1) : -1;
+
+    for (const { index, step } of sorted) {
+      const type = asStr(step.type) ?? "";
+      if (type === "CORTEX_STEP_TYPE_USER_INPUT") {
+        flushAssistant();
+        const text = extractUserInputText(step);
+        const cmid = extractUserClientMessageId(step);
+        const rawMedia = extractUserMedia(step);
+        segments.push({
+          kind: "user",
+          stepIndex: index,
+          draft: {
+            id: cmid ?? `${threadId}:hub-u:${index}`,
+            role: "user",
+            text,
+            thinking: null,
+            toolCalls: [],
+            rawMedia,
+            createdAt: stepCreatedAt(step),
+            acpMessageId: null,
+            usage: null,
+          },
+        });
+        continue;
+      }
+
+      // Skip pure internal noise that would clutter chat history.
+      if (isSkippableSystemStep(step)) continue;
+
+      if (accStart === null) {
+        accStart = index;
+        accCreatedAt = stepCreatedAt(step);
+      }
+      if (type === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
+        const pr = asObj(step.plannerResponse);
+        if (pr) {
+          const resp = asStr(pr.response);
+          const think = asStr(pr.thinking) ?? asStr(pr.thought);
+          if (resp && resp.trim()) {
+            accText.push(resp);
+            hasSubstantiveAssistant = true;
+          }
+          if (think && think.trim()) {
+            accThinking.push(think);
+            hasSubstantiveAssistant = true;
+          }
+          const mid = asStr(pr.messageId);
+          if (mid) accAcpId = mid;
+          const mu = asObj(step.metadata) ? asObj(asObj(step.metadata)?.modelUsage) : null;
+          if (mu) {
+            const n = (v: unknown): number => {
+              const num = typeof v === "string" ? Number(v) : typeof v === "number" ? v : 0;
+              return Number.isFinite(num) ? num : 0;
+            };
+            accInTok += n(mu.inputTokens);
+            accCachedTok += n(mu.cacheReadTokens);
+            accOutTok += n(mu.outputTokens);
+            accThinkTok += n(mu.thinkingOutputTokens);
+            accRespTok += n(mu.responseOutputTokens);
+            accHasUsage = true;
+          }
+        }
+        continue;
+      }
+
+      if (type === "CORTEX_STEP_TYPE_ERROR_MESSAGE") {
+        const em = asObj(step.errorMessage);
+        const errObj = em ? asObj(em.error) : null;
+        const msg =
+          asStr(errObj?.shortError) ??
+          asStr(errObj?.userErrorMessage) ??
+          asStr(em?.message) ??
+          "Agent execution failed";
+        this.lastError = msg;
+        accText.push(`⚠️ ${msg}`);
+        hasSubstantiveAssistant = true;
+        continue;
+      }
+
+      const tool = mapStepToToolCall(index, step);
+      if (tool) {
+        accTools.push(tool);
+        hasSubstantiveAssistant = true;
+      }
+    }
+    flushAssistant();
+
+    // Ensure deterministic strictly-increasing createdAt ordering (SQLite sorts by created_at only).
+    let prevTime = 0;
+    for (const seg of segments) {
+      const parsed = Date.parse(seg.draft.createdAt);
+      let ms = Number.isFinite(parsed) ? parsed : Date.now();
+      if (ms <= prevTime) ms = prevTime + 1;
+      prevTime = ms;
+      (seg.draft as { createdAt: string }).createdAt = new Date(ms).toISOString();
+    }
+
+    // Decide which segment is currently streaming live (never duplicate into settledMessages).
+    // Hub's `status` is the executor-loop truth. When waiting on user interaction
+    // (`requestedInteraction`), hub reports `status: RUNNING` while `fullyIdle` is true —
+    // so never use `fullyIdle` to mark such a turn finished!
+    const isTurnRunning =
+      this.status === "CASCADE_RUN_STATUS_RUNNING" ||
+      this.status === "CASCADE_RUN_STATUS_BUSY"
+        ? true
+        : this.status === "CASCADE_RUN_STATUS_IDLE"
+          ? false
+          : !this.fullyIdle;
+
+    let liveSegment: Extract<Segment, { kind: "assistant" }> | null = null;
+    const lastSeg = segments.length > 0 ? segments[segments.length - 1] : undefined;
+
+    if (isTurnRunning) {
+      // If a user just sent input and no assistant segment exists yet, synthesize pending live bubble.
+      if (lastSeg?.kind === "assistant") {
+        liveSegment = lastSeg;
+      } else if (lastSeg?.kind === "user" || segments.length === 0) {
+        const baseIdx = lastSeg ? lastSeg.stepIndex + 1 : Math.max(0, sortedLastStepIndex);
+        const seed: Extract<Segment, { kind: "assistant" }> = {
+          kind: "assistant",
+          stepIndex: baseIdx,
+          draft: {
+            id: `${threadId}:hub-a:${baseIdx}`,
+            role: "assistant",
+            text: "",
+            thinking: null,
+            toolCalls: [],
+            rawMedia: [],
+            createdAt: new Date(prevTime + 1).toISOString(),
+            acpMessageId: null,
+            usage: null,
+          },
+        };
+        liveSegment = seed;
+      }
+    }
+
+    const settledMessages: ProjectedMessageDraft[] = [];
+    for (const seg of segments) {
+      if (liveSegment && seg.draft.id === liveSegment.draft.id && seg.kind === "assistant") {
+        continue;
+      }
+      settledMessages.push(seg.draft);
+    }
+
+    const liveStream: LiveStreamState | null = liveSegment
+      ? {
+          activeMessageId: liveSegment.draft.id,
+          text: liveSegment.draft.text,
+          thinking: liveSegment.draft.thinking ?? "",
+          toolCalls: liveSegment.draft.toolCalls,
+        }
+      : null;
+
+    // Latest assistant preview across segments.
+    let preview: string | null = null;
+    let firstUser: string | null = null;
+    for (const seg of segments) {
+      if (seg.kind === "user" && !firstUser && seg.draft.text) firstUser = seg.draft.text;
+      if (seg.kind === "assistant" && seg.draft.text.trim()) {
+        preview = seg.draft.text.trim().replace(/\s+/g, " ").slice(0, 120);
+      }
+    }
+
+    return {
+      settledMessages,
+      liveStream,
+      activeAssistantId: liveSegment?.draft.id ?? null,
+      latestAssistantPreview: preview,
+      firstUserText: firstUser,
+    };
+  }
+
+  contextStats(prev: ContextStats): ContextStats | null {
+    const cw = this.contextWindowUsage;
+    if (!cw) return null;
+    const used = asNum(cw.estimatedTokensUsed) ?? prev.contextTokens;
+    const win = asNum(cw.maxContextTokens) ?? prev.contextWindow;
+    const pct = win > 0 ? Math.min(100, Math.max(0, Math.round((used / win) * 100))) : 0;
+    const groups = Array.isArray(cw.tokenGroups) ? cw.tokenGroups : [];
+    const breakdown = groups
+      .map((g, i) => {
+        const go = asObj(g);
+        if (!go) return null;
+        const tokens = asNum(go.numTokens) ?? 0;
+        return {
+          id: asStr(go.type) ?? `group-${i}`,
+          label: asStr(go.name) ?? `类别 ${i + 1}`,
+          tokens,
+        };
+      })
+      .filter((g): g is { id: string; label: string; tokens: number } => g !== null);
+
+    return {
+      ...prev,
+      contextTokens: used,
+      contextWindow: win,
+      contextPercent: pct,
+      contextWindowSource: "runtime",
+      ...(breakdown.length > 0
+        ? { breakdownSource: "measured" as const, breakdown }
+        : {}),
+    };
+  }
+}
+
+export function stepCreatedAt(step: HubStep): string {
+  const meta = asObj(step.metadata);
+  return asStr(meta?.createdAt) ?? new Date().toISOString();
+}
+
+export function extractUserInputText(step: HubStep): string {
+  const ui = asObj(step.userInput);
+  if (!ui) return "";
+  const ur = asStr(ui.userResponse);
+  if (ur) return ur;
+  const items = Array.isArray(ui.items) ? ui.items : [];
+  const parts: string[] = [];
+  for (const item of items) {
+    const o = asObj(item);
+    const t = asStr(o?.text) ?? asStr(o?.content);
+    if (t) parts.push(t);
+  }
+  return parts.join("\n");
+}
+
+export function extractUserMedia(
+  step: HubStep,
+): Array<{ name: string; mimeType: string; uri: string }> {
+  const ui = asObj(step.userInput);
+  const out: Array<{ name: string; mimeType: string; uri: string }> = [];
+  const seen = new Set<string>();
+
+  const pushMedia = (m: Record<string, unknown>, fallbackName: string): void => {
+    const uri =
+      asStr(m.uri) ??
+      asStr(m.absolutePathUri) ??
+      asStr(m.fileUri) ??
+      asStr(m.path) ??
+      asStr(m.artifactAbsoluteUri);
+    const mime = asStr(m.mimeType) ?? "application/octet-stream";
+    if (!uri || seen.has(uri)) return;
+    // Only include local files we can read or reference; inline data handled separately by session manager.
+    seen.add(uri);
+    const cleanPath = uri.startsWith("file://") ? uri.slice(7) : uri;
+    out.push({ name: cleanPath.split("/").pop() || fallbackName, mimeType: mime, uri: cleanPath });
+  };
+
+  const media = Array.isArray(ui?.media) ? ui!.media : [];
+  for (let i = 0; i < media.length; i++) {
+    const mo = asObj(media[i]);
+    if (mo) pushMedia(mo, `attachment-${i + 1}`);
+  }
+  const items = Array.isArray(ui?.items) ? ui!.items : [];
+  for (let i = 0; i < items.length; i++) {
+    const io = asObj(items[i]);
+    if (!io) continue;
+    const m = asObj(io.media);
+    if (m) pushMedia(m, `item-${i + 1}`);
+  }
+  return out;
+}
+
+function isSkippableSystemStep(step: HubStep): boolean {
+  const type = asStr(step.type) ?? "";
+  if (
+    type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" ||
+    type === "CORTEX_STEP_TYPE_TASK_BOUNDARY" ||
+    type === "CORTEX_STEP_TYPE_CHECKPOINT" ||
+    type === "CORTEX_STEP_TYPE_CONFIG"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function mapStepStatusToToolStatus(
+  status: string | undefined,
+): ToolCallRecord["status"] {
+  switch (status) {
+    case "CORTEX_STEP_STATUS_DONE":
+      return "completed";
+    case "CORTEX_STEP_STATUS_ERROR":
+    case "CORTEX_STEP_STATUS_CANCELED":
+    case "CORTEX_STEP_STATUS_INTERRUPTED":
+      return "error";
+    default:
+      return "running";
+  }
+}
+
+function durationFromMeta(step: HubStep): number | null {
+  const meta = asObj(step.metadata);
+  const s = asStr(meta?.startedAt);
+  const e = asStr(meta?.completedAt);
+  if (!s || !e) return null;
+  const ms = Date.parse(e) - Date.parse(s);
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+function exitCodeOf(cmd: Record<string, unknown>): number | null {
+  const ec = cmd.exitCode;
+  if (typeof ec === "number") return ec;
+  if (typeof ec === "string" && ec.trim() !== "" && Number.isFinite(Number(ec))) {
+    return Number(ec);
+  }
+  return null;
+}
+
+/**
+ * Map a Cortex tool step into Apsis's native `ToolCallRecord`.
+ * Uses standard tool names (`run_command`, `read_file`, `edit_file`, `search_web`...)
+ * so Apsis's existing tool icons, terminal cards and diff renderers work directly.
+ */
+export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRecord | null {
+  const type = asStr(step.type) ?? "";
+  if (type.startsWith("CORTEX_STEP_TYPE_") === false) return null;
+  if (type === "CORTEX_STEP_TYPE_PLANNER_RESPONSE" || type === "CORTEX_STEP_TYPE_USER_INPUT") {
+    return null;
+  }
+
+  const statusStr = asStr(step.status) ?? undefined;
+  const metaObj = asObj(step.metadata);
+  const tcObj = metaObj ? asObj(metaObj.toolCall) : null;
+  const nativeToolId = tcObj ? asStr(tcObj.id) : null;
+  const toolCallId = nativeToolId ?? `hub-step-${stepIndex}`;
+  let status = mapStepStatusToToolStatus(statusStr);
+  const durationMs = durationFromMeta(step);
+
+  if (type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
+    const aq = asObj(step.askQuestion) ?? {};
+    const qs = Array.isArray(aq.questions) ? aq.questions : [];
+    const firstQ = asObj(qs[0]);
+    const qText = (firstQ ? asStr(firstQ.question) : null) ?? "等待回答";
+    const lines: string[] = [];
+    for (const q of qs) {
+      const qo = asObj(q);
+      if (!qo) continue;
+      const sel = Array.isArray(qo.selectedOptionIds) ? qo.selectedOptionIds : [];
+      const opts = Array.isArray(qo.options) ? qo.options : [];
+      const chosen = sel.map((id) => {
+        const found = opts.map((o) => asObj(o)).find((o) => o && String(o.id) === String(id));
+        return (found && asStr(found.text)) || String(id);
+      });
+      lines.push(
+        `${asStr(qo.question) ?? ""}: ${chosen.length > 0 ? chosen.join(", ") : statusStr === "CORTEX_STEP_STATUS_WAITING" ? "（等待你的回答…）" : ""}`,
+      );
+    }
+    const isWaiting = statusStr === "CORTEX_STEP_STATUS_WAITING";
+    return {
+      toolCallId,
+      toolName: "ask_question",
+      argsSummary: qText.slice(0, 200),
+      argsJson: JSON.stringify({ questions: qs }),
+      status: isWaiting ? "running" : status === "error" ? "error" : "completed",
+      resultText: isWaiting ? "等待你的回答…" : lines.join("\n") || null,
+      durationMs,
+    };
+  }
+
+  if (type === "CORTEX_STEP_TYPE_RUN_COMMAND") {
+    const rc = asObj(step.runCommand) ?? {};
+    const cmd = asStr(rc.commandLine) ?? asStr(rc.proposedCommandLine) ?? "";
+    const cwd = asStr(rc.cwd) ?? "";
+    const exitCode = exitCodeOf(rc);
+    if (exitCode !== null && exitCode !== 0 && status === "completed") status = "error";
+    const co = rc.combinedOutput;
+    const coObj = asObj(co);
+    const outText =
+      asStr(coObj?.full) ??
+      asStr(co) ??
+      asStr(rc.output) ??
+      (exitCode !== null ? `Exit code: ${exitCode}` : null);
+    return {
+      toolCallId,
+      toolName: "run_command",
+      argsSummary: cmd.slice(0, 200),
+      argsJson: JSON.stringify({ commandLine: cmd, cwd }),
+      status,
+      resultText: outText,
+      durationMs,
+      ...(rc.bypassSandbox === true || rc.bypassSandboxAndEgress === true
+        ? { bypassedSandbox: true }
+        : {}),
+    };
+  }
+
+  if (type === "CORTEX_STEP_TYPE_VIEW_FILE") {
+    const vf = asObj(step.viewFile) ?? {};
+    const uri = asStr(vf.absolutePathUri) ?? asStr(vf.path) ?? "";
+    const pathStr = uri.startsWith("file://") ? uri.slice(7) : uri;
+    const startLine = asNum(vf.startLine) ?? 1;
+    const endLine = asNum(vf.endLine);
+    return {
+      toolCallId,
+      toolName: "read_file",
+      argsSummary: pathStr.split("/").pop() || pathStr,
+      argsJson: JSON.stringify({ path: pathStr, startLine, ...(endLine !== null ? { endLine } : {}) }),
+      status,
+      resultText: asStr(vf.content) ?? `${endLine !== null ? `${startLine}-${endLine} 行` : "已读取"}`,
+      durationMs,
+    };
+  }
+
+  if (type === "CORTEX_STEP_TYPE_SEARCH_WEB") {
+    const sw = asObj(step.searchWeb) ?? {};
+    const q = asStr(sw.query) ?? "";
+    const summary = asStr(sw.summary) ?? "";
+    const docs = Array.isArray(sw.webDocuments) ? sw.webDocuments : [];
+    const docLines = docs.slice(0, 5).map((d) => {
+      const dobj = asObj(d);
+      const title = asStr(dobj?.title) ?? asStr(dobj?.documentId) ?? "";
+      return title ? `- ${title}` : "";
+    }).filter(Boolean);
+    return {
+      toolCallId,
+      toolName: "search_web",
+      argsSummary: q.slice(0, 200),
+      argsJson: JSON.stringify({ query: q, ...(asStr(sw.domain) ? { domain: sw.domain } : {}) }),
+      status,
+      resultText: [summary, ...docLines].filter(Boolean).join("\n\n") || null,
+      durationMs,
+    };
+  }
+
+  // Generic tool-like step handling for all other Cortex tool step types:
+  // find the primary camelCase payload key that isn't reserved metadata.
+  const reserved = new Set(["type", "status", "metadata"]);
+  const payloadKey = Object.keys(step).find((k) => !reserved.has(k) && asObj(step[k]) !== null);
+  if (!payloadKey && type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") return null;
+
+  const body = payloadKey ? (asObj(step[payloadKey]) ?? {}) : {};
+  const mappedName = friendlyToolName(type, body);
+  if (!mappedName) return null;
+
+  const summary =
+    asStr(body.commandLine) ??
+    asStr(body.query) ??
+    asStr(body.absolutePathUri) ??
+    asStr(body.path) ??
+    asStr(body.filePath) ??
+    asStr(body.targetFile) ??
+    asStr(body.title) ??
+    asStr(body.description) ??
+    (payloadKey ?? type.replace("CORTEX_STEP_TYPE_", "").toLowerCase());
+
+  const resultCandidate =
+    body.combinedOutput && typeof body.combinedOutput === "object"
+      ? asStr(asObj(body.combinedOutput)?.full)
+      : null;
+  const resultText =
+    asStr(body.output) ??
+    asStr(body.result) ??
+    asStr(body.content) ??
+    asStr(body.summary) ??
+    asStr(body.diff) ??
+    resultCandidate ??
+    (status === "completed" ? JSON.stringify(body).slice(0, 1200) : null);
+
+  const isSubagent =
+    type.includes("SUBAGENT") ||
+    type.includes("INVOKE_AGENT") ||
+    type.includes("RUN_AGENT") ||
+    payloadKey === "subagent" ||
+    payloadKey === "invokeSubagent";
+  const isBackground = type.includes("BACKGROUND") || body.isBackground === true;
+
+  return {
+    toolCallId,
+    toolName: mappedName,
+    argsSummary: summary.replace(/^file:\/\//, "").slice(0, 200),
+    argsJson: JSON.stringify(sanitizeArgs(body)),
+    status,
+    resultText,
+    durationMs,
+    ...(isSubagent ? { taskKind: "subagent" as const, taskId: toolCallId } : {}),
+    ...(isBackground ? { taskKind: "background" as const, taskId: toolCallId } : {}),
+  };
+}
+
+function friendlyToolName(type: string, body: Record<string, unknown>): string {
+  const explicit = asStr(body.toolName) ?? asStr(body.tool_name) ?? asStr(body.name);
+  const t = type.replace("CORTEX_STEP_TYPE_", "");
+  switch (t) {
+    case "EDIT_FILE":
+    case "REPLACE_FILE_CONTENT":
+    case "CODE_ACTION":
+    case "WRITE_TO_FILE":
+    case "PROPOSE_CODE":
+      return "edit_file";
+    case "WRITE_FILE":
+    case "CREATE_FILE":
+      return "write_file";
+    case "LIST_DIR":
+    case "LIST_DIRECTORY":
+      return "list_dir";
+    case "FIND_BY_NAME":
+    case "FIND":
+      return "find_by_name";
+    case "GREP_SEARCH":
+    case "GREP":
+      return "grep_search";
+    case "ASK_QUESTION":
+      return "ask_question";
+    case "MCP_TOOL":
+    case "CALL_MCP_TOOL":
+    case "USE_MCP_TOOL":
+      return explicit ?? "mcp_tool";
+    case "INVOKE_SUBAGENT":
+    case "SUBAGENT":
+    case "RUN_SUBAGENT":
+      return "task";
+    case "FINISH":
+      return ""; // finish is terminal marker, not a tool card
+    default:
+      return explicit ?? t.toLowerCase();
+  }
+}
+
+function sanitizeArgs(body: Record<string, unknown>): Record<string, unknown> {
+  // Keep args compact and avoid dumping megabytes of base64 into DB / UI.
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v === "string") {
+      out[k] = v.length > 6000 ? v.slice(0, 6000) + "\n…(已截断)" : v;
+    } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+      out[k] = v;
+    } else if (Array.isArray(v)) {
+      out[k] = `[array:${v.length}]`;
+    } else if (typeof v === "object") {
+      out[k] = "{…}";
+    }
+  }
+  return out;
+}
+
+export function attachmentRefFromRaw(
+  item: { name: string; mimeType: string; uri: string },
+  index: number,
+): AttachmentRef | null {
+  try {
+    return {
+      id: `hub-att-${index}-${encodeURIComponent(item.name)}`,
+      name: item.name,
+      mimeType: item.mimeType,
+      sizeBytes: 0,
+      path: item.uri,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function extractUserClientMessageId(step: HubStep): string | null {
+  const ui = asObj(step.userInput);
+  return ui ? asStr(ui.clientMessageId) : null;
+}

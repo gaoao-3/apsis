@@ -1,0 +1,1638 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import { pathToFileURL } from "node:url";
+import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
+import type { KeyCodeDatabase } from "../db.ts";
+import type { DaemonEventBus } from "../pi/runtime.ts";
+import type {
+  AttachmentRef,
+  LiveStreamState,
+  PendingUiRequest,
+  ThreadMessage,
+  ThreadStatus,
+  ThreadSummary,
+  ThinkingLevel,
+  TodoItem,
+} from "../types.ts";
+import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
+import { HubModelTranslator } from "./HubModelTranslator.ts";
+import {
+  HubTrajectoryReducer,
+  type ProjectedMessageDraft,
+} from "./HubTrajectoryReducer.ts";
+
+export const AGY_HUB_CHANNEL_ID = "agy-hub";
+
+const STREAM_BACKOFF_MIN_MS = 800;
+const STREAM_BACKOFF_MAX_MS = 15_000;
+const SUMMARY_BACKOFF_MS = 5_000;
+const STREAM_FLUSH_MS = 60;
+const SHELL_SNAPSHOT_DEBOUNCE_MS = 900;
+const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
+const INITIAL_STEP_WINDOW = 500;
+
+interface PendingInteractionMeta {
+  readonly requestId: string;
+  readonly cascadeId: string;
+  readonly threadId: string;
+  readonly stepIndex: number;
+  readonly trajectoryId: string | null;
+  readonly kind: "permission" | "askQuestion";
+  /** For askQuestion: remaining questions list to present one by one. */
+  readonly questions: ReadonlyArray<Record<string, unknown>>;
+  /** Index of question currently shown in PendingUiRequest. */
+  readonly questionIndex: number;
+  /** Accumulated answers for earlier questions in multi-question prompt. */
+  readonly collectedResponses: Array<Record<string, unknown>>;
+  /** Options shown in current PendingUiRequest (label -> option id). */
+  readonly optionIdByLabel: Readonly<Record<string, string>>;
+  readonly multiSelect: boolean;
+}
+
+interface LocalQueueItem {
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+}
+
+interface SubscriptionState {
+  readonly cascadeId: string;
+  readonly reducer: HubTrajectoryReducer;
+  readonly threadIds: Set<string>;
+  abortCtrl: AbortController | null;
+  lastStatusByThread: Map<string, ThreadStatus | null>;
+  awaitingTurnSinceByThread: Map<string, { atMs: number; baselineTotalSteps: number }>;
+  knownMessageIdsByThread: Map<string, Set<string>>;
+  task: Promise<void> | null;
+  disposed: boolean;
+  backoffMs: number;
+  lastStatus: ThreadStatus | null;
+  lastLiveIdByThread: Map<string, string | null>;
+  initializedByThread: Set<string>;
+  liveStreamByThread: Map<string, LiveStreamState | null>;
+  flushTimerByThread: Map<string, ReturnType<typeof setTimeout>>;
+  persistedFingerprintByThread: Map<string, Map<string, string>>;
+  notifiedRequestIds: Set<string>;
+}
+
+function asObj(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function asStr(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface AgyHubSessionManagerOptions {
+  readonly client?: HubConnectClient;
+  readonly hubDescriptorPath?: string;
+  readonly hubAutoStart?: boolean;
+  readonly agyBin?: string;
+  readonly channelId?: string;
+  /** Disable global summary-to-sidebar auto sync (used by focused unit tests). */
+  readonly enableSummarySync?: boolean;
+}
+
+export class AgyHubSessionManager {
+  readonly channelId: string;
+
+  private readonly db: KeyCodeDatabase;
+  private readonly bus: DaemonEventBus;
+  private readonly channels?: ChannelRegistry;
+  private readonly client: HubConnectClient;
+  private readonly translator = new HubModelTranslator();
+  private readonly enableSummarySync: boolean;
+
+  private readonly subscriptions = new Map<string, SubscriptionState>();
+  private readonly interactionMeta = new Map<string, PendingInteractionMeta>();
+  private readonly localQueues = new Map<string, LocalQueueItem[]>();
+  private readonly cascadeCreationPromises = new Map<string, Promise<void>>();
+
+  private summaryAbort: AbortController | null = null;
+  private summarySyncStarted = false;
+  private modelCatalogPromise: Promise<void> | null = null;
+  private modelCatalogLoadedAt = 0;
+  private defaultModelIdHint: string | null = null;
+  private shellSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastShellSnapshotAt = 0;
+  private lastSyncedHubTitles = new Map<string, string>();
+  private disposed = false;
+  private lastStreamErrorLogAt = 0;
+
+  constructor(
+    db: KeyCodeDatabase,
+    bus: DaemonEventBus,
+    channels?: ChannelRegistry,
+    options: AgyHubSessionManagerOptions = {},
+  ) {
+    this.db = db;
+    this.bus = bus;
+    this.channels = channels;
+    this.channelId = options.channelId ?? AGY_HUB_CHANNEL_ID;
+    this.enableSummarySync = options.enableSummarySync !== false;
+    this.client =
+      options.client ??
+      new HubConnectClient({
+        ...(options.hubDescriptorPath
+          ? { hubDescriptorPath: options.hubDescriptorPath }
+          : {}),
+        autoStart: options.hubAutoStart !== false,
+        ...(options.agyBin ? { agyBin: options.agyBin } : {}),
+        hubPort: 4400,
+        startupTimeoutMs: 25_000,
+      });
+  }
+
+  isHubChannelId(channelId: string | null | undefined): boolean {
+    if (!channelId) return false;
+    if (channelId === this.channelId) {
+      const ch = this.channels?.getChannel(channelId);
+      // Built-in channel id match is trusted even if DB lookup unavailable in tests.
+      return ch ? ch.config.transport === "hub" || channelId === AGY_HUB_CHANNEL_ID : true;
+    }
+    const ch = this.channels?.getChannel(channelId);
+    return ch?.config.transport === "hub" || ch?.id === this.channelId;
+  }
+
+  start(): void {
+    if (this.disposed) return;
+    void this.refreshModelCatalog(false).catch(() => undefined);
+    if (this.enableSummarySync) this.startSummarySyncLoop();
+  }
+
+  shutdown(): void {
+    this.disposed = true;
+    this.summaryAbort?.abort();
+    this.summaryAbort = null;
+    if (this.shellSnapshotTimer) {
+      clearTimeout(this.shellSnapshotTimer);
+      this.shellSnapshotTimer = null;
+    }
+    for (const sub of [...this.subscriptions.values()]) {
+      this.disposeSubscription(sub);
+    }
+    this.subscriptions.clear();
+    this.interactionMeta.clear();
+    this.localQueues.clear();
+  }
+
+  disposeSession(threadId: string): void {
+    // Detach from any subscription that belonged to this thread only when
+    // no other thread references the same cascadeId. Does not touch DB status.
+    for (const sub of [...this.subscriptions.values()]) {
+      if (!sub.threadIds.has(threadId)) continue;
+      sub.threadIds.delete(threadId);
+      sub.lastLiveIdByThread.delete(threadId);
+      sub.lastStatusByThread.delete(threadId);
+      sub.knownMessageIdsByThread.delete(threadId);
+      sub.initializedByThread.delete(threadId);
+      sub.persistedFingerprintByThread.delete(threadId);
+      sub.liveStreamByThread.delete(threadId);
+      const timer = sub.flushTimerByThread.get(threadId);
+      if (timer) {
+        clearTimeout(timer);
+        sub.flushTimerByThread.delete(threadId);
+      }
+      if (sub.threadIds.size === 0) {
+        this.disposeSubscription(sub);
+        this.subscriptions.delete(sub.cascadeId);
+      }
+    }
+    this.localQueues.delete(threadId);
+    for (const [reqId, meta] of this.interactionMeta) {
+      if (meta.threadId === threadId) this.interactionMeta.delete(reqId);
+    }
+  }
+
+  getLiveStream(threadId: string): LiveStreamState | null {
+    for (const sub of this.subscriptions.values()) {
+      if (sub.threadIds.has(threadId)) {
+        const cached = sub.liveStreamByThread.get(threadId);
+        if (cached !== undefined) return cached;
+        const proj = sub.reducer.projectTurns(threadId);
+        sub.liveStreamByThread.set(threadId, proj.liveStream);
+        return proj.liveStream;
+      }
+    }
+    return null;
+  }
+
+  getAvailableThinkingLevels(): readonly ThinkingLevel[] {
+    return this.translator.getAvailableThinkingLevels();
+  }
+
+  listHubModels(): Array<{ modelId: string; name: string }> {
+    if (this.translator.catalogSize === 0) return [];
+    return this.translator.listModels().map((m) => ({ modelId: m.modelId, name: m.name }));
+  }
+
+  getModes(): readonly { id: string; name?: string; description?: string }[] {
+    return [
+      { id: "default", name: "监督询问", description: "遇到权限请求时弹窗确认，提问交由你回答" },
+      { id: "accept-edits", name: "自动接受编辑", description: "权限请求交给 Hub 默认策略处理，提问仍询问你" },
+      { id: "auto", name: "全放行 (Auto)", description: "自动批准权限请求（提问仍由你回答）" },
+    ];
+  }
+
+  // ---- Messaging ----
+
+  async sendMessage(input: {
+    readonly threadId: string;
+    readonly text: string;
+    readonly mode: "auto" | "steer" | "follow_up";
+    readonly attachmentIds?: readonly string[];
+  }): Promise<{ readonly disposition: string; readonly message: ThreadMessage }> {
+    const { threadId } = input;
+    let summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (summary.isCompacting) throw new Error("当前正在整理上下文，请稍后再发送");
+
+    const attachments: AttachmentRef[] = [];
+    for (const attId of input.attachmentIds ?? []) {
+      const att = this.db.getAttachment(attId);
+      if (att && fs.existsSync(att.path)) attachments.push(att);
+    }
+    const trimmedText = input.text.trim();
+    if (!trimmedText && attachments.length === 0) throw new Error("消息内容不能为空");
+
+    const slashKey = trimmedText.toLowerCase();
+    if (attachments.length === 0 && (slashKey === "/default" || slashKey === "/accept-edits" || slashKey === "/yolo")) {
+      if (slashKey === "/default") await this.updateMode(threadId, "default");
+      else if (slashKey === "/accept-edits") await this.updateMode(threadId, "accept-edits");
+      else await this.updateMode(threadId, "yolo");
+      const msg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: `已切换权限档位为「${slashKey}」`,
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(msg);
+      this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: msg } });
+      return { disposition: "mode_changed", message: msg };
+    }
+
+    // Ensure cascade binding exists in DB before first message so hub summaries map back here.
+    let cascadeId = summary.agySessionId;
+    if (!cascadeId) {
+      cascadeId = crypto.randomUUID();
+      this.db.updateThread(threadId, { agySessionId: cascadeId });
+    }
+
+    const userMsg: ThreadMessage = {
+      id: crypto.randomUUID(),
+      threadId,
+      role: "user",
+      text: trimmedText || "[附件]",
+      thinking: null,
+      toolCalls: [],
+      attachments,
+      usage: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    // Attach attachments on hub UserInput if supported: pass attachments separately in `attachments` field
+    // of our in-memory map so projection attaches them to the matching user step via clientMessageId.
+    this.clientAttachmentByMessageId.set(userMsg.id, attachments);
+
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    sub.threadIds.add(threadId);
+    await this.ensureCascadeStarted(cascadeId, summary, trimmedText);
+    this.ensureSubscribed(sub);
+    await this.refreshModelCatalog(false);
+    summary = this.db.getThreadSummary(threadId) ?? summary;
+
+    this.db.appendMessage(userMsg);
+    if (!sub.knownMessageIdsByThread.has(threadId)) {
+      sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
+    }
+    sub.knownMessageIdsByThread.get(threadId)!.add(userMsg.id);
+    this.bus.broadcastThread(threadId, {
+      type: "message.committed",
+      payload: { threadId, message: userMsg },
+    });
+
+    const isBusy = this.isCascadeBusy(sub);
+    if (isBusy && input.mode === "follow_up") {
+      const q = this.localQueues.get(threadId) ?? [];
+      q.push({ text: input.text, attachments });
+      this.localQueues.set(threadId, q);
+      return { disposition: "queued", message: userMsg };
+    }
+
+    if (isBusy && input.mode === "auto") {
+      // Queue follow-up locally so turns never collide in hub; flushed when idle.
+      const q = this.localQueues.get(threadId) ?? [];
+      q.push({ text: input.text, attachments });
+      this.localQueues.set(threadId, q);
+      return { disposition: "queued", message: userMsg };
+    }
+
+    // For mode === "steer" while busy (or idle "started"), dispatch directly to hub.
+    await this.dispatchToHub(sub, threadId, trimmedText, attachments, userMsg.id);
+    return { disposition: isBusy ? "steered" : "started", message: userMsg };
+  }
+
+  private readonly clientAttachmentByMessageId = new Map<string, readonly AttachmentRef[]>();
+
+  private async dispatchToHub(
+    sub: SubscriptionState,
+    threadId: string,
+    text: string,
+    attachments: readonly AttachmentRef[],
+    clientMessageId: string,
+  ): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    const cascadeId = sub.cascadeId;
+    await this.ensureCascadeStarted(cascadeId, summary, text);
+    await this.refreshModelCatalog(false);
+
+    const planModel = this.translator.resolvePlanModel(
+      summary.modelId ?? this.defaultModelIdHint,
+      summary.thinkingLevel,
+    );
+
+    const promptItems: Array<Record<string, unknown>> = [];
+    let promptText = text || "请查看附件";
+    const contextSeed = this.db.getContextSeed(threadId);
+    if (contextSeed) {
+      promptText = `${contextSeed}\n\n---\n\n用户最新指令：\n${promptText}`;
+      this.db.clearContextSeed(threadId);
+    }
+    const nonImageNotes: string[] = [];
+    const media: Array<Record<string, unknown>> = [];
+
+    for (const att of attachments) {
+      if (att.mimeType.startsWith("image/") && fs.existsSync(att.path)) {
+        try {
+          const stat = fs.statSync(att.path);
+          if (stat.size <= MAX_INLINE_IMAGE_BYTES) {
+            const b64 = fs.readFileSync(att.path).toString("base64");
+            media.push({ mimeType: att.mimeType, inlineData: b64 });
+            continue;
+          }
+        } catch {
+          // Fall through to path reference.
+        }
+      }
+      nonImageNotes.push(`[附件文件: ${att.name} -> ${att.path}]`);
+    }
+    if (nonImageNotes.length > 0) {
+      promptText = `${promptText}\n\n${nonImageNotes.join("\n")}`;
+    }
+    promptItems.push({ text: promptText });
+
+    sub.reducer.lastError = null;
+    sub.awaitingTurnSinceByThread.set(threadId, { atMs: Date.now(), baselineTotalSteps: sub.reducer.totalSteps });
+    sub.lastStatusByThread.set(threadId, "running");
+    this.db.updateThread(threadId, { status: "running", lastError: null });
+    this.broadcastShellSnapshot();
+
+    try {
+      const res = await this.client.sendUserCascadeMessage({
+        cascadeId,
+        items: promptItems,
+        ...(media.length > 0 ? { media } : {}),
+        cascadeConfig: {
+          plannerConfig: {
+            planModel,
+          },
+        },
+        clientMessageId,
+      });
+      void res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.db.updateThread(threadId, { status: "error", lastError: msg });
+      this.broadcastShellSnapshot();
+      this.emitSettled(threadId, "failed", msg);
+      throw err;
+    }
+
+    // Ensure subscription reconnects immediately after send in case it was idle/backing off.
+    if (sub.disposed) {
+      sub.disposed = false;
+      sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+      this.ensureSubscribed(sub);
+    }
+  }
+
+  async abortThread(threadId: string): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) return;
+    this.localQueues.delete(threadId);
+    for (const s of this.subscriptions.values()) s.awaitingTurnSinceByThread.delete(threadId);
+    if (summary.agySessionId) {
+      const sub = this.subscriptions.get(summary.agySessionId);
+      try {
+        await this.client.cancelCascadeInvocation({
+          cascadeId: summary.agySessionId,
+          ...(sub?.reducer.trajectoryId ? { trajectoryId: sub.reducer.trajectoryId } : {}),
+        });
+      } catch (err) {
+        // Also try cancel with just cascadeId if trajectoryId not known yet.
+        if (err instanceof HubRpcError) {
+          try {
+            await this.client.unary("CancelCascadeSteps", { cascadeId: summary.agySessionId });
+          } catch {
+            // Best-effort cancel.
+          }
+        }
+      }
+    }
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.updateThread(threadId, { status: "interrupted", lastError: null });
+    this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: null } });
+    this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: null } });
+    this.broadcastShellSnapshot();
+  }
+
+  async compactThread(threadId: string): Promise<{ mode: "summary"; message: string }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (summary.status === "running") throw new Error("会话正在运行，请先中断再整理上下文");
+    if (summary.isCompacting) throw new Error("正在整理上下文");
+
+    this.db.updateThread(threadId, { isCompacting: true });
+    this.broadcastShellSnapshot();
+
+    try {
+      const messages = this.db.listMessages(threadId);
+      const tail = messages.slice(-16);
+      const lines = tail
+        .filter((m) => m.role !== "system" && m.text.trim())
+        .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.text.slice(0, 600)}`);
+      const seed = lines.length > 0 ? `以下是此前对话摘要（由 Antigravity Hub 会话整理）：\n\n${lines.join("\n\n")}` : null;
+
+      if (summary.agySessionId) {
+        const sub = this.subscriptions.get(summary.agySessionId);
+        if (sub) {
+          sub.threadIds.delete(threadId);
+          if (sub.threadIds.size === 0) {
+            this.disposeSubscription(sub);
+            this.subscriptions.delete(sub.cascadeId);
+          }
+        }
+      }
+
+      this.db.updateThread(threadId, {
+        agySessionId: null,
+        status: "idle",
+        ...(seed ? { contextSeed: seed } : {}),
+        lastError: null,
+      });
+      const sysMsg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: "已开启新的 Antigravity Hub 上下文分支，并注入最近对话摘要。原 Hub 历史会话仍保留在 Hub 中。",
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(sysMsg);
+      this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: sysMsg } });
+      this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+      return { mode: "summary", message: sysMsg.text };
+    } finally {
+      this.db.updateThread(threadId, { isCompacting: false });
+      this.broadcastShellSnapshot();
+    }
+  }
+
+  async clearThreadContext(threadId: string): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) return;
+    if (summary.agySessionId) {
+      const sub = this.subscriptions.get(summary.agySessionId);
+      if (sub) {
+        sub.threadIds.delete(threadId);
+        sub.liveStreamByThread.delete(threadId);
+        if (sub.threadIds.size === 0) {
+          this.disposeSubscription(sub);
+          this.subscriptions.delete(sub.cascadeId);
+        }
+      }
+    }
+    this.localQueues.delete(threadId);
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.clearContextSeed(threadId);
+    this.db.clearContextStats(threadId);
+    this.db.updateThread(threadId, {
+      agySessionId: null,
+      status: "idle",
+      isCompacting: false,
+      lastError: null,
+    });
+    const emptyStats = this.db.getContextStats(threadId);
+    this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: null } });
+    this.bus.broadcastThread(threadId, { type: "context.updated", payload: { threadId, contextStats: emptyStats } });
+    this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+    this.broadcastShellSnapshot();
+  }
+
+  // ---- Model / Mode / Permission ----
+
+  async updateModel(threadId: string, modelId: string): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    await this.refreshModelCatalog(false);
+    const canonical =
+      this.translator.canonicalModelId(modelId, summary.thinkingLevel) ?? modelId;
+    this.db.updateThread(threadId, { modelId: canonical, provider: "agy" });
+    this.broadcastShellSnapshot();
+  }
+
+  async updateThinking(threadId: string, level: ThinkingLevel): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    this.db.updateThread(threadId, { thinkingLevel: level });
+    this.broadcastShellSnapshot();
+  }
+
+  async updatePermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    let nextMode = summary.agyMode;
+    if (permission === "auto") {
+      nextMode = nextMode === "yolo" ? "yolo" : "accept-edits";
+    } else if (nextMode === "yolo") {
+      nextMode = permission === "ask" ? "default" : "accept-edits";
+    }
+    this.db.updateThread(threadId, { agyPermission: permission, agyMode: nextMode });
+    this.broadcastShellSnapshot();
+    if (permission === "auto") {
+      void this.autoApprovePendingPermissions(threadId).catch(() => undefined);
+    }
+  }
+
+  async updateMode(threadId: string, modeId: string): Promise<void> {
+    const normalized = modeId.trim();
+    if (normalized === "plan") throw new Error("Antigravity 已移除 plan 模式");
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (normalized === "yolo") {
+      this.db.updateThread(threadId, { agyMode: "yolo", agyPermission: "auto" });
+    } else if (normalized === "default") {
+      this.db.updateThread(threadId, { agyMode: "default", agyPermission: "ask" });
+    } else if (normalized === "accept-edits" || normalized === "auto" || normalized === "auto_edit") {
+      this.db.updateThread(threadId, {
+        agyMode: normalized === "auto_edit" ? "accept-edits" : normalized === "auto" ? "accept-edits" : normalized,
+        agyPermission: "follow",
+      });
+    } else {
+      throw new Error(`未知模式: ${modeId}`);
+    }
+    this.broadcastShellSnapshot();
+    const after = this.db.getThreadSummary(threadId);
+    if (after?.agyPermission === "auto") {
+      await this.autoApprovePendingPermissions(threadId);
+    }
+  }
+
+  // ---- Interactive user input / permissions ----
+
+  respondUiRequest(
+    threadId: string,
+    requestId: string,
+    input: { readonly value?: string; readonly confirmed?: boolean; readonly cancelled?: boolean },
+  ): boolean {
+    const summary = this.db.getThreadSummary(threadId);
+    const cascadeId = summary?.agySessionId;
+    if (!cascadeId) return false;
+
+    let meta = this.interactionMeta.get(requestId);
+    if (!meta || meta.threadId !== threadId) {
+      meta = this.rebuildInteractionMeta(threadId, cascadeId, requestId) ?? undefined;
+      if (!meta) return false;
+    }
+
+    // Handle multi-question wizard step-by-step.
+    if (meta.kind === "askQuestion" && !input.cancelled) {
+      const currentQ = meta.questions[meta.questionIndex];
+      if (!currentQ) return false;
+      const qOptions = Array.isArray(currentQ.options) ? (currentQ.options as unknown[]) : [];
+      const labelToId: Record<string, string> = {};
+      for (const opt of qOptions) {
+        const oo = asObj(opt);
+        if (!oo) continue;
+        const id = asStr(oo.id) ?? "";
+        const text = asStr(oo.text) ?? id;
+        if (id) labelToId[text] = id;
+      }
+
+      let selectedIds: string[] = [];
+      let writeIn: string | undefined;
+
+      if (input.value !== undefined) {
+        const wanted = input.value.trim();
+        const directId = labelToId[wanted];
+        if (directId) {
+          selectedIds = [directId];
+        } else {
+          // Try comma-separated labels for multi-select or free-text write-in.
+          const parts = wanted.split(",").map((s) => s.trim()).filter(Boolean);
+          const idsFromParts = parts.map((p) => labelToId[p]).filter((x): x is string => Boolean(x));
+          if (idsFromParts.length > 0) {
+            selectedIds = idsFromParts;
+          } else if (qOptions.length === 0) {
+            writeIn = input.value;
+          } else {
+            // Option id passed directly (e.g. "1") or free text
+            const idMatch = qOptions
+              .map((o) => asObj(o))
+              .find((o) => o && asStr(o.id) === wanted);
+            if (idMatch) selectedIds = [wanted];
+            else writeIn = input.value;
+          }
+        }
+      } else if (input.confirmed === true) {
+        const firstId = Object.values(labelToId)[0];
+        if (firstId) selectedIds = [firstId];
+      }
+
+      const responseEntry: Record<string, unknown> = {
+        selectedOptionIds: selectedIds,
+        skipped: false,
+      };
+      if (writeIn !== undefined) responseEntry.writeInResponse = writeIn;
+      const newCollected = [...meta.collectedResponses, responseEntry];
+
+      this.db.deletePendingRequest(requestId);
+      this.interactionMeta.delete(requestId);
+
+      if (meta.questionIndex + 1 < meta.questions.length) {
+        const nextMeta: PendingInteractionMeta = {
+          ...meta,
+          questionIndex: meta.questionIndex + 1,
+          collectedResponses: newCollected,
+        };
+        this.interactionMeta.set(requestId, nextMeta);
+        const nextReq = this.buildPendingRequestFromMeta(nextMeta);
+        this.db.savePendingRequest(nextReq);
+        this.db.updateThread(threadId, { status: "waiting" });
+        this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: nextReq } });
+        this.broadcastShellSnapshot();
+        return true;
+      }
+
+      // Last question: send full interaction to hub.
+      void this.sendInteractionResponse(cascadeId, meta.trajectoryId, meta.stepIndex, {
+        askQuestion: { responses: newCollected, cancelled: false },
+      }, threadId, requestId);
+      return true;
+    }
+
+    // Cancelled askQuestion or permission interaction.
+    let interactionBody: Record<string, unknown>;
+    if (meta.kind === "askQuestion") {
+      interactionBody = { askQuestion: { responses: [], cancelled: true } };
+    } else {
+      const wanted = (input.value ?? "").trim().toLowerCase();
+      const deny =
+        input.cancelled ||
+        input.confirmed === false ||
+        wanted === "拒绝" ||
+        wanted === "deny" ||
+        wanted === "reject" ||
+        wanted === "cancel";
+      const scope =
+        wanted.includes("会话") || wanted.includes("conversation")
+          ? "PERMISSION_SCOPE_CONVERSATION"
+          : "PERMISSION_SCOPE_ONCE";
+      interactionBody = {
+        permission: {
+          allow: !deny,
+          scope: deny ? "PERMISSION_SCOPE_ONCE" : scope,
+        },
+      };
+    }
+
+    void this.sendInteractionResponse(cascadeId, meta.trajectoryId, meta.stepIndex, interactionBody, threadId, requestId);
+    return true;
+  }
+
+  private async sendInteractionResponse(
+    cascadeId: string,
+    trajectoryId: string | null,
+    stepIndex: number,
+    innerInteraction: Record<string, unknown>,
+    threadId: string,
+    requestId: string,
+  ): Promise<void> {
+    this.db.deletePendingRequest(requestId);
+    this.interactionMeta.delete(requestId);
+    const remaining = this.db.getLatestPendingRequest(threadId);
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: remaining ?? null },
+    });
+    this.db.updateThread(threadId, { status: remaining ? "waiting" : "running" });
+    this.broadcastShellSnapshot();
+
+    const trajId =
+      trajectoryId ??
+      this.subscriptions.get(cascadeId)?.reducer.trajectoryId ??
+      null;
+
+    try {
+      await this.client.handleCascadeUserInteraction({
+        cascadeId,
+        interaction: {
+          ...(trajId ? { trajectoryId: trajId } : {}),
+          stepIndex,
+          ...innerInteraction,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[AgyHubSessionManager] HandleCascadeUserInteraction failed: ${msg}`);
+      // Re-surface error to thread status if interaction failed to submit.
+      this.db.updateThread(threadId, { status: "error", lastError: msg });
+      this.broadcastShellSnapshot();
+    }
+  }
+
+  private rebuildInteractionMeta(
+    threadId: string,
+    cascadeId: string,
+    requestId: string,
+  ): PendingInteractionMeta | null {
+    const sub = this.subscriptions.get(cascadeId);
+    if (!sub) return null;
+    const match = /^hub-req-.+-(\d+)$/.exec(requestId);
+    const stepIdx = match ? Number(match[1]) : null;
+    for (const p of sub.reducer.getPendingInteractions()) {
+      if (stepIdx !== null && p.index !== stepIdx) continue;
+      const built = this.buildMetaForInteraction(threadId, cascadeId, p.index, sub.reducer.trajectoryId, p.interaction, requestId);
+      if (built) {
+        this.interactionMeta.set(requestId, built);
+        return built;
+      }
+    }
+    return null;
+  }
+
+  private buildMetaForInteraction(
+    threadId: string,
+    cascadeId: string,
+    stepIndex: number,
+    trajectoryId: string | null,
+    raw: Record<string, unknown>,
+    requestId: string,
+  ): PendingInteractionMeta | null {
+    const aq = asObj(raw.askQuestion);
+    if (aq) {
+      const qs = Array.isArray(aq.questions)
+        ? (aq.questions as unknown[]).map((q) => asObj(q) ?? {}).filter((q) => q && asStr(q.question))
+        : [];
+      if (qs.length === 0) return null;
+      const firstQ = qs[0]!;
+      const opts = Array.isArray(firstQ.options) ? firstQ.options : [];
+      const map: Record<string, string> = {};
+      for (const o of opts) {
+        const oo = asObj(o);
+        if (!oo) continue;
+        const id = asStr(oo.id) ?? "";
+        const text = asStr(oo.text) ?? id;
+        if (id && text) map[text] = id;
+      }
+      return {
+        requestId,
+        cascadeId,
+        threadId,
+        stepIndex,
+        trajectoryId,
+        kind: "askQuestion",
+        questions: qs,
+        questionIndex: 0,
+        collectedResponses: [],
+        optionIdByLabel: map,
+        multiSelect: Boolean(firstQ.isMultiSelect),
+      };
+    }
+    if (asObj(raw.permission)) {
+      return {
+        requestId,
+        cascadeId,
+        threadId,
+        stepIndex,
+        trajectoryId,
+        kind: "permission",
+        questions: [],
+        questionIndex: 0,
+        collectedResponses: [],
+        optionIdByLabel: {},
+        multiSelect: false,
+      };
+    }
+    return null;
+  }
+
+  private buildPendingRequestFromMeta(meta: PendingInteractionMeta): PendingUiRequest {
+    if (meta.kind === "permission") {
+      // Reconstruct permission summary from subscription step if available.
+      const sub = this.subscriptions.get(meta.cascadeId);
+      const p = sub?.reducer.getPendingInteractions().find((x) => x.index === meta.stepIndex);
+      const permObj = p ? (asObj(p.interaction.permission) ?? {}) : {};
+      const cmd =
+        asStr(permObj.commandLine) ??
+        asStr(permObj.proposedCommandLine) ??
+        asStr(permObj.absolutePathUri) ??
+        asStr(permObj.description) ??
+        asStr(permObj.reason) ??
+        JSON.stringify(permObj).slice(0, 400);
+      return {
+        id: meta.requestId,
+        threadId: meta.threadId,
+        method: "select",
+        title: "Antigravity 权限确认",
+        message: cmd,
+        options: ["允许一次", "允许本会话", "拒绝"],
+        placeholder: null,
+        prefill: null,
+        createdAt: new Date().toISOString(),
+      };
+    }
+
+    const q = meta.questions[meta.questionIndex] ?? {};
+    const qText = asStr(q.question) ?? "请回答";
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const labels = opts
+      .map((o) => asStr(asObj(o)?.text))
+      .filter((s): s is string => Boolean(s));
+    const progressSuffix = meta.questions.length > 1 ? ` (${meta.questionIndex + 1}/${meta.questions.length})` : "";
+
+    if (labels.length === 0) {
+      return {
+        id: meta.requestId,
+        threadId: meta.threadId,
+        method: "input",
+        title: `Antigravity 提问${progressSuffix}`,
+        message: qText,
+        options: [],
+        placeholder: "输入你的回答...",
+        prefill: null,
+        createdAt: new Date().toISOString(),
+      };
+    }
+
+    return {
+      id: meta.requestId,
+      threadId: meta.threadId,
+      method: "select",
+      title: `Antigravity 提问${progressSuffix}`,
+      message: qText,
+      options: labels,
+      placeholder: null,
+      prefill: null,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  private async autoApprovePendingPermissions(threadId: string): Promise<void> {
+    const pending = this.db.listPendingRequests(threadId);
+    for (const req of pending) {
+      if (req.title !== "Antigravity 权限确认") continue;
+      const meta = this.interactionMeta.get(req.id) ?? this.rebuildInteractionMeta(threadId, this.db.getThreadSummary(threadId)?.agySessionId ?? "", req.id);
+      if (!meta) continue;
+      await this.sendInteractionResponse(meta.cascadeId, meta.trajectoryId, meta.stepIndex, {
+        permission: { allow: true, scope: "PERMISSION_SCOPE_ONCE" },
+      }, threadId, req.id);
+    }
+  }
+
+  // ---- Hub model catalog & summary sync ----
+
+  private async refreshModelCatalog(force: boolean): Promise<void> {
+    if (this.modelCatalogPromise && !force) return this.modelCatalogPromise;
+    if (!force && Date.now() - this.modelCatalogLoadedAt < 60_000 && this.translator.catalogSize > 0) return;
+
+    this.modelCatalogPromise = (async () => {
+      const data = await this.client.getCascadeModelConfigData();
+      this.translator.updateFromConfigData(data);
+      this.modelCatalogLoadedAt = Date.now();
+      // Also grab default model from appState? Hub default is M537; leave defaultPlanModel unset if catalog non-empty
+      // unless explicit default is known valid (keep first catalog entry deterministic).
+    })().finally(() => {
+      this.modelCatalogPromise = null;
+    });
+    return this.modelCatalogPromise;
+  }
+
+  private startSummarySyncLoop(): void {
+    if (this.summarySyncStarted || this.disposed) return;
+    this.summarySyncStarted = true;
+    this.summaryAbort = new AbortController();
+    const signal = this.summaryAbort.signal;
+    void (async () => {
+      let backoff = SUMMARY_BACKOFF_MS;
+      while (!this.disposed && !signal.aborted) {
+        try {
+          for await (const frame of this.client.jetboxSubscribeToSummaries({}, { signal })) {
+            if (this.disposed || signal.aborted) break;
+            backoff = SUMMARY_BACKOFF_MS;
+            this.applySummariesFrame(frame);
+          }
+        } catch (err) {
+          if (this.disposed || signal.aborted) break;
+          if (!(err instanceof Error && err.name === "AbortError")) {
+            // Log at debug level to avoid noisy daemon log spam while hub offline.
+          }
+        }
+        if (this.disposed || signal.aborted) break;
+        await sleep(backoff);
+        backoff = Math.min(backoff * 1.5, 20_000);
+      }
+    })();
+  }
+
+  /** Public helper used by tests and manual refresh. */
+  applySummariesFrameForTest(frame: Record<string, unknown>): void {
+    this.applySummariesFrame(frame);
+  }
+
+  private applySummariesFrame(frame: Record<string, unknown>): void {
+    const updates = asObj(frame.updates);
+    if (updates) {
+      for (const [cascadeId, rawSummary] of Object.entries(updates)) {
+        try {
+          this.upsertHubConversationSummary(cascadeId, rawSummary);
+        } catch (err) {
+          console.warn(`[AgyHubSessionManager] sync summary ${cascadeId} failed:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+    if (Array.isArray(frame.deletes)) {
+      for (const item of frame.deletes as unknown[]) {
+        const cid = typeof item === "string" ? item : asStr(asObj(item)?.cascadeId);
+        if (!cid) continue;
+        const tid = this.findThreadIdByCascade(cid);
+        if (tid) {
+          const sub = this.subscriptions.get(cid);
+          if (sub) {
+            this.disposeSubscription(sub);
+            this.subscriptions.delete(cid);
+          }
+          const cur = this.db.getThreadSummary(tid);
+          if (cur && !cur.archivedAt) {
+            this.db.updateThread(tid, { archivedAt: new Date().toISOString(), status: "interrupted", agySessionId: cid });
+          }
+        }
+      }
+      this.scheduleShellSnapshot();
+    }
+  }
+
+  private upsertHubConversationSummary(cascadeId: string, rawSummary: unknown): void {
+    const sumObj = asObj(rawSummary);
+    if (!sumObj) return;
+    const annotations = asObj(sumObj.annotations) ?? {};
+    const title = asStr(annotations.title) ?? asStr(sumObj.title) ?? null;
+    const workspaces = Array.isArray(sumObj.workspaces) ? sumObj.workspaces : [];
+    const ws0 = workspaces.length > 0 ? asObj(workspaces[0]) : null;
+    const folderUri = ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null;
+    let cwd = os.homedir();
+    if (folderUri) {
+      cwd = folderUri.startsWith("file://") ? decodeURIComponent(folderUri.slice(7)) : folderUri;
+      if (!fs.existsSync(cwd)) cwd = os.homedir();
+    }
+    const statusStr = asStr(sumObj.status) ?? "CASCADE_RUN_STATUS_IDLE";
+    const summaryPreview = asStr(sumObj.summary);
+
+    const existingThreadId = this.findThreadIdByCascade(cascadeId);
+    if (existingThreadId) {
+      const thread = this.db.getThreadSummary(existingThreadId);
+      if (!thread) return;
+      // Never override local cwd set by Apsis user unless thread is fresh synced one.
+      const lastHubTitle = this.lastSyncedHubTitles.get(thread.id);
+      if (title) {
+        const canSyncTitle =
+          !thread.title ||
+          thread.title === "新会话" ||
+          (lastHubTitle !== undefined && thread.title === lastHubTitle);
+        if (canSyncTitle && thread.title !== title) {
+          this.db.updateThread(thread.id, { title: title.slice(0, 120) });
+          this.lastSyncedHubTitles.set(thread.id, title);
+        }
+      }
+      if (thread.archivedAt && thread.status !== "error") {
+        // Hub re-activated this summary -> unarchive in sidebar.
+        this.db.updateThread(thread.id, { archivedAt: null });
+      }
+      // If conversation is running on hub (e.g. user sent from PC web) and we aren't subscribed, subscribe!
+      if (statusStr === "CASCADE_RUN_STATUS_RUNNING" || statusStr === "CASCADE_RUN_STATUS_BUSY") {
+        const sub = this.getOrCreateSubscription(cascadeId, thread.id);
+        sub.threadIds.add(thread.id);
+        this.ensureSubscribed(sub);
+      }
+      return;
+    }
+
+    // Brand-new hub conversation discovered from hub (or externally created) -> create Apsis thread.
+    const threadId = this.db.createThread({
+      projectId: null,
+      title: (title ?? "Hub 会话").slice(0, 120),
+      cwd,
+      engine: "agy",
+      channelId: this.channelId,
+      modelId: this.defaultModelIdHint,
+      provider: this.defaultModelIdHint ? "agy" : null,
+      thinkingLevel: "medium",
+      agyMode: "accept-edits",
+      agyPermission: "follow",
+    }).id;
+
+    this.db.updateThread(threadId, {
+      agySessionId: cascadeId,
+      status: statusStr === "CASCADE_RUN_STATUS_RUNNING" ? "running" : "idle",
+      ...(summaryPreview ? { latestAssistantPreview: summaryPreview.slice(0, 120) } : {}),
+    });
+    if (title) this.lastSyncedHubTitles.set(threadId, title);
+
+    // Start live subscription (initial slice backfills recent history into DB).
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    sub.threadIds.add(threadId);
+    this.ensureSubscribed(sub);
+    this.scheduleShellSnapshot();
+  }
+
+  private findThreadIdByCascade(cascadeId: string): string | null {
+    // Prefer threads bound to this hub channel; fallback to threads with matching channelId stored.
+    const all = this.db.listThreadSummaries(true);
+    for (const t of all) {
+      if (t.agySessionId === cascadeId && this.isHubChannelId(t.channelId)) return t.id;
+    }
+    // Also check threads created in this session not yet flushed? DB createThread writes immediately.
+    for (const t of all) {
+      if (t.agySessionId === cascadeId && t.channelId === this.channelId) return t.id;
+    }
+    return null;
+  }
+
+  // ---- Cascade lifecycle & subscriptions ----
+
+  private getOrCreateSubscription(cascadeId: string, threadId: string): SubscriptionState {
+    let sub = this.subscriptions.get(cascadeId);
+    if (!sub) {
+      sub = {
+        cascadeId,
+        reducer: new HubTrajectoryReducer(),
+        lastStatusByThread: new Map(),
+        awaitingTurnSinceByThread: new Map(),
+        knownMessageIdsByThread: new Map(),
+        threadIds: new Set([threadId]),
+        abortCtrl: null,
+        task: null,
+        disposed: false,
+        backoffMs: STREAM_BACKOFF_MIN_MS,
+        lastStatus: null,
+        lastLiveIdByThread: new Map(),
+        initializedByThread: new Set(),
+        liveStreamByThread: new Map(),
+        flushTimerByThread: new Map(),
+        persistedFingerprintByThread: new Map(),
+        notifiedRequestIds: new Set(),
+      };
+      this.subscriptions.set(cascadeId, sub);
+    }
+    if (sub.threadIds.size === 0) sub.disposed = false;
+    sub.threadIds.add(threadId);
+    return sub;
+  }
+
+  private disposeSubscription(sub: SubscriptionState): void {
+    sub.disposed = true;
+    sub.abortCtrl?.abort();
+    sub.abortCtrl = null;
+    for (const timer of sub.flushTimerByThread.values()) clearTimeout(timer);
+    sub.flushTimerByThread.clear();
+    sub.threadIds.clear();
+  }
+
+  private ensureSubscribed(sub: SubscriptionState): void {
+    if (sub.task || sub.disposed || this.disposed) return;
+    sub.task = this.runSubscriptionLoop(sub).finally(() => {
+      sub.task = null;
+    });
+  }
+
+  private async runSubscriptionLoop(sub: SubscriptionState): Promise<void> {
+    while (!sub.disposed && !this.disposed) {
+      const controller = new AbortController();
+      sub.abortCtrl = controller;
+      try {
+        const stream = this.client.streamAgentStateUpdates(
+          {
+            conversationId: sub.cascadeId,
+            subscriberId: crypto.randomUUID(),
+            initialStepsPageBounds: { startIndex: -INITIAL_STEP_WINDOW },
+            trajectoryVerbosity: 2,
+          },
+          { signal: controller.signal },
+        );
+
+        for await (const frame of stream) {
+          if (sub.disposed || controller.signal.aborted || this.disposed) break;
+          sub.backoffMs = STREAM_BACKOFF_MIN_MS; // reset backoff once frames flow
+          const update = asObj((frame as Record<string, unknown>).update);
+          if (!update) continue;
+          try {
+            sub.reducer.applyUpdate(update);
+            this.reconcileSubscription(sub);
+          } catch (frameErr) {
+            console.error(
+              "[AgyHubSessionManager] 处理 Hub 状态帧异常（保持订阅流不断开）:",
+              frameErr instanceof Error ? frameErr.stack ?? frameErr.message : frameErr,
+            );
+          }
+        }
+
+        if (sub.disposed || this.disposed) break;
+      } catch (err) {
+        if (sub.disposed || this.disposed || controller.signal.aborted) break;
+        if (err instanceof HubRpcError && err.code === "not_found") {
+          // Conversation may have been deleted in hub; back off longer before checking again.
+          sub.backoffMs = Math.min(Math.max(sub.backoffMs, 1_500), 5_000);
+        }
+        if (Date.now() - this.lastStreamErrorLogAt > 30_000) {
+          this.lastStreamErrorLogAt = Date.now();
+          console.warn(
+            `[AgyHubSessionManager] Hub 状态流断开 cascade=${sub.cascadeId.slice(0, 8)}，稍后重连:`,
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
+
+      if (sub.disposed || this.disposed) break;
+      await sleep(sub.backoffMs);
+      sub.backoffMs = Math.min(sub.backoffMs * 2, STREAM_BACKOFF_MAX_MS);
+    }
+  }
+
+  private async ensureCascadeStarted(cascadeId: string, summary: ThreadSummary, firstText: string): Promise<void> {
+    const sub = this.subscriptions.get(cascadeId);
+    if (sub && sub.reducer.trajectoryId) return;
+
+    let inflight = this.cascadeCreationPromises.get(cascadeId);
+    if (!inflight) {
+      inflight = (async () => {
+        const cwd = summary.worktreePath || summary.cwd || os.homedir();
+        const uri = pathToFileURL(cwd).href;
+        const title = summary.title && summary.title !== "新会话" ? summary.title : firstText.slice(0, 60);
+        try {
+          await this.client.startCascade({
+            cascadeId,
+            workspaceUris: [uri],
+            source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+          });
+        } catch (err) {
+          if (err instanceof HubRpcError && /already exists/i.test(err.message)) {
+            // Reuse existing conversation id.
+            return;
+          }
+          throw err;
+        }
+        if (title) {
+          try {
+            await this.client.unary(
+              "UpdateConversationAnnotations",
+              { cascadeIds: [cascadeId], annotations: { title }, mergeAnnotations: true },
+              { idempotent: true },
+            );
+          } catch {
+            // Annotation title is best-effort.
+          }
+        }
+      })().finally(() => {
+        this.cascadeCreationPromises.delete(cascadeId);
+      });
+      this.cascadeCreationPromises.set(cascadeId, inflight);
+    }
+    await inflight;
+  }
+
+  private isCascadeBusy(sub: SubscriptionState): boolean {
+    const r = sub.reducer;
+    return (
+      r.status === "CASCADE_RUN_STATUS_RUNNING" ||
+      r.status === "CASCADE_RUN_STATUS_BUSY"
+    );
+  }
+
+  // ---- Projection reconciliation to SQLite + SSE/WS events ----
+
+  private reconcileSubscription(sub: SubscriptionState): void {
+    for (const threadId of [...sub.threadIds]) {
+      const summary = this.db.getThreadSummary(threadId);
+      if (!summary) continue;
+
+      if (!sub.knownMessageIdsByThread.has(threadId) || !sub.persistedFingerprintByThread.has(threadId)) {
+        const existingMsgs = this.db.listMessages(threadId);
+        sub.knownMessageIdsByThread.set(threadId, new Set(existingMsgs.map((m) => m.id)));
+        const fpMap = new Map<string, string>();
+        for (const m of existingMsgs) fpMap.set(m.id, fingerprintMessage(m));
+        sub.persistedFingerprintByThread.set(threadId, fpMap);
+      }
+
+      const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
+      const fpMap = sub.persistedFingerprintByThread.get(threadId)!;
+      const isInitialLoad = !sub.initializedByThread.has(threadId);
+      sub.initializedByThread.add(threadId);
+
+      const proj = sub.reducer.projectTurns(threadId);
+      this.pruneRevertedMessages(sub, threadId, proj);
+
+      const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
+      sub.liveStreamByThread.set(threadId, proj.liveStream);
+
+      if (isInitialLoad) {
+        for (const draft of proj.settledMessages) {
+          this.db.appendMessage(this.draftToThreadMessage(threadId, draft));
+          fpMap.set(draft.id, fingerprintDraft(draft));
+          knownIds.add(draft.id);
+        }
+        this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+        this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+      } else {
+        let needsFullReset = false;
+        let committedTailMessage: ThreadMessage | null = null;
+        for (const draft of proj.settledMessages) {
+          const fp = fingerprintDraft(draft);
+          if (fpMap.get(draft.id) === fp) continue;
+          const msg = this.draftToThreadMessage(threadId, draft);
+          this.db.appendMessage(msg);
+          fpMap.set(draft.id, fp);
+
+          if (draft.role === "user") {
+            if (!knownIds.has(draft.id)) {
+              knownIds.add(draft.id);
+              needsFullReset = true; // external user input from web UI -> refresh ordered list once
+            }
+          } else {
+            knownIds.add(draft.id);
+            if (draft.id === prevLiveId && proj.liveStream === null && !needsFullReset) {
+              committedTailMessage = msg;
+            } else {
+              needsFullReset = true;
+            }
+          }
+        }
+
+        if (needsFullReset) {
+          this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+          this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+        } else if (committedTailMessage) {
+          this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: committedTailMessage } });
+          this.flushStreamNow(sub, threadId);
+        } else if (prevLiveId !== null && proj.liveStream === null) {
+          this.flushStreamNow(sub, threadId);
+        } else if (proj.liveStream !== null) {
+          this.scheduleStreamFlush(sub, threadId);
+        }
+      }
+
+      const prevStats = this.db.getContextStats(threadId);
+      const nextStats = sub.reducer.contextStats(prevStats);
+      if (
+        nextStats &&
+        (nextStats.contextTokens !== prevStats.contextTokens ||
+          nextStats.contextWindow !== prevStats.contextWindow ||
+          JSON.stringify(nextStats.breakdown ?? []) !== JSON.stringify(prevStats.breakdown ?? []))
+      ) {
+        this.db.setContextStats(threadId, nextStats);
+        this.bus.broadcastThread(threadId, { type: "context.updated", payload: { threadId, contextStats: nextStats } });
+      }
+
+      this.syncPendingInteractions(sub, threadId, summary.agyPermission);
+      this.syncThreadStatus(sub, threadId, summary, proj.latestAssistantPreview, isInitialLoad);
+    }
+  }
+
+  private syncPendingInteractions(sub: SubscriptionState, threadId: string, permissionPolicy: "follow" | "auto" | "ask"): void {
+    const pendingInteractions = sub.reducer.getPendingInteractions();
+    const activeRequestIds = new Set<string>();
+    const existingDbRequests = this.db.listPendingRequests(threadId).filter((r) => r.id.startsWith("hub-req-"));
+    const existingById = new Map(existingDbRequests.map((r) => [r.id, r]));
+
+    let createdNewRequest = false;
+
+    for (const p of pendingInteractions) {
+      const requestId = `hub-req-${threadId}-${p.index}`;
+      activeRequestIds.add(requestId);
+      const meta =
+        this.interactionMeta.get(requestId) ??
+        this.buildMetaForInteraction(threadId, sub.cascadeId, p.index, sub.reducer.trajectoryId, p.interaction, requestId);
+
+      if (!meta) continue;
+      this.interactionMeta.set(requestId, meta);
+
+      if (meta.kind === "permission" && permissionPolicy === "auto") {
+        void this.sendInteractionResponse(
+          sub.cascadeId,
+          meta.trajectoryId,
+          meta.stepIndex,
+          { permission: { allow: true, scope: "PERMISSION_SCOPE_ONCE" } },
+          threadId,
+          requestId,
+        );
+        continue;
+      }
+
+      if (!existingById.has(requestId) && !this.db.getLatestPendingRequest(threadId)) {
+        const req = this.buildPendingRequestFromMeta(meta);
+        this.db.savePendingRequest(req);
+        this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: req } });
+        createdNewRequest = true;
+      }
+    }
+
+    let cleanedAny = false;
+    for (const r of existingDbRequests) {
+      if (!activeRequestIds.has(r.id) && !this.interactionMeta.has(r.id)) {
+        this.db.deletePendingRequest(r.id);
+        this.interactionMeta.delete(r.id);
+        sub.notifiedRequestIds.delete(r.id);
+        cleanedAny = true;
+      }
+    }
+
+    if (createdNewRequest) {
+      for (const p of pendingInteractions) {
+        const reqId = `hub-req-${threadId}-${p.index}`;
+        if (!sub.notifiedRequestIds.has(reqId)) {
+          sub.notifiedRequestIds.add(reqId);
+          this.emitNeedsInput(threadId, this.db.getLatestPendingRequest(threadId));
+          break;
+        }
+      }
+      this.scheduleShellSnapshot();
+    }
+    if (cleanedAny && !createdNewRequest) {
+      const head = this.db.getLatestPendingRequest(threadId);
+      this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: head ?? null } });
+      this.scheduleShellSnapshot();
+    }
+  }
+
+  private syncThreadStatus(
+    sub: SubscriptionState,
+    threadId: string,
+    summary: ThreadSummary,
+    preview: string | null,
+    suppressSettleNotification: boolean,
+  ): void {
+    const pending = this.db.getLatestPendingRequest(threadId);
+    const hadAwaitingTurn = sub.awaitingTurnSinceByThread.has(threadId);
+    let running = this.isCascadeBusy(sub);
+    const awaiting = sub.awaitingTurnSinceByThread.get(threadId);
+    if (awaiting && !pending) {
+      if (running || sub.reducer.totalSteps > awaiting.baselineTotalSteps || sub.reducer.lastError) {
+        sub.awaitingTurnSinceByThread.delete(threadId);
+      } else if (Date.now() - awaiting.atMs < 20_000) {
+        // Stale IDLE snapshot before hub consumes our message: hold running state.
+        running = true;
+      } else {
+        sub.awaitingTurnSinceByThread.delete(threadId);
+      }
+    }
+    let desiredStatus: ThreadStatus;
+    if (pending) {
+      desiredStatus = "waiting";
+    } else if (running) {
+      desiredStatus = "running";
+    } else if (sub.reducer.lastError) {
+      desiredStatus = "error";
+    } else if (summary.status === "interrupted") {
+      desiredStatus = "interrupted";
+    } else {
+      desiredStatus = "idle";
+    }
+
+    const prevStatus = sub.lastStatusByThread.get(threadId) ?? null;
+    const lastError = sub.reducer.lastError ?? null;
+    if (process.env.AGY_HUB_DEBUG === "1") {
+      console.log(`[hub-debug] status ${threadId.slice(0, 8)} prev=${prevStatus} next=${desiredStatus} dbStatus=${summary.status} running=${running} pending=${Boolean(pending)} err=${lastError}`);
+    }
+    sub.lastStatusByThread.set(threadId, desiredStatus);
+
+    const patch: { status?: ThreadStatus; lastError?: string | null; latestAssistantPreview?: string | null } = {};
+    if (summary.status !== desiredStatus) patch.status = desiredStatus;
+    if (desiredStatus === "error" && lastError && summary.lastError !== lastError) {
+      patch.lastError = lastError;
+    } else if (desiredStatus !== "error" && summary.lastError && !running && !pending) {
+      patch.lastError = null;
+    }
+    if (preview && desiredStatus !== "running" && summary.latestAssistantPreview !== preview) {
+      patch.latestAssistantPreview = preview.slice(0, 120);
+    }
+
+    if (Object.keys(patch).length > 0) {
+      this.db.updateThread(threadId, patch);
+      this.scheduleShellSnapshot();
+    }
+
+    if (prevStatus === "running" && desiredStatus !== "running" && desiredStatus !== "waiting") {
+      this.flushStreamNow(sub, threadId);
+      if (!suppressSettleNotification || hadAwaitingTurn) {
+        this.emitSettled(
+          threadId,
+          desiredStatus === "error" ? "failed" : "completed",
+          desiredStatus === "error" ? (lastError ?? "执行出错") : (preview ?? "已完成，点击查看结果"),
+        );
+      }
+      if (desiredStatus === "idle") {
+        this.drainLocalQueue(sub, threadId);
+      }
+    } else if (prevStatus === "running" && desiredStatus === "waiting") {
+      this.flushStreamNow(sub, threadId);
+    }
+  }
+
+  private drainLocalQueue(sub: SubscriptionState, threadId: string): void {
+    const q = this.localQueues.get(threadId);
+    if (!q || q.length === 0) return;
+    const next = q.shift()!;
+    if (q.length === 0) this.localQueues.delete(threadId);
+    else this.localQueues.set(threadId, q);
+
+    // Local queue items were already appended to DB on initial sendMessage.
+    // Find their most recent user message id to reuse as clientMessageId so dedup works.
+    const msgs = this.db.listMessagesTail(threadId, 20);
+    const match = [...msgs].reverse().find((m) => m.role === "user" && m.text === (next.text.trim() || "[附件]"));
+    const cmid = match?.id ?? crypto.randomUUID();
+    void this.dispatchToHub(sub, threadId, next.text, next.attachments, cmid).catch((err) => {
+      console.warn(`[AgyHubSessionManager] queued dispatch failed:`, err instanceof Error ? err.message : err);
+    });
+  }
+
+  private hydrateFingerprintCache(sub: SubscriptionState, threadId: string): void {
+    const map = new Map<string, string>();
+    for (const msg of this.db.listMessages(threadId)) {
+      map.set(msg.id, fingerprintMessage(msg));
+    }
+    sub.persistedFingerprintByThread.set(threadId, map);
+  }
+
+  private pruneRevertedMessages(
+    sub: SubscriptionState,
+    threadId: string,
+    proj: ReturnType<HubTrajectoryReducer["projectTurns"]>,
+  ): void {
+    if (sub.reducer.removedFromIndex === null) return;
+    const validIds = new Set<string>(proj.settledMessages.map((m) => m.id));
+    if (proj.activeAssistantId) validIds.add(proj.activeAssistantId);
+    const existing = this.db.listMessages(threadId);
+    let removed = 0;
+    for (const m of existing) {
+      const isProjected = m.id.includes(":hub-u:") || m.id.includes(":hub-a:");
+      if (isProjected && !validIds.has(m.id)) {
+        this.db.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, m.id);
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      sub.persistedFingerprintByThread.delete(threadId);
+      sub.knownMessageIdsByThread.delete(threadId);
+      this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+    }
+  }
+
+  private scheduleStreamFlush(sub: SubscriptionState, threadId: string): void {
+    if (sub.flushTimerByThread.has(threadId)) return;
+    const timer = setTimeout(() => {
+      sub.flushTimerByThread.delete(threadId);
+      this.flushStreamNow(sub, threadId);
+    }, STREAM_FLUSH_MS);
+    timer.unref?.();
+    sub.flushTimerByThread.set(threadId, timer);
+  }
+
+  private flushStreamNow(sub: SubscriptionState, threadId: string): void {
+    const timer = sub.flushTimerByThread.get(threadId);
+    if (timer) {
+      clearTimeout(timer);
+      sub.flushTimerByThread.delete(threadId);
+    }
+    const live = sub.liveStreamByThread.get(threadId) ?? null;
+    this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: live } });
+  }
+
+  private draftToThreadMessage(threadId: string, draft: ProjectedMessageDraft): ThreadMessage {
+    const cachedAtt = this.clientAttachmentByMessageId.get(draft.id);
+    const attachments: AttachmentRef[] = cachedAtt
+      ? [...cachedAtt]
+      : draft.rawMedia.map((rm, i) => ({
+          id: `hub-att-${i}-${encodeURIComponent(rm.name)}`,
+          name: rm.name,
+          mimeType: rm.mimeType,
+          sizeBytes: 0,
+          path: rm.uri,
+        }));
+    return {
+      id: draft.id,
+      threadId,
+      role: draft.role,
+      text: draft.text || (attachments.length > 0 && draft.role === "user" ? "[附件]" : ""),
+      thinking: draft.thinking,
+      toolCalls: draft.toolCalls,
+      attachments,
+      usage: draft.usage,
+      createdAt: draft.createdAt,
+      acpMessageId: draft.acpMessageId,
+    };
+  }
+
+  private emitSettled(threadId: string, kind: "completed" | "failed", body: string | null): void {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) return;
+    this.bus.broadcastAll({
+      type: "thread.settled",
+      payload: {
+        threadId,
+        kind,
+        title: summary.title,
+        body: body ?? summary.latestAssistantPreview ?? (kind === "completed" ? "已完成" : "执行失败"),
+      },
+    });
+  }
+
+  private emitNeedsInput(threadId: string, req: PendingUiRequest | null): void {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) return;
+    this.bus.broadcastAll({
+      type: "thread.settled",
+      payload: {
+        threadId,
+        kind: "needs-input",
+        title: summary.title,
+        body: req?.message || "需要你的输入以继续",
+        ...(req ? { requestId: req.id, requestMethod: req.method } : {}),
+      },
+    });
+  }
+
+  private scheduleShellSnapshot(): void {
+    const now = Date.now();
+    const elapsed = now - this.lastShellSnapshotAt;
+    if (elapsed >= SHELL_SNAPSHOT_DEBOUNCE_MS && !this.shellSnapshotTimer) {
+      this.lastShellSnapshotAt = now;
+      this.bus.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: this.db.listThreadSummaries(false) },
+      });
+      return;
+    }
+    if (this.shellSnapshotTimer) return;
+    const delay = Math.max(50, SHELL_SNAPSHOT_DEBOUNCE_MS - elapsed);
+    this.shellSnapshotTimer = setTimeout(() => {
+      this.shellSnapshotTimer = null;
+      this.lastShellSnapshotAt = Date.now();
+      this.broadcastShellSnapshotImmediate();
+    }, delay);
+    this.shellSnapshotTimer.unref?.();
+  }
+
+  private broadcastShellSnapshot(): void {
+    this.lastShellSnapshotAt = Date.now();
+    if (this.shellSnapshotTimer) {
+      clearTimeout(this.shellSnapshotTimer);
+      this.shellSnapshotTimer = null;
+    }
+    this.broadcastShellSnapshotImmediate();
+  }
+
+  private broadcastShellSnapshotImmediate(): void {
+    this.bus.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: this.db.listThreadSummaries(false) },
+    });
+  }
+
+  setTodos(threadId: string, todos: readonly TodoItem[]): void {
+    this.db.setTodos(threadId, todos);
+    this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos } });
+  }
+}
+
+function fingerprintDraft(d: ProjectedMessageDraft): string {
+  return JSON.stringify([d.text, d.thinking, d.toolCalls.length, d.toolCalls.map((t) => [t.toolCallId, t.status, t.resultText?.length ?? 0, t.argsSummary]), d.usage]);
+}
+
+function fingerprintMessage(m: ThreadMessage): string {
+  return JSON.stringify([m.text, m.thinking, m.toolCalls.length, m.toolCalls.map((t) => [t.toolCallId, t.status, t.resultText?.length ?? 0, t.argsSummary]), m.usage]);
+}
+

@@ -17,6 +17,8 @@ export interface ChannelConfig {
   readonly defaultMode?: string | null;
   readonly defaultPermission?: "follow" | "auto" | "ask" | null;
   readonly defaultAccountId?: string | null;
+  /** agy 渠道专用传输方式：默认 "acp"（隔离 ACP 子进程），"hub" 表示直连本地 `agy --hub` 常驻服务。 */
+  readonly transport?: "acp" | "hub";
 }
 
 export interface ChannelCapabilities {

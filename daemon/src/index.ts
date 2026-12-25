@@ -9,6 +9,7 @@ import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
 import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { buildAgyToolHandlers } from "./agy/toolHandlers.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
@@ -172,7 +173,9 @@ function main(): void {
     disabledAgyAccountsDir: runtimeConfig.agyDisabledAccountsDir,
     extraGeminiDirs: [agy.managedRuntime.profileDir],
   });
-  const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness);
+  const agyHub = new AgyHubSessionManager(db, eventBus, channels);
+  const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness, undefined, agyHub);
+  agyHub.start();
   const titleService = new ThreadTitleService({
     db,
     providers,

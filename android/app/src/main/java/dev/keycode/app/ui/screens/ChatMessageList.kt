@@ -1475,14 +1475,23 @@ internal fun AssistantTurnItem(
             }
         }
 
-        // 树状执行轨迹（思考 -> 工具调用 -> 参数与输出叶子）
-        if (turn.hasExecutionTrace) {
+        // 树状执行轨迹（思考 -> 工具调用 -> 参数与输出叶子；update_steps 单独以 Web 同款计划卡呈现）
+        val nonPlanTraceSteps = if (driver == "agy") {
+            turn.steps.mapNotNull { s ->
+                val tools = s.toolCalls.filterNot { it.toolName == "update_steps" || it.toolName == "manage_steps" }
+                if (s.thinking == null && s.commentaryText == null && tools.isEmpty()) null else s.copy(toolCalls = tools)
+            }
+        } else {
+            turn.steps
+        }
+        if (nonPlanTraceSteps.isNotEmpty()) {
             AssistantExecutionTree(
                 turn = turn,
                 toolDisplayMode = toolDisplayMode,
                 showThinking = showThinking,
                 onOpenSubagent = onOpenSubagent,
                 onOpenArtifact = onOpenArtifact,
+                excludeToolNames = if (driver == "agy") setOf("update_steps", "manage_steps") else emptySet(),
             )
         }
         val turnSubRootIds = remember(turn.steps) { extractSubagentRootIds(turn.steps.flatMap { it.toolCalls }) }
@@ -1493,6 +1502,10 @@ internal fun AssistantTurnItem(
             )
         }
 
+        val hubPlanUi = dev.keycode.app.ui.components.LocalHubStepPlanUiState.current
+        if (driver == "agy" && hubPlanUi.anchorTurnId == turn.id && hubPlanUi.items.isNotEmpty()) {
+            dev.keycode.app.ui.components.HubStepPlanCardSection()
+        }
         // 最终回复正文（启用主题包时呈现灵动柔雾承载卡 + 陀螺仪微光描边 + 流式呼吸光晕）
         if (displayAnswerText.isNotBlank()) {
             LivingAiReplySurface(

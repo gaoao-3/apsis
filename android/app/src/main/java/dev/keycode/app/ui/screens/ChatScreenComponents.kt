@@ -652,10 +652,25 @@ private fun ChatTimelineList(
     }
     val stableOnOpenGitDiff = remember(threadId, onOpenGit) { { onOpenGit(threadId) } }
 
+    val hubPlanUiState = remember(timelineItems, detail?.todos, currentDriver) {
+        if (currentDriver != "agy") {
+            dev.keycode.app.ui.components.HubStepPlanUiState()
+        } else {
+            val turns = timelineItems.filterIsInstance<ChatTimelineItem.AssistantTurn>().map { turn ->
+                dev.keycode.app.ui.components.HubPlanToolSnapshot(
+                    turnId = turn.id,
+                    toolCalls = turn.steps.flatMap { s -> s.toolCalls },
+                    isStreaming = turn.isStreaming || turn.isStreamingText || turn.isStreamingThinking,
+                )
+            }
+            dev.keycode.app.ui.components.computeHubStepPlanUiState(turns, detail?.todos.orEmpty())
+        }
+    }
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
+        dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
     ) {
         LazyColumn(
             state = listState,

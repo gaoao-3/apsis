@@ -1326,11 +1326,13 @@ fun ChatScreen(
 
             // 右侧边缘统一弹出式侧边栏（待办 Todo + 子代理 & 宿主机进程回收）：
             // 支持上下自由拖动停靠记忆、滚动/闲置自动缩成极细贴边条、全完成彻底隐藏开关与双页签切换
-            if (todos.isNotEmpty() || subagentEntries.isNotEmpty()) {
+            // Hub 渠道：Todo 采用与 Hub Web 一致的内联 StepPlan 卡片呈现，右侧悬浮抽屉仅保留子代理面板避免双份重复。
+            val sideOverlayTodos = if (thread?.channelId == "agy-hub") emptyList() else todos
+            if (sideOverlayTodos.isNotEmpty() || subagentEntries.isNotEmpty()) {
                 dev.keycode.app.ui.components.SideTodoPopoutOverlay(
-                    todos = todos,
+                    todos = sideOverlayTodos,
                     subagents = subagentEntries,
-                    expandedTab = expandedCapsuleDrawer,
+                    expandedTab = if (thread?.channelId == "agy-hub" && expandedCapsuleDrawer == ExpandedCapsuleDrawer.TODO) ExpandedCapsuleDrawer.SUBAGENTS else expandedCapsuleDrawer,
                     onSelectTab = { expandedCapsuleDrawer = it },
                     isScrollingChat = listState.isScrollInProgress,
                     savedVerticalBias = state.preferences.sideTodoVerticalBias,

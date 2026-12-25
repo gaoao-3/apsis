@@ -1,0 +1,472 @@
+package dev.keycode.app.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.data.ToolCallRecord
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Pixel-accurate Compose port of Hub Web's inline Todo / Step Plan UI (`main.js`):
+ *  - Collapsed trigger: `pUc` (`step-plan-chip`) -> 12px progress ring (`oUc`) + `"done/total steps"` (+ failed / skipped parts).
+ *  - Expanded card: `nUc` (`step-plan`) -> transparent `rounded-xl border` (1dp, alpha 0.06), px-3 py-2 (12dp/8dp), gap-2 (8dp) list.
+ *  - Each item row: `lUc` (`step-plan-item`) -> 16dp icon box (`kUc`) + gap-3 (12dp) + title (`text-base` 14px, muted for done, line-through for skipped).
+ *  - Screen-reader-only status labels (`iUc` wrapped in `sr-only`) are mapped to semantics contentDescription.
+ */
+@Immutable
+data class HubPlanStepItem(
+    val title: String,
+    /** Raw Hub Web status: pending | in_progress | done | skipped | failed */
+    val status: String,
+    val isRunning: Boolean = false,
+)
+
+@Immutable
+data class HubStepPlanUiState(
+    val anchorTurnId: String? = null,
+    val items: List<HubPlanStepItem> = emptyList(),
+    val isAnchorTurnStreaming: Boolean = false,
+)
+
+val LocalHubStepPlanUiState = compositionLocalOf { HubStepPlanUiState() }
+
+data class HubPlanToolSnapshot(
+    val turnId: String,
+    val toolCalls: List<ToolCallRecord>,
+    val isStreaming: Boolean,
+)
+
+private fun isHubStepsTool(name: String): Boolean {
+    val norm = name.trim().lowercase()
+    return norm == "update_steps" || norm == "manage_steps"
+}
+
+private val CHECKBOX_STATUS = mapOf(
+    ' ' to "pending",
+    '>' to "in_progress",
+    'x' to "done",
+    'X' to "done",
+    '-' to "skipped",
+    '!' to "failed",
+)
+private val MARKDOWN_BOX_RE = Regex("""^\s*[-*]\s+\[([ >xX\-!])]\s+(\S.*)$""")
+
+private val hubPlanJson = Json { ignoreUnknownKeys = true }
+
+private fun parseStepListFromJson(json: Any?): List<HubPlanStepItem>? {
+    val arr: List<HubPlanStepItem>? = when (json) {
+        is String -> {
+            val trimmed = json.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { hubPlanJson.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+                if (obj != null) parseStepListFromJson(obj) else null
+            } else {
+                val element = runCatching { hubPlanJson.parseToJsonElement(trimmed) }.getOrNull()
+                when (element) {
+                    is JsonArray -> parseStepListFromJson(element)
+                    is JsonObject -> parseStepListFromJson(element)
+                    else -> null
+                }
+            }
+        }
+        is JsonObject -> if ("steps" in json) parseStepListFromJson(json["steps"]) else null
+        is JsonArray -> {
+            val out = ArrayList<HubPlanStepItem>()
+            for (el in json) {
+                val o = (el as? JsonObject) ?: continue
+                val title = ((o["title"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                    ?: (o["subject"] as? JsonPrimitive)?.content.orEmpty()).trim()
+                if (title.isBlank()) continue
+                val rawSt = (o["status"] as? JsonPrimitive)?.content?.trim()?.lowercase().orEmpty()
+                val st = when (rawSt) {
+                    "done", "completed" -> "done"
+                    "in_progress", "running" -> "in_progress"
+                    "skipped" -> "skipped"
+                    "failed" -> "failed"
+                    else -> "pending"
+                }
+                out.add(HubPlanStepItem(title = title, status = st))
+            }
+            out
+        }
+        else -> null
+    }
+    return arr?.takeIf { it.isNotEmpty() }
+}
+
+private fun parseMarkdownChecklist(md: String?): List<HubPlanStepItem>? {
+    if (md.isNullOrBlank()) return null
+    val out = ArrayList<HubPlanStepItem>()
+    for (line in md.split('\n')) {
+        val m = MARKDOWN_BOX_RE.find(line.trimEnd('\r')) ?: continue
+        val title = m.groupValues[2].trim()
+        if (title.isEmpty()) continue
+        val ch = m.groupValues[1].firstOrNull() ?: ' '
+        out.add(HubPlanStepItem(title = title, status = CHECKBOX_STATUS[ch] ?: "pending"))
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+/** Extract settled items from a single `update_steps` tool call following Hub Web `iXc` priority. */
+internal fun extractSettledStepsFromToolCall(tc: ToolCallRecord): List<HubPlanStepItem>? {
+    if (!isHubStepsTool(tc.toolName) || tc.status == "error") return null
+    if (tc.status != "completed") return null
+    val fromMd = parseMarkdownChecklist(tc.resultText)
+    if (fromMd != null) return fromMd
+    val fromArgs = runCatching { parseStepListFromJson(hubPlanJson.parseToJsonElement(tc.argsJson).jsonObject["steps"]) }.getOrNull()
+    if (fromArgs != null) return fromArgs
+    return runCatching { parseStepListFromJson(hubPlanJson.parseToJsonElement(tc.argsJson)) }.getOrNull()
+}
+
+/**
+ * Mirrors Hub Web's `jXc`:
+ *  - Anchor at the first turn that contains a settled `update_steps` call (`anchorStepIndex` first valid step).
+ *  - Items come from the LAST settled `update_steps` call in the whole trajectory.
+ *  - If trajectory has none yet but daemon pushed live `todos`, render those at the latest turn.
+ */
+fun computeHubStepPlanUiState(
+    turns: List<HubPlanToolSnapshot>,
+    fallbackTodos: List<dev.keycode.app.data.TodoItem>,
+): HubStepPlanUiState {
+    var anchorTurnId: String? = null
+    var latestItems: List<HubPlanStepItem>? = null
+    var anchorStreaming = false
+
+    for (turn in turns) {
+        for (tc in turn.toolCalls) {
+            val extracted = extractSettledStepsFromToolCall(tc) ?: continue
+            if (anchorTurnId == null) {
+                anchorTurnId = turn.turnId
+                anchorStreaming = turn.isStreaming
+            }
+            latestItems = extracted.map { it.copy(isRunning = turn.isStreaming && it.status == "in_progress") }
+        }
+    }
+
+    if (anchorTurnId != null && latestItems != null) {
+        val currentAnchorStreaming = turns.firstOrNull { it.turnId == anchorTurnId }?.isStreaming ?: anchorStreaming
+        return HubStepPlanUiState(anchorTurnId, latestItems, currentAnchorStreaming)
+    }
+
+    if (fallbackTodos.isNotEmpty()) {
+        val lastTurn = turns.lastOrNull() ?: return HubStepPlanUiState()
+        val mapped = fallbackTodos.map { t ->
+            HubPlanStepItem(
+                title = t.subject,
+                status = when (t.status) {
+                    "in_progress" -> "in_progress"
+                    "completed" -> "done"
+                    else -> "pending"
+                },
+                isRunning = lastTurn.isStreaming && t.status == "in_progress",
+            )
+        }
+        return HubStepPlanUiState(lastTurn.turnId, mapped, lastTurn.isStreaming)
+    }
+
+    return HubStepPlanUiState()
+}
+
+// --- Official Material Symbols SVG paths (viewBox "0 -960 960 960", fill=currentColor) ---
+private const val PATH_CHECK_CIRCLE =
+    "M423.23-309.85L692.15-578.77L650-620.92L423.23-394.15l-114-114L267.08-466L423.23-309.85ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.25t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"
+private const val PATH_ERROR =
+    "M502.92-300.15q9.38-9.38 9.38-22.92T502.92-346T480-355.38T457.08-346t-9.38,22.92t9.38,22.92T480-290.77t22.92-9.38ZM450-436.92h60v-240H450v240ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.25t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"
+private const val PATH_CIRCLE =
+    "M480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.25t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"
+private const val PATH_PAUSE =
+    "M530-220V-740H740v520H530Zm-310,0V-740H430v520H220Zm370-60h90V-680H590v400Zm-310,0h90V-680H280v400Zm0-400v400V-680Zm310,0v400V-680Z"
+
+@Composable
+private fun MaterialSymbolPath(
+    pathData: String,
+    iconSize: Dp,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val path = remember(pathData) { PathParser().parsePathString(pathData).toPath() }
+    Canvas(modifier = modifier.size(iconSize)) {
+        val s = this.size.width / 960f
+        withTransform({
+            translate(0f, 960f * s)
+            scale(s, s, pivot = Offset.Zero)
+        }) {
+            drawPath(path = path, color = color)
+        }
+    }
+}
+
+/** `jUc` dashed circle: viewBox 16, r=5.83, strokeWidth=1, dash=[3.35, 2.75], offset=1.68. */
+@Composable
+private fun DashedCircleIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val unit = size.width / 16f
+        val radius = 5.83f * unit
+        drawCircle(
+            color = color,
+            radius = radius,
+            style = Stroke(
+                width = 1f * unit,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.35f * unit, 2.75f * unit), 1.68f * unit),
+            ),
+        )
+    }
+}
+
+/** `UMc` agent-state-dot spinner: 2x2 grid of 4px dots with 2px gap and 1.4s staggered phase animation (PMc delays). */
+@Composable
+private fun AgentStateDots(color: Color) {
+    val transition = rememberInfiniteTransition(label = "umc-dots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 1400, easing = LinearEasing)),
+        label = "umc-phase",
+    )
+    // PMc = ["0s", "-1.05s", "-0.35s", "-0.7s"] on a 1.4s period -> phases [0, 0.75, 0.25, 0.5]
+    val offsets = remember { listOf(0f, 0.75f, 0.25f, 0.5f) }
+    Column(
+        modifier = Modifier
+            .size(16.dp)
+            .semantics { contentDescription = "status-loading-spinner" },
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        for (row in 0..1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
+                for (col in 0..1) {
+                    val offset = offsets[row * 2 + col]
+                    val p = ((phase + offset) % 1f)
+                    // Smooth ease-in-out alpha pulse between 0.2 and 1.0
+                    val wave = 0.5f - 0.5f * kotlin.math.cos((2.0 * PI * p).toFloat())
+                    val alpha = 0.2f + 0.8f * wave
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(color.copy(alpha = alpha)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanStatusIcon(status: String, isRunning: Boolean, iconColor: Color, secondaryColor: Color, errorColor: Color) {
+    Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+        when (status) {
+            "done" -> MaterialSymbolPath(PATH_CHECK_CIRCLE, 16.dp, iconColor)
+            "failed" -> MaterialSymbolPath(PATH_ERROR, 16.dp, errorColor)
+            "in_progress" -> {
+                if (isRunning) {
+                    AgentStateDots(secondaryColor.copy(alpha = 0.7f))
+                } else {
+                    MaterialSymbolPath(PATH_PAUSE, 14.dp, secondaryColor)
+                }
+            }
+            "skipped" -> DashedCircleIcon(secondaryColor.copy(alpha = 0.6f))
+            else -> MaterialSymbolPath(PATH_CIRCLE, 16.dp, secondaryColor)
+        }
+    }
+}
+
+/** `oUc` 12px ring progress: track strokeOpacity 0.25, width 2 in 14 viewBox, rotate(-90). */
+@Composable
+private fun PlanProgressRing(done: Int, total: Int, color: Color) {
+    Canvas(modifier = Modifier.size(12.dp)) {
+        val unit = size.width / 14f
+        val radius = 4.5f * unit
+        val strokeW = 2f * unit
+        val topLeft = Offset(size.width / 2f - radius, size.height / 2f - radius)
+        val arcSize = Size(radius * 2f, radius * 2f)
+        drawCircle(color = color.copy(alpha = color.alpha * 0.25f), radius = radius, style = Stroke(width = strokeW))
+        if (total > 0 && done > 0) {
+            val sweep = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 360f
+            drawArc(
+                color = color,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+private fun hubStatusLabelZh(status: String): String = when (status) {
+    "pending" -> "未开始"
+    "in_progress" -> "进行中"
+    "done" -> "已完成"
+    "skipped" -> "已跳过"
+    "failed" -> "失败"
+    else -> status
+}
+
+@Composable
+fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
+    val state = LocalHubStepPlanUiState.current
+    if (state.items.isEmpty()) return
+
+    val palette = LocalKeyCodePalette.current
+    val muted = palette.secondaryText
+    val foreground = palette.foreground
+    val errorColor = palette.danger
+    // `mUc` counts: skipped excluded from denominator `total`.
+    var done = 0
+    var skipped = 0
+    var failed = 0
+    for (it in state.items) {
+        when (it.status) {
+            "done" -> done++
+            "skipped" -> skipped++
+            "failed" -> failed++
+        }
+    }
+    val total = state.items.size - skipped
+    val summaryLabel = listOfNotNull(
+        if (total > 0) "$done/$total steps" else null,
+        if (failed > 0) "$failed failed" else null,
+        if (skipped > 0) "$skipped skipped" else null,
+    ).joinToString(" · ")
+
+    var expanded by rememberSaveable(state.anchorTurnId) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = if (palette.canvas.luminance() < 0.5f) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.08f)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        // `pUc` chip: -ml-1.5 (-6dp) aligns ring visually with body text left edge.
+        Row(
+            modifier = Modifier
+                .offset(x = (-6).dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { expanded = !expanded },
+                )
+                .heightIn(min = 32.dp)
+                .padding(start = 4.dp, end = 6.dp)
+                .semantics {
+                    contentDescription = "$summaryLabel。" + if (expanded) "隐藏计划" else "显示计划"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PlanProgressRing(done = done, total = total, color = muted)
+            Text(
+                text = summaryLabel,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Normal,
+                color = if (expanded) foreground.copy(alpha = 0.85f) else muted,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
+        }
+
+        // `nUc` card: transparent bg, rounded-xl (12dp), border (alpha 0.06), px-3 py-2, items gap-2 (8dp).
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .padding(vertical = 6.dp)
+                    .clip(shape)
+                    .border(1.dp, borderColor, shape)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .semantics { contentDescription = "计划，已完成 $done 步，共 $total 步" },
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (item in state.items) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "${item.title}，${hubStatusLabelZh(item.status)}" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PlanStatusIcon(
+                            status = item.status,
+                            isRunning = item.isRunning,
+                            iconColor = muted,
+                            secondaryColor = muted,
+                            errorColor = errorColor,
+                        )
+                        Text(
+                            text = item.title,
+                            modifier = Modifier.weight(1f, fill = true),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = when (item.status) {
+                                "done", "skipped" -> muted
+                                else -> foreground
+                            },
+                            textDecoration = if (item.status == "skipped") TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -600,16 +600,17 @@ internal fun AssistantExecutionTree(
     onOpenSubagent: ((String) -> Unit)? = null,
     onOpenArtifact: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    excludeToolNames: Set<String> = emptySet(),
 ) {
     val visibleSteps =
-        remember(turn.steps, toolDisplayMode, showThinking) {
+        remember(turn.steps, toolDisplayMode, showThinking, excludeToolNames) {
             turn.steps.mapNotNull { step ->
                 val filteredThinking = if (showThinking) step.thinking else null
                 val filteredTools =
-                    when (toolDisplayMode) {
+                    (when (toolDisplayMode) {
                         ToolDisplayMode.ZEN -> step.toolCalls.filter { it.status == "error" || it.status == "running" }
                         else -> step.toolCalls
-                    }
+                    }).filterNot { it.toolName in excludeToolNames }
                 val commentary = step.commentaryText
                 if (filteredThinking == null && filteredTools.isEmpty() && commentary == null) {
                     null

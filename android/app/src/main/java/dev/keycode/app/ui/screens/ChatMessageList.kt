@@ -1475,10 +1475,26 @@ internal fun AssistantTurnItem(
             }
         }
 
-        // 树状执行轨迹（思考 -> 工具调用 -> 参数与输出叶子；update_steps 单独以 Web 同款计划卡呈现）
+        // 树状执行轨迹（思考 -> 工具调用；Hub 渠道下 update_steps 与 invoke_subagent/回信均由 Web 同款卡片呈现）
+        val isHubTransport = dev.keycode.app.ui.components.LocalIsHubTransport.current
+        val isHubAgy = driver == "agy" && isHubTransport
+        val toolExcludeNames = when {
+            isHubAgy -> setOf("update_steps", "manage_steps", "invoke_subagent")
+            driver == "agy" -> setOf("update_steps", "manage_steps")
+            else -> emptySet()
+        }
+        val toolExcludePredicate: ((dev.keycode.app.data.ToolCallRecord) -> Boolean)? = if (isHubAgy) {
+            { tc ->
+                tc.taskKind == "subagent" || dev.keycode.app.ui.components.isHubAgentReplyTool(tc)
+            }
+        } else {
+            null
+        }
         val nonPlanTraceSteps = if (driver == "agy") {
             turn.steps.mapNotNull { s ->
-                val tools = s.toolCalls.filterNot { it.toolName == "update_steps" || it.toolName == "manage_steps" }
+                val tools = s.toolCalls.filterNot { tc ->
+                    tc.toolName in toolExcludeNames || (toolExcludePredicate?.invoke(tc) == true)
+                }
                 if (s.thinking == null && s.commentaryText == null && tools.isEmpty()) null else s.copy(toolCalls = tools)
             }
         } else {
@@ -1491,11 +1507,19 @@ internal fun AssistantTurnItem(
                 showThinking = showThinking,
                 onOpenSubagent = onOpenSubagent,
                 onOpenArtifact = onOpenArtifact,
-                excludeToolNames = if (driver == "agy") setOf("update_steps", "manage_steps") else emptySet(),
+                excludeToolNames = toolExcludeNames,
+                excludeToolPredicate = toolExcludePredicate,
+            )
+        }
+        if (isHubAgy) {
+            dev.keycode.app.ui.components.HubSubagentWebInlineSection(
+                toolCalls = turn.steps.flatMap { it.toolCalls },
+                isTurnStreaming = turn.isStreaming,
+                onOpenSubagent = onOpenSubagent,
             )
         }
         val turnSubRootIds = remember(turn.steps) { extractSubagentRootIds(turn.steps.flatMap { it.toolCalls }) }
-        if (turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
+        if (!isHubTransport && turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
             SubagentTreeCard(
                 rootChildIds = turnSubRootIds,
                 onOpenSubagent = onOpenSubagent,

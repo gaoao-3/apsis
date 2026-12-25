@@ -1737,6 +1737,40 @@ export class AgyHubSessionManager {
       throw new AgySubagentError("NOT_FOUND", err instanceof Error ? err.message : "读取子代理对话失败");
     }
   }
+  /** Send a follow-up user message directly to a Hub subagent cascade (matches Web's Subagent Tab composer). */
+  async sendSubagentMessage(threadId: string, childId: string, text: string): Promise<{ ok: true }> {
+    const clean = text.trim();
+    if (!clean) throw new AgySubagentError("INVALID_ID", "消息不能为空");
+    const cleanChild = childId.trim();
+    if (!/^[0-9a-f-]{32,36}$/i.test(cleanChild)) throw new AgySubagentError("INVALID_ID", "无效的子代理会话 ID");
+
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) throw new AgySubagentError("NOT_FOUND", "当前会话尚未绑定 Hub 会话");
+    const cascadeId = summary.agySessionId;
+    let sub = this.subscriptions.get(cascadeId);
+    if (!sub || sub.disposed) {
+      sub = this.getOrCreateSubscription(cascadeId, threadId);
+      this.ensureSubscribed(sub);
+    }
+    await this.ensureHubReducerLoaded(sub, cascadeId).catch(() => undefined);
+    sub.subagentRegistry.observeRoot(sub.reducer);
+
+    const known = sub.subagentRegistry.listSummaries(cascadeId).subagents.some((s) => s.childId.toLowerCase() === cleanChild.toLowerCase());
+    if (!known) {
+      throw new AgySubagentError("FORBIDDEN", "目标会话不属于当前会话的子代理");
+    }
+
+    await sub.subagentRegistry.ensureActiveChildStream(cleanChild);
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    const planModel = this.translator.resolvePlanModel(summary.modelId ?? this.defaultModelIdHint, summary.thinkingLevel) ?? undefined;
+    await this.client.sendUserCascadeMessage({
+      cascadeId: cleanChild,
+      items: [{ text: clean }],
+      ...(planModel ? { cascadeConfig: { plannerConfig: { planModel } } } : {}),
+      clientMessageId: crypto.randomUUID(),
+    });
+    return { ok: true };
+  }
 
   async previewRevertToMessage(
     threadId: string,

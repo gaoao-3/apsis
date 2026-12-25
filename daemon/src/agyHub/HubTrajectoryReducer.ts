@@ -936,8 +936,10 @@ export function extractAgentReply(step: HubStep): AgentReplyInfo | null {
   const sm = asObj(step.systemMessage);
   if (!sm) return null;
   const am = asObj(sm.agentMessage);
-  const sender = am ? asStr(am.sender) : null;
   const eventType = asStr(sm.eventType);
+  const rawMsg = asStr(sm.message);
+  const senderFromText = rawMsg ? (rawMsg.match(/sender=([0-9a-f-]{32,36})/i)?.[1] ?? null) : null;
+  const sender = (am ? asStr(am.sender) : null) ?? senderFromText;
   if (!sender && eventType !== "agent_message") return null;
 
   const render = asObj(sm.renderInfo);
@@ -945,7 +947,6 @@ export function extractAgentReply(step: HubStep): AgentReplyInfo | null {
   const mdParts = blocks
     .map((b) => asStr(asObj(b)?.markdown) ?? asStr(asObj(b)?.text))
     .filter((s): s is string => Boolean(s));
-  const rawMsg = asStr(sm.message);
   const text =
     mdParts.join("\n\n") ||
     (am ? asStr(am.content) ?? asStr(am.text) : null) ||

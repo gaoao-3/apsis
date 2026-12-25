@@ -201,13 +201,18 @@ export class HubSubagentRegistry {
   /** Compute live status of a tracker, consulting parent's agent_message inbox. */
   private computeStatus(tracker: ChildTracker): { status: AgySubagentStatus; replyText: string | null } {
     const parentReducer = this.reducerForConversation(tracker.parentConversationId);
+    const minReplyTs = (tracker as { lastDispatchAtMs?: number }).lastDispatchAtMs ?? 0;
     let replyText: string | null = null;
     if (parentReducer) {
       for (const { step } of parentReducer.getSortedSteps()) {
         const r = extractAgentReply(step);
         if (r && r.sender.toLowerCase() === tracker.childId.toLowerCase()) {
+          if (minReplyTs > 0) {
+            const created = asStr(asObj(step.metadata)?.createdAt);
+            const tMs = created ? Date.parse(created) : 0;
+            if (tMs > 0 && tMs < minReplyTs) continue;
+          }
           replyText = r.text;
-          break;
         }
       }
     }
@@ -218,13 +223,51 @@ export class HubSubagentRegistry {
     if (st === "CASCADE_RUN_STATUS_RUNNING" || st === "CASCADE_RUN_STATUS_BUSY") {
       return { status: "running", replyText: null };
     }
-    // Recently idle child may still be sending its agent_message to the parent (1-3s).
     if (tracker.finishedAtMs === null && tracker.reducer.totalSteps === 0) {
       return { status: "running", replyText: null };
     }
     const sinceFinish = tracker.finishedAtMs !== null ? Date.now() - tracker.finishedAtMs : 30_000;
     if (sinceFinish < 20_000) return { status: "running", replyText: null };
     return { status: "completed", replyText: this.lastAssistantText(tracker.reducer) };
+  }
+
+  /** Ensure a child cascade has a live StreamAgentStateUpdates tracker (used before sending follow-up messages). */
+  async ensureActiveChildStream(childId: string): Promise<boolean> {
+    if (this.disposed) return false;
+    let tracker = this.trackers.get(childId);
+    if (!tracker) {
+      try {
+        const metaRes = await this.client.getConversationMetadata(childId);
+        const meta = asObj(metaRes.metadata) ?? {};
+        const spec = asObj(meta.subagentSpec) ?? {};
+        const parentConv = asStr(meta.parentConversationId) ?? this.rootConversationId;
+        const depth = parentConv === this.rootConversationId ? 1 : 2;
+        tracker = {
+          childId,
+          parentConversationId: parentConv,
+          depth,
+          role: asStr(spec.role),
+          typeName: asStr(spec.typeName),
+          model: asStr(spec.model),
+          initialPrompt: asStr(spec.initialPrompt),
+          reducer: new HubTrajectoryReducer(),
+          abortCtrl: null,
+          task: null,
+          disposed: false,
+          status: "CASCADE_RUN_STATUS_IDLE",
+          finishedAtMs: null,
+          updatedAt: new Date().toISOString(),
+          metaLoaded: true,
+        };
+        this.trackers.set(childId, tracker);
+      } catch {
+        return false;
+      }
+    }
+    tracker.disposed = false;
+    (tracker as { lastDispatchAtMs?: number }).lastDispatchAtMs = Date.now() - 1000;
+    this.ensureChildStream(tracker);
+    return true;
   }
 
   private reducerForConversation(convId: string): HubTrajectoryReducer | null {
@@ -475,9 +518,8 @@ export class HubSubagentRegistry {
       outputTokens,
       cacheReadTokens,
       durationMs:
-        firstStartMs !== null && lastEndMs !== null && lastEndMs >= firstStartMs
-          ? lastEndMs - firstStartMs
-          : null,
+        computeActiveWorkDurationMs(tracker.reducer) ??
+        (firstStartMs !== null && lastEndMs !== null && lastEndMs >= firstStartMs ? lastEndMs - firstStartMs : null),
     };
 
     return {
@@ -524,4 +566,21 @@ function prettyToolArgs(tcMeta: Record<string, unknown> | null, fallback: string
   } catch {
     return raw.length > 300 ? raw.slice(0, 300) : raw;
   }
+}
+/** Accumulate real per-step execution time (excludes idle gaps while waiting between turns). */
+function computeActiveWorkDurationMs(reducer: HubTrajectoryReducer): number | null {
+  let total = 0;
+  for (const { step } of reducer.getSortedSteps()) {
+    const meta = asObj(step.metadata);
+    if (!meta) continue;
+    const startIso = asStr(meta.createdAt) ?? asStr(meta.startedAt);
+    const endIso = asStr(meta.completedAt) ?? asStr(meta.finishedGeneratingAt);
+    if (!startIso || !endIso) continue;
+    const s = Date.parse(startIso);
+    const e = Date.parse(endIso);
+    if (Number.isFinite(s) && Number.isFinite(e) && e >= s && e - s < 180_000) {
+      total += (e - s);
+    }
+  }
+  return total > 0 ? total : null;
 }

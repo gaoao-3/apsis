@@ -601,16 +601,17 @@ internal fun AssistantExecutionTree(
     onOpenArtifact: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     excludeToolNames: Set<String> = emptySet(),
+    excludeToolPredicate: ((dev.keycode.app.data.ToolCallRecord) -> Boolean)? = null,
 ) {
     val visibleSteps =
-        remember(turn.steps, toolDisplayMode, showThinking, excludeToolNames) {
+        remember(turn.steps, toolDisplayMode, showThinking, excludeToolNames, excludeToolPredicate) {
             turn.steps.mapNotNull { step ->
                 val filteredThinking = if (showThinking) step.thinking else null
                 val filteredTools =
                     (when (toolDisplayMode) {
                         ToolDisplayMode.ZEN -> step.toolCalls.filter { it.status == "error" || it.status == "running" }
                         else -> step.toolCalls
-                    }).filterNot { it.toolName in excludeToolNames }
+                    }).filterNot { it.toolName in excludeToolNames || excludeToolPredicate?.invoke(it) == true }
                 val commentary = step.commentaryText
                 if (filteredThinking == null && filteredTools.isEmpty() && commentary == null) {
                     null

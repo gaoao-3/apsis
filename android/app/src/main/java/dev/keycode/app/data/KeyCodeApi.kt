@@ -659,6 +659,19 @@ class KeyCodeApi {
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
         return KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
     }
+    /** 直接向 Hub 子代理会话发送追问消息（对应 Web 子代理标签页底部输入框）。 */
+    suspend fun sendAgySubagentMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        childId: String,
+        text: String,
+    ) {
+        val path =
+            "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}" +
+                "/subagent/${URLEncoder.encode(childId, "UTF-8")}/message"
+        val body = buildJsonObject { put("text", JsonPrimitive(text)) }.toString()
+        requestRaw(creds.baseUrl, creds.accessToken, "POST", path, body)
+    }
 
     /** 读取子代理在父/子 brain 目录内生成的图片字节（用于内嵌缩略图与点击放大预览）。 */
     suspend fun downloadAgySubagentAssetBytes(

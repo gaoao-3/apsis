@@ -2284,6 +2284,24 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // 直接向子代理会话发送追问消息（对齐 Web 子代理标签页底部输入框）。
+  app.post("/api/threads/:id/subagent/:childId/message", async (c) => {
+    const threadId = c.req.param("id");
+    const childId = c.req.param("childId");
+    try {
+      const body = await c.req.json().catch(() => ({})) as { text?: string };
+      if (!body.text || !body.text.trim()) return c.json({ error: "消息不能为空" }, 400);
+      const res = await ctx.engines.sendAgySubagentMessage(threadId, childId, body.text);
+      return c.json(res);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status = err.code === "NOT_FOUND" ? 404 : err.code === "FORBIDDEN" ? 403 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "向子代理发送消息失败" }, 400);
+    }
+  });
+
   // 安全读取子代理在父/子 brain 目录内生成的图片资源，供手机端内嵌缩略图与放大预览。
   app.get("/api/threads/:id/subagent/:childId/asset", (c) => {
     const threadId = c.req.param("id");

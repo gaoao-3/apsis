@@ -224,7 +224,7 @@ fun computeHubStepPlanUiState(
 }
 
 // --- Official Material Symbols SVG paths (viewBox "0 -960 960 960", fill=currentColor) ---
-private const val PATH_CHECK_CIRCLE =
+internal const val PATH_CHECK_CIRCLE =
     "M423.23-309.85L692.15-578.77L650-620.92L423.23-394.15l-114-114L267.08-466L423.23-309.85ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.25t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"
 private const val PATH_ERROR =
     "M502.92-300.15q9.38-9.38 9.38-22.92T502.92-346T480-355.38T457.08-346t-9.38,22.92t9.38,22.92T480-290.77t22.92-9.38ZM450-436.92h60v-240H450v240ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.25t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"
@@ -234,7 +234,7 @@ private const val PATH_PAUSE =
     "M530-220V-740H740v520H530Zm-310,0V-740H430v520H220Zm370-60h90V-680H590v400Zm-310,0h90V-680H280v400Zm0-400v400V-680Zm310,0v400V-680Z"
 
 @Composable
-private fun MaterialSymbolPath(
+internal fun MaterialSymbolPath(
     pathData: String,
     iconSize: Dp,
     color: Color,
@@ -271,7 +271,7 @@ private fun DashedCircleIcon(color: Color) {
 
 /** `UMc` agent-state-dot spinner: 2x2 grid of 4px dots with 2px gap and 1.4s staggered phase animation (PMc delays). */
 @Composable
-private fun AgentStateDots(color: Color) {
+internal fun AgentStateDots(color: Color) {
     val transition = rememberInfiniteTransition(label = "umc-dots")
     val phase by transition.animateFloat(
         initialValue = 0f,

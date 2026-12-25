@@ -671,6 +671,7 @@ private fun ChatTimelineList(
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
         dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
+        dev.keycode.app.ui.components.LocalIsHubTransport provides (thread?.channelId == "agy-hub"),
     ) {
         LazyColumn(
             state = listState,
@@ -2595,15 +2596,27 @@ private fun ChatEngineAndModelModals(
                 emptyList()
             }
         }
-        SubagentTranscriptSheet(
-            store = store,
-            threadId = threadId,
-            childId = childId,
-            title = label,
-            allSubagents = mergedForSheet,
-            onSwitchSubagent = { nextId, nextTitle -> onOpenSubagentChange(nextId to nextTitle) },
-            onDismiss = { onOpenSubagentChange(null) },
-        )
+        if (thread?.channelId == "agy-hub") {
+            HubSubagentWebTranscriptSheet(
+                store = store,
+                threadId = threadId,
+                childId = childId,
+                title = label,
+                allSubagents = mergedForSheet,
+                onSwitchSubagent = { nextId, nextTitle -> onOpenSubagentChange(nextId to nextTitle) },
+                onDismiss = { onOpenSubagentChange(null) },
+            )
+        } else {
+            SubagentTranscriptSheet(
+                store = store,
+                threadId = threadId,
+                childId = childId,
+                title = label,
+                allSubagents = mergedForSheet,
+                onSwitchSubagent = { nextId, nextTitle -> onOpenSubagentChange(nextId to nextTitle) },
+                onDismiss = { onOpenSubagentChange(null) },
+            )
+        }
     }
 
     if (showContextSheet && detail != null) {

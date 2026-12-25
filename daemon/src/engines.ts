@@ -541,6 +541,13 @@ export class EngineRouter {
     }
     return this.agy.readSubagentTranscript(threadId, childId, full);
   }
+  /** 直接向 Hub 子代理会话发送追问消息（对应 Web 子代理面板底部的输入框）。 */
+  async sendAgySubagentMessage(threadId: string, childId: string, text: string): Promise<{ ok: true }> {
+    if (this.isHubThread(threadId) && this.agyHub) {
+      return this.agyHub.sendSubagentMessage(threadId, childId, text);
+    }
+    throw new Error("仅 Antigravity Hub 渠道会话支持直接向子代理发送消息");
+  }
 
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
     if (!this.isHubThread(threadId) || !this.agyHub) {

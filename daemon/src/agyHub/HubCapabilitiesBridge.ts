@@ -238,9 +238,13 @@ export function mergeHubCapabilitiesData(
     const toolNames = rawTools
       .map((t) => asStr(asObj(t)?.name))
       .filter((x): x is string => Boolean(x));
-    const toolErrors = (Array.isArray(st.toolErrors) ? st.toolErrors : [])
+    const serverError = asStr(st.error);
+    const rawToolErrors = (Array.isArray(st.toolErrors) ? st.toolErrors : [])
       .map((e) => (typeof e === "string" ? e.trim() : ""))
       .filter((x) => x.length > 0);
+    const toolErrors = Array.from(
+      new Set([...(serverError ? [serverError] : []), ...rawToolErrors]),
+    );
     const parsed = {
       serverName,
       pluginName,

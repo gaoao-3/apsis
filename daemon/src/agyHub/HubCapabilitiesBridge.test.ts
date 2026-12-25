@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import type { AgyCapabilitiesOverview } from "../agy/AgyCapabilitiesService.ts";
-import { parseHubQuotaResponse } from "../agy/quota.ts";
+import { AgyQuotaService, parseHubQuotaResponse } from "../agy/quota.ts";
 import {
   buildMarketplaceCatalogPayload,
   HubCapabilitiesBridge,
@@ -98,7 +101,11 @@ test("parseHubQuotaResponse parses 8-decimal fractions, tier credits and dedupli
   assert.equal(quota.availablePromptCredits, 500);
   assert.equal(quota.availableFlowCredits, 100);
   assert.equal(quota.groups.length, 2);
-  assert.equal(quota.groups[0]!.buckets[0]!.remainingFraction, 0.95718753);
+  // 5h window is sorted before weekly consistently across Hub and CLI
+  assert.equal(quota.groups[0]!.buckets[0]!.window, "5h");
+  assert.equal(quota.groups[0]!.buckets[0]!.remainingFraction, 0.93010765);
+  assert.equal(quota.groups[0]!.buckets[1]!.window, "weekly");
+  assert.equal(quota.groups[0]!.buckets[1]!.remainingFraction, 0.95718753);
   assert.equal(quota.groups[1]!.buckets[0]!.resetTime, null);
   // Deduplicates Neon High & Medium into single Gemini Neon family entry
   assert.equal(quota.modelQuotas?.length, 2);
@@ -162,6 +169,7 @@ test("mergeHubCapabilitiesData enriches MCP runtime health, plugin metadata and 
         {
           spec: { serverName: "codegraph", customizationScope: "CUSTOMIZATION_SCOPE_USER_GLOBAL" },
           status: "MCP_SERVER_STATUS_ERROR",
+          error: "\"codegraph\" is not installed or not on PATH",
           tools: [],
           toolErrors: ["connection refused"],
         },
@@ -206,7 +214,10 @@ test("mergeHubCapabilitiesData enriches MCP runtime health, plugin metadata and 
 
   const cg = merged.mcpServers.find((m) => m.name === "codegraph");
   assert.equal(cg?.runtimeStatus, "error");
-  assert.deepEqual(cg?.toolErrors, ["connection refused"]);
+  assert.deepEqual(cg?.toolErrors, [
+    "\"codegraph\" is not installed or not on PATH",
+    "connection refused",
+  ]);
 
   const cfMcp = merged.mcpServers.find((m) => m.name === "cloudflare");
   assert.equal(cfMcp?.runtimeStatus, "ready");
@@ -284,4 +295,90 @@ test("HubCapabilitiesBridge refuses builtin uninstall and rejects unknown permis
 
   await assert.rejects(() => bridge.uninstallPlugin(fakeClient, "swarm"), /内置插件/);
   await assert.rejects(() => bridge.updateGlobalPermissionPreset(fakeClient, "INVALID_PRESET"), /不支持的权限预设/);
+});
+
+test("AgyQuotaService.refreshHubMatchedAccountsIfStale refreshes only stale Hub accounts and never runs CLI", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-hub-quota-test-"));
+  let nowMs = Date.parse("2026-12-26T00:00:00Z");
+  let cliCalls = 0;
+  let hubCalls = 0;
+  try {
+    const service = new AgyQuotaService({
+      dataDir: dir,
+      resolveRuntime: () => ({ binPath: "agy", env: {} }),
+      nowImpl: () => nowMs,
+      runUsageImpl: async () => {
+        cliCalls++;
+        return "";
+      },
+      queryHubQuotaImpl: async (acct) => {
+        hubCalls++;
+        if (acct.id !== "host-1") return null;
+        return {
+          accountId: acct.id,
+          planTier: "Google AI Ultra",
+          planTierId: "g1-ultra",
+          projectId: null,
+          groups: [
+            {
+              displayName: "Gemini Models",
+              description: null,
+              buckets: [
+                {
+                  bucketId: "g-5h",
+                  displayName: "Five Hour Limit Remaining",
+                  window: "5h",
+                  remainingFraction: 0.99,
+                  resetTime: null,
+                  description: null,
+                },
+              ],
+            },
+          ],
+          credits: [],
+          checkedAt: new Date(nowMs).toISOString(),
+          error: null,
+          source: "hub",
+          latencyMs: 12,
+        };
+      },
+    });
+    const accounts = [
+      {
+        id: "host-1",
+        email: "a@example.com",
+        homePath: "/home/a",
+        tokenUpdatedAt: null,
+      },
+      {
+        id: "shadow-2",
+        email: "b@example.com",
+        homePath: "/home/b",
+        tokenUpdatedAt: null,
+      },
+    ];
+
+    // 1. Cold cache -> Hub refreshed for host-1, shadow-2 skipped without calling CLI
+    const first = await service.refreshHubMatchedAccountsIfStale(accounts, 10_000);
+    assert.equal(first.length, 1);
+    assert.equal(first[0]!.accountId, "host-1");
+    assert.equal(cliCalls, 0);
+    assert.equal(hubCalls, 2);
+
+    // 2. Within 10s -> host-1 skipped from Hub refresh (fresh), shadow-2 still null
+    nowMs += 4_000;
+    const second = await service.refreshHubMatchedAccountsIfStale(accounts, 10_000);
+    assert.equal(second.length, 0);
+    assert.equal(hubCalls, 3); // only shadow-2 checked, host-1 hit fresh cache
+    assert.equal(cliCalls, 0);
+
+    // 3. Past 10s -> host-1 refreshed again via Hub
+    nowMs += 8_000;
+    const third = await service.refreshHubMatchedAccountsIfStale(accounts, 10_000);
+    assert.equal(third.length, 1);
+    assert.equal(third[0]!.checkedAt, new Date(nowMs).toISOString());
+    assert.equal(cliCalls, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

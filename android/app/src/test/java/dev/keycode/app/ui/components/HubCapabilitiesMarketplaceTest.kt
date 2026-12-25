@@ -53,4 +53,15 @@ class HubCapabilitiesMarketplaceTest {
         assertEquals("开发工具", formatMarketplaceCategoryLabel("developer-tools", "Developer Tools"))
         assertEquals("Custom Cat", formatMarketplaceCategoryLabel("custom-unknown", "Custom Cat"))
     }
+
+    @Test
+    fun cleansQuotaGroupDescriptionPrefixAndSeparators() {
+        assertEquals(
+            "Gemini Neon · Gemini Carbon · Gemini Helium",
+            dev.keycode.app.ui.screens.cleanQuotaGroupDescription(
+                "Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium",
+            ),
+        )
+        assertEquals(null, dev.keycode.app.ui.screens.cleanQuotaGroupDescription("   "))
+    }
 }

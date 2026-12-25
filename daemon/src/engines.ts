@@ -364,6 +364,10 @@ export class EngineRouter {
     return this.agy.queryAllQuotas(force);
   }
 
+  async refreshHubMatchedAgyQuotasIfStale(maxAgeMs = 10_000): Promise<readonly AgyAccountQuota[]> {
+    return this.agy.refreshHubMatchedQuotasIfStale(maxAgeMs);
+  }
+
   getAgyQuotaRefreshIntervalMinutes(): number {
     return this.agy.getQuotaRefreshIntervalMinutes();
   }

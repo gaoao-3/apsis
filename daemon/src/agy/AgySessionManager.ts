@@ -1903,6 +1903,15 @@ export class AgySessionManager {
     return results;
   }
 
+  async refreshHubMatchedQuotasIfStale(maxAgeMs = 10_000): Promise<readonly AgyAccountQuota[]> {
+    const accounts = listAgyAccounts(this.config.agyAccountsDir);
+    const updated = await this.quota.refreshHubMatchedAccountsIfStale(accounts, maxAgeMs);
+    if (updated.length > 0) {
+      this.syncHealthFromQuotas(updated);
+    }
+    return updated;
+  }
+
   getQuotaRefreshIntervalMinutes(): number {
     return this.quota.getRefreshIntervalMinutes();
   }

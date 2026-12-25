@@ -2278,14 +2278,17 @@ class KeyCodeStore(private val appContext: Context) {
     suspend fun loadAgyQuotas(
         accountId: String? = null,
         force: Boolean = false,
+        silent: Boolean = false,
     ): Result<AgyQuotaResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
         val normalizedId = accountId?.trim()?.takeIf { it.isNotEmpty() }
-        _state.update {
-            if (normalizedId == null) {
-                it.copy(agyQuotaRefreshingAll = true)
-            } else {
-                it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds + normalizedId)
+        if (!silent) {
+            _state.update {
+                if (normalizedId == null) {
+                    it.copy(agyQuotaRefreshingAll = true)
+                } else {
+                    it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds + normalizedId)
+                }
             }
         }
         return try {
@@ -2315,7 +2318,7 @@ class KeyCodeStore(private val appContext: Context) {
                                 patchById.values.map { q ->
                                     AgyAccountInfo(
                                         id = q.accountId,
-                                        email = q.planName ?: "Antigravity Hub",
+                                        email = "Antigravity Hub",
                                         enabled = true,
                                         isDefault = true,
                                         label = "Hub 本机账号",
@@ -2339,11 +2342,13 @@ class KeyCodeStore(private val appContext: Context) {
                 res
             }
         } finally {
-            _state.update {
-                if (normalizedId == null) {
-                    it.copy(agyQuotaRefreshingAll = false)
-                } else {
-                    it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds - normalizedId)
+            if (!silent) {
+                _state.update {
+                    if (normalizedId == null) {
+                        it.copy(agyQuotaRefreshingAll = false)
+                    } else {
+                        it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds - normalizedId)
+                    }
                 }
             }
         }

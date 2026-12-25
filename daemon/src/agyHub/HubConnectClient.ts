@@ -483,6 +483,12 @@ export class HubConnectClient {
     return this.unary("GetMcpServerStates", input, { idempotent: true, timeoutMs: 8_000 });
   }
 
+  refreshMcpServers(
+    input: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary("RefreshMcpServers", input, { idempotent: true, timeoutMs: 12_000 });
+  }
+
   getAllPlugins(
     input: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {

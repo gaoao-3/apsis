@@ -741,6 +741,10 @@ export function createApiRouter(ctx: AppContext): Hono {
     const profileDir = managedInstall !== null ? managedRt.profileDir : null;
     const managedVersion = managedInstall?.version ?? null;
     try {
+      const hubClient = ctx.engines.getHubClient();
+      if (force && hubClient) {
+        await hubClient.refreshMcpServers().catch(() => null);
+      }
       const rawOverview = await agyCapabilities.getOverview({
         homePath,
         profileDir,
@@ -748,7 +752,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         workspacePath,
         force,
       });
-      const overview = await hubCapsBridge.enrichOverview(rawOverview, ctx.engines.getHubClient());
+      const overview = await hubCapsBridge.enrichOverview(rawOverview, hubClient);
       return c.json(overview);
     } catch (err) {
       return c.json(
@@ -820,6 +824,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         },
         { profileDir },
       );
+      await ctx.engines.getHubClient()?.refreshMcpServers().catch(() => null);
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "新增 MCP 服务失败" }, 400);
@@ -833,6 +838,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const managedRt = ctx.engines.getAntigravityManagedRuntime();
       const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
       await agyCapabilities.toggleMcpServer(name, body.enabled !== false, { profileDir });
+      await ctx.engines.getHubClient()?.refreshMcpServers().catch(() => null);
       return c.json({ ok: true, name, enabled: body.enabled !== false });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换 MCP 状态失败" }, 400);
@@ -845,6 +851,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const managedRt = ctx.engines.getAntigravityManagedRuntime();
       const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
       await agyCapabilities.removeMcpServer(name, { profileDir });
+      await ctx.engines.getHubClient()?.refreshMcpServers().catch(() => null);
       return c.json({ ok: true, name });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "移除 MCP 服务失败" }, 400);
@@ -1188,9 +1195,14 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/antigravity/quota", async (c) => {
     const accountId = c.req.query("accountId")?.trim();
-    // 默认仅读本地缓存（零后台扫号），仅在显式 ?force=1 或 ?refresh=1 时调用官方 agy -p /usage
+    // 默认：非 Hub 账号仅读本地缓存（零后台扫号），匹配的本机 Hub 账号若超过 10s 自动走 ~15ms Hub Connect-RPC 实时更新；
+    // 显式 ?cached=1 时纯读缓存；显式 ?force=1 或 ?refresh=1 时强制全量刷新。
     const force = c.req.query("force") === "1" || c.req.query("refresh") === "1";
-    const cachedOnly = !force || c.req.query("cached") === "1";
+    const explicitCached = c.req.query("cached") === "1";
+    const cachedOnly = !force || explicitCached;
+    if (!explicitCached && cachedOnly) {
+      await ctx.engines.refreshHubMatchedAgyQuotasIfStale(10_000).catch(() => null);
+    }
     if (accountId) {
       if (cachedOnly) {
         const account = ctx.engines.listAgyAccounts().find((item) => item.id === accountId);

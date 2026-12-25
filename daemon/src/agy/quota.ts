@@ -585,6 +585,7 @@ export function parseHubQuotaResponse(opts: {
       });
     }
     if (buckets.length > 0) {
+      buckets.sort((a, b) => RANK_BY_WINDOW(a.window) - RANK_BY_WINDOW(b.window));
       groups.push({ displayName, description: groupDesc, buckets });
     }
   }
@@ -878,6 +879,71 @@ export class AgyQuotaService {
       results.push(await this.queryAccount(account, force));
     }
     return results;
+  }
+
+  /**
+   * 毫秒级 Hub 实时刷新（仅通过本地 `agy --hub` Connect-RPC，绝不触发慢速 CLI 子进程）：
+   * 仅对匹配本地 Hub 的账号在缓存缺失、非 Hub 来源、报错或超过 `maxAgeMs` 时刷新，
+   * 其余多账号影子池保持缓存不动，兼顾实时性与零封号风险。
+   */
+  async refreshHubMatchedAccountsIfStale(
+    accounts: readonly AgyAccount[],
+    maxAgeMs = 10_000,
+  ): Promise<readonly AgyAccountQuota[]> {
+    if (!this.hubQuotaProvider) return [];
+    const updated: AgyAccountQuota[] = [];
+    const now = this.nowImpl();
+    for (const account of accounts) {
+      const existing = this.getCached(account.id);
+      const checkedMs = existing ? Date.parse(existing.checkedAt) : NaN;
+      const isFreshHub =
+        existing !== null &&
+        existing.source === "hub" &&
+        !existing.error &&
+        existing.groups.length > 0 &&
+        Number.isFinite(checkedMs) &&
+        now - checkedMs < maxAgeMs;
+      if (isFreshHub) continue;
+
+      const existingInFlight = this.inFlight.get(account.id);
+      if (existingInFlight) {
+        const res = await existingInFlight.catch(() => null);
+        if (res) updated.push(res);
+        continue;
+      }
+
+      const promise = (async (): Promise<AgyAccountQuota | null> => {
+        try {
+          const hubQuota = await this.hubQuotaProvider!(account);
+          if (hubQuota && hubQuota.groups.length > 0 && !hubQuota.error) {
+            this.persistEntry(hubQuota);
+            return hubQuota;
+          }
+        } catch {
+          // Hub 离线或超时静默跳过，不回退 CLI
+        }
+        return null;
+      })();
+
+      const wrapped = promise.then((r) => r ?? existing ?? {
+        accountId: account.id,
+        planTier: null,
+        planTierId: null,
+        projectId: null,
+        groups: [],
+        credits: [],
+        checkedAt: new Date(this.nowImpl()).toISOString(),
+        error: null,
+      });
+      this.inFlight.set(account.id, wrapped);
+      try {
+        const res = await promise;
+        if (res) updated.push(res);
+      } finally {
+        this.inFlight.delete(account.id);
+      }
+    }
+    return updated;
   }
 
   private async fetchAccountQuota(

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -114,6 +116,7 @@ import dev.keycode.app.ui.components.usageRangeKeyToDays
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -191,10 +194,29 @@ fun UsageScreen(
         )
     }
 
+    var liveClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
     LaunchedEffect(Unit) {
         store.fetchUsageStats(state.usageDays, usageScope)
-        if (state.agyAccounts.isNotEmpty() && state.agyAccounts.all { it.quota == null }) {
-            store.loadAgyQuotas(force = false)
+        // 进页即静默同步一次：匹配本地 Hub 的账号在后台 ~15ms 实时刷新，其余影子池走缓存零扫号
+        store.loadAgyQuotas(force = false, silent = true)
+        liveClockMs = System.currentTimeMillis()
+    }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == UsageMainTab.QUOTA) {
+            store.loadAgyQuotas(force = false, silent = true)
+            liveClockMs = System.currentTimeMillis()
+            var tick = 0
+            while (true) {
+                delay(15_000L)
+                tick++
+                liveClockMs = System.currentTimeMillis()
+                if (tick % 2 == 0) {
+                    store.loadAgyQuotas(force = false, silent = true)
+                    liveClockMs = System.currentTimeMillis()
+                }
+            }
         }
     }
 
@@ -211,23 +233,13 @@ fun UsageScreen(
         )
     }
 
-    val cardBg = if (isDark) palette.card.copy(alpha = 0.84f) else palette.card.copy(alpha = 0.92f)
-    val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+    val cardBg = palette.card
+    val cardBorder = palette.hairline
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .ambientCanvas(palette)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        palette.accent.copy(alpha = if (isDark) 0.16f else 0.11f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(220f, 0f),
-                    radius = 900f,
-                ),
-            ),
+            .ambientCanvas(palette),
     ) {
         Column(
             modifier = Modifier
@@ -419,9 +431,6 @@ fun UsageScreen(
                 onSelect = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     activeTab = it
-                    if (it == UsageMainTab.QUOTA && orderedAgyAccounts.isNotEmpty() && orderedAgyAccounts.all { a -> a.quota == null }) {
-                        scope.launch { store.loadAgyQuotas(force = false) }
-                    }
                 },
                 cardBorder = cardBorder,
                 palette = palette,
@@ -605,18 +614,22 @@ fun UsageScreen(
                             },
                         )
                     } else {
-                        // QUOTA TAB: Fleet Summary Hero + Refined Account Cards
+                        // QUOTA TAB: Onyx Live Status Strip + Account Quota Cards
                         UsageQuotaTabContent(
                             accounts = orderedAgyAccounts,
                             refreshingAll = state.agyQuotaRefreshingAll,
                             refreshingIds = state.agyQuotaRefreshingIds,
                             refreshIntervalMinutes = state.agyQuotaRefreshIntervalMinutes,
+                            nowMs = liveClockMs,
                             cardBg = cardBg,
                             cardBorder = cardBorder,
                             palette = palette,
                             onRefreshAccount = { id ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.loadAgyQuotas(accountId = id, force = true) }
+                                scope.launch {
+                                    store.loadAgyQuotas(accountId = id, force = true)
+                                    liveClockMs = System.currentTimeMillis()
+                                }
                             },
                             onUpdateRefreshInterval = { minutes ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -643,9 +656,9 @@ private fun UsageSlidingTabs(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(15.dp))
-            .background(palette.cardAlt.copy(alpha = 0.85f))
-            .border(0.75.dp, cardBorder, RoundedCornerShape(15.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.well)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
             .padding(3.dp),
     ) {
         val segmentWidth = maxWidth / 2
@@ -659,8 +672,9 @@ private fun UsageSlidingTabs(
                 .offset(x = thumbOffset)
                 .width(segmentWidth)
                 .height(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.card),
+                .clip(RoundedCornerShape(11.dp))
+                .background(palette.selected)
+                .border(0.75.dp, palette.hairline, RoundedCornerShape(11.dp)),
         )
         Row(
             modifier = Modifier
@@ -2101,12 +2115,14 @@ private fun UsageQuotaTabContent(
     refreshingAll: Boolean,
     refreshingIds: Set<String>,
     refreshIntervalMinutes: Int,
+    nowMs: Long,
     cardBg: Color,
     cardBorder: Color,
     palette: KeyCodePalette,
     onRefreshAccount: (String) -> Unit,
     onUpdateRefreshInterval: (Int) -> Unit,
 ) {
+    var syncSettingsExpanded by remember { mutableStateOf(false) }
     var showCustomIntervalDialog by remember { mutableStateOf(false) }
     var customMinutesDraft by remember(refreshIntervalMinutes) {
         mutableStateOf(if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30")
@@ -2115,9 +2131,9 @@ private fun UsageQuotaTabContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(cardBg)
-                .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
+                .border(0.75.dp, cardBorder, RoundedCornerShape(18.dp))
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -2131,92 +2147,277 @@ private fun UsageQuotaTabContent(
     }
 
     val enabledAccounts = remember(accounts) { accounts.filter { it.enabled && it.healthStatus != "disabled" } }
+    val hubLiveAccounts = remember(enabledAccounts) { enabledAccounts.filter { it.quota?.source == "hub" } }
+    val hasHubLive = hubLiveAccounts.isNotEmpty()
+    val hubLatencyMs = remember(hubLiveAccounts) {
+        hubLiveAccounts.firstNotNullOfOrNull { it.quota?.latencyMs?.takeIf { ms -> ms > 0L } }
+    }
+    val cliAccountCount = (enabledAccounts.size - hubLiveAccounts.size).coerceAtLeast(0)
     val bestAccount = remember(enabledAccounts) {
         enabledAccounts
             .mapNotNull { acc -> minAgyQuotaFraction(acc.quota)?.let { acc to it } }
             .maxByOrNull { it.second }
     }
 
-    // Account Pool Fleet Summary Hero
+    // 1. 顶部精简实时状态条（单账号不重复堆叠总览卡片，后台同步频率折叠收纳）
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(palette.accentSoft, cardBg),
-                ),
-            )
-            .border(0.9.dp, palette.accent.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
-            .padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(11.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .border(0.75.dp, cardBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (hasHubLive) palette.success else palette.mutedText),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val primaryStatus = buildString {
+                    if (hasHubLive) {
+                        append("Hub 实时直连")
+                        if (hubLatencyMs != null) append(" · ${hubLatencyMs}ms")
+                    } else {
+                        append("本地缓存模式")
+                    }
+                }
+                val secondaryStatus = when {
+                    hasHubLive && cliAccountCount == 0 -> "进入即同步 · 停留页内每 30s 自动更新"
+                    hasHubLive -> "本机 Hub 实时 · 其余 $cliAccountCount 个账号${formatQuotaRefreshIntervalLabel(refreshIntervalMinutes)}"
+                    else -> "${enabledAccounts.size} 个账号 · ${formatQuotaRefreshIntervalLabel(refreshIntervalMinutes)}"
+                }
                 Text(
-                    text = "账号池余量总览",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
-                )
-                Text(
-                    text = "${enabledAccounts.size} 个可用账号 · ${formatQuotaRefreshIntervalLabel(refreshIntervalMinutes)}",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
+                    text = primaryStatus,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
                     ),
                     color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = secondaryStatus,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (bestAccount != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (syncSettingsExpanded) palette.selected else palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                    .clickable { syncSettingsExpanded = !syncSettingsExpanded }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "后台同步设置",
+                    tint = palette.secondaryText,
+                    modifier = Modifier.size(13.dp),
+                )
                 Text(
-                    text = "推荐 ${bestAccount.first.displayName().take(8)}",
+                    text = "同步",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
                     ),
-                    color = palette.success,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(palette.success.copy(alpha = 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                    color = palette.secondaryText,
+                )
+                Icon(
+                    imageVector = if (syncSettingsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
 
-        val previewAccounts = enabledAccounts.take(3)
-        if (previewAccounts.isNotEmpty()) {
+        AnimatedVisibility(visible = syncSettingsExpanded) {
+            val presets = listOf(0 to "关闭", 15 to "15分", 30 to "30分", 60 to "1时", 120 to "2时")
+            val isCustomActive = refreshIntervalMinutes > 0 && presets.none { it.first == refreshIntervalMinutes }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "后台自动同步周期",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.secondaryText,
+                    )
+                    Text(
+                        text = formatQuotaRefreshIntervalLabel(refreshIntervalMinutes),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = palette.mutedText,
+                    )
+                }
+                Text(
+                    text = "匹配本地 Hub 的账号会在打开页面时毫秒级实时拉取；此周期仅控制宿主后台定时同步与多账号 CLI 影子池。",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                    color = palette.mutedText,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    presets.forEach { (mins, label) ->
+                        val selected = refreshIntervalMinutes == mins
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) palette.selected else palette.well)
+                                .border(
+                                    0.75.dp,
+                                    if (selected) palette.foreground.copy(alpha = 0.28f) else palette.hairline,
+                                    RoundedCornerShape(9.dp),
+                                )
+                                .clickable { onUpdateRefreshInterval(mins) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 11.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = if (selected) palette.foreground else palette.secondaryText,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isCustomActive) palette.selected else palette.well)
+                            .border(
+                                0.75.dp,
+                                if (isCustomActive) palette.foreground.copy(alpha = 0.28f) else palette.hairline,
+                                RoundedCornerShape(9.dp),
+                            )
+                            .clickable {
+                                customMinutesDraft = if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30"
+                                showCustomIntervalDialog = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = if (isCustomActive) "自定义 ${refreshIntervalMinutes}分" else "自定义…",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isCustomActive) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = 11.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (isCustomActive) palette.foreground else palette.secondaryText,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 多账号对比条：仅在 2 个及以上可用账号时展示，避免单账号重复堆叠
+    if (enabledAccounts.size > 1) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(cardBg)
+                .border(0.75.dp, cardBorder, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "账号池余量对比 (${enabledAccounts.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = palette.foreground,
+                )
+                if (bestAccount != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.success),
+                        )
+                        Text(
+                            text = "推荐 ${bestAccount.first.displayName().take(10)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 10.5.sp,
+                            ),
+                            color = palette.secondaryText,
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                previewAccounts.forEach { acc ->
+                enabledAccounts.take(3).forEach { acc ->
                     val frac = minAgyQuotaFraction(acc.quota)
                     val col = frac?.let { quotaLevelColor(it, palette) } ?: palette.mutedText
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(palette.card.copy(alpha = 0.9f))
-                            .border(0.6.dp, cardBorder, RoundedCornerShape(13.dp))
-                            .padding(horizontal = 9.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
                             text = acc.displayName(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = palette.foreground,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.secondaryText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = frac?.let { formatQuotaPercent(it) } ?: "未查",
+                            text = frac?.let { formatQuotaPercent(it) } ?: "—",
                             style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum",
                             ),
                             color = col,
                         )
@@ -2225,7 +2426,7 @@ private fun UsageQuotaTabContent(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(palette.cardAlt),
+                                .background(palette.foreground.copy(alpha = 0.09f)),
                         ) {
                             if (frac != null && frac > 0.0) {
                                 Box(
@@ -2241,86 +2442,6 @@ private fun UsageQuotaTabContent(
                 }
             }
         }
-        // Auto-Refresh Interval Control Strip (default 30 min, customizable 5~720 min or off)
-        val presets = listOf(0 to "关闭", 15 to "15分", 30 to "30分", 60 to "1时", 120 to "2时")
-        val isCustomActive = refreshIntervalMinutes > 0 && presets.none { it.first == refreshIntervalMinutes }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "自动刷新频率",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = palette.mutedText,
-                )
-                Text(
-                    text = if (refreshIntervalMinutes > 0) "宿主后台串行同步" else "点击右上角手动同步",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                    ),
-                    color = palette.mutedText,
-                )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                presets.forEach { (mins, label) ->
-                    val selected = refreshIntervalMinutes == mins
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(if (selected) palette.accent else palette.card.copy(alpha = 0.85f))
-                            .border(
-                                0.6.dp,
-                                if (selected) palette.accent else cardBorder,
-                                RoundedCornerShape(99.dp),
-                            )
-                            .clickable { onUpdateRefreshInterval(mins) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = if (selected) Color.White else palette.foreground,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (isCustomActive) palette.accent else palette.card.copy(alpha = 0.85f))
-                        .border(
-                            0.6.dp,
-                            if (isCustomActive) palette.accent else cardBorder,
-                            RoundedCornerShape(99.dp),
-                        )
-                        .clickable {
-                            customMinutesDraft = if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30"
-                            showCustomIntervalDialog = true
-                        }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (isCustomActive) "自定义 ${refreshIntervalMinutes}分" else "自定义…",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isCustomActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                        ),
-                        color = if (isCustomActive) Color.White else palette.foreground,
-                    )
-                }
-            }
-        }
     }
 
     if (showCustomIntervalDialog) {
@@ -2330,14 +2451,14 @@ private fun UsageQuotaTabContent(
             onDismissRequest = { showCustomIntervalDialog = false },
             title = {
                 Text(
-                    text = "自定义额度刷新间隔",
+                    text = "自定义后台刷新间隔",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "设置宿主机后台串行同步账号额度的周期（5 ~ 720 分钟，填 0 表示关闭自动刷新）。",
+                        text = "设置宿主机后台串行同步账号额度的周期（5 ~ 720 分钟，填 0 表示仅手动/进页同步）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedText,
                     )
@@ -2384,12 +2505,13 @@ private fun UsageQuotaTabContent(
         )
     }
 
-    // Refined Account Cards (no nested grey boxes)
+    // 3. Onyx 账号额度卡片
     accounts.forEachIndexed { idx, account ->
         RefinedAgyAccountCard(
             index = idx,
             account = account,
             isRefreshing = refreshingAll || account.id in refreshingIds,
+            nowMs = nowMs,
             cardBg = cardBg,
             cardBorder = cardBorder,
             palette = palette,
@@ -2404,6 +2526,7 @@ private fun RefinedAgyAccountCard(
     index: Int,
     account: AgyAccountInfo,
     isRefreshing: Boolean,
+    nowMs: Long,
     cardBg: Color,
     cardBorder: Color,
     palette: KeyCodePalette,
@@ -2412,47 +2535,43 @@ private fun RefinedAgyAccountCard(
     val quota = account.quota
     val isArchived = !account.enabled
     val isHealthDisabled = account.healthStatus == "disabled"
-    val avatarColors = when (index % 3) {
-        0 -> listOf(palette.accent, UsageAccentViolet)
-        1 -> listOf(palette.success, UsageAccentCyan)
-        else -> listOf(palette.warning, UsageAmberDeep)
-    }
+    val isHubLive = quota?.source == "hub"
     val border = when {
-        account.isDefault && !isArchived -> palette.accent.copy(alpha = 0.42f)
-        isHealthDisabled && !isArchived -> palette.danger.copy(alpha = 0.42f)
+        isHealthDisabled && !isArchived -> palette.danger.copy(alpha = 0.40f)
         else -> cardBorder
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(cardBg)
-            .border(if (account.isDefault && !isArchived) 1.dp else 0.75.dp, border, RoundedCornerShape(22.dp))
-            .padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .border(0.75.dp, border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(avatarColors)),
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(palette.selected)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = account.displayName().trim().firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isArchived || isHealthDisabled) palette.mutedText else palette.foreground,
                 )
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2460,7 +2579,10 @@ private fun RefinedAgyAccountCard(
                 ) {
                     Text(
                         text = account.displayName(),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
+                        ),
                         color = if (isArchived || isHealthDisabled) palette.mutedText else palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2468,33 +2590,49 @@ private fun RefinedAgyAccountCard(
                     )
                     quota?.planTier?.takeIf { it.isNotBlank() }?.let { TierBadge(it, palette) }
                     if (account.isDefault && !isArchived) {
-                        QuotaPill("默认", palette.accentSoft, palette.accent)
+                        QuotaPill("默认", palette.well, palette.secondaryText)
                     }
                     if (isArchived) {
-                        QuotaPill("已停用", palette.cardAlt, palette.mutedText)
+                        QuotaPill("已停用", palette.well, palette.mutedText)
                     } else if (isHealthDisabled) {
-                        QuotaPill("Google 停用", palette.dangerSoft, palette.danger)
+                        QuotaPill("已受限", palette.dangerSoft, palette.danger)
                     }
                 }
-                val checkedLabel = formatQuotaCheckedAgo(quota?.checkedAt)
-                val hubSourceTag = if (quota?.source == "hub") {
-                    if (quota.latencyMs != null && quota.latencyMs > 0L) "Hub · ${quota.latencyMs}ms" else "Hub 直连"
-                } else {
-                    null
+                val checkedLabel = formatQuotaCheckedAgo(quota?.checkedAt, nowMs)
+                val sourceTag = when (quota?.source) {
+                    "hub" -> if (quota.latencyMs != null && quota.latencyMs > 0L) "Hub 实时 · ${quota.latencyMs}ms" else "Hub 实时"
+                    "cli" -> "CLI 同步"
+                    else -> null
                 }
                 val sub = buildList {
                     account.email.takeIf { it.isNotBlank() && it != account.displayName() }?.let { add(it) }
-                    if (hubSourceTag != null) add(hubSourceTag)
+                    if (sourceTag != null) add(sourceTag)
                     if (checkedLabel != null) add(checkedLabel)
                 }.joinToString(" · ")
                 if (sub.isNotBlank()) {
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isHubLive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.success),
+                            )
+                        }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             if (!isArchived) {
@@ -2502,18 +2640,18 @@ private fun RefinedAgyAccountCard(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(palette.cardAlt.copy(alpha = 0.85f))
-                        .border(0.6.dp, cardBorder, CircleShape)
+                        .background(palette.well)
+                        .border(0.75.dp, palette.hairline, CircleShape)
                         .clickable(enabled = !isRefreshing, onClick = onRefresh),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isRefreshing) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, color = palette.foreground, modifier = Modifier.size(14.dp))
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "刷新此账号额度",
-                            tint = palette.foreground,
+                            tint = palette.secondaryText,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -2564,8 +2702,8 @@ private fun RefinedAgyAccountCard(
 
             else -> {
                 quota.groups.forEach { group ->
-                    HorizontalDivider(color = palette.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
-                    RefinedQuotaGroupSection(group = group, palette = palette)
+                    HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
+                    RefinedQuotaGroupSection(group = group, nowMs = nowMs, palette = palette)
                 }
             }
         }
@@ -2650,19 +2788,25 @@ private fun RefinedAgyAccountCard(
             }
         }
 
+        // 仅展示有效积分与非冲突套餐项（过滤空的 creditAmount，且已有 planTier 时不重复显示冲突的内部 planName）
+        val validCredits = remember(quota) {
+            quota?.credits.orEmpty().filter { !it.creditAmount.isNullOrBlank() }
+        }
+        val showPlanNameFallback = !quota?.planName.isNullOrBlank() && quota?.planTier.isNullOrBlank()
         val hasExtraCredits = !isArchived && quota != null && (
-            quota.credits.isNotEmpty() ||
+            validCredits.isNotEmpty() ||
                 quota.availablePromptCredits != null ||
                 quota.availableFlowCredits != null ||
-                !quota.planName.isNullOrBlank()
+                showPlanNameFallback
         )
         if (hasExtraCredits && quota != null) {
+            HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                quota.planName?.takeIf { it.isNotBlank() }?.let {
-                    QuotaPill("方案 $it", palette.well, palette.secondaryText)
+                if (showPlanNameFallback) {
+                    quota.planName?.let { QuotaPill("方案 $it", palette.well, palette.secondaryText) }
                 }
                 quota.availablePromptCredits?.let {
                     QuotaPill("Prompt $it", palette.well, palette.secondaryText)
@@ -2670,24 +2814,50 @@ private fun RefinedAgyAccountCard(
                 quota.availableFlowCredits?.let {
                     QuotaPill("Flow $it", palette.well, palette.secondaryText)
                 }
-                quota.credits.forEach { credit ->
+                validCredits.forEach { credit ->
                     val label = if (credit.creditType.equals("GOOGLE_ONE_AI", ignoreCase = true)) "AI 积分" else credit.creditType
-                    val amt = credit.creditAmount?.trim().takeUnless { it.isNullOrEmpty() } ?: "0"
-                    QuotaPill("$label: $amt", palette.well, palette.secondaryText)
+                    val amt = credit.creditAmount!!.trim()
+                    QuotaPill("$label $amt", palette.well, palette.secondaryText)
                 }
             }
         }
     }
 }
 
+internal fun cleanQuotaGroupDescription(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val withoutPrefix = trimmed
+        .replace(Regex("^Models\\s+within\\s+this\\s+group\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+        .trim()
+    if (withoutPrefix.isEmpty()) return null
+    return withoutPrefix
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+}
+
 @Composable
 private fun RefinedQuotaGroupSection(
     group: AgyQuotaGroup,
+    nowMs: Long,
     palette: KeyCodePalette,
 ) {
     val bottleneck = group.buckets.minOfOrNull { it.remainingFraction }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val bottleneckColor = bottleneck?.let { quotaLevelColor(it, palette) } ?: palette.mutedText
+    val cleanedDesc = remember(group.description) { cleanQuotaGroupDescription(group.description) }
+    val sortedBuckets = remember(group.buckets) {
+        group.buckets.sortedBy { b ->
+            when (b.window.lowercase(Locale.US)) {
+                "5h" -> 0
+                "weekly" -> 1
+                else -> 2
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2695,39 +2865,60 @@ private fun RefinedQuotaGroupSection(
             ) {
                 Text(
                     text = group.displayName,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                    ),
                     color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (bottleneck != null) {
-                    Text(
-                        text = "瓶颈 ${formatQuotaPercent(bottleneck)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = palette.mutedText,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(bottleneckColor),
+                        )
+                        Text(
+                            text = "可用 ${formatQuotaPercent(bottleneck)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = palette.secondaryText,
+                        )
+                    }
                 }
             }
-            group.description?.takeIf { it.isNotBlank() }?.let { desc ->
+            if (cleanedDesc != null) {
                 Text(
-                    text = desc,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    text = cleanedDesc,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    ),
                     color = palette.mutedText,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
-        // Render buckets in clean 2-column rows (e.g. 5小时 | 周额度 side by side)
-        group.buckets.chunked(2).forEach { pair ->
+        // 2 列 Onyx 配额瓦片（左侧始终为更紧迫的 5 小时窗口，右侧为周额度）
+        sortedBuckets.chunked(2).forEach { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 pair.forEach { bucket ->
                     RefinedBucketMeter(
                         bucket = bucket,
+                        nowMs = nowMs,
                         palette = palette,
                         modifier = Modifier.weight(1f),
                     )
@@ -2743,17 +2934,27 @@ private fun RefinedQuotaGroupSection(
 @Composable
 private fun RefinedBucketMeter(
     bucket: AgyQuotaBucket,
+    nowMs: Long,
     palette: KeyCodePalette,
     modifier: Modifier = Modifier,
 ) {
     val fraction = bucket.remainingFraction.coerceIn(0.0, 1.0)
+    val animFraction by animateFloatAsState(
+        targetValue = fraction.toFloat(),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "quota-bucket-fill",
+    )
     val color = quotaLevelColor(fraction, palette)
     val label = formatQuotaWindowLabel(bucket.window)
-    val reset = formatQuotaResetCountdown(bucket.resetTime) ?: if (fraction >= 0.995) "满额待用" else ""
+    val reset = formatQuotaResetCountdown(bucket.resetTime, nowMs) ?: if (fraction >= 0.995) "满额待用" else "滚动计费"
 
     Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.well)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2762,15 +2963,19 @@ private fun RefinedBucketMeter(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mutedText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.secondaryText,
                 maxLines = 1,
             )
             Text(
                 text = formatQuotaPercent(fraction),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    fontFeatureSettings = "tnum",
                 ),
                 color = color,
             )
@@ -2778,29 +2983,30 @@ private fun RefinedBucketMeter(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
+                .height(5.dp)
                 .clip(CircleShape)
-                .background(palette.cardAlt),
+                .background(palette.foreground.copy(alpha = 0.09f)),
         ) {
-            if (fraction > 0.0) {
+            if (animFraction > 0f) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f))
+                        .fillMaxWidth(animFraction.coerceIn(0.03f, 1f))
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .background(color),
                 )
             }
         }
-        if (reset.isNotEmpty()) {
-            Text(
-                text = reset,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = palette.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = reset,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            color = palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2986,20 +3192,15 @@ private fun TierBadge(
     Text(
         text = short,
         style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.ExtraBold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 9.5.sp,
-            letterSpacing = 0.4.sp,
+            letterSpacing = 0.5.sp,
         ),
-        color = if (isUltra) Color.White else palette.accent,
+        color = if (isUltra) palette.foreground else palette.secondaryText,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .then(
-                if (isUltra) {
-                    Modifier.background(Brush.horizontalGradient(listOf(UsageAccentViolet, palette.accent)))
-                } else {
-                    Modifier.background(palette.accentSoft)
-                },
-            )
+            .background(if (isUltra) palette.selected else palette.well)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 1.5.dp),
     )
 }

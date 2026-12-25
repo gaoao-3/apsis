@@ -53,8 +53,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -79,9 +82,24 @@ import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val BreakdownCyan = Color(0xFF38BDF8)
+private val BreakdownCyan = Color(0xFF4E9DE0)
 private val BreakdownViolet = Color(0xFFA78BFA)
 private val BreakdownRose = Color(0xFFF472B6)
+private val BreakdownTeal = Color(0xFF2EC4B6)
+private val BreakdownAmber = Color(0xFFD68C45)
+private val BreakdownGold = Color(0xFFE0B84F)
+private val BreakdownSky = Color(0xFF7EB8DA)
+private val BreakdownCoral = Color(0xFFE07B53)
+private val BreakdownFallbackPalette = listOf(
+    BreakdownCyan,
+    BreakdownViolet,
+    BreakdownTeal,
+    BreakdownAmber,
+    BreakdownRose,
+    BreakdownGold,
+    BreakdownSky,
+    BreakdownCoral,
+)
 
 internal fun fmtTokens(n: Int): String {
     return when {
@@ -127,9 +145,9 @@ internal fun classifyContextHealth(contextPercent: Double): ContextHealthLevel =
 
 internal fun formatWindowSourceLabel(source: String?): String =
     when (source) {
-        "runtime" -> "引擎实测容量"
-        "catalog" -> "模型目录容量"
-        "inferred" -> "模型族容量"
+        "runtime" -> "引擎实测"
+        "catalog" -> "模型目录"
+        "inferred" -> "模型族推断"
         "unknown" -> "容量未声明"
         else -> ""
     }
@@ -201,16 +219,39 @@ fun isPromptCacheWarm(stats: ContextStats, nowMs: Long = System.currentTimeMilli
 }
 
 /**
- * 5 类上下文明细采用互不碰撞的语义色，彻底消除复古深色主题下工具定义与工具输出撞色问题。
+ * 覆盖传统 5 类及 Antigravity Hub 全部 10 类 TokenType 的互不碰撞语义色（对齐 agy web 官方图表色盘）。
  */
-private fun breakdownCategoryColor(id: String, palette: KeyCodePalette): Color =
-    when (id) {
-        "system" -> BreakdownCyan
-        "tools_mcp" -> BreakdownViolet
-        "conversation" -> palette.success
-        "tool_outputs" -> palette.warning
-        "thinking" -> BreakdownRose
-        else -> palette.mutedText
+internal fun breakdownCategoryColor(id: String, palette: KeyCodePalette): Color =
+    when (id.uppercase(Locale.US)) {
+        "SYSTEM", "TOKEN_TYPE_SYSTEM_PROMPT" -> BreakdownCyan
+        "TOOLS", "TOKEN_TYPE_TOOLS" -> BreakdownViolet
+        "SKILLS", "TOKEN_TYPE_SKILLS" -> BreakdownTeal
+        "CONVERSATION", "TOKEN_TYPE_CHAT_MESSAGES" -> palette.success
+        "THINKING", "SUBAGENTS", "TOKEN_TYPE_SUBAGENTS" -> BreakdownRose
+        "PLUGINS", "TOKEN_TYPE_PLUGINS" -> BreakdownAmber
+        "RULES", "TOKEN_TYPE_RULES" -> BreakdownGold
+        "TOOLS_MCP", "MCP_TOOLS", "TOKEN_TYPE_MCP_TOOLS" -> BreakdownSky
+        "TOOL_OUTPUTS" -> palette.warning
+        "WORKFLOWS", "TOKEN_TYPE_WORKFLOWS", "FLOWS", "TOKEN_TYPE_FLOWS" -> BreakdownCoral
+        else -> {
+            val h = (id.hashCode() and 0x7fffffff) % BreakdownFallbackPalette.size
+            BreakdownFallbackPalette[h]
+        }
+    }
+
+internal fun formatBreakdownCategoryLabel(id: String, rawLabel: String): String =
+    when (id.uppercase(Locale.US)) {
+        "TOKEN_TYPE_SYSTEM_PROMPT" -> "系统提示词"
+        "TOKEN_TYPE_TOOLS" -> "内置工具"
+        "TOKEN_TYPE_SKILLS" -> "技能"
+        "TOKEN_TYPE_CHAT_MESSAGES" -> "对话消息"
+        "TOKEN_TYPE_SUBAGENTS" -> "子代理"
+        "TOKEN_TYPE_PLUGINS" -> "插件"
+        "TOKEN_TYPE_RULES" -> "规则"
+        "TOKEN_TYPE_MCP_TOOLS" -> "MCP 工具"
+        "TOKEN_TYPE_WORKFLOWS" -> "工作流"
+        "TOKEN_TYPE_FLOWS" -> "流程"
+        else -> rawLabel.ifBlank { id }
     }
 
 private fun healthBadgeSpec(
@@ -304,7 +345,9 @@ fun ContextDetailsSheet(
         else -> palette.success
     }
 
-    val breakdownItems = remember(stats.breakdown) { stats.breakdown.filter { it.tokens > 0 } }
+    val breakdownItems = remember(stats.breakdown) {
+        stats.breakdown.filter { it.tokens > 0 }.sortedByDescending { it.tokens }
+    }
     val breakdownTotal = remember(breakdownItems, safeUsed) {
         breakdownItems.sumOf { it.tokens }.coerceAtLeast(safeUsed).coerceAtLeast(1)
     }
@@ -380,6 +423,7 @@ fun ContextDetailsSheet(
                 windowKnown = windowKnown,
                 safeUsed = safeUsed,
                 safePercent = safePercent,
+                healthLevel = healthLevel,
                 hasCacheMetrics = hasCacheMetrics,
                 hasSpeedOrTtft = hasSpeedOrTtft,
                 hasCostMetrics = hasCostMetrics,
@@ -404,7 +448,6 @@ private fun ContextDetailsSheetHeader(
     healthFg: Color,
 ) {
     val palette = LocalKeyCodePalette.current
-    val mono = LocalCodeFontFamily.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -413,7 +456,7 @@ private fun ContextDetailsSheetHeader(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = if (hasCacheOrWarmth) "上下文与缓存" else "上下文窗口",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.foreground,
             )
             val sourceLabel = formatWindowSourceLabel(windowSource)
@@ -423,8 +466,8 @@ private fun ContextDetailsSheetHeader(
             }
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                color = palette.secondaryText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.mutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -457,13 +500,13 @@ private fun ContextHeroGaugeCard(
     chevronRotationState: State<Float>,
 ) {
     val palette = LocalKeyCodePalette.current
-    val mono = LocalCodeFontFamily.current
+    val heroShape = RoundedCornerShape(16.dp)
     val heroModifier =
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(heroShape)
             .background(palette.card)
-            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+            .border(0.75.dp, palette.separator.copy(alpha = 0.50f), heroShape)
             .padding(14.dp)
     val heroLabelColor = palette.mutedText
     val heroSecondaryColor = palette.secondaryText
@@ -494,22 +537,25 @@ private fun ContextHeroGaugeCard(
                             else -> String.format(Locale.US, "%.1f%%", safePercent)
                         },
                         style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = mono,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
                         ),
                         color = heroPctColor,
                     )
                     Text(
                         text = if (windowKnown) "${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)}" else "上限未知",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                         color = heroSecondaryColor,
-                        modifier = Modifier.padding(bottom = 3.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
                 }
             }
 
             if (windowKnown) {
-                Column(horizontalAlignment = Alignment.End) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "剩余可用",
                         style = MaterialTheme.typography.labelSmall,
@@ -518,50 +564,52 @@ private fun ContextHeroGaugeCard(
                     Text(
                         text = fmtTokens(remainingTokens),
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = mono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
                         ),
-                        color = palette.success,
+                        color = palette.foreground.copy(alpha = 0.88f),
                     )
                 }
             }
         }
 
-        // Multi-segment telemetry bar
+        // Proportional multi-segment pill bar (aligned with agy web Qkf: strict proportional widths inside filled capsule)
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            val trackColor = palette.separator.copy(alpha = 0.55f)
+            val trackColor = palette.foreground.copy(alpha = 0.08f)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(9.dp),
+                    .height(7.dp)
+                    .clip(CircleShape),
             ) {
                 val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgressState.value
-                val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
-                drawRoundRect(
-                    color = trackColor,
-                    topLeft = Offset.Zero,
-                    size = size,
-                    cornerRadius = radius,
-                )
+                drawRect(color = trackColor, size = size)
                 if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
-                    val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
+                    val totalFillW = (size.width * animFillRatio)
+                        .coerceAtLeast(6.dp.toPx())
+                        .coerceAtMost(size.width)
+                    val pillRadius = CornerRadius(size.height * 0.5f, size.height * 0.5f)
                     if (breakdownItems.isNotEmpty()) {
-                        var cursorX = 0f
-                        val gap = 1.5.dp.toPx()
-                        breakdownItems.forEachIndexed { index, item ->
-                            val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
-                            val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
-                            val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
-                                .coerceAtLeast(2.dp.toPx())
-                                .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
-                            if (drawW > 0f) {
-                                drawRoundRect(
-                                    color = breakdownCategoryColor(item.id, palette),
-                                    topLeft = Offset(cursorX, 0f),
-                                    size = Size(drawW, size.height),
-                                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                )
-                                cursorX += drawW + gap
+                        val fillClip = Path().apply {
+                            addRoundRect(RoundRect(0f, 0f, totalFillW, size.height, pillRadius))
+                        }
+                        clipPath(fillClip) {
+                            var cursorX = 0f
+                            breakdownItems.forEachIndexed { idx, item ->
+                                val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
+                                val segW = if (idx == breakdownItems.lastIndex) {
+                                    (totalFillW - cursorX).coerceAtLeast(0f)
+                                } else {
+                                    (totalFillW * segFrac).coerceAtLeast(0f)
+                                }
+                                if (segW > 0f) {
+                                    drawRect(
+                                        color = breakdownCategoryColor(item.id, palette),
+                                        topLeft = Offset(cursorX, 0f),
+                                        size = Size(segW + 0.5f, size.height),
+                                    )
+                                    cursorX += segW
+                                }
                             }
                         }
                     } else {
@@ -569,7 +617,7 @@ private fun ContextHeroGaugeCard(
                             color = heroPctColor,
                             topLeft = Offset.Zero,
                             size = Size(totalFillW, size.height),
-                            cornerRadius = radius,
+                            cornerRadius = pillRadius,
                         )
                     }
                 }
@@ -596,7 +644,7 @@ private fun ContextHeroGaugeCard(
                         !windowKnown -> "窗口上限未上报"
                         else -> "上限 ${fmtTokens(safeWindow)}"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = heroLabelColor,
                 )
             }
@@ -653,13 +701,12 @@ private fun ContextBreakdownSection(
     onToggleBreakdown: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val mono = LocalCodeFontFamily.current
     val haptic = LocalHapticFeedback.current
     val heroLabelColor = palette.mutedText
     val heroSecondaryColor = palette.secondaryText
     val heroPrimaryTextColor = palette.foreground
     HorizontalDivider(
-        color = palette.separator.copy(alpha = 0.5f),
+        color = palette.separator.copy(alpha = 0.45f),
         thickness = 0.75.dp,
     )
     Row(
@@ -676,7 +723,7 @@ private fun ContextBreakdownSection(
     ) {
         Text(
             text = "构成明细 · ${breakdownItems.size} 项",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = heroSecondaryColor,
         )
         Icon(
@@ -693,7 +740,7 @@ private fun ContextBreakdownSection(
         enter = expandVertically(MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
         exit = shrinkVertically(MotionTokens.ExpandSpring) + fadeOut(MotionTokens.FadeTween),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             breakdownItems.forEach { item ->
                 val itemColor = breakdownCategoryColor(item.id, palette)
                 val pctOfWindow = if (windowKnown) (item.tokens.toDouble() / safeWindow) * 100.0 else 0.0
@@ -704,7 +751,7 @@ private fun ContextBreakdownSection(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Box(
@@ -714,9 +761,9 @@ private fun ContextBreakdownSection(
                                 .background(itemColor),
                         )
                         Text(
-                            text = item.label,
+                            text = formatBreakdownCategoryLabel(item.id, item.label),
                             style = MaterialTheme.typography.bodySmall,
-                            color = heroPrimaryTextColor,
+                            color = heroPrimaryTextColor.copy(alpha = 0.90f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -728,18 +775,20 @@ private fun ContextBreakdownSection(
                         Text(
                             text = fmtTokens(item.tokens),
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = mono,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
                             ),
-                            color = heroPrimaryTextColor,
+                            color = heroPrimaryTextColor.copy(alpha = 0.92f),
                         )
                         if (windowKnown) {
                             Text(
                                 text = if (pctOfWindow > 0.0 && pctOfWindow < 0.1) "<0.1%" else String.format(Locale.US, "%.1f%%", pctOfWindow),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum",
+                                ),
                                 color = heroLabelColor,
                                 textAlign = TextAlign.End,
-                                modifier = Modifier.widthIn(min = 42.dp),
+                                modifier = Modifier.widthIn(min = 38.dp),
                             )
                         }
                     }
@@ -755,7 +804,6 @@ private fun ContextCacheWarmthCard(
     gaugeAnimProgressState: State<Float>,
 ) {
     val palette = LocalKeyCodePalette.current
-    val mono = LocalCodeFontFamily.current
     val warmthAccent = if (cacheWarmth.isWarm) palette.success else palette.warning
     // 克制细线缓存状态卡（去掉厚重侧边彩条，与上方灰字自动压缩提示和谐统一）
     Column(
@@ -763,7 +811,7 @@ private fun ContextCacheWarmthCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(palette.card)
-            .border(0.75.dp, palette.separator.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .border(0.75.dp, palette.separator.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -793,8 +841,8 @@ private fun ContextCacheWarmthCard(
                 Text(
                     text = fmtTokens(cacheWarmth.cachedTokens),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = mono,
                         fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
                     ),
                     color = palette.mutedText,
                 )
@@ -803,8 +851,8 @@ private fun ContextCacheWarmthCard(
             Text(
                 text = cacheWarmth.pillText,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = mono,
                     fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
                 ),
                 color = warmthAccent.copy(alpha = 0.90f),
             )
@@ -852,8 +900,8 @@ private fun ContextTelemetryInstrumentCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(palette.card)
-            .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
-    val dividerColor = palette.separator.copy(alpha = 0.55f)
+            .border(0.75.dp, palette.separator.copy(alpha = 0.50f), RoundedCornerShape(16.dp))
+    val dividerColor = palette.separator.copy(alpha = 0.45f)
 
     Column(modifier = deckMod) {
         if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
@@ -938,6 +986,7 @@ private fun ContextDetailsActionFooter(
     windowKnown: Boolean,
     safeUsed: Int,
     safePercent: Double,
+    healthLevel: ContextHealthLevel,
     hasCacheMetrics: Boolean,
     hasSpeedOrTtft: Boolean,
     hasCostMetrics: Boolean,
@@ -953,6 +1002,7 @@ private fun ContextDetailsActionFooter(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val palette = LocalKeyCodePalette.current
+    val emphasizeCompact = healthLevel == ContextHealthLevel.HIGH || healthLevel == ContextHealthLevel.CRITICAL
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -962,9 +1012,9 @@ private fun ContextDetailsActionFooter(
                 label = if (isCompacting) "压缩中…" else "压缩",
                 iconRes = R.drawable.ic_t3_compact,
                 enabled = !isBusy && !isCompacting,
-                bg = palette.accent,
-                fg = palette.onAccent,
-                borderColor = palette.accent,
+                bg = if (emphasizeCompact) palette.accent else palette.accent.copy(alpha = 0.13f),
+                fg = if (emphasizeCompact) palette.onAccent else palette.accent,
+                borderColor = if (emphasizeCompact) palette.accent else palette.accent.copy(alpha = 0.28f),
                 modifier = Modifier.weight(1f),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -978,9 +1028,9 @@ private fun ContextDetailsActionFooter(
             label = "复制",
             iconRes = R.drawable.ic_kc_copy,
             enabled = true,
-            bg = palette.card,
-            fg = palette.foreground,
-            borderColor = palette.border,
+            bg = palette.foreground.copy(alpha = 0.05f),
+            fg = palette.foreground.copy(alpha = 0.88f),
+            borderColor = palette.separator.copy(alpha = 0.65f),
             modifier = Modifier.weight(1f),
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1019,9 +1069,9 @@ private fun ContextDetailsActionFooter(
             label = "清空",
             icon = Icons.Rounded.DeleteSweep,
             enabled = !isBusy,
-            bg = palette.danger.copy(alpha = 0.10f),
-            fg = palette.danger,
-            borderColor = palette.danger.copy(alpha = 0.35f),
+            bg = palette.danger.copy(alpha = 0.08f),
+            fg = palette.danger.copy(alpha = 0.92f),
+            borderColor = palette.danger.copy(alpha = 0.24f),
             modifier = Modifier.weight(1f),
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1044,13 +1094,13 @@ private fun ContextStatusBadge(
             .clip(shape)
             .background(bg)
             .border(0.5.dp, fg.copy(alpha = 0.22f), shape)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontFamily = LocalCodeFontFamily.current,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
             ),
             color = fg,
             maxLines = 1,
@@ -1076,13 +1126,13 @@ private fun TelemetryCell(
         Text(
             value,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Bold,
-                fontFamily = LocalCodeFontFamily.current,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
             ),
             color = valueColor,
             maxLines = 1,
         )
-        Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(sub, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1094,8 +1144,8 @@ private fun MiniStat(label: String, value: String, valueColor: Color) {
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Bold,
-                fontFamily = LocalCodeFontFamily.current,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
             ),
             color = valueColor,
         )
@@ -1124,21 +1174,21 @@ private fun ContextActionButton(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .then(surfaceMod)
-            .springPress(targetScale = 0.95f)
+            .springPress(targetScale = 0.96f)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (iconRes != null) {
-            KcIcon(resId = iconRes, tint = fg, size = 15.dp)
+            KcIcon(resId = iconRes, tint = fg, size = 14.dp)
         } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
         }
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = fg,
             maxLines = 1,
         )

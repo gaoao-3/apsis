@@ -166,7 +166,83 @@ test("contextWindowUsage maps to measured ContextStats with breakdown", () => {
   assert.equal(st!.contextWindowSource, "runtime");
   assert.equal(st!.breakdownSource, "measured");
   assert.equal(st!.breakdown?.length, 2);
-  assert.ok(st!.contextPercent >= 27 && st!.contextPercent <= 28);
+  assert.equal(st!.contextPercent, 27.2);
+});
+
+test("contextStats aggregates step modelUsage into cache, token totals, speed, and latestGeneratorModel", () => {
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    contextWindowUsage: {
+      estimatedTokensUsed: 22924,
+      maxContextTokens: 512000,
+      tokenGroups: [
+        { name: "System Prompt", type: "TOKEN_TYPE_SYSTEM_PROMPT", numTokens: 3055 },
+        { name: "Tools", type: "TOKEN_TYPE_TOOLS", numTokens: 9286 },
+      ],
+    },
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 3,
+        indices: [0, 1, 2],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "hi" }, "2026-12-25T12:42:25.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: {
+              createdAt: "2026-12-25T12:42:26.000Z",
+              completedAt: "2026-12-25T12:42:32.000Z",
+              generatorModel: "MODEL_PLACEHOLDER_M532",
+              modelUsage: {
+                model: "MODEL_PLACEHOLDER_M532",
+                inputTokens: "21135",
+                outputTokens: "184",
+                thinkingOutputTokens: "154",
+                responseOutputTokens: "30",
+              },
+            },
+            plannerResponse: { thinking: "plan", response: "" },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: {
+              createdAt: "2026-12-25T12:42:33.000Z",
+              completedAt: "2026-12-25T12:42:39.000Z",
+              generatorModel: "MODEL_PLACEHOLDER_M532",
+              modelUsage: {
+                model: "MODEL_PLACEHOLDER_M532",
+                inputTokens: "2841",
+                cacheReadTokens: "19078",
+                outputTokens: "604",
+                thinkingOutputTokens: "206",
+                responseOutputTokens: "398",
+              },
+            },
+            plannerResponse: { response: "DONE" },
+          },
+        ],
+      },
+    },
+  });
+  const prev = {
+    contextTokens: 0, contextWindow: 200000, contextPercent: 0,
+    turnInputTokens: 0, turnCachedTokens: 0, turnCacheHitRate: 0,
+    totalInputTokens: 0, totalCachedTokens: 0, totalOutputTokens: 0,
+    cumulativeCacheHitRate: 0, totalCostUsd: 0,
+  } satisfies ContextStats;
+  const st = r.contextStats(prev);
+  assert.ok(st);
+  assert.equal(st!.contextPercent, 4.5);
+  assert.equal(st!.totalInputTokens, 23976);
+  assert.equal(st!.totalCachedTokens, 19078);
+  assert.equal(st!.totalOutputTokens, 788);
+  assert.equal(st!.totalThinkingTokens, 360);
+  assert.equal(st!.turnCacheHitRate, 44.3);
+  assert.equal(st!.cumulativeCacheHitRate, 44.3);
+  assert.equal(st!.lastRequestAt, "2026-12-25T12:42:39.000Z");
+  assert.ok((st!.lastTurnSpeedTps ?? 0) > 60 && (st!.lastTurnSpeedTps ?? 0) < 70);
+  assert.equal(r.latestGeneratorModel(), "MODEL_PLACEHOLDER_M532");
 });
 
 test("requestedInteraction keeps turn live (even when fullyIdle=true) and ask_question resolves cleanly", () => {

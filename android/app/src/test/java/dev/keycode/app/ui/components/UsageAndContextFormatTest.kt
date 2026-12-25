@@ -57,6 +57,29 @@ class UsageAndContextFormatTest {
     }
 
     @Test
+    fun hubTokenTypesMapToDistinctColorsAndFriendlyLabels() {
+        val palette = dev.keycode.app.ui.theme.defaultPalette(dark = true)
+        val hubIds = listOf(
+            "TOKEN_TYPE_SYSTEM_PROMPT",
+            "TOKEN_TYPE_TOOLS",
+            "TOKEN_TYPE_SKILLS",
+            "TOKEN_TYPE_CHAT_MESSAGES",
+            "TOKEN_TYPE_SUBAGENTS",
+            "TOKEN_TYPE_PLUGINS",
+            "TOKEN_TYPE_RULES",
+            "TOKEN_TYPE_MCP_TOOLS",
+        )
+        val colors = hubIds.map { breakdownCategoryColor(it, palette) }
+        assertEquals(hubIds.size, colors.toSet().size)
+        assertTrue(colors.none { it == palette.mutedText })
+        assertEquals("系统提示词", formatBreakdownCategoryLabel("TOKEN_TYPE_SYSTEM_PROMPT", "System Prompt"))
+        assertEquals("内置工具", formatBreakdownCategoryLabel("TOKEN_TYPE_TOOLS", "Tools"))
+        assertEquals("对话消息", formatBreakdownCategoryLabel("TOKEN_TYPE_CHAT_MESSAGES", "Chat Messages"))
+        assertEquals("MCP 工具", formatBreakdownCategoryLabel("TOKEN_TYPE_MCP_TOOLS", "Mcp Tools"))
+        assertEquals("Custom Cat", formatBreakdownCategoryLabel("custom_id", "Custom Cat"))
+    }
+
+    @Test
     fun evaluatePromptCacheWarmthTracksWarmAndExpiredStates() {
         val baseNow = Instant.parse("2026-12-04T04:00:00Z").toEpochMilli()
         val warmStats = ContextStats(

@@ -550,13 +550,103 @@ export class HubTrajectoryReducer {
     };
   }
 
+  latestGeneratorModel(): string | null {
+    const ordered = [...this.steps.entries()].sort((a, b) => a[0] - b[0]);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const step = ordered[i]?.[1];
+      if (!step) continue;
+      const meta = asObj(step.metadata);
+      const gm = asStr(meta?.generatorModel);
+      if (gm) return gm;
+      const mu = asObj(meta?.modelUsage);
+      const mm = asStr(mu?.model);
+      if (mm) return mm;
+    }
+    return null;
+  }
+
   contextStats(prev: ContextStats): ContextStats | null {
     const cw = this.contextWindowUsage;
-    if (!cw) return null;
-    const used = asNum(cw.estimatedTokensUsed) ?? prev.contextTokens;
-    const win = asNum(cw.maxContextTokens) ?? prev.contextWindow;
-    const pct = win > 0 ? Math.min(100, Math.max(0, Math.round((used / win) * 100))) : 0;
-    const groups = Array.isArray(cw.tokenGroups) ? cw.tokenGroups : [];
+
+    // Aggregate per-step modelUsage telemetry across the whole trajectory & latest turn.
+    const num = (v: unknown): number => {
+      const parsed = typeof v === "string" ? Number(v) : typeof v === "number" ? v : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    };
+
+    const ordered = [...this.steps.entries()].sort((a, b) => a[0] - b[0]);
+    let lastUserStepIndex = -1;
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const entry = ordered[i];
+      if (entry && asStr(entry[1]?.type) === "CORTEX_STEP_TYPE_USER_INPUT") {
+        lastUserStepIndex = entry[0];
+        break;
+      }
+    }
+
+    let hasUsage = false;
+    let totalIn = 0;
+    let totalCached = 0;
+    let totalCacheWrite = 0;
+    let totalOut = 0;
+    let totalThink = 0;
+    let turnIn = 0;
+    let turnCached = 0;
+    let turnCacheWrite = 0;
+    let turnOut = 0;
+    let turnThink = 0;
+    let turnResp = 0;
+    let turnGenDurationMs = 0;
+    let turnTimedOutTok = 0;
+    let lastRequestAt: string | null = prev.lastRequestAt ?? null;
+
+    for (const [stepIndex, step] of ordered) {
+      if (!step || asStr(step.type) !== "CORTEX_STEP_TYPE_PLANNER_RESPONSE") continue;
+      const meta = asObj(step.metadata);
+      const mu = asObj(meta?.modelUsage);
+      if (!mu) continue;
+
+      const inTok = num(mu.inputTokens);
+      const cachedTok = num(mu.cacheReadTokens);
+      const writeTok = num(mu.cacheWriteTokens);
+      const outTok = num(mu.outputTokens);
+      const thinkTok = num(mu.thinkingOutputTokens);
+      const respTok = num(mu.responseOutputTokens);
+      if (inTok + cachedTok + writeTok + outTok + thinkTok + respTok <= 0) continue;
+
+      hasUsage = true;
+      totalIn += inTok;
+      totalCached += cachedTok;
+      totalCacheWrite += writeTok;
+      totalOut += outTok;
+      totalThink += thinkTok;
+
+      const completedIso = asStr(meta?.completedAt) ?? asStr(meta?.createdAt);
+      if (completedIso) lastRequestAt = completedIso;
+
+      if (stepIndex > lastUserStepIndex) {
+        turnIn += inTok;
+        turnCached += cachedTok;
+        turnCacheWrite += writeTok;
+        turnOut += outTok;
+        turnThink += thinkTok;
+        turnResp += respTok;
+
+        const cMs = asStr(meta?.createdAt) ? Date.parse(asStr(meta?.createdAt)!) : Number.NaN;
+        const eMs = asStr(meta?.completedAt) ? Date.parse(asStr(meta?.completedAt)!) : Number.NaN;
+        if (Number.isFinite(cMs) && Number.isFinite(eMs) && eMs > cMs && outTok > 0) {
+          turnGenDurationMs += eMs - cMs;
+          turnTimedOutTok += outTok;
+        }
+      }
+    }
+
+    if (!cw && !hasUsage) return null;
+
+    const used = (cw ? asNum(cw.estimatedTokensUsed) : null) ?? prev.contextTokens;
+    const win = (cw ? asNum(cw.maxContextTokens) : null) ?? prev.contextWindow;
+    const pct = win > 0 ? Math.min(100, Math.max(0, Math.round((used / win) * 1000) / 10)) : 0;
+    const groups = cw && Array.isArray(cw.tokenGroups) ? cw.tokenGroups : [];
     const breakdown = groups
       .map((g, i) => {
         const go = asObj(g);
@@ -570,12 +660,47 @@ export class HubTrajectoryReducer {
       })
       .filter((g): g is { id: string; label: string; tokens: number } => g !== null);
 
+    const turnDenom = turnIn + turnCached + turnCacheWrite;
+    const turnCacheHitRate =
+      hasUsage && turnDenom > 0
+        ? Math.round((turnCached / turnDenom) * 1000) / 10
+        : prev.turnCacheHitRate;
+
+    const cumDenom = totalIn + totalCached + totalCacheWrite;
+    const cumulativeCacheHitRate =
+      hasUsage && cumDenom > 0
+        ? Math.round((totalCached / cumDenom) * 1000) / 10
+        : prev.cumulativeCacheHitRate;
+
+    const computedTps =
+      turnTimedOutTok > 0 && turnGenDurationMs >= 150
+        ? Math.min(2000, Math.max(0.5, Math.round((turnTimedOutTok / (turnGenDurationMs / 1000)) * 10) / 10))
+        : (prev.lastTurnSpeedTps ?? null);
+
     return {
       ...prev,
       contextTokens: used,
       contextWindow: win,
       contextPercent: pct,
-      contextWindowSource: "runtime",
+      contextWindowSource: cw ? "runtime" : (prev.contextWindowSource ?? "runtime"),
+      ...(hasUsage
+        ? {
+            turnInputTokens: turnIn,
+            turnCachedTokens: turnCached,
+            turnCacheWriteTokens: turnCacheWrite,
+            turnThinkingTokens: turnThink,
+            turnResponseTokens: turnResp > 0 ? turnResp : Math.max(0, turnOut - turnThink),
+            turnCacheHitRate,
+            totalInputTokens: totalIn,
+            totalCachedTokens: totalCached,
+            totalCacheWriteTokens: totalCacheWrite,
+            totalThinkingTokens: totalThink,
+            totalOutputTokens: totalOut,
+            cumulativeCacheHitRate,
+            lastRequestAt,
+            lastTurnSpeedTps: computedTps,
+          }
+        : {}),
       ...(breakdown.length > 0
         ? { breakdownSource: "measured" as const, breakdown }
         : {}),

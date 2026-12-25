@@ -2631,9 +2631,25 @@ private fun ChatEngineAndModelModals(
     }
 
     if (showContextSheet && detail != null) {
+        val activeModelsForContext = when {
+            isAgyThread -> agyModels
+            isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
+            else -> state.models
+        }
+        val resolvedContextModelName = remember(thread?.provider, thread?.modelId, activeModelsForContext, currentDriver) {
+            val matched = activeModelsForContext.find { it.provider == thread?.provider && it.id == thread?.modelId }
+                ?: activeModelsForContext.find { it.id == thread?.modelId }
+            val raw = matched?.name?.takeIf { it.isNotBlank() } ?: thread?.modelId?.takeIf { it.isNotBlank() }
+            raw?.let { formatCleanModelName(it, thread?.modelId) } ?: when (currentDriver) {
+                "agy" -> "Antigravity"
+                "claude" -> "Claude Code"
+                "codex" -> "OpenAI Codex"
+                else -> "Pi Coding Agent"
+            }
+        }
         ContextDetailsSheet(
             stats = detail.contextStats,
-            modelLabel = "${thread?.provider ?: "默认"} / ${thread?.modelId ?: "自动"}",
+            modelLabel = resolvedContextModelName,
             isCompacting = thread?.isCompacting == true,
             isBusy = thread?.status == "running",
             canCompact = canCompact,

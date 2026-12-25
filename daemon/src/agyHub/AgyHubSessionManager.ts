@@ -1375,12 +1375,31 @@ export class AgyHubSessionManager {
         }
       }
 
+      // Backfill canonical modelId on imported Hub threads once trajectory metadata reports generatorModel.
+      if (!summary.modelId) {
+        const genModel = sub.reducer.latestGeneratorModel();
+        if (genModel) {
+          const canonical = this.translator.canonicalModelId(genModel, summary.thinkingLevel);
+          if (canonical) {
+            this.db.updateThread(threadId, { provider: "agy", modelId: canonical });
+            this.broadcastShellSnapshot();
+          }
+        }
+      }
+
       const prevStats = this.db.getContextStats(threadId);
       const nextStats = sub.reducer.contextStats(prevStats);
       if (
         nextStats &&
         (nextStats.contextTokens !== prevStats.contextTokens ||
           nextStats.contextWindow !== prevStats.contextWindow ||
+          nextStats.contextPercent !== prevStats.contextPercent ||
+          nextStats.totalInputTokens !== prevStats.totalInputTokens ||
+          nextStats.totalCachedTokens !== prevStats.totalCachedTokens ||
+          nextStats.totalOutputTokens !== prevStats.totalOutputTokens ||
+          (nextStats.totalThinkingTokens ?? 0) !== (prevStats.totalThinkingTokens ?? 0) ||
+          nextStats.turnCacheHitRate !== prevStats.turnCacheHitRate ||
+          (nextStats.lastRequestAt ?? null) !== (prevStats.lastRequestAt ?? null) ||
           JSON.stringify(nextStats.breakdown ?? []) !== JSON.stringify(prevStats.breakdown ?? []))
       ) {
         this.db.setContextStats(threadId, nextStats);

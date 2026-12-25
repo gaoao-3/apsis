@@ -299,20 +299,14 @@ fun UsageScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(
-                                            if (isAllScope) palette.accentSoft else palette.cardAlt.copy(alpha = 0.88f),
-                                        )
-                                        .border(
-                                            0.65.dp,
-                                            if (isAllScope) palette.accent.copy(alpha = 0.35f) else cardBorder,
-                                            CircleShape,
-                                        )
+                                        .background(if (isAllScope) palette.selected else palette.well)
+                                        .border(0.75.dp, palette.hairline, CircleShape)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             val nextScope = if (isAllScope) "apsis" else "all"
                                             store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey), nextScope)
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -320,9 +314,9 @@ fun UsageScreen(
                                         text = if (isAllScope) "本机全部 ⇄" else "仅 Apsis ⇄",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.Medium,
                                         ),
-                                        color = if (isAllScope) palette.accent else palette.foreground,
+                                        color = if (isAllScope) palette.foreground else palette.secondaryText,
                                         maxLines = 1,
                                     )
                                 }
@@ -470,7 +464,7 @@ fun UsageScreen(
                             )
                         }
 
-                        // 2. Time Range + Metric Toggle Row
+                        // 2. Time Range + Metric Toggle Row (Unified Onyx Monochrome)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -479,8 +473,8 @@ fun UsageScreen(
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(palette.cardAlt.copy(alpha = 0.85f))
-                                    .border(0.6.dp, cardBorder, CircleShape)
+                                    .background(palette.well)
+                                    .border(0.75.dp, palette.hairline, CircleShape)
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -489,7 +483,10 @@ fun UsageScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(if (selected) palette.card else Color.Transparent)
+                                            .background(if (selected) palette.selected else Color.Transparent)
+                                            .then(
+                                                if (selected) Modifier.border(0.75.dp, palette.hairline, CircleShape) else Modifier,
+                                            )
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 store.fetchUsageStats(usageRangeKeyToDays(key), usageScope)
@@ -499,7 +496,7 @@ fun UsageScreen(
                                         Text(
                                             text = label,
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                             ),
                                             color = if (selected) palette.foreground else palette.mutedText,
                                         )
@@ -510,8 +507,8 @@ fun UsageScreen(
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(palette.cardAlt.copy(alpha = 0.85f))
-                                    .border(0.6.dp, cardBorder, CircleShape)
+                                    .background(palette.well)
+                                    .border(0.75.dp, palette.hairline, CircleShape)
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -519,7 +516,10 @@ fun UsageScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(if (!isCost) palette.accent else Color.Transparent)
+                                        .background(if (!isCost) palette.selected else Color.Transparent)
+                                        .then(
+                                            if (!isCost) Modifier.border(0.75.dp, palette.hairline, CircleShape) else Modifier,
+                                        )
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             metricMode = UsageMetricMode.TOKEN
@@ -529,20 +529,17 @@ fun UsageScreen(
                                     Text(
                                         text = "Token",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = if (!isCost) FontWeight.SemiBold else FontWeight.Normal,
                                         ),
-                                        color = if (!isCost) Color.White else palette.mutedText,
+                                        color = if (!isCost) palette.foreground else palette.mutedText,
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
+                                        .background(if (isCost) palette.selected else Color.Transparent)
                                         .then(
-                                            if (isCost) {
-                                                Modifier.background(Brush.horizontalGradient(listOf(palette.warning, UsageAmberDeep)))
-                                            } else {
-                                                Modifier
-                                            },
+                                            if (isCost) Modifier.border(0.75.dp, palette.hairline, CircleShape) else Modifier,
                                         )
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -553,9 +550,9 @@ fun UsageScreen(
                                     Text(
                                         text = "真实费用",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = if (isCost) FontWeight.SemiBold else FontWeight.Normal,
                                         ),
-                                        color = if (isCost) Color.White else palette.mutedText,
+                                        color = if (isCost) palette.foreground else palette.mutedText,
                                     )
                                 }
                             }
@@ -1740,11 +1737,11 @@ private fun UsageAsymmetricKpiRow(
                         formatUsageUsd(totalCost)
                     },
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                        fontSize = 21.sp,
                     ),
-                    color = if (isCost) palette.accent else palette.warning,
+                    color = if (isCost) palette.foreground else palette.warning,
                     maxLines = 1,
                 )
                 Text(

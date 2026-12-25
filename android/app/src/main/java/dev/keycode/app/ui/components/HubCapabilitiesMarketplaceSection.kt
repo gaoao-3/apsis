@@ -33,12 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -53,6 +53,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -85,6 +87,7 @@ import dev.keycode.app.data.HubMarketplaceItem
 import dev.keycode.app.data.HubMarketplaceItemDetail
 import dev.keycode.app.data.HubPermissionsState
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.util.Locale
 
@@ -443,7 +446,7 @@ internal fun HubMarketplaceTabContent(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (item.featured) {
-                                HubMicroBadge("精选", palette.accent)
+                                HubMicroBadge("精选", palette.foreground)
                             } else if (item.marketplace.contains("official", ignoreCase = true)) {
                                 HubMicroBadge("官方", palette.secondaryText)
                             }
@@ -674,7 +677,7 @@ internal fun HubMarketplaceDetailSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Rounded.OpenInNew, null, tint = palette.secondaryText, modifier = Modifier.size(13.dp))
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = palette.secondaryText, modifier = Modifier.size(13.dp))
                             Text(label, style = MaterialTheme.typography.labelSmall, color = palette.foreground)
                         }
                     }
@@ -698,7 +701,7 @@ internal fun HubMarketplaceDetailSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         d.skills.take(12).forEach { sk -> HubMicroBadge("技能 $sk", palette.secondaryText) }
-                        d.mcpServers.forEach { m -> HubMicroBadge("MCP $m", palette.accent) }
+                        d.mcpServers.forEach { m -> HubMicroBadge("MCP $m", palette.secondaryText) }
                     }
                 }
                 if (!d.readme.isNullOrBlank()) {
@@ -938,7 +941,11 @@ internal fun HubCustomMarketplacesDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("自动同步上游更新", style = MaterialTheme.typography.bodySmall, color = palette.foreground)
-                    Switch(checked = autoSyncDraft, onCheckedChange = { autoSyncDraft = it })
+                    Switch(
+                        checked = autoSyncDraft,
+                        onCheckedChange = { autoSyncDraft = it },
+                        colors = onyxSwitchColors(palette),
+                    )
                 }
             }
         },
@@ -1201,3 +1208,17 @@ internal fun HubMicroBadge(
             .padding(horizontal = 5.dp, vertical = 1.5.dp),
     )
 }
+
+@Composable
+internal fun onyxSwitchColors(palette: KeyCodePalette): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = palette.foreground,
+    checkedTrackColor = palette.selected,
+    checkedBorderColor = palette.foreground.copy(alpha = 0.28f),
+    uncheckedThumbColor = palette.mutedText,
+    uncheckedTrackColor = palette.well,
+    uncheckedBorderColor = palette.hairline,
+    disabledCheckedThumbColor = palette.mutedText,
+    disabledCheckedTrackColor = palette.well,
+    disabledUncheckedThumbColor = palette.mutedText.copy(alpha = 0.5f),
+    disabledUncheckedTrackColor = palette.well,
+)

@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1311,7 +1312,7 @@ private fun AgyMcpTabContent(
                                 )
                                 AgyCapPill(
                                     text = server.transport.uppercase(Locale.US),
-                                    color = if (server.transport == "plugin") palette.secondaryText else palette.accent,
+                                    color = palette.secondaryText,
                                 )
                             }
                             val runtimeLine = buildList {
@@ -1377,6 +1378,7 @@ private fun AgyMcpTabContent(
                                 checked = server.enabled,
                                 onCheckedChange = { next -> onToggleServer(server, next) },
                                 enabled = !server.readOnly && !busy,
+                                colors = onyxSwitchColors(palette),
                             )
                         }
                     }
@@ -1597,6 +1599,7 @@ private fun AgyPluginsTabContent(
                             checked = plugin.enabled,
                             onCheckedChange = { next -> onTogglePlugin(plugin, next) },
                             enabled = !busy,
+                            colors = onyxSwitchColors(palette),
                         )
                     }
 
@@ -1611,7 +1614,7 @@ private fun AgyPluginsTabContent(
                             HubMicroBadge("规则 ${plugin.rules.size}", palette.secondaryText)
                         }
                         if (plugin.mcpServers.isNotEmpty()) {
-                            HubMicroBadge("MCP ${plugin.mcpServers.size}", palette.accent)
+                            HubMicroBadge("MCP ${plugin.mcpServers.size}", palette.secondaryText)
                         }
                         if (plugin.hooks.isNotEmpty()) {
                             HubMicroBadge("Hook ${plugin.hooks.size}", palette.secondaryText)
@@ -1739,17 +1742,21 @@ private fun AgyCustomizationsTabContent(
                     Box(
                         modifier = Modifier
                             .clip(shape)
-                            .background(if (active) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .border(1.dp, if (active) palette.accent else palette.border, shape)
+                            .background(if (active) palette.selected else palette.well)
+                            .border(
+                                0.75.dp,
+                                if (active) palette.foreground.copy(alpha = 0.24f) else palette.hairline,
+                                shape,
+                            )
                             .clickable { onSelectKind(kindKey) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             ),
-                            color = if (active) palette.accent else palette.secondaryText,
+                            color = if (active) palette.foreground else palette.secondaryText,
                         )
                     }
                 }
@@ -1862,9 +1869,7 @@ private fun AgyCustomizationCard(
     val palette = LocalKeyCodePalette.current
     val kindColor = when (item.kind.lowercase(Locale.US)) {
         "rule" -> palette.success
-        "skill" -> palette.accent
         "hook" -> palette.warning
-        "agent" -> palette.accent
         else -> palette.secondaryText
     }
     Column(
@@ -1880,14 +1885,14 @@ private fun AgyCustomizationCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            AgyCapPill(
+            HubMicroBadge(
                 text = customizationKindLabel(item.kind),
-                color = kindColor,
+                tint = kindColor,
             )
             if (item.scope == "plugin") {
-                AgyCapPill(
+                HubMicroBadge(
                     text = "插件",
-                    color = palette.secondaryText,
+                    tint = palette.mutedText,
                 )
             }
             Text(
@@ -1902,7 +1907,7 @@ private fun AgyCustomizationCard(
                 Icon(
                     imageVector = Icons.Rounded.Edit,
                     contentDescription = "可编辑",
-                    tint = palette.accent.copy(alpha = 0.75f),
+                    tint = palette.secondaryText,
                     modifier = Modifier.size(13.dp),
                 )
             }
@@ -2005,8 +2010,8 @@ private fun AgyCustomizationViewerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AgyCapPill(customizationKindLabel(request.kind), palette.accent)
-                        AgyCapPill(customizationScopeLabel(request.scope), palette.secondaryText)
+                        HubMicroBadge(customizationKindLabel(request.kind), palette.foreground)
+                        HubMicroBadge(customizationScopeLabel(request.scope), palette.secondaryText)
                         Text(
                             text = request.title,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -2241,7 +2246,7 @@ private fun AgyStorageTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    StorageMetricItem("磁盘占用", formatBytesCompact(storage.totalBytes), palette.accent)
+                    StorageMetricItem("磁盘占用", formatBytesCompact(storage.totalBytes), palette.foreground)
                     StorageMetricItem("会话总数", "${storage.conversationCount}", palette.foreground)
                     StorageMetricItem("子代理", "${storage.subagentCount}", palette.secondaryText)
                 }
@@ -2270,7 +2275,11 @@ private fun AgyStorageTabContent(
                     OutlinedButton(
                         onClick = onDryRunAll,
                         enabled = !compactingAll,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.foreground),
+                        border = BorderStroke(0.75.dp, palette.hairline),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = palette.well,
+                            contentColor = palette.secondaryText,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (compactingAll) "执行中…" else "预演全部", maxLines = 1)
@@ -2278,6 +2287,11 @@ private fun AgyStorageTabContent(
                     Button(
                         onClick = onRequestCompactAll,
                         enabled = !compactingAll,
+                        border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.22f)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.selected,
+                            contentColor = palette.foreground,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (compactingAll) "压缩中…" else "压缩全部闲置", maxLines = 1)
@@ -2286,7 +2300,11 @@ private fun AgyStorageTabContent(
                 OutlinedButton(
                     onClick = onUndoCompact,
                     enabled = !compactingAll,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.secondaryText),
+                    border = BorderStroke(0.75.dp, palette.hairline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = palette.secondaryText,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
@@ -2370,31 +2388,35 @@ private fun AgyStorageTabContent(
                     Text(
                         text = formatBytesCompact(conv.sizeBytes),
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = LocalCodeFontFamily.current,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
                         ),
-                        color = palette.accent,
+                        color = palette.foreground,
                     )
                     val btnShape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .clip(btnShape)
-                            .background(palette.accent.copy(alpha = 0.12f))
-                            .border(0.75.dp, palette.accent.copy(alpha = 0.45f), btnShape)
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, btnShape)
                             .clickable(enabled = !busy && !compactingAll) { onCompactSingle(conv) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (busy) {
-                            CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = palette.foreground,
+                                modifier = Modifier.size(12.dp),
+                            )
                         } else {
                             Text(
                                 text = "压缩",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
                                 ),
-                                color = palette.accent,
+                                color = palette.secondaryText,
                             )
                         }
                     }

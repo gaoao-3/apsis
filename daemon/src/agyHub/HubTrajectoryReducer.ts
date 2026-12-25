@@ -772,6 +772,78 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     };
   }
 
+  if (type === "CORTEX_STEP_TYPE_CODE_ACTION" || asObj(step.codeAction)) {
+    const ca = asObj(step.codeAction) ?? {};
+    const actionSpec = asObj(ca.actionSpec) ?? {};
+    const actionResult = asObj(ca.actionResult) ?? {};
+    const diffStats = asObj(ca.diffStats) ?? {};
+    const createFile = asObj(actionSpec.createFile);
+    const deleteFile = asObj(actionSpec.deleteFile);
+    const sedSpec = asObj(actionSpec.sed);
+    const cmdSpec = asObj(actionSpec.command);
+    const editResult = asObj(actionResult.edit);
+
+    let action: "edit" | "create" | "delete" = "edit";
+    let uri = "";
+    if (createFile) {
+      action = createFile.overwrite === true ? "edit" : "create";
+      uri = asStr(asObj(createFile.path)?.absoluteUri) ?? asStr(editResult?.absoluteUri) ?? "";
+    } else if (deleteFile) {
+      action = "delete";
+      uri = asStr(asObj(deleteFile.path)?.absoluteUri) ?? asStr(editResult?.absoluteUri) ?? "";
+    } else if (sedSpec) {
+      action = "edit";
+      uri = asStr(asObj(sedSpec.path)?.absoluteUri) ?? asStr(editResult?.absoluteUri) ?? "";
+    } else if (cmdSpec) {
+      action = "edit";
+      uri =
+        asStr(asObj(cmdSpec.file)?.absoluteUri) ??
+        asStr(asObj(cmdSpec.lineRange)?.absoluteUri) ??
+        asStr(asObj(cmdSpec.contentTarget)?.absoluteUri) ??
+        asStr(editResult?.absoluteUri) ??
+        "";
+    } else {
+      action = editResult?.createFile === true ? "create" : "edit";
+      uri = asStr(editResult?.absoluteUri) ?? "";
+    }
+
+    const rawPath = uri.startsWith("file://") ? uri.slice(7) : uri;
+    let pathStr = rawPath;
+    try {
+      pathStr = decodeURIComponent(rawPath);
+    } catch {
+      pathStr = rawPath;
+    }
+
+    const additions = asNum(diffStats.additions) ?? 0;
+    const deletions = asNum(diffStats.deletions) ?? 0;
+    const sourceInfo = asObj(metaObj?.sourceTrajectoryStepInfo);
+    const resolvedStepIndex = asNum(sourceInfo?.stepIndex) ?? stepIndex;
+    const toolName = action === "create" ? "write_file" : action === "delete" ? "delete_file" : "edit_file";
+    const verbZh = action === "create" ? "新建文件" : action === "delete" ? "删除文件" : "编辑文件";
+    const errObj = asObj(step.error);
+    const errText =
+      status === "error" ? (asStr(errObj?.userErrorMessage) ?? asStr(errObj?.shortError) ?? null) : null;
+
+    return {
+      toolCallId,
+      toolName,
+      argsSummary: (pathStr || "codeAction").slice(0, 200),
+      argsJson: JSON.stringify({
+        path: pathStr,
+        ...(uri ? { uri } : {}),
+        stepIndex: resolvedStepIndex,
+        action,
+        additions,
+        deletions,
+      }),
+      status,
+      resultText:
+        errText ?? (pathStr ? `${verbZh}: ${pathStr} (+${additions}/-${deletions} lines)` : null),
+      durationMs,
+    };
+  }
+
   if (type === "CORTEX_STEP_TYPE_VIEW_FILE") {
     const vf = asObj(step.viewFile) ?? {};
     const uri = asStr(vf.absolutePathUri) ?? asStr(vf.path) ?? "";

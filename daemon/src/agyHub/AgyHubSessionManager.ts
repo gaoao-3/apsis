@@ -1044,7 +1044,14 @@ export class AgyHubSessionManager {
         this.db.updateThread(thread.id, { archivedAt: null });
       }
       // If conversation is running on hub (e.g. user sent from PC web) and we aren't subscribed, subscribe!
-      if (statusStr === "CASCADE_RUN_STATUS_RUNNING" || statusStr === "CASCADE_RUN_STATUS_BUSY") {
+      const needsCodeActionUpgrade =
+        !this.subscriptions.has(cascadeId) &&
+        this.db.listMessages(thread.id).some((m) => m.toolCalls.some((tc) => tc.argsSummary === "codeAction"));
+      if (
+        statusStr === "CASCADE_RUN_STATUS_RUNNING" ||
+        statusStr === "CASCADE_RUN_STATUS_BUSY" ||
+        needsCodeActionUpgrade
+      ) {
         const sub = this.getOrCreateSubscription(cascadeId, thread.id);
         sub.threadIds.add(thread.id);
         this.ensureSubscribed(sub);
@@ -1770,6 +1777,117 @@ export class AgyHubSessionManager {
       clientMessageId: crypto.randomUUID(),
     });
     return { ok: true };
+  }
+
+  /** Fetch single-step unified diff from Hub `GetCodeActionDiff` (matches Web's inline `+N -M` click). */
+  async getHubCodeActionDiff(
+    threadId: string,
+    stepIndex: number,
+  ): Promise<{
+    stepIndex: number;
+    endLine: number | null;
+    additions: number;
+    deletions: number;
+    lines: Array<{ text: string; type: "unchanged" | "insert" | "delete" }>;
+  }> {
+    if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+      throw new Error("无效的步骤索引");
+    }
+    const summary = this.requireHubSummary(threadId);
+    const raw = await this.client.unary("GetCodeActionDiff", {
+      cascadeId: summary.agySessionId,
+      stepIndex,
+    });
+    const diffObj = asObj((raw as Record<string, unknown>).diff);
+    const unified = asObj(diffObj?.unifiedDiff);
+    const rawLines = Array.isArray(unified?.lines) ? unified.lines : [];
+    const lines: Array<{ text: string; type: "unchanged" | "insert" | "delete" }> = [];
+    let additions = 0;
+    let deletions = 0;
+    for (const entry of rawLines) {
+      const lo = asObj(entry);
+      if (!lo) continue;
+      const rawType = asStr(lo.type) ?? "";
+      const text = typeof lo.text === "string" ? lo.text : "";
+      if (rawType === "UNIFIED_DIFF_LINE_TYPE_INSERT" || lo.type === 1) {
+        additions++;
+        lines.push({ text, type: "insert" });
+      } else if (rawType === "UNIFIED_DIFF_LINE_TYPE_DELETE" || lo.type === 2) {
+        deletions++;
+        lines.push({ text, type: "delete" });
+      } else {
+        lines.push({ text, type: "unchanged" });
+      }
+    }
+    const endLine = typeof diffObj?.endLine === "number" ? diffObj.endLine : null;
+    return { stepIndex, endLine, additions, deletions, lines };
+  }
+
+  /** Fetch turn-level changed files & diffs from Hub `GetTurnDiff` (matches Web's `changed-files-card` & Review tab). */
+  async getHubTurnDiff(
+    threadId: string,
+    stepIndex: number,
+    statsOnly = false,
+  ): Promise<{
+    stepIndex: number;
+    turnEndIndexExclusive: number | null;
+    totalAdditions: number;
+    totalDeletions: number;
+    files: Array<{
+      uri: string;
+      path: string;
+      additions: number;
+      deletions: number;
+      originalContents: string | null;
+      modifiedContents: string | null;
+    }>;
+  }> {
+    if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+      throw new Error("无效的步骤索引");
+    }
+    const summary = this.requireHubSummary(threadId);
+    const raw = await this.client.unary("GetTurnDiff", {
+      conversationId: summary.agySessionId,
+      stepIndex,
+      statsOnly,
+    });
+    const rec = raw as Record<string, unknown>;
+    const fileDiffsObj = asObj(rec.fileDiffs) ?? {};
+    const files: Array<{
+      uri: string;
+      path: string;
+      additions: number;
+      deletions: number;
+      originalContents: string | null;
+      modifiedContents: string | null;
+    }> = [];
+    for (const [uri, val] of Object.entries(fileDiffsObj)) {
+      const vo = asObj(val);
+      if (!vo) continue;
+      if (vo.isArtifactFile === true) continue;
+      const rawPath = uri.startsWith("file://") ? uri.slice(7) : uri;
+      let decoded = rawPath;
+      try {
+        decoded = decodeURIComponent(rawPath);
+      } catch {
+        decoded = rawPath;
+      }
+      files.push({
+        uri,
+        path: decoded,
+        additions: typeof vo.additions === "number" ? vo.additions : 0,
+        deletions: typeof vo.deletions === "number" ? vo.deletions : 0,
+        originalContents: statsOnly ? null : (typeof vo.originalContents === "string" ? vo.originalContents : ""),
+        modifiedContents: statsOnly ? null : (typeof vo.modifiedContents === "string" ? vo.modifiedContents : ""),
+      });
+    }
+    return {
+      stepIndex,
+      turnEndIndexExclusive: typeof rec.turnEndIndexExclusive === "number" ? rec.turnEndIndexExclusive : null,
+      totalAdditions: typeof rec.totalAdditions === "number" ? rec.totalAdditions : files.reduce((s, f) => s + f.additions, 0),
+      totalDeletions: typeof rec.totalDeletions === "number" ? rec.totalDeletions : files.reduce((s, f) => s + f.deletions, 0),
+      files,
+    };
   }
 
   async previewRevertToMessage(

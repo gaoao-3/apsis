@@ -549,6 +549,22 @@ export class EngineRouter {
     throw new Error("仅 Antigravity Hub 渠道会话支持直接向子代理发送消息");
   }
 
+  /** 读取 Hub 单步代码变更的统一 diff（对应 Web 行内 `+N -M` 点击查看）。 */
+  async getHubCodeActionDiff(threadId: string, stepIndex: number) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持代码变更 diff 预览");
+    }
+    return this.agyHub.getHubCodeActionDiff(threadId, stepIndex);
+  }
+
+  /** 读取 Hub 轮次级变更文件列表与原文/新文对比（对应 Web `changed-files-card` 与审查面板）。 */
+  async getHubTurnDiff(threadId: string, stepIndex: number, statsOnly = false) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持轮次文件 diff 预览");
+    }
+    return this.agyHub.getHubTurnDiff(threadId, stepIndex, statsOnly);
+  }
+
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
     if (!this.isHubThread(threadId) || !this.agyHub) {
       throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");

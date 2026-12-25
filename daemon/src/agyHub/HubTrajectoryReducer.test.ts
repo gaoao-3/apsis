@@ -246,3 +246,74 @@ test("ERROR_MESSAGE step surfaces friendly error text instead of fake tool card"
   assert.equal(p.settledMessages[1]!.toolCalls.length, 0);
   assert.equal(r.lastError, "model not found");
 });
+
+test("mapStepToToolCall projects CODE_ACTION edit, create, overwrite, and delete with diffStats and stepIndex", () => {
+  const editTc = mapStepToToolCall(7, {
+    type: "CORTEX_STEP_TYPE_CODE_ACTION",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: {
+      createdAt: "2026-12-25T12:42:36.000Z",
+      sourceTrajectoryStepInfo: { stepIndex: 7 },
+    },
+    codeAction: {
+      actionSpec: { command: { isEdit: true, file: { absoluteUri: "file:///tmp/hub_diff_demo/calc.ts" } } },
+      actionResult: { edit: { absoluteUri: "file:///tmp/hub_diff_demo/calc.ts" } },
+      diffStats: { additions: 5, deletions: 5 },
+    },
+  });
+  assert.ok(editTc);
+  assert.equal(editTc.toolName, "edit_file");
+  assert.equal(editTc.argsSummary, "/tmp/hub_diff_demo/calc.ts");
+  assert.equal(editTc.resultText, "编辑文件: /tmp/hub_diff_demo/calc.ts (+5/-5 lines)");
+  assert.deepEqual(JSON.parse(editTc.argsJson), {
+    path: "/tmp/hub_diff_demo/calc.ts",
+    uri: "file:///tmp/hub_diff_demo/calc.ts",
+    stepIndex: 7,
+    action: "edit",
+    additions: 5,
+    deletions: 5,
+  });
+
+  const createTc = mapStepToToolCall(8, {
+    type: "CORTEX_STEP_TYPE_CODE_ACTION",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { createdAt: "2026-12-25T12:42:37.000Z" },
+    codeAction: {
+      actionSpec: { createFile: { path: { absoluteUri: "file:///tmp/hub_diff_demo/strings.ts" } } },
+      actionResult: { edit: { absoluteUri: "file:///tmp/hub_diff_demo/strings.ts", createFile: true } },
+      diffStats: { additions: 12 },
+    },
+  });
+  assert.ok(createTc);
+  assert.equal(createTc.toolName, "write_file");
+  assert.equal(createTc.resultText, "新建文件: /tmp/hub_diff_demo/strings.ts (+12/-0 lines)");
+  assert.equal(JSON.parse(createTc.argsJson).action, "create");
+  assert.equal(JSON.parse(createTc.argsJson).stepIndex, 8);
+
+  const overwriteTc = mapStepToToolCall(9, {
+    type: "CORTEX_STEP_TYPE_CODE_ACTION",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { createdAt: "2026-12-25T12:42:38.000Z" },
+    codeAction: {
+      actionSpec: { createFile: { overwrite: true, path: { absoluteUri: "file:///tmp/hub_diff_demo/a.ts" } } },
+      diffStats: { additions: 3, deletions: 1 },
+    },
+  });
+  assert.ok(overwriteTc);
+  assert.equal(overwriteTc.toolName, "edit_file");
+  assert.equal(JSON.parse(overwriteTc.argsJson).action, "edit");
+
+  const deleteTc = mapStepToToolCall(10, {
+    type: "CORTEX_STEP_TYPE_CODE_ACTION",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { createdAt: "2026-12-25T12:42:39.000Z" },
+    codeAction: {
+      actionSpec: { deleteFile: { path: { absoluteUri: "file:///tmp/hub_diff_demo/old.ts" } } },
+      diffStats: { deletions: 4 },
+    },
+  });
+  assert.ok(deleteTc);
+  assert.equal(deleteTc.toolName, "delete_file");
+  assert.equal(deleteTc.resultText, "删除文件: /tmp/hub_diff_demo/old.ts (+0/-4 lines)");
+  assert.equal(JSON.parse(deleteTc.argsJson).action, "delete");
+});

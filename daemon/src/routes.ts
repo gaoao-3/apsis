@@ -2302,6 +2302,40 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // Hub 单步代码变更 diff（对齐 Web 行内 `Edited/Created +N -M` 点击预览）。
+  app.get("/api/threads/:id/hub/code-action-diff", async (c) => {
+    const threadId = c.req.param("id");
+    const stepRaw = c.req.query("stepIndex") ?? "";
+    const stepIndex = Number.parseInt(stepRaw, 10);
+    if (!Number.isInteger(stepIndex) || stepIndex < 0 || String(stepIndex) !== stepRaw.trim()) {
+      return c.json({ error: "无效的 stepIndex 参数" }, 400);
+    }
+    try {
+      const res = await ctx.engines.getHubCodeActionDiff(threadId, stepIndex);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取步骤 diff 失败" }, 400);
+    }
+  });
+
+  // Hub 轮次文件变更汇总与 diff 内容（对齐 Web `changed-files-card` 与审查面板）。
+  app.get("/api/threads/:id/hub/turn-diff", async (c) => {
+    const threadId = c.req.param("id");
+    const stepRaw = c.req.query("stepIndex") ?? "";
+    const stepIndex = Number.parseInt(stepRaw, 10);
+    if (!Number.isInteger(stepIndex) || stepIndex < 0 || String(stepIndex) !== stepRaw.trim()) {
+      return c.json({ error: "无效的 stepIndex 参数" }, 400);
+    }
+    const statsOnlyRaw = c.req.query("statsOnly") ?? "";
+    const statsOnly = statsOnlyRaw === "1" || statsOnlyRaw.toLowerCase() === "true";
+    try {
+      const res = await ctx.engines.getHubTurnDiff(threadId, stepIndex, statsOnly);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取轮次 diff 失败" }, 400);
+    }
+  });
+
   // 安全读取子代理在父/子 brain 目录内生成的图片资源，供手机端内嵌缩略图与放大预览。
   app.get("/api/threads/:id/subagent/:childId/asset", (c) => {
     const threadId = c.req.param("id");

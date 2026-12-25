@@ -1603,8 +1603,21 @@ internal fun AssistantTurnItem(
             }
         }
 
-        // 本轮变更文件条（参考 t3code ChangedFilesTree）：仅在整轮完成后展示
-        if (!turn.isStreaming && changedFiles.isNotEmpty() && onOpenFilePreview != null) {
+        // 本轮变更文件条（Hub 渠道 1:1 复刻 Web `changed-files-card`；其余渠道保留 t3code ChangedFilesTree）：仅在整轮完成后展示
+        val hubTurnCodeActions = remember(isHubAgy, turn.steps) {
+            if (isHubAgy) {
+                dev.keycode.app.ui.components.extractHubTurnCodeActions(turn.steps.flatMap { it.toolCalls })
+            } else {
+                emptyList()
+            }
+        }
+        if (!turn.isStreaming && hubTurnCodeActions.isNotEmpty()) {
+            dev.keycode.app.ui.components.HubWebChangedFilesCard(
+                actions = hubTurnCodeActions,
+                isTurnStreaming = turn.isStreaming,
+                onOpenDiff = dev.keycode.app.ui.components.LocalOpenHubDiff.current,
+            )
+        } else if (!turn.isStreaming && changedFiles.isNotEmpty() && onOpenFilePreview != null) {
             TurnChangedFilesStrip(
                 files = changedFiles,
                 onOpenFile = onOpenFilePreview,

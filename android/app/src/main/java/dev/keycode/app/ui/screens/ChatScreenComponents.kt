@@ -651,6 +651,30 @@ private fun ChatTimelineList(
         }
     }
     val stableOnOpenGitDiff = remember(threadId, onOpenGit) { { onOpenGit(threadId) } }
+    val isHubChannel = thread?.channelId == "agy-hub"
+    var openHubDiff by remember(threadId) { mutableStateOf<dev.keycode.app.ui.components.HubDiffRequest?>(null) }
+    val fetchHubTurnDiffStats = remember(threadId, isHubChannel) {
+        if (isHubChannel) {
+            val fn: suspend (Int) -> dev.keycode.app.ui.components.HubTurnDiffResponse? = { stepIndex ->
+                val creds = store.currentCreds()
+                if (creds == null) {
+                    null
+                } else {
+                    runCatching { store.api.getHubTurnDiff(creds, threadId, stepIndex, statsOnly = true) }.getOrNull()
+                }
+            }
+            fn
+        } else {
+            null
+        }
+    }
+    val stableOnOpenHubDiff = remember(threadId, isHubChannel) {
+        if (isHubChannel) {
+            { req: dev.keycode.app.ui.components.HubDiffRequest -> openHubDiff = req }
+        } else {
+            null
+        }
+    }
 
     val hubPlanUiState = remember(timelineItems, detail?.todos, currentDriver) {
         if (currentDriver != "agy") {
@@ -671,7 +695,9 @@ private fun ChatTimelineList(
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
         dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
-        dev.keycode.app.ui.components.LocalIsHubTransport provides (thread?.channelId == "agy-hub"),
+        dev.keycode.app.ui.components.LocalIsHubTransport provides isHubChannel,
+        dev.keycode.app.ui.components.LocalOpenHubDiff provides stableOnOpenHubDiff,
+        dev.keycode.app.ui.components.LocalFetchHubTurnDiffStats provides fetchHubTurnDiffStats,
     ) {
         LazyColumn(
             state = listState,
@@ -939,6 +965,15 @@ private fun ChatTimelineList(
                 }
             }
         }
+    }
+
+    openHubDiff?.let { req ->
+        HubDiffWebSheet(
+            store = store,
+            threadId = threadId,
+            request = req,
+            onDismiss = { openHubDiff = null },
+        )
     }
 }
 

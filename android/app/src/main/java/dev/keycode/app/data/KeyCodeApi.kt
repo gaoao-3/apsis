@@ -673,6 +673,36 @@ class KeyCodeApi {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", path, body)
     }
 
+    /** 读取 Hub 单步代码变更的统一 diff（对应 Web 行内 `+N -M` 点击预览）。 */
+    suspend fun getHubCodeActionDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stepIndex: Int,
+    ): dev.keycode.app.ui.components.HubCodeActionDiffResponse {
+        val path = "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}/hub/code-action-diff?stepIndex=$stepIndex"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance.decodeFromString(
+            dev.keycode.app.ui.components.HubCodeActionDiffResponse.serializer(),
+            raw,
+        )
+    }
+
+    /** 读取 Hub 轮次文件变更汇总与 diff 内容（对应 Web `changed-files-card` 与审查面板）。 */
+    suspend fun getHubTurnDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stepIndex: Int,
+        statsOnly: Boolean = false,
+    ): dev.keycode.app.ui.components.HubTurnDiffResponse {
+        val flag = if (statsOnly) "&statsOnly=1" else ""
+        val path = "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}/hub/turn-diff?stepIndex=$stepIndex$flag"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance.decodeFromString(
+            dev.keycode.app.ui.components.HubTurnDiffResponse.serializer(),
+            raw,
+        )
+    }
+
     /** 读取子代理在父/子 brain 目录内生成的图片字节（用于内嵌缩略图与点击放大预览）。 */
     suspend fun downloadAgySubagentAssetBytes(
         creds: ConnectionCredentials,

@@ -62,8 +62,8 @@
       "kind": "CLEAN_WALLPAPER"
     },
     "bannerEnabled": false,
-    "threadsStyle": "CARDED",
-    "threadCornerDp": 16,
+    "threadsStyle": "FLAT_TREE",
+    "threadCornerDp": 14,
     "dockStyle": "GRID_3X2"
   },
   "chat": {

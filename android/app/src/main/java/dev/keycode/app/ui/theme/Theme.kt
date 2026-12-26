@@ -131,21 +131,15 @@ fun KeyCodeTheme(
         } else {
             basePalette
         }
-        // 子主题包接管色板时，仍尊重用户的 OLED 纯黑与对比度增强无障碍设置；
-        // 使用简约基础主题时，三色种子与预设已由 resolveMinimalBasePalette 合成，仅叠加 OLED/对比度/旧强调色覆盖。
-        val effectiveOptions = if (packApplyPalette) {
-            KeyCodeThemeOptions(
-                contrastBoost = themeOptions.contrastBoost,
-                oledPureBlack = themeOptions.oledPureBlack,
-            )
-        } else {
-            val activeSeeds = if (isDark) themeOptions.darkSeeds else themeOptions.lightSeeds
-            KeyCodeThemeOptions(
-                accentOverrideArgb = if (activeSeeds.primaryArgb != null) null else themeOptions.accentOverrideArgb,
-                contrastBoost = themeOptions.contrastBoost,
-                oledPureBlack = themeOptions.oledPureBlack,
-            )
-        }
+        // 子主题包接管色板且自带深色色板时，保留主题包原定明暗层级与壁纸色温（避免 OLED 纯黑把卡片压得比壁纸更暗）；
+        // 其余情况照常叠加 OLED 纯黑、对比度增强与旧强调色覆盖。
+        val packHasDarkPalette = activeThemePack?.pack?.manifest?.darkPalette?.hasAnyColor == true
+        val effectiveOptions = resolveEffectiveThemeOptions(
+            themeOptions = themeOptions,
+            packApplyPalette = packApplyPalette,
+            packHasDarkPalette = packHasDarkPalette,
+            isDark = isDark,
+        )
         if (effectiveOptions.hasAdvancedOverrides) {
             applyThemeCustomization(withPack, effectiveOptions, isDark)
         } else {

@@ -514,6 +514,13 @@ export class KeyCodeDatabase {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_queued_messages_thread ON queued_messages(thread_id, position ASC);
+
+      CREATE TABLE IF NOT EXISTS hub_ignored_cascades (
+        cascade_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL DEFAULT 'retired',
+        thread_id TEXT,
+        created_at TEXT NOT NULL
+      );
     `);
 
     // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
@@ -1068,6 +1075,69 @@ export class KeyCodeDatabase {
 
   deleteThread(id: string): void {
     this.sqlite.prepare("DELETE FROM threads WHERE id = ?").run(id);
+  }
+
+  /**
+   * 标记某 Hub Cascade ID 不再通过 summaries 流自动同步回主侧边栏
+   * （用于上下文压缩/清空退役旧 ID、跨引擎解绑、或用户在 Apsis 中显式删除会话）。
+   */
+  ignoreHubCascade(
+    cascadeId: string,
+    reason: "compacted" | "cleared" | "switched" | "deleted" | "retired" = "retired",
+    threadId: string | null = null,
+  ): void {
+    const clean = cascadeId.trim().toLowerCase();
+    if (!clean) return;
+    this.sqlite
+      .prepare(
+        `INSERT INTO hub_ignored_cascades (cascade_id, reason, thread_id, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(cascade_id) DO UPDATE SET
+           reason = excluded.reason,
+           thread_id = COALESCE(excluded.thread_id, hub_ignored_cascades.thread_id),
+           created_at = excluded.created_at`,
+      )
+      .run(clean, reason, threadId, new Date().toISOString());
+  }
+
+  /** 用户主动从外部历史导入时解除忽略。 */
+  unignoreHubCascade(cascadeId: string): void {
+    const clean = cascadeId.trim().toLowerCase();
+    if (!clean) return;
+    this.sqlite.prepare("DELETE FROM hub_ignored_cascades WHERE cascade_id = ?").run(clean);
+  }
+
+  isHubCascadeIgnored(cascadeId: string): boolean {
+    const clean = cascadeId.trim().toLowerCase();
+    if (!clean) return false;
+    const row = this.sqlite
+      .prepare("SELECT 1 AS hit FROM hub_ignored_cascades WHERE cascade_id = ? LIMIT 1")
+      .get(clean) as { hit: number } | undefined;
+    return Boolean(row?.hit);
+  }
+
+  listIgnoredHubCascades(): Array<{
+    readonly cascadeId: string;
+    readonly reason: string;
+    readonly threadId: string | null;
+    readonly createdAt: string;
+  }> {
+    const rows = this.sqlite
+      .prepare(
+        "SELECT cascade_id, reason, thread_id, created_at FROM hub_ignored_cascades ORDER BY created_at DESC",
+      )
+      .all() as Array<{
+      cascade_id: string;
+      reason: string;
+      thread_id: string | null;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      cascadeId: r.cascade_id,
+      reason: r.reason,
+      threadId: r.thread_id,
+      createdAt: r.created_at,
+    }));
   }
 
   listThreadSummaries(includeArchived = false): ThreadSummary[] {

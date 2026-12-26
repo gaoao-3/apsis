@@ -30,6 +30,11 @@ import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
 import { HubModelTranslator, clampHubThinkingLevel } from "./HubModelTranslator.ts";
 import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
 import {
+  decodeWorkspaceUri,
+  isEphemeralHubSyncPath,
+  resolveProjectMatchForHubCwd,
+} from "./hubSyncFilters.ts";
+import {
   HubBattleManager,
   type EndHubBattleInput,
   type HubBattleState,
@@ -153,6 +158,8 @@ export interface AgyHubSessionManagerOptions {
   readonly channelId?: string;
   /** Disable global summary-to-sidebar auto sync (used by focused unit tests). */
   readonly enableSummarySync?: boolean;
+  /** Allow `/tmp` ephemeral workspaces during summary auto-sync (for live integration tests only). */
+  readonly allowEphemeralSummarySync?: boolean;
 }
 
 export class AgyHubSessionManager {
@@ -166,6 +173,7 @@ export class AgyHubSessionManager {
   private readonly translator = new HubModelTranslator();
   private readonly battleManager: HubBattleManager;
   private readonly enableSummarySync: boolean;
+  private readonly allowEphemeralSummarySync: boolean;
   private pendingSummaryVerify = new Set<string>();
   private readonly instructionsInjectedCascades = new Set<string>();
 
@@ -203,6 +211,7 @@ export class AgyHubSessionManager {
     this.channels = channels;
     this.channelId = options.channelId ?? AGY_HUB_CHANNEL_ID;
     this.enableSummarySync = options.enableSummarySync !== false;
+    this.allowEphemeralSummarySync = options.allowEphemeralSummarySync === true;
     const spawnEnv = options.config
       ? buildArtifactProcessEnv(options.config, "", "", {})
       : undefined;
@@ -751,6 +760,7 @@ export class AgyHubSessionManager {
       const seed = lines.length > 0 ? `以下是此前对话摘要（由 Antigravity Hub 会话整理）：\n\n${lines.join("\n\n")}` : null;
 
       if (summary.agySessionId) {
+        this.db.ignoreHubCascade(summary.agySessionId, "compacted", threadId);
         const sub = this.subscriptions.get(summary.agySessionId);
         if (sub) {
           sub.threadIds.delete(threadId);
@@ -793,6 +803,7 @@ export class AgyHubSessionManager {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) return;
     if (summary.agySessionId) {
+      this.db.ignoreHubCascade(summary.agySessionId, "cleared", threadId);
       const sub = this.subscriptions.get(summary.agySessionId);
       if (sub) {
         sub.threadIds.delete(threadId);
@@ -1473,6 +1484,7 @@ export class AgyHubSessionManager {
   }> {
     const cleanId = cascadeId.trim();
     if (!cleanId) throw new Error("无效的 Hub 会话 ID");
+    this.db.unignoreHubCascade(cleanId);
 
     const existingId = this.findThreadIdByCascade(cleanId);
     const existing = existingId
@@ -1525,18 +1537,24 @@ export class AgyHubSessionManager {
       throw new Error("该 Hub 历史会话原始记录已不存在（可能已被清理）");
     }
 
-    const projectName =
-      (cwd !== os.homedir() ? path.basename(cwd) : null) ||
-      hints.workspaceName?.trim() ||
-      path.basename(cwd) ||
-      "Workspace";
-    const project = this.db.upsertProject({ name: projectName, rootPath: cwd });
+    const matchedProject = resolveProjectMatchForHubCwd(this.db.listProjects(), cwd);
+    const projectId =
+      matchedProject.projectId ??
+      this.db.upsertProject({
+        name:
+          (cwd !== os.homedir() ? path.basename(cwd) : null) ||
+          hints.workspaceName?.trim() ||
+          path.basename(cwd) ||
+          "Workspace",
+        rootPath: cwd,
+      }).id;
     const title = (metaTitle || hints.title?.trim() || "Hub 历史会话").slice(0, 120);
 
     const created = this.db.createThread({
-      projectId: project.id,
+      projectId,
       title,
       cwd,
+      worktreePath: matchedProject.worktreePath,
       engine: "agy",
       channelId: this.channelId,
       modelId: this.defaultModelIdHint,
@@ -1679,11 +1697,7 @@ export class AgyHubSessionManager {
     const workspaces = Array.isArray(sumObj.workspaces) ? sumObj.workspaces : [];
     const ws0 = workspaces.length > 0 ? asObj(workspaces[0]) : null;
     const folderUri = ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null;
-    let cwd = os.homedir();
-    if (folderUri) {
-      cwd = folderUri.startsWith("file://") ? decodeURIComponent(folderUri.slice(7)) : folderUri;
-      if (!fs.existsSync(cwd)) cwd = os.homedir();
-    }
+    const rawCwd = decodeWorkspaceUri(folderUri);
     const statusStr = asStr(sumObj.status) ?? "CASCADE_RUN_STATUS_IDLE";
     const summaryPreview = asStr(sumObj.summary);
 
@@ -1718,9 +1732,6 @@ export class AgyHubSessionManager {
         } else if (!annotations.archived && thread.archivedAt && thread.status !== "error") {
           this.db.updateThread(thread.id, { archivedAt: null });
         }
-      } else if (thread.archivedAt && thread.status !== "error") {
-        // Hub re-activated this summary -> unarchive in sidebar.
-        this.db.updateThread(thread.id, { archivedAt: null });
       }
       // If conversation is running on hub (e.g. user sent from PC web) and we aren't subscribed, subscribe!
       const needsCodeActionUpgrade =
@@ -1738,6 +1749,11 @@ export class AgyHubSessionManager {
       return;
     }
 
+    // Never re-promote cascades that were compacted, cleared, engine-switched, deleted, or already archived on Hub.
+    if (this.db.isHubCascadeIgnored(cascadeId) || annotations.archived === true) {
+      return;
+    }
+
     // Cheap sync guard: summaries with explicit subagent hints are never promoted to sidebar threads.
     const tm = asObj(sumObj.trajectoryMetadata) ?? {};
     if (
@@ -1745,6 +1761,17 @@ export class AgyHubSessionManager {
       asObj(sumObj.subagentSpec) ||
       asStr(tm.parentConversationId) ||
       asStr(sumObj.source)?.includes("SUBAGENT")
+    ) {
+      return;
+    }
+
+    const summaryProjectMatch = rawCwd
+      ? resolveProjectMatchForHubCwd(this.db.listProjects(), rawCwd)
+      : { projectId: null, worktreePath: null };
+    if (
+      !this.allowEphemeralSummarySync &&
+      !summaryProjectMatch.projectId &&
+      isEphemeralHubSyncPath(rawCwd)
     ) {
       return;
     }
@@ -1757,9 +1784,44 @@ export class AgyHubSessionManager {
       void this.client.getConversationMetadata(cascadeId)
         .then((metaRes) => {
           const meta = asObj(metaRes.metadata) ?? {};
-          if (asStr(meta.parentConversationId) || asObj(meta.subagentSpec)) return;
+          const metaAnnotations = asObj(meta.annotations) ?? {};
+          if (
+            asStr(meta.parentConversationId) ||
+            asObj(meta.subagentSpec) ||
+            metaAnnotations.archived === true ||
+            this.db.isHubCascadeIgnored(cascadeId)
+          ) {
+            return;
+          }
+          const metaWorkspaces = Array.isArray(meta.workspaces) ? meta.workspaces : [];
+          const metaWs0 = metaWorkspaces.length > 0 ? asObj(metaWorkspaces[0]) : null;
+          const metaFolderUri =
+            (metaWs0 ? asStr(metaWs0.workspaceFolderAbsoluteUri) : null) ??
+            asStr(meta.workspaceFolderAbsoluteUri) ??
+            asStr(meta.workspaceUri);
+          const effectiveRawCwd = rawCwd ?? decodeWorkspaceUri(metaFolderUri);
+          const projectMatch = effectiveRawCwd
+            ? resolveProjectMatchForHubCwd(this.db.listProjects(), effectiveRawCwd)
+            : { projectId: null, worktreePath: null };
+          if (
+            !this.allowEphemeralSummarySync &&
+            !projectMatch.projectId &&
+            isEphemeralHubSyncPath(effectiveRawCwd)
+          ) {
+            return;
+          }
+          const resolvedCwd =
+            effectiveRawCwd && fs.existsSync(effectiveRawCwd) ? effectiveRawCwd : os.homedir();
           if (!this.findThreadIdByCascade(cascadeId)) {
-            this.createSyncedThreadFromSummary(cascadeId, title, cwd, statusStr, summaryPreview);
+            this.createSyncedThreadFromSummary(
+              cascadeId,
+              title ?? asStr(metaAnnotations.title) ?? asStr(meta.title),
+              resolvedCwd,
+              statusStr,
+              summaryPreview,
+              projectMatch.projectId,
+              projectMatch.worktreePath,
+            );
           }
         })
         .catch(() => undefined)
@@ -1773,11 +1835,14 @@ export class AgyHubSessionManager {
     cwd: string,
     statusStr: string,
     summaryPreview: string | null,
+    projectId: string | null = null,
+    worktreePath: string | null = null,
   ): void {
     const threadId = this.db.createThread({
-      projectId: null,
+      projectId,
       title: (title ?? "Hub 会话").slice(0, 120),
       cwd,
+      worktreePath,
       engine: "agy",
       channelId: this.channelId,
       modelId: this.defaultModelIdHint,

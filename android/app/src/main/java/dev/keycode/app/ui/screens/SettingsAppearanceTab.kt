@@ -89,6 +89,7 @@ internal fun AppearanceTab(
     onOpenThemeWorkshop: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
+    val activePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val peakHzBadge = remember(context) { DisplayFrameRateController.formatPeakHzBadge(context) }
@@ -186,8 +187,14 @@ internal fun AppearanceTab(
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.foreground,
                     )
+                    val packPreservesDarkSurface = packOwnsPalette &&
+                        activePack?.pack?.manifest?.darkPalette?.hasAnyColor == true
                     Text(
-                        text = "夜间画布切换为真黑并顺滑压暗 7 阶表面",
+                        text = if (packPreservesDarkSurface) {
+                            "当前主题包自带深色底色与壁纸层级，自动保留主题配色（关闭主题色板后生效）"
+                        } else {
+                            "夜间画布切换为真黑并顺滑压暗 7 阶表面"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedText,
                     )

@@ -148,6 +148,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.theme.LocalMotionScheduler
@@ -1000,7 +1001,13 @@ private fun GeminiFloatingDrawerContent(
             drawerDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP
         else -> !isBentoDrawer
     }
+    val isSoftDrawerSurface = !isBentoDrawer && (
+        showDrawerWallpaper ||
+            activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
+            activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+        )
     val drawerCardCorner = (drawerTokens?.drawerCardCornerDp ?: 12).dp
+    val drawerRowCorner = if (useCardedDrawerThreads) drawerCardCorner else 10.dp
     val drawerCardShape = RoundedCornerShape(drawerCardCorner)
     val drawerIslandShape = RoundedCornerShape(20.dp)
     val drawerIslandAlpha = ((activeDrawerPack?.effectiveCardAlpha ?: 0.90f) * 0.94f).coerceIn(0.76f, 0.96f)
@@ -1185,7 +1192,7 @@ private fun GeminiFloatingDrawerContent(
                 )
 
                 // 按项目树状分组的会话列表
-                val railColor = palette.hairline
+                val railColor = if (showDrawerWallpaper) palette.hairline.copy(alpha = 0.55f) else palette.hairline
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1309,7 +1316,7 @@ private fun GeminiFloatingDrawerContent(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .drawBehind {
-                                                val x = if (useCardedDrawerThreads) 8.dp.toPx() else 10.dp.toPx()
+                                                val x = if (useCardedDrawerThreads) 7.dp.toPx() else 10.dp.toPx()
                                                 drawLine(
                                                     color = railColor,
                                                     start = Offset(x, 2.dp.toPx()),
@@ -1318,7 +1325,7 @@ private fun GeminiFloatingDrawerContent(
                                                     cap = StrokeCap.Round,
                                                 )
                                             }
-                                            .padding(start = if (useCardedDrawerThreads) 14.dp else 18.dp, top = if (useCardedDrawerThreads) 4.dp else 1.dp, bottom = 4.dp),
+                                            .padding(start = if (useCardedDrawerThreads) 16.dp else 18.dp, top = if (useCardedDrawerThreads) 3.dp else 1.dp, bottom = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(if (useCardedDrawerThreads) 5.dp else 2.dp),
                                     ) {
                                         projThreads.forEach { thread ->
@@ -1328,6 +1335,9 @@ private fun GeminiFloatingDrawerContent(
                                                 hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
                                                 hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                                 isBentoStyle = useCardedDrawerThreads,
+                                                softCardSurface = isSoftDrawerSurface,
+                                                hasWallpaperBackdrop = showDrawerWallpaper,
+                                                cornerDp = drawerRowCorner,
                                                 detailed = isDetailedDrawerRows,
                                                 highlight = trimmedSearchQuery,
                                                 onClick = {
@@ -1377,7 +1387,7 @@ private fun GeminiFloatingDrawerContent(
                             Box(
                                 modifier = Modifier
                                     .animateItem(placementSpec = MotionTokens.PlacementSpring)
-                                    .padding(bottom = if (useCardedDrawerThreads) 6.dp else 0.dp),
+                                    .padding(bottom = if (useCardedDrawerThreads) 3.dp else 0.dp),
                             ) {
                                 DrawerThreadRow(
                                     thread = thread,
@@ -1385,6 +1395,9 @@ private fun GeminiFloatingDrawerContent(
                                     hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
                                     hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                     isBentoStyle = useCardedDrawerThreads,
+                                    softCardSurface = isSoftDrawerSurface,
+                                    hasWallpaperBackdrop = showDrawerWallpaper,
+                                    cornerDp = drawerRowCorner,
                                     detailed = isDetailedDrawerRows,
                                     highlight = trimmedSearchQuery,
                                     onClick = {
@@ -1466,7 +1479,7 @@ private fun GeminiFloatingDrawerContent(
                                 ) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(start = if (useCardedDrawerThreads) 8.dp else 10.dp, top = 2.dp),
-                                        verticalArrangement = Arrangement.spacedBy(if (useCardedDrawerThreads) 6.dp else 3.dp),
+                                        verticalArrangement = Arrangement.spacedBy(if (useCardedDrawerThreads) 5.dp else 2.dp),
                                     ) {
                                         filteredArchived.forEach { thread ->
                                             DrawerThreadRow(
@@ -1474,6 +1487,9 @@ private fun GeminiFloatingDrawerContent(
                                                 selected = thread.id == activeThreadId,
                                                 isArchived = true,
                                                 isBentoStyle = useCardedDrawerThreads,
+                                                softCardSurface = isSoftDrawerSurface,
+                                                hasWallpaperBackdrop = showDrawerWallpaper,
+                                                cornerDp = drawerRowCorner,
                                                 detailed = isDetailedDrawerRows,
                                                 highlight = trimmedSearchQuery,
                                                 onClick = { onSelectThread(thread.id) },
@@ -2184,8 +2200,8 @@ private fun DrawerBottomToolsDock(
                     if (isSoftGrid) {
                         Modifier
                             .clip(gridShape)
-                            .background(palette.card.copy(alpha = if (dark) 0.90f else 0.94f))
-                            .border(0.75.dp, palette.hairline, gridShape)
+                            .background(palette.card.copy(alpha = if (dark) 0.80f else 0.92f))
+                            .border(0.75.dp, palette.hairline.copy(alpha = 0.58f), gridShape)
                     } else {
                         Modifier.bentoHardSurface(
                             shape = gridShape,
@@ -2520,6 +2536,9 @@ private fun DrawerThreadRow(
     hasUnseenCompletion: Boolean = false,
     hasUnsentDraft: Boolean = false,
     isBentoStyle: Boolean = false,
+    softCardSurface: Boolean = false,
+    hasWallpaperBackdrop: Boolean = false,
+    cornerDp: Dp = if (isBentoStyle) 11.dp else 10.dp,
     detailed: Boolean = false,
     highlight: String = "",
     onClick: () -> Unit,
@@ -2530,6 +2549,7 @@ private fun DrawerThreadRow(
     onDelete: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
@@ -2549,7 +2569,12 @@ private fun DrawerThreadRow(
 
     val rowBgState = animateColorAsState(
         targetValue = when {
+            selected && hasWallpaperBackdrop -> palette.selected.copy(alpha = if (dark) 0.84f else 0.90f)
             selected -> palette.selected
+            isBentoStyle && softCardSurface && hasWallpaperBackdrop ->
+                palette.card.copy(alpha = if (dark) 0.56f else 0.72f)
+            isBentoStyle && softCardSurface ->
+                palette.card.copy(alpha = if (dark) 0.84f else 0.92f)
             isBentoStyle -> palette.card
             else -> Color.Transparent
         },
@@ -2558,7 +2583,10 @@ private fun DrawerThreadRow(
     )
     val rowBorderState = animateColorAsState(
         targetValue = when {
+            selected && softCardSurface -> palette.border.copy(alpha = if (dark) 0.62f else 0.76f)
             selected -> palette.hairline
+            isBentoStyle && softCardSurface && hasWallpaperBackdrop ->
+                palette.hairline.copy(alpha = 0.36f)
             isBentoStyle -> palette.hairline
             else -> Color.Transparent
         },
@@ -2596,7 +2624,7 @@ private fun DrawerThreadRow(
         emphasizeTitle -> palette.foreground
         else -> palette.foreground.copy(alpha = 0.84f)
     }
-    val rowCornerDp = if (isBentoStyle) 11.dp else 10.dp
+    val rowCornerDp = cornerDp
     val rowShape = RoundedCornerShape(rowCornerDp)
     val rowStrokeDp = 0.75.dp
     val rawTitle = thread.title.ifBlank { "未命名会话" }

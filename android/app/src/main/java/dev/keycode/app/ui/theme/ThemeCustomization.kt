@@ -31,6 +31,31 @@ data class KeyCodeThemeOptions(
     }
 }
 
+/**
+ * 解析最终叠加到色板上的高级覆写选项：
+ * - 当子主题包接管色板且自身提供深色配色（`darkPalette`）时，深色态保留主题包原定底色与壁纸层级，
+ *   不再用硬编码 `#101014` OLED 纯黑反向压暗卡片导致卡片比壁纸更黑；
+ * - 未启用主题包色板，或主题包无深色色板（深色态回退基础色板）时，仍正常应用 `oledPureBlack`。
+ */
+fun resolveEffectiveThemeOptions(
+    themeOptions: KeyCodeThemeOptions,
+    packApplyPalette: Boolean,
+    packHasDarkPalette: Boolean,
+    isDark: Boolean,
+): KeyCodeThemeOptions = if (packApplyPalette) {
+    KeyCodeThemeOptions(
+        contrastBoost = themeOptions.contrastBoost,
+        oledPureBlack = themeOptions.oledPureBlack && !(isDark && packHasDarkPalette),
+    )
+} else {
+    val activeSeeds = if (isDark) themeOptions.darkSeeds else themeOptions.lightSeeds
+    KeyCodeThemeOptions(
+        accentOverrideArgb = if (activeSeeds.primaryArgb != null) null else themeOptions.accentOverrideArgb,
+        contrastBoost = themeOptions.contrastBoost,
+        oledPureBlack = themeOptions.oledPureBlack,
+    )
+}
+
 val CURATED_ACCENT_SWATCHES: List<Pair<String, Long>> = listOf(
     "钴蓝" to 0xFF346BF1L,
     "狐狸橙" to 0xFFE86A2CL,

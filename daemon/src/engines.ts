@@ -283,6 +283,11 @@ export class EngineRouter {
     const channelDefaultModelId = normalizedHubDefaults ? normalizedHubDefaults.modelId : rawChannelDefaultModelId;
     const targetSupportsModes = targetEngine === "agy" || isCliHarness(targetEngine);
 
+    // 跨引擎或切 agy 账号解绑旧 Hub Cascade 时，标记旧 ID 已退役，避免 summaries 流克隆分身
+    if ((!sameEngine || !sameAccount || transportChanged) && summary.agySessionId) {
+      this.db.ignoreHubCascade(summary.agySessionId, "switched", threadId);
+    }
+
     this.db.updateThread(threadId, {
       engine: targetEngine,
       channelId: targetChannelId,

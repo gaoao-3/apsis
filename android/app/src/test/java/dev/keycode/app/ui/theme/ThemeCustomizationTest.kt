@@ -104,4 +104,36 @@ class ThemeCustomizationTest {
         assertEquals(Color(0xFF101010), vesperCustom.canvas)
         assertEquals(Color(0xFF10B981), vesperCustom.accent)
     }
+
+    @Test
+    fun `resolveEffectiveThemeOptions preserves dark theme pack surfaces instead of clobbering with oledPureBlack`() {
+        val raw = KeyCodeThemeOptions(oledPureBlack = true, contrastBoost = 0.25f)
+
+        val darkPack = resolveEffectiveThemeOptions(
+            themeOptions = raw,
+            packApplyPalette = true,
+            packHasDarkPalette = true,
+            isDark = true,
+        )
+        assertEquals(false, darkPack.oledPureBlack)
+        assertEquals(0.25f, darkPack.contrastBoost, 0.001f)
+
+        // Light-only pack in dark mode falls back to base dark surfaces, so OLED pure black still applies.
+        val lightOnlyPackInDark = resolveEffectiveThemeOptions(
+            themeOptions = raw,
+            packApplyPalette = true,
+            packHasDarkPalette = false,
+            isDark = true,
+        )
+        assertEquals(true, lightOnlyPackInDark.oledPureBlack)
+
+        // Without theme pack palette override, OLED pure black applies normally.
+        val minimalDark = resolveEffectiveThemeOptions(
+            themeOptions = raw,
+            packApplyPalette = false,
+            packHasDarkPalette = true,
+            isDark = true,
+        )
+        assertEquals(true, minimalDark.oledPureBlack)
+    }
 }

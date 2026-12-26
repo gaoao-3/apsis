@@ -445,6 +445,7 @@ fun BentoDrawerDockKey(
     softTint: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
     val shape = RoundedCornerShape(if (softTint) 12.dp else 8.dp)
     Row(
         modifier = modifier
@@ -454,8 +455,8 @@ fun BentoDrawerDockKey(
                 if (softTint) {
                     Modifier
                         .clip(shape)
-                        .background(palette.well)
-                        .border(0.6.dp, palette.hairline, shape)
+                        .background(palette.cardAlt.copy(alpha = if (isDark) 0.72f else 0.88f))
+                        .border(0.6.dp, palette.hairline.copy(alpha = 0.55f), shape)
                 } else {
                     Modifier.bentoHardSurface(
                         shape = shape,

@@ -92,6 +92,7 @@ test("LIVE end-to-end: Apsis EngineRouter <-> real agy --hub", { skip: !RUN_LIVE
   const agyHub = new AgyHubSessionManager(db, bus, channels, {
     client,
     enableSummarySync: false, // drive summary frames explicitly in test D for determinism
+    allowEphemeralSummarySync: true,
   });
   const router = new EngineRouter(
     makeConfig(tmpDataDir),

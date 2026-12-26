@@ -2965,6 +2965,9 @@ export function createApiRouter(ctx: AppContext): Hono {
 
     ctx.engines.disposeSession(id);
     ctx.engines.revokeAgyTools(id);
+    if (existing?.agySessionId) {
+      ctx.db.ignoreHubCascade(existing.agySessionId, "deleted", existing.id);
+    }
     ctx.db.deleteThread(id);
     ctx.sseHub.clearThread(id);
 

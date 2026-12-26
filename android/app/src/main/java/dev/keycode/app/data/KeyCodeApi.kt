@@ -2989,5 +2989,45 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchHubOrchestratorSettings(
+        creds: ConnectionCredentials,
+        force: Boolean = false,
+    ): HubOrchestratorSettingsState {
+        val suffix = if (force) "?force=1" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/orchestrator-settings$suffix",
+            fastRead = !force,
+        )
+    }
+
+    suspend fun updateHubOrchestratorSettings(
+        creds: ConnectionCredentials,
+        mode: String? = null,
+        plannerModelId: String? = null,
+        executorModelId: String? = null,
+        includePlanner: Boolean = false,
+        includeExecutor: Boolean = false,
+    ): HubOrchestratorSettingsState {
+        val payload = buildJsonObject {
+            if (mode != null) put("mode", JsonPrimitive(mode))
+            if (includePlanner) {
+                put("plannerModelId", plannerModelId?.let { JsonPrimitive(it) } ?: JsonNull)
+            }
+            if (includeExecutor) {
+                put("executorModelId", executorModelId?.let { JsonPrimitive(it) } ?: JsonNull)
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/antigravity/orchestrator-settings",
+            payload.toString(),
+        )
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

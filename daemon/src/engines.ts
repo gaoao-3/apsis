@@ -821,6 +821,37 @@ export class EngineRouter {
     return this.agyHub.endHubBattle(threadId, input);
   }
 
+  /** 读取 Hub Orchestrator（规划/执行双模型）角色候选与当前配置。 */
+  async getHubOrchestratorSettings(forceRefresh = false) {
+    if (!this.agyHub) {
+      return {
+        hubConnected: false,
+        enabled: false,
+        settings: { mode: "default" as const, plannerModelId: null, executorModelId: null },
+        defaultPlannerModelId: null,
+        defaultExecutorModelId: null,
+        effectivePlannerModelId: null,
+        effectivePlannerLabel: null,
+        effectiveExecutorModelId: null,
+        effectiveExecutorLabel: null,
+        plannerCandidates: [],
+        executorCandidates: [],
+        orchestratorModels: [],
+      };
+    }
+    return this.agyHub.getOrchestratorSettingsState(forceRefresh);
+  }
+
+  /** 更新 Hub Orchestrator（规划/执行双模型）配置。 */
+  async updateHubOrchestratorSettings(patch: {
+    readonly mode?: string | null;
+    readonly plannerModelId?: string | null;
+    readonly executorModelId?: string | null;
+  }) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.updateOrchestratorSettings(patch);
+  }
+
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
     if (!this.isHubThread(threadId) || !this.agyHub) {
       throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");

@@ -328,6 +328,8 @@ fun ThreeTierComposer(
     onSend: (mode: String) -> Unit,
     onAbort: () -> Unit,
     onRefreshModels: (suspend () -> Result<Int>)? = null,
+    orchestratorSummary: String? = null,
+    onOpenOrchestratorSettings: (() -> Unit)? = null,
     /** Antigravity 会话的 ACP 模式（default / accept-edits / auto / plan）。 */
     agyModes: List<AgyModeInfo> = emptyList(),
     agySandboxAvailable: Boolean = true,
@@ -1045,6 +1047,8 @@ fun ThreeTierComposer(
             thinkingLevels = availableThinkingLevels,
             onSelectThinking = onSelectThinking,
             onRefreshModels = onRefreshModels,
+            orchestratorSummary = orchestratorSummary,
+            onOpenOrchestratorSettings = onOpenOrchestratorSettings,
             onDismiss = { showModelPicker = false },
         )
     }
@@ -3314,6 +3318,8 @@ fun ModelPickerSheet(
     thinkingLevels: List<String> = emptyList(),
     onSelectThinking: ((String) -> Unit)? = null,
     onSwitchChannel: (() -> Unit)? = null,
+    orchestratorSummary: String? = null,
+    onOpenOrchestratorSettings: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
@@ -3428,6 +3434,34 @@ fun ModelPickerSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (onOpenOrchestratorSettings != null) {
+                val orchShape = RoundedCornerShape(10.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(orchShape)
+                        .background(palette.well)
+                        .border(0.75.dp, palette.hairline, orchShape)
+                        .clickable { onOpenOrchestratorSettings() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Orchestrator 编排模型",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "${orchestratorSummary ?: "默认预设"}  ›",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             // 思考档位与模型放在同一层：分段式紧凑滑条，选模型或调档一步到位。
             if (thinkingLevels.isNotEmpty() && onSelectThinking != null) {

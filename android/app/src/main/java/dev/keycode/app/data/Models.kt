@@ -2417,3 +2417,48 @@ data class HubMcpResourcePreview(
     val content: String? = null,
     val promptToken: String = "",
 )
+
+// --- Antigravity Hub Orchestrator（规划/执行双模型配置） ---
+
+@Immutable
+@Serializable
+data class HubOrchestratorSettings(
+    val mode: String = "default", // "default" | "custom"
+    val plannerModelId: String? = null,
+    val executorModelId: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubOrchestratorModelCandidate(
+    val modelId: String = "",
+    val name: String = "",
+    val planModel: String = "",
+    val family: String = "",
+    val thinking: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubOrchestratorModelOption(
+    val modelId: String = "",
+    val name: String = "",
+    val planModel: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubOrchestratorSettingsState(
+    val hubConnected: Boolean = false,
+    val enabled: Boolean = false,
+    val settings: HubOrchestratorSettings = HubOrchestratorSettings(),
+    val defaultPlannerModelId: String? = null,
+    val defaultExecutorModelId: String? = null,
+    val effectivePlannerModelId: String? = null,
+    val effectivePlannerLabel: String? = null,
+    val effectiveExecutorModelId: String? = null,
+    val effectiveExecutorLabel: String? = null,
+    val plannerCandidates: List<HubOrchestratorModelCandidate> = emptyList(),
+    val executorCandidates: List<HubOrchestratorModelCandidate> = emptyList(),
+    val orchestratorModels: List<HubOrchestratorModelOption> = emptyList(),
+)

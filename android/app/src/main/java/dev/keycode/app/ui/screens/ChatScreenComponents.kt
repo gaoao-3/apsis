@@ -1738,6 +1738,17 @@ private fun ChatComposerDockSection(
                 .onSuccess { onDaemonQueueItemsChange(it) }
         }
 
+        var showComposerOrchestratorDialog by remember(threadId) { mutableStateOf(false) }
+        var composerOrchestratorState by remember(threadId) {
+            mutableStateOf<dev.keycode.app.data.HubOrchestratorSettingsState?>(null)
+        }
+        LaunchedEffect(threadId, thread?.channelId) {
+            if (thread?.channelId != "agy-hub") return@LaunchedEffect
+            val creds = store.currentCreds() ?: return@LaunchedEffect
+            runCatching { store.api.fetchHubOrchestratorSettings(creds) }
+                .onSuccess { composerOrchestratorState = it }
+        }
+
         val threadOutboxItems = remember(state.offlineOutbox, threadId) {
             state.offlineOutbox.filter { it.threadId == threadId }
         }
@@ -1982,6 +1993,12 @@ private fun ChatComposerDockSection(
                     store.refreshCatalog().map { it.models.size }
                 }
             },
+            orchestratorSummary = if (thread?.channelId == "agy-hub") {
+                dev.keycode.app.ui.components.formatOrchestratorSummaryBadge(composerOrchestratorState)
+            } else null,
+            onOpenOrchestratorSettings = if (thread?.channelId == "agy-hub") {
+                { showComposerOrchestratorDialog = true }
+            } else null,
             enterBehavior = state.preferences.composerEnterBehavior,
             voiceConfig = state.preferences.toVoiceConfig(),
             stashedDraftCount = stashedDrafts.size,
@@ -2001,6 +2018,13 @@ private fun ChatComposerDockSection(
             },
             onOpenWebParse = onOpenWebParse,
         )
+        if (showComposerOrchestratorDialog) {
+            dev.keycode.app.ui.components.HubOrchestratorSettingsDialog(
+                store = store,
+                onUpdated = { composerOrchestratorState = it },
+                onDismiss = { showComposerOrchestratorDialog = false },
+            )
+        }
     }
 }
 
@@ -2535,6 +2559,16 @@ private fun ChatEngineAndModelModals(
     onShowAgyQuotaSheetChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    var showHubOrchestratorDialog by remember { mutableStateOf(false) }
+    var hubOrchestratorState by remember(threadId) {
+        mutableStateOf<dev.keycode.app.data.HubOrchestratorSettingsState?>(null)
+    }
+    LaunchedEffect(showModelPicker, thread?.channelId) {
+        if (!showModelPicker || thread?.channelId != "agy-hub") return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchHubOrchestratorSettings(creds) }
+            .onSuccess { hubOrchestratorState = it }
+    }
     if (showModelPicker) {
         ModelPickerSheet(
             models = when {
@@ -2605,6 +2639,20 @@ private fun ChatEngineAndModelModals(
                 onShowModelPickerChange(false)
                 onShowEngineSheetChange(true)
             },
+            orchestratorSummary = if (thread?.channelId == "agy-hub") {
+                dev.keycode.app.ui.components.formatOrchestratorSummaryBadge(hubOrchestratorState)
+            } else null,
+            onOpenOrchestratorSettings = if (thread?.channelId == "agy-hub") {
+                { showHubOrchestratorDialog = true }
+            } else null,
+        )
+    }
+
+    if (showHubOrchestratorDialog) {
+        dev.keycode.app.ui.components.HubOrchestratorSettingsDialog(
+            store = store,
+            onUpdated = { hubOrchestratorState = it },
+            onDismiss = { showHubOrchestratorDialog = false },
         )
     }
 

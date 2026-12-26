@@ -298,6 +298,10 @@ fun AntigravityCapabilitiesSheet(
     var permissionsLoading by remember { mutableStateOf(false) }
     var permissionsUpdating by remember { mutableStateOf(false) }
     var permissionsReloadNonce by remember { mutableIntStateOf(0) }
+    var hubOrchestrator by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubOrchestratorSettingsState?>(null) }
+    var orchestratorLoading by remember { mutableStateOf(false) }
+    var orchestratorUpdating by remember { mutableStateOf(false) }
+    var orchestratorReloadNonce by remember { mutableIntStateOf(0) }
     var oauthTarget by remember { mutableStateOf<HubOAuthTarget?>(null) }
     var liveBackgroundTasks by remember(cacheKey) { mutableStateOf<List<dev.keycode.app.data.HubBackgroundTaskInfo>?>(null) }
     var bgTasksLoading by remember { mutableStateOf(false) }
@@ -365,6 +369,16 @@ fun AntigravityCapabilitiesSheet(
         runCatching { store.api.fetchHubPermissions(creds) }
             .onSuccess { hubPermissions = it }
         permissionsLoading = false
+    }
+
+    LaunchedEffect(activeTab, cacheKey, orchestratorReloadNonce) {
+        if (activeTab != AgyCapTab.STORAGE && orchestratorReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        orchestratorLoading = true
+        runCatching {
+            store.api.fetchHubOrchestratorSettings(creds, force = orchestratorReloadNonce > 0)
+        }.onSuccess { hubOrchestrator = it }
+        orchestratorLoading = false
     }
 
     LaunchedEffect(cacheKey, reloadNonce) {
@@ -904,6 +918,69 @@ fun AntigravityCapabilitiesSheet(
                                 hubPermissions = hubPermissions,
                                 permissionsLoading = permissionsLoading,
                                 permissionsUpdating = permissionsUpdating,
+                                hubOrchestrator = hubOrchestrator,
+                                orchestratorLoading = orchestratorLoading,
+                                orchestratorUpdating = orchestratorUpdating,
+                                onSelectOrchestratorMode = { mode ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        orchestratorUpdating = true
+                                        runCatching {
+                                            store.api.updateHubOrchestratorSettings(creds = creds, mode = mode)
+                                        }.onSuccess { updated ->
+                                            hubOrchestrator = updated
+                                            Toast.makeText(
+                                                context,
+                                                if (mode == "custom") "已切换为自定义双模型" else "已恢复服务端默认编排",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新编排模式失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        orchestratorUpdating = false
+                                    }
+                                },
+                                onSelectOrchestratorPlanner = { modelId ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        orchestratorUpdating = true
+                                        runCatching {
+                                            store.api.updateHubOrchestratorSettings(
+                                                creds = creds,
+                                                mode = "custom",
+                                                plannerModelId = modelId,
+                                                includePlanner = true,
+                                            )
+                                        }.onSuccess { updated ->
+                                            hubOrchestrator = updated
+                                            Toast.makeText(context, "已更新规划模型", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新规划模型失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        orchestratorUpdating = false
+                                    }
+                                },
+                                onSelectOrchestratorExecutor = { modelId ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        orchestratorUpdating = true
+                                        runCatching {
+                                            store.api.updateHubOrchestratorSettings(
+                                                creds = creds,
+                                                mode = "custom",
+                                                executorModelId = modelId,
+                                                includeExecutor = true,
+                                            )
+                                        }.onSuccess { updated ->
+                                            hubOrchestrator = updated
+                                            Toast.makeText(context, "已更新执行模型", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新执行模型失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        orchestratorUpdating = false
+                                    }
+                                },
+                                onRefreshOrchestrator = { orchestratorReloadNonce++ },
                                 onSelectPermissionPreset = { presetId ->
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -2556,6 +2633,13 @@ private fun AgyStorageTabContent(
     hubPermissions: HubPermissionsState?,
     permissionsLoading: Boolean,
     permissionsUpdating: Boolean,
+    hubOrchestrator: dev.keycode.app.data.HubOrchestratorSettingsState?,
+    orchestratorLoading: Boolean,
+    orchestratorUpdating: Boolean,
+    onSelectOrchestratorMode: (String) -> Unit,
+    onSelectOrchestratorPlanner: (String) -> Unit,
+    onSelectOrchestratorExecutor: (String) -> Unit,
+    onRefreshOrchestrator: () -> Unit,
     onSelectPermissionPreset: (String) -> Unit,
     onRevokePluginGrant: (grantId: String, pluginName: String) -> Unit,
     onRefreshPermissions: () -> Unit,
@@ -2586,6 +2670,17 @@ private fun AgyStorageTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "hub-orchestrator-settings") {
+            HubOrchestratorSettingsCard(
+                state = hubOrchestrator,
+                loading = orchestratorLoading,
+                updating = orchestratorUpdating,
+                onSelectMode = onSelectOrchestratorMode,
+                onSelectPlanner = onSelectOrchestratorPlanner,
+                onSelectExecutor = onSelectOrchestratorExecutor,
+                onRefresh = onRefreshOrchestrator,
+            )
+        }
         item(key = "hub-permissions") {
             HubPermissionsSectionCard(
                 permissions = hubPermissions,

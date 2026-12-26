@@ -1315,6 +1315,42 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // ---- Antigravity Hub Orchestrator（规划/执行双模型配置） ----
+
+  app.get("/api/antigravity/orchestrator-settings", async (c) => {
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    try {
+      const state = await ctx.engines.getHubOrchestratorSettings(force);
+      return c.json(state);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Orchestrator 模型配置失败" },
+        502,
+      );
+    }
+  });
+
+  app.put("/api/antigravity/orchestrator-settings", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mode?: string | null;
+      plannerModelId?: string | null;
+      executorModelId?: string | null;
+    };
+    try {
+      const state = await ctx.engines.updateHubOrchestratorSettings({
+        mode: body.mode,
+        plannerModelId: body.plannerModelId,
+        executorModelId: body.executorModelId,
+      });
+      return c.json(state);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "保存 Orchestrator 模型配置失败" },
+        400,
+      );
+    }
+  });
+
   app.get("/api/antigravity/background-tasks", async (c) => {
     try {
       const res = await hubCapsBridge.listBackgroundTasks(ctx.engines.getHubClient());

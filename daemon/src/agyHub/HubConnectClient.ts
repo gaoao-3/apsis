@@ -852,6 +852,10 @@ export class HubConnectClient {
     );
   }
 
+  getMendelFlags(): Promise<Record<string, unknown>> {
+    return this.unary("GetMendelFlags", {}, { idempotent: true, timeoutMs: 8_000 });
+  }
+
   getSlashCommands(input: {
     readonly cascadeConfig?: Record<string, unknown>;
     readonly cascadeId?: string;

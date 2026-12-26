@@ -27,6 +27,15 @@ import {
   type HubBattleWorktreeDiffResult,
   type StartHubBattleInput,
 } from "./HubBattleManager.ts";
+import {
+  buildOrchestratorSettingsState,
+  loadHubOrchestratorSettings,
+  parseOrchestratorRoles,
+  resolveOrchestratorDispatch,
+  saveHubOrchestratorSettings,
+  type HubOrchestratorRoles,
+  type HubOrchestratorSettingsState,
+} from "./HubOrchestratorSettings.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
 import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
 import {
@@ -136,6 +145,8 @@ export class AgyHubSessionManager {
   private summarySyncStarted = false;
   private modelCatalogPromise: Promise<void> | null = null;
   private modelCatalogLoadedAt = 0;
+  private orchestratorRolesCache: { readonly roles: HubOrchestratorRoles; readonly at: number } | null = null;
+  private lastUserStatusRaw: Record<string, unknown> | null = null;
   private slashCommandsPromise: Promise<readonly SlashCommandDescriptor[]> | null = null;
   private slashCommandsLoadedAt = 0;
   private cachedSlashCommands: readonly SlashCommandDescriptor[] = [];
@@ -259,6 +270,50 @@ export class AgyHubSessionManager {
   listHubModels(): Array<{ modelId: string; name: string }> {
     if (this.translator.catalogSize === 0) return [];
     return this.translator.listModels().map((m) => ({ modelId: m.modelId, name: m.name }));
+  }
+
+  async getOrchestratorSettingsState(forceRefresh = false): Promise<HubOrchestratorSettingsState> {
+    const settings = loadHubOrchestratorSettings(this.db);
+    const healthy = await this.client.checkHealth().catch(() => false);
+    if (!healthy) {
+      return buildOrchestratorSettingsState({
+        hubConnected: false,
+        entries: this.translator.getEntries(),
+        roles: this.orchestratorRolesCache?.roles ?? parseOrchestratorRoles(null, null),
+        settings,
+      });
+    }
+
+    await this.refreshModelCatalog(forceRefresh).catch(() => undefined);
+    const now = Date.now();
+    let roles = this.orchestratorRolesCache?.roles ?? null;
+    if (forceRefresh || !roles || now - (this.orchestratorRolesCache?.at ?? 0) > 300_000) {
+      const [usRes, mendelRes] = await Promise.all([
+        this.lastUserStatusRaw && !forceRefresh
+          ? Promise.resolve(this.lastUserStatusRaw)
+          : this.client.getUserStatus().catch(() => null),
+        this.client.getMendelFlags().catch(() => null),
+      ]);
+      if (usRes) this.lastUserStatusRaw = usRes;
+      roles = parseOrchestratorRoles(usRes, mendelRes);
+      this.orchestratorRolesCache = { roles, at: now };
+    }
+
+    return buildOrchestratorSettingsState({
+      hubConnected: true,
+      entries: this.translator.getEntries(),
+      roles,
+      settings,
+    });
+  }
+
+  async updateOrchestratorSettings(patch: {
+    readonly mode?: string | null;
+    readonly plannerModelId?: string | null;
+    readonly executorModelId?: string | null;
+  }): Promise<HubOrchestratorSettingsState> {
+    saveHubOrchestratorSettings(this.db, patch);
+    return this.getOrchestratorSettingsState(false);
   }
 
   getModes(): readonly { id: string; name?: string; description?: string }[] {
@@ -387,10 +442,17 @@ export class AgyHubSessionManager {
     await this.ensureCascadeStarted(cascadeId, summary, text);
     await this.refreshModelCatalog(false);
 
-    const planModel = this.translator.resolvePlanModel(
-      summary.modelId ?? this.defaultModelIdHint,
-      summary.thinkingLevel,
-    );
+    const orchSettings = loadHubOrchestratorSettings(this.db);
+    const orchState = await this.getOrchestratorSettingsState(false).catch(() => null);
+    const dispatch = resolveOrchestratorDispatch({
+      requestedModelId: summary.modelId ?? this.defaultModelIdHint,
+      thinkingLevel: summary.thinkingLevel,
+      translator: this.translator,
+      settings: orchSettings,
+      defaultPlannerModelId: orchState?.defaultPlannerModelId ?? null,
+      defaultExecutorModelId: orchState?.defaultExecutorModelId ?? null,
+    });
+    const planModel = dispatch.planModel;
 
     const promptItems: Array<Record<string, unknown>> = [];
     let promptText = text || "请查看附件";
@@ -472,15 +534,20 @@ export class AgyHubSessionManager {
     this.broadcastShellSnapshot();
 
     try {
+      const plannerConfig: Record<string, unknown> = {
+        planModel,
+        ...(dispatch.executionModel
+          ? { planExecuteConfig: { executionModel: dispatch.executionModel } }
+          : {}),
+      };
       const res = await this.client.sendUserCascadeMessage({
         cascadeId,
         items: promptItems,
         ...(media.length > 0 ? { media } : {}),
         cascadeConfig: {
-          plannerConfig: {
-            planModel,
-          },
+          plannerConfig,
         },
+        ...(dispatch.customAgentSpec ? { customAgentSpec: dispatch.customAgentSpec } : {}),
         clientMessageId,
       });
       void res;

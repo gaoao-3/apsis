@@ -809,6 +809,185 @@ internal fun ChatTab(
             }
         }
 
+        SectionCard("运行中发送消息") {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                val followUpOptions = listOf(
+                    Triple(
+                        "steer",
+                        "实时引导（默认）",
+                        "消息立即送达运行中的智能体，可随时纠正或调整当前任务方向。",
+                    ),
+                    Triple(
+                        "queue",
+                        "排队发送",
+                        "消息先进入待发队列，当前回合完成后自动按顺序执行。",
+                    ),
+                )
+                followUpOptions.forEachIndexed { index, (key, label, subtitle) ->
+                    val selected = prefs.followUpBehavior.equals(key, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setFollowUpBehavior(key) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = palette.foreground,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+                        RadioButton(
+                            selected = selected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setFollowUpBehavior(key) }
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                        )
+                    }
+                    if (index < followUpOptions.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+        Text(
+            text = "长按发送按钮（或外接键盘 Ctrl+Enter）可在单条消息中临时反转另一种发送方式。",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        SectionCard("对话阅读与附件") {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setOpenThreadAtLastUserMessage(!prefs.openThreadAtLastUserMessage) }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "打开会话定位到我的最后一条消息",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "打开空闲长回复会话时将你最后发出的消息置于顶部，回复紧随其下，无需从末尾往上回翻。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.openThreadAtLastUserMessage,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setOpenThreadAtLastUserMessage(enabled) }
+                        },
+                    )
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setResizeImageAttachments(!prefs.resizeImageAttachments) }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "图片附件自动缩放",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "将静态图片最长边缩放至 2000px 以内，降低长对话 Token 占用并避免超大图片被模型拒收。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.resizeImageAttachments,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setResizeImageAttachments(enabled) }
+                        },
+                    )
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setStreamingHapticsEnabled(!prefs.streamingHapticsEnabled) }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "回复流式微触感",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "AI 流式输出正文时按 320ms 节流轻触反馈（仅在当前对话页且全局触感开启时生效）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.streamingHapticsEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setStreamingHapticsEnabled(enabled) }
+                        },
+                    )
+                }
+            }
+        }
+
         SectionCard("键盘") {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 Text(

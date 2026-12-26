@@ -342,6 +342,7 @@ fun ThreeTierComposer(
     onSelectAgyPermission: ((String) -> Unit)? = null,
     driver: String = "pi",
     supportsSteering: Boolean = true,
+    followUpBehavior: String = "steer",
     agyQuota: AgyAccountQuota? = null,
     onOpenAgyQuota: (() -> Unit)? = null,
     quotaDrawerExpanded: Boolean = false,
@@ -349,6 +350,7 @@ fun ThreeTierComposer(
     compactBeforeSendArmed: Boolean = false,
     onToggleCompactBeforeSend: (() -> Unit)? = null,
     enterBehavior: String = "send",
+    resizeImageAttachments: Boolean = true,
     voiceConfig: VoiceConfig = VoiceConfig(),
     stashedDraftCount: Int = 0,
     onStashCurrentDraft: (() -> Unit)? = null,
@@ -386,6 +388,11 @@ fun ThreeTierComposer(
     var uploadingDone by remember { mutableIntStateOf(0) }
     val uploading = uploadingTotal > 0
     var dismissedComposerUrl by remember { mutableStateOf<String?>(null) }
+    val runningSendModes = remember(supportsSteering, followUpBehavior) {
+        resolveRunningSendModes(supportsSteering = supportsSteering, followUpBehavior = followUpBehavior)
+    }
+    val latestRunningSendModes by androidx.compose.runtime.rememberUpdatedState(runningSendModes)
+    val latestResizeImageAttachments by androidx.compose.runtime.rememberUpdatedState(resizeImageAttachments)
 
     LaunchedEffect(dismissAttachDrawerNonce) {
         if (dismissAttachDrawerNonce > 0) {
@@ -444,9 +451,27 @@ fun ThreeTierComposer(
                                 if (exceeded) return@withContext PickedAttachmentReadResult.TooLarge
                                 if (bytes == null) return@withContext PickedAttachmentReadResult.ReadFailed
                                 if (bytes.isEmpty()) return@withContext PickedAttachmentReadResult.Empty
-                                val mime = resolveAttachmentMimeType(name, cr.getType(uri))
-                                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                                PickedAttachmentReadResult.Ready(name = name, mime = mime, base64 = b64)
+                                val rawMime = resolveAttachmentMimeType(name, cr.getType(uri))
+                                val resizedPayload = maybeResizeImageAttachmentBytes(
+                                    bytes = bytes,
+                                    mimeType = rawMime,
+                                    resizeEnabled = latestResizeImageAttachments,
+                                )
+                                val finalName = if (
+                                    resizedPayload.resized &&
+                                    resizedPayload.mimeType == "image/jpeg" &&
+                                    (name.endsWith(".heic", ignoreCase = true) || name.endsWith(".heif", ignoreCase = true))
+                                ) {
+                                    name.substringBeforeLast('.') + ".jpg"
+                                } else {
+                                    name
+                                }
+                                val b64 = Base64.encodeToString(resizedPayload.bytes, Base64.NO_WRAP)
+                                PickedAttachmentReadResult.Ready(
+                                    name = finalName,
+                                    mime = resizedPayload.mimeType,
+                                    base64 = b64,
+                                )
                             }
                             when (prepared) {
                                 PickedAttachmentReadResult.TooLarge -> tooLargeCount++
@@ -504,7 +529,7 @@ fun ThreeTierComposer(
             val merged = VoiceTextMerger.merge(textState.value, spoken)
             onTextChange(merged)
             if (autoSend && merged.isNotBlank()) {
-                onSend(if (isRunning) "steer" else "auto")
+                onSend(if (isRunning) latestRunningSendModes.primarySendMode else "auto")
             }
         },
     )
@@ -885,6 +910,7 @@ fun ThreeTierComposer(
                     text = text,
                     onTextChange = onTextChange,
                     isRunning = isRunning,
+                    runningSendModes = runningSendModes,
                     enterBehavior = enterBehavior,
                     isT3MobileResting = isT3MobileResting,
                     activeComposerPack = activeComposerPack,
@@ -984,7 +1010,7 @@ fun ThreeTierComposer(
                     isRunning = isRunning,
                     isCompacting = isCompacting,
                     canCompact = canCompact,
-                    supportsSteering = supportsSteering,
+                    runningSendModes = runningSendModes,
                     contextStats = contextStats,
                     compactBeforeSendArmed = compactBeforeSendArmed,
                     onToggleCompactBeforeSend = onToggleCompactBeforeSend,
@@ -1073,6 +1099,7 @@ private fun ComposerEditorRow(
     text: String,
     onTextChange: (String) -> Unit,
     isRunning: Boolean,
+    runningSendModes: RunningSendModes,
     enterBehavior: String,
     isT3MobileResting: Boolean,
     activeComposerPack: ActiveThemePackState?,
@@ -1099,6 +1126,7 @@ private fun ComposerEditorRow(
     onSendPromptSuggestion: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
+    val editorContext = LocalContext.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var suggestionIdx by remember(promptSuggestionKey, promptSuggestions.size) { mutableIntStateOf(0) }
@@ -1379,7 +1407,15 @@ private fun ComposerEditorRow(
                                     } else {
                                         if (canSend) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSend(if (isRunning) "steer" else "auto")
+                                            val altMode = runningSendModes.alternateSendMode
+                                            if (isRunning && (event.isCtrlPressed || event.isMetaPressed) && altMode != null) {
+                                                runningSendModes.alternateLabel?.let { label ->
+                                                    Toast.makeText(editorContext, "单次切换：$label", Toast.LENGTH_SHORT).show()
+                                                }
+                                                onSend(altMode)
+                                            } else {
+                                                onSend(if (isRunning) runningSendModes.primarySendMode else "auto")
+                                            }
                                         }
                                         true
                                     }
@@ -1387,7 +1423,15 @@ private fun ComposerEditorRow(
                                     if (event.isCtrlPressed || event.isMetaPressed) {
                                         if (canSend) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSend(if (isRunning) "steer" else "auto")
+                                            val altMode = runningSendModes.alternateSendMode
+                                            if (isRunning && event.isShiftPressed && altMode != null) {
+                                                runningSendModes.alternateLabel?.let { label ->
+                                                    Toast.makeText(editorContext, "单次切换：$label", Toast.LENGTH_SHORT).show()
+                                                }
+                                                onSend(altMode)
+                                            } else {
+                                                onSend(if (isRunning) runningSendModes.primarySendMode else "auto")
+                                            }
                                         }
                                         true
                                     } else {
@@ -1408,7 +1452,7 @@ private fun ComposerEditorRow(
                         onSend = {
                             if (canSend) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSend(if (isRunning) "steer" else "auto")
+                                onSend(if (isRunning) runningSendModes.primarySendMode else "auto")
                             }
                         },
                     ),
@@ -1514,8 +1558,13 @@ private fun ComposerEditorRow(
                                     }
                                 } else {
                                     val packHint = activeComposerPack?.effectiveComposerHint
+                                    val runningHint = if (runningSendModes.primaryAction == "queue") {
+                                        "输入消息加入待发队列…"
+                                    } else {
+                                        "输入指令引导当前任务…"
+                                    }
                                     Text(
-                                        text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
+                                        text = if (isRunning) runningHint else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = palette.mutedText,
                                         maxLines = 1,
@@ -2138,7 +2187,7 @@ private fun ComposerRightActionCluster(
     isRunning: Boolean,
     isCompacting: Boolean,
     canCompact: Boolean,
-    supportsSteering: Boolean,
+    runningSendModes: RunningSendModes,
     contextStats: ContextStats,
     compactBeforeSendArmed: Boolean,
     onToggleCompactBeforeSend: (() -> Unit)?,
@@ -2155,6 +2204,7 @@ private fun ComposerRightActionCluster(
 ) {
     val palette = LocalKeyCodePalette.current
     val orbHaptic = LocalHapticFeedback.current
+    val clusterContext = LocalContext.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2231,27 +2281,37 @@ private fun ComposerRightActionCluster(
                 }
             }
 
+            val alternateSendMode = runningSendModes.alternateSendMode
             AnimatedVisibility(
-                visible = isRunning && hasContent && supportsSteering,
+                visible = isRunning && hasContent && alternateSendMode != null,
                 enter = fadeIn(MotionTokens.FadeTween) +
                     scaleIn(initialScale = 0.85f, animationSpec = MotionTokens.SnappyOrbSpring),
                 exit = fadeOut(MotionTokens.ExitFadeTween) +
                     scaleOut(targetScale = 0.85f, animationSpec = MotionTokens.SnappyOrbSpring),
             ) {
-                Box(
+                val isAltSteer = alternateSendMode == "steer"
+                Row(
                     modifier = Modifier
                         .springPress(0.92f)
                         .clip(CircleShape)
                         .background(palette.cardAlt)
                         .clickable {
                             orbHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSend("follow_up")
+                            if (alternateSendMode != null) onSend(alternateSendMode)
                         }
                         .padding(horizontal = 9.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    if (isAltSteer) {
+                        KcIcon(
+                            resId = R.drawable.ic_kc_bolt,
+                            size = 12.dp,
+                            tint = palette.secondaryText,
+                        )
+                    }
                     Text(
-                        text = "+ 排队",
+                        text = if (isAltSteer) "引导" else "+ 排队",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.secondaryText,
                     )
@@ -2276,8 +2336,7 @@ private fun ComposerRightActionCluster(
             voiceState.phase == VoicePhase.LISTENING && voiceState.isLocked -> "voice_locked"
             voiceState.phase == VoicePhase.LISTENING -> "voice_holding"
             isRunning && !hasContent -> "stop"
-            isRunning && hasContent && supportsSteering -> "steer"
-            isRunning && hasContent -> "queue"
+            isRunning && hasContent -> runningSendModes.primaryAction
             hasContent -> "send"
             else -> "send_disabled"
         }
@@ -2355,16 +2414,28 @@ private fun ComposerRightActionCluster(
                         }
                     }
                     "steer" -> {
+                        val altMode = runningSendModes.alternateSendMode
                         Row(
                             modifier = Modifier
                                 .springPress(0.92f)
                                 .clip(actionOrbShape)
                                 .background(palette.accent)
                                 .then(if (isY2kWindow) Modifier.border(1.4.dp, Color.White.copy(alpha = 0.88f), actionOrbShape) else Modifier)
-                                .clickable {
-                                    orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSend("steer")
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onSend("steer")
+                                    },
+                                    onLongClick = altMode?.let { flipped ->
+                                        {
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            runningSendModes.alternateLabel?.let { label ->
+                                                Toast.makeText(clusterContext, "单次切换：$label", Toast.LENGTH_SHORT).show()
+                                            }
+                                            onSend(flipped)
+                                        }
+                                    },
+                                )
                                 .padding(horizontal = if (isT3MinimalComposer) 10.dp else 11.dp, vertical = if (isT3MinimalComposer) 6.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -2384,16 +2455,28 @@ private fun ComposerRightActionCluster(
                         }
                     }
                     "queue" -> {
+                        val altMode = runningSendModes.alternateSendMode
                         Row(
                             modifier = Modifier
                                 .springPress(0.92f)
                                 .clip(actionOrbShape)
                                 .background(palette.accent)
                                 .then(if (isY2kWindow) Modifier.border(1.4.dp, Color.White.copy(alpha = 0.88f), actionOrbShape) else Modifier)
-                                .clickable {
-                                    orbHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSend("follow_up")
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        orbHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSend("follow_up")
+                                    },
+                                    onLongClick = altMode?.let { flipped ->
+                                        {
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            runningSendModes.alternateLabel?.let { label ->
+                                                Toast.makeText(clusterContext, "单次切换：$label", Toast.LENGTH_SHORT).show()
+                                            }
+                                            onSend(flipped)
+                                        }
+                                    },
+                                )
                                 .padding(horizontal = if (isT3MinimalComposer) 10.dp else 11.dp, vertical = if (isT3MinimalComposer) 6.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),

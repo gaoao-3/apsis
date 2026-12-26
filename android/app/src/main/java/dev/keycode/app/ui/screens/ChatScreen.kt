@@ -662,6 +662,7 @@ fun ChatScreen(
             buildChatTimeline(messages = messages, liveStream = liveStream)
         }
     val latestTimelineItems = rememberUpdatedState(timelineItems)
+    val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
 
     // Parse markdown off the main thread as soon as a thread's messages land, so the first
     // frame of a newly opened conversation never pays for block splitting.
@@ -733,6 +734,22 @@ fun ChatScreen(
     LaunchedEffect(threadId, timelineItems.isNotEmpty()) {
         if (!hasInitialScrolled && timelineItems.isNotEmpty()) {
             hasInitialScrolled = true
+            if (state.preferences.openThreadAtLastUserMessage && !isThreadBusy) {
+                val targetIdx = dev.keycode.app.ui.components.findLastUserMessageListIndex(
+                    timelineItems = timelineItems,
+                    hasHistoryHeader = hasMoreHistory,
+                )
+                if (targetIdx != null) {
+                    programmaticScroll = true
+                    try {
+                        listState.scrollToItem(targetIdx)
+                    } finally {
+                        programmaticScroll = false
+                        stickToBottom = listState.isConversationAtBottom(tolerancePx = 64)
+                    }
+                    return@LaunchedEffect
+                }
+            }
             alignConversationToBottom()
         }
     }
@@ -834,6 +851,46 @@ fun ChatScreen(
     }
 
     val isStreaming = liveStream != null
+    val latestLiveStreamRef = rememberUpdatedState(liveStream)
+    val streamHapticsActive =
+        state.preferences.streamingHapticsEnabled && state.preferences.hapticFeedbackEnabled
+    LaunchedEffect(threadId, streamHapticsActive) {
+        if (!streamHapticsActive) return@LaunchedEffect
+        var seeded = false
+        var previousMark: dev.keycode.app.ui.components.StreamingMessageMark? = null
+        var lastTickAtMs = 0L
+        snapshotFlow {
+            val ls = latestLiveStreamRef.value
+            if (ls == null) {
+                null
+            } else {
+                val id = ls.activeMessageId?.takeIf { it.isNotBlank() } ?: "live:$threadId"
+                val len = ls.text.length + ls.thinking.length
+                if (len > 0) dev.keycode.app.ui.components.StreamingMessageMark(id = id, textLength = len) else null
+            }
+        }
+            .distinctUntilChanged()
+            .collect { latest ->
+                if (!seeded) {
+                    seeded = true
+                    previousMark = latest
+                    return@collect
+                }
+                val nowMs = SystemClock.uptimeMillis()
+                if (
+                    dev.keycode.app.ui.components.shouldTickStreamHaptic(
+                        previous = previousMark,
+                        latest = latest,
+                        lastTickAtMs = lastTickAtMs,
+                        nowMs = nowMs,
+                    )
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    lastTickAtMs = nowMs
+                }
+                previousMark = latest
+            }
+    }
     val keepScreenOn = state.preferences.keepScreenOnWhileStreaming && isStreaming
     DisposableEffect(keepScreenOn) {
         val window = (context as? Activity)?.window
@@ -1219,9 +1276,47 @@ fun ChatScreen(
                 )
             }
 
+            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, isAgyThread) {
+                if (isAgyThread) {
+                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
+                } else {
+                    emptyList()
+                }
+            }
+            val subagentEntries = remember(toolSubagentEntries, liveSubagents, isAgyThread) {
+                if (isAgyThread) {
+                    dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
+                } else {
+                    emptyList()
+                }
+            }
+            val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
+
             ChatScrollOverlay(
                 state = listState,
                 isStreaming = isStreaming,
+                isRunning = isThreadBusy,
+                runningStartedAtIso = dev.keycode.app.ui.components.resolveThreadTimerStartIso(
+                    runningStartedAt = thread?.runningStartedAt,
+                    updatedAt = thread?.updatedAt,
+                ),
+                runningSubagentCount = subagentEntries.count { it.isRunning },
+                queuedCount = daemonQueueItems.size + queuedForThread.size,
+                onOpenSubagents = if (subagentEntries.isNotEmpty()) {
+                    { expandedCapsuleDrawer = ExpandedCapsuleDrawer.SUBAGENTS }
+                } else {
+                    null
+                },
+                onAbort = if (isThreadBusy) {
+                    {
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching { store.api.abortThread(creds, threadId) }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onJumpToBottom = {
                     stickToBottom = true
                     scope.launch { alignConversationToBottom(animate = true) }
@@ -1272,23 +1367,6 @@ fun ChatScreen(
                 onToggleCanopyCollapsed = { canopyCollapsed = !canopyCollapsed },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-
-            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, isAgyThread) {
-                if (isAgyThread) {
-                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
-                } else {
-                    emptyList()
-                }
-            }
-            val subagentEntries = remember(toolSubagentEntries, liveSubagents, isAgyThread) {
-                if (isAgyThread) {
-                    dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
-                } else {
-                    emptyList()
-                }
-            }
-            val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
-            val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
 
             // agy 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
             LaunchedEffect(threadId, isAgyThread, isThreadBusy, toolSubagentEntries.size) {

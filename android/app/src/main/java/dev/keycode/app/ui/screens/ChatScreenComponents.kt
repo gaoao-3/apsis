@@ -673,11 +673,32 @@ private fun ChatTimelineList(
             dev.keycode.app.ui.components.computeHubStepPlanUiState(turns, detail?.todos.orEmpty())
         }
     }
+    val stableOnSaveHubPlan: suspend (String, String) -> Result<String> = remember(threadId) {
+        { relPath, markdown ->
+            val creds = store.currentCreds()
+            if (creds == null) {
+                Result.failure(IllegalStateException("尚未连接到开发主机"))
+            } else {
+                runCatching {
+                    val res = store.api.writeWorkspaceFile(
+                        creds = creds,
+                        threadId = threadId,
+                        relPath = relPath,
+                        content = markdown,
+                    )
+                    res.relativePath.ifBlank { relPath }
+                }
+            }
+        }
+    }
+    val hubPlanHeading = thread?.title?.takeIf { it.isNotBlank() } ?: "执行方案"
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
         dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
+        dev.keycode.app.ui.components.LocalHubPlanHeading provides hubPlanHeading,
+        dev.keycode.app.ui.components.LocalSaveHubPlanToWorkspace provides stableOnSaveHubPlan,
         dev.keycode.app.ui.components.LocalIsHubTransport provides isHubChannel,
         dev.keycode.app.ui.components.LocalOpenHubDiff provides stableOnOpenHubDiff,
         dev.keycode.app.ui.components.LocalFetchHubTurnDiffStats provides fetchHubTurnDiffStats,
@@ -779,7 +800,16 @@ private fun ChatTimelineList(
                     (if (isInsetChatStage) 12 else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14)) +
                         if (isRightThumbRail && !rightRailCollapsed && !isFolioStage && !isInsetChatStage) 52 else 0
                     ).dp,
-                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 24.dp else bottomBarHeightDp + 28.dp,
+                bottom = run {
+                    val workingCapsuleClearance =
+                        if (thread?.status == "running" || thread?.status == "waiting" || detail?.liveStream != null) {
+                            38.dp
+                        } else {
+                            0.dp
+                        }
+                    val baseBottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 24.dp else bottomBarHeightDp + 28.dp
+                    baseBottom + workingCapsuleClearance
+                },
             ),
             verticalArrangement = Arrangement.spacedBy(
                 (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,
@@ -1764,6 +1794,7 @@ private fun ChatComposerDockSection(
             context = context,
             threadId = threadId,
             thread = thread,
+            inputText = inputText,
             threadOutboxItems = threadOutboxItems,
             freshSessionArmed = freshSessionArmed,
             onFreshSessionArmedChange = onFreshSessionArmedChange,
@@ -1857,6 +1888,7 @@ private fun ChatComposerDockSection(
             onSelectAgyPermission = null,
             driver = currentDriver,
             supportsSteering = currentChannel?.capabilities?.steering ?: !isCliHarnessThread,
+            followUpBehavior = state.preferences.followUpBehavior,
             agyQuota = agyAccountInfo?.quota,
             onOpenAgyQuota = if (isAgyThread && agyAccountInfo != null) {
                 {
@@ -2004,6 +2036,7 @@ private fun ChatComposerDockSection(
                 { showComposerOrchestratorDialog = true }
             } else null,
             enterBehavior = state.preferences.composerEnterBehavior,
+            resizeImageAttachments = state.preferences.resizeImageAttachments,
             voiceConfig = state.preferences.toVoiceConfig(),
             stashedDraftCount = stashedDrafts.size,
             onStashCurrentDraft = {
@@ -2039,6 +2072,7 @@ private fun buildChatAttachedDrawerEntries(
     context: android.content.Context,
     threadId: String,
     thread: ThreadSummary?,
+    inputText: MutableState<String>,
     threadOutboxItems: List<OfflineOutboxItem>,
     freshSessionArmed: Boolean,
     onFreshSessionArmedChange: (Boolean) -> Unit,
@@ -2106,6 +2140,22 @@ private fun buildChatAttachedDrawerEntries(
                 ) {
                     QueuedMessagesDrawerRow(
                         items = daemonQueueItems,
+                        onEdit = { item ->
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.removeQueuedMessage(creds, threadId, item.id) }
+                                    .onSuccess { updated ->
+                                        onDaemonQueueItemsChange(updated)
+                                        val existing = inputText.value.trim()
+                                        val restored = item.text.trim()
+                                        if (restored.isNotEmpty()) {
+                                            inputText.value = if (existing.isEmpty()) restored else "$existing\n$restored"
+                                        }
+                                        Toast.makeText(context, "已拉回输入框编辑", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "拉回编辑失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
                         onSendNow = { itemId ->
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch

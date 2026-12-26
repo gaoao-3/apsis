@@ -197,6 +197,9 @@ import dev.keycode.app.ui.components.TurnChangedFilesStrip
 import dev.keycode.app.ui.components.extractTurnChangedFiles
 import dev.keycode.app.ui.components.parseAgyUsageReport
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.formatElapsedDuration
+import dev.keycode.app.ui.components.parseIsoTimestampMs
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.components.GlassActionButton
@@ -227,15 +230,42 @@ internal fun ChatScrollOverlay(
     onJumpToBottom: () -> Unit,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
+    isRunning: Boolean = false,
+    runningStartedAtIso: String? = null,
+    runningSubagentCount: Int = 0,
+    queuedCount: Int = 0,
+    onOpenSubagents: (() -> Unit)? = null,
+    onAbort: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val mono = LocalCodeFontFamily.current
 
     // A boolean derived state only invalidates this overlay when it actually flips.
     val scrolledAway by remember(state) {
         derivedStateOf {
             state.layoutInfo.totalItemsCount > 1 && !state.isConversationAtBottom(tolerancePx = 40)
         }
+    }
+
+    val workingActive = isRunning || isStreaming
+    val startedAtMs = remember(runningStartedAtIso, workingActive) {
+        if (workingActive) parseIsoTimestampMs(runningStartedAtIso) else null
+    }
+    var nowMs by remember(workingActive, startedAtMs) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(workingActive, startedAtMs) {
+        if (!workingActive || startedAtMs == null) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val elapsedText = if (workingActive && startedAtMs != null) {
+        formatElapsedDuration((nowMs - startedAtMs).coerceAtLeast(0L))
+    } else {
+        null
     }
 
     Box(modifier = modifier) {
@@ -245,8 +275,156 @@ internal fun ChatScrollOverlay(
         )
 
         val activePillRailDp = (LocalActiveThemePack.current?.layoutTokens?.chatHorizontalPaddingDp ?: 14).dp
+        val dark = palette.canvas.luminance() < 0.18f
+
+        // 运行态统一悬浮工作胶囊（状态呼吸点 + 实时等宽计时 + 子代理/队列微标 + 快捷停止，脱离底部时自然并列回底按钮）
         androidx.compose.animation.AnimatedVisibility(
-            visible = scrolledAway,
+            visible = workingActive,
+            enter = fadeIn(MotionTokens.FadeTween) +
+                scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.SnappyOrbSpring) +
+                slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
+            exit = fadeOut(MotionTokens.ExitFadeTween) +
+                scaleOut(targetScale = 0.90f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
+                slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = activePillRailDp, vertical = 10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
+                        .height(34.dp)
+                        .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                        .then(
+                            if (scrolledAway) {
+                                Modifier.clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onJumpToBottom()
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(start = 11.dp, end = if (onAbort != null) 6.dp else 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LivingStreamingDot(color = palette.accent)
+                    Text(
+                        text = if (isStreaming) "回复中" else "运行中",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = palette.foreground,
+                        maxLines = 1,
+                    )
+                    if (elapsedText != null) {
+                        Text(
+                            text = elapsedText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = mono,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                        )
+                    }
+                    if (runningSubagentCount > 0) {
+                        Text(
+                            text = "· ${runningSubagentCount} 子代理",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = palette.accent,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .then(
+                                    if (onOpenSubagents != null) {
+                                        Modifier.clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenSubagents()
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (queuedCount > 0) {
+                        Text(
+                            text = "· ${queuedCount} 排队",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                        )
+                    }
+                    if (onAbort != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .springPress(targetScale = 0.88f)
+                                .clip(CircleShape)
+                                .background(palette.dangerSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onAbort()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_kc_stop,
+                                size = 11.dp,
+                                tint = palette.danger,
+                            )
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = scrolledAway,
+                    enter = fadeIn(MotionTokens.FadeTween) +
+                        scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring),
+                    exit = fadeOut(MotionTokens.ExitFadeTween) +
+                        scaleOut(targetScale = 0.82f, animationSpec = tween(140, easing = MotionTokens.ColorOsExitEasing)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .springPress(targetScale = 0.90f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onJumpToBottom()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 空闲态脱离底部时保留右下角单颗极简回底按钮
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !workingActive && scrolledAway,
             enter = fadeIn(MotionTokens.FadeTween) +
                 scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring) +
                 slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
@@ -257,46 +435,23 @@ internal fun ChatScrollOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = activePillRailDp, bottom = 12.dp),
         ) {
-            val dark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
-                    .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
-                    .then(if (isStreaming) Modifier.height(34.dp) else Modifier.size(38.dp))
+                    .size(38.dp)
                     .springPress(targetScale = 0.90f)
                     .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onJumpToBottom()
-                    }
-                    .then(if (isStreaming) Modifier.padding(horizontal = 12.dp) else Modifier),
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                if (isStreaming) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LivingStreamingDot(color = palette.accent)
-                        Text(
-                            text = "正在回复",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "回到底部",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "回到底部",
-                        tint = palette.foreground,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "回到底部",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }

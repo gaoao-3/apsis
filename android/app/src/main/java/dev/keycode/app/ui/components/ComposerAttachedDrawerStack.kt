@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Sync
@@ -519,6 +520,7 @@ fun QueuedMessagesDrawerRow(
     onSendNow: (String) -> Unit,
     onRemove: (String) -> Unit,
     onClearAll: () -> Unit,
+    onEdit: ((QueuedMessageItem) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -627,8 +629,37 @@ fun QueuedMessagesDrawerRow(
                             color = palette.foreground.copy(alpha = 0.88f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (onEdit != null) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onEdit(item)
+                                            }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
+                        if (onEdit != null) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "拉回输入框编辑",
+                                tint = palette.secondaryText,
+                                modifier = Modifier
+                                    .springPress(0.88f)
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onEdit(item)
+                                    }
+                                    .padding(1.dp),
+                            )
+                        }
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
                             contentDescription = "立即插队发送",

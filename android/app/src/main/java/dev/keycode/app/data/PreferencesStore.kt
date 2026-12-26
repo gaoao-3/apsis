@@ -179,6 +179,14 @@ data class AppPreferences(
     val hideCompletedSideSubagents: Boolean = false,
     /** 抽屉线程行密度：compact（单行紧凑）/ detailed（双行折叠元信息）。 */
     val drawerRowDensity: String = "compact",
+    /** 运行中发送消息时的默认行为：steer（实时引导）/ queue（排队发送）；长按发送键可单次反转。 */
+    val followUpBehavior: String = "steer",
+    /** 打开会话时定位到用户最后一条消息置顶（便于从头阅读长回复）。 */
+    val openThreadAtLastUserMessage: Boolean = false,
+    /** AI 回复流式输出时按 320ms 节流轻触反馈。 */
+    val streamingHapticsEnabled: Boolean = false,
+    /** 发送图片附件前自动将最长边等比缩放至 2000px 以内。 */
+    val resizeImageAttachments: Boolean = true,
 ) {
     fun endpointCandidatesFor(environmentId: String?): List<String> {
         val id = environmentId?.trim().orEmpty()
@@ -266,6 +274,10 @@ class PreferencesStore(
         val HIDE_COMPLETED_SIDE_TODO = booleanPreferencesKey("hide_completed_side_todo")
         val HIDE_COMPLETED_SIDE_SUBAGENTS = booleanPreferencesKey("hide_completed_side_subagents")
         val DRAWER_ROW_DENSITY = stringPreferencesKey("drawer_row_density")
+        val FOLLOW_UP_BEHAVIOR = stringPreferencesKey("follow_up_behavior")
+        val OPEN_THREAD_AT_LAST_USER_MESSAGE = booleanPreferencesKey("open_thread_at_last_user_message")
+        val STREAMING_HAPTICS_ENABLED = booleanPreferencesKey("streaming_haptics_enabled")
+        val RESIZE_IMAGE_ATTACHMENTS = booleanPreferencesKey("resize_image_attachments")
     }
 
     val flow: Flow<AppPreferences> =
@@ -436,6 +448,10 @@ class PreferencesStore(
                 hideCompletedSideTodo = prefs[Keys.HIDE_COMPLETED_SIDE_TODO] ?: false,
                 hideCompletedSideSubagents = prefs[Keys.HIDE_COMPLETED_SIDE_SUBAGENTS] ?: false,
                 drawerRowDensity = prefs[Keys.DRAWER_ROW_DENSITY] ?: "compact",
+                followUpBehavior = prefs[Keys.FOLLOW_UP_BEHAVIOR] ?: "steer",
+                openThreadAtLastUserMessage = prefs[Keys.OPEN_THREAD_AT_LAST_USER_MESSAGE] ?: false,
+                streamingHapticsEnabled = prefs[Keys.STREAMING_HAPTICS_ENABLED] ?: false,
+                resizeImageAttachments = prefs[Keys.RESIZE_IMAGE_ATTACHMENTS] ?: true,
             )
         }
 
@@ -937,6 +953,23 @@ class PreferencesStore(
 
     suspend fun setVoiceWhisperPrompt(prompt: String) {
         context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_PROMPT] = prompt }
+    }
+
+    suspend fun setFollowUpBehavior(behavior: String) {
+        val clean = if (behavior.trim().equals("queue", ignoreCase = true)) "queue" else "steer"
+        context.keyCodeDataStore.edit { it[Keys.FOLLOW_UP_BEHAVIOR] = clean }
+    }
+
+    suspend fun setOpenThreadAtLastUserMessage(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.OPEN_THREAD_AT_LAST_USER_MESSAGE] = enabled }
+    }
+
+    suspend fun setStreamingHapticsEnabled(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.STREAMING_HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setResizeImageAttachments(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.RESIZE_IMAGE_ATTACHMENTS] = enabled }
     }
 
     private val outboxJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }

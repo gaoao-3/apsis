@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.components
 
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,21 +10,35 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -85,6 +100,9 @@ data class HubStepPlanUiState(
 )
 
 val LocalHubStepPlanUiState = compositionLocalOf { HubStepPlanUiState() }
+val LocalHubPlanHeading = compositionLocalOf { "执行方案" }
+val LocalSaveHubPlanToWorkspace =
+    compositionLocalOf<(suspend (relPath: String, markdown: String) -> Result<String>)?> { null }
 
 data class HubPlanToolSnapshot(
     val turnId: String,
@@ -367,9 +385,17 @@ fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
     if (state.items.isEmpty()) return
 
     val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val planHeading = LocalHubPlanHeading.current
+    val savePlanToWorkspace = LocalSaveHubPlanToWorkspace.current
     val muted = palette.secondaryText
     val foreground = palette.foreground
     val errorColor = palette.danger
+    var showSaveDialog by rememberSaveable(state.anchorTurnId) { mutableStateOf(false) }
+    var savePathInput by rememberSaveable(state.anchorTurnId) { mutableStateOf("plan.md") }
+    var savingPlan by remember { mutableStateOf(false) }
     // `mUc` counts: skipped excluded from denominator `total`.
     var done = 0
     var skipped = 0
@@ -428,7 +454,6 @@ fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)
-                    .padding(vertical = 6.dp)
                     .clip(shape)
                     .border(1.dp, borderColor, shape)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -465,8 +490,136 @@ fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
                         )
                     }
                 }
+                HorizontalDivider(color = borderColor, thickness = 0.75.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val md = formatHubStepPlanAsMarkdown(state.items, heading = planHeading)
+                                copyPlainTextToClipboard(
+                                    context = context,
+                                    text = md,
+                                    label = "Plan",
+                                    toastMessage = "已复制计划 Markdown",
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制计划",
+                            tint = muted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "复制",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = muted,
+                        )
+                    }
+                    if (savePlanToWorkspace != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showSaveDialog = true
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Save,
+                                contentDescription = "保存到工作区",
+                                tint = palette.onAccentSoft,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "保存到工作区",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onAccentSoft,
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showSaveDialog && savePlanToWorkspace != null) {
+        val sanitized = sanitizePlanRelativePath(savePathInput)
+        AlertDialog(
+            onDismissRequest = { if (!savingPlan) showSaveDialog = false },
+            title = { Text("保存计划到工作区") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "将以标准 Markdown 任务清单写入当前会话工作区相对路径。",
+                        fontSize = 13.sp,
+                        color = muted,
+                    )
+                    OutlinedTextField(
+                        value = savePathInput,
+                        onValueChange = { savePathInput = it },
+                        label = { Text("相对路径") },
+                        placeholder = { Text("plan.md") },
+                        singleLine = true,
+                        isError = savePathInput.isNotBlank() && sanitized == null,
+                        supportingText = if (savePathInput.isNotBlank() && sanitized == null) {
+                            { Text("请输入工作区内的有效相对路径（不可含 ..）") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !savingPlan && sanitized != null,
+                    onClick = {
+                        val relPath = sanitized ?: return@TextButton
+                        val markdown = formatHubStepPlanAsMarkdown(state.items, heading = planHeading)
+                        savingPlan = true
+                        scope.launch {
+                            savePlanToWorkspace(relPath, markdown)
+                                .onSuccess { savedPath ->
+                                    savingPlan = false
+                                    showSaveDialog = false
+                                    Toast.makeText(context, "已保存到 $savedPath", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { err ->
+                                    savingPlan = false
+                                    Toast.makeText(context, err.message ?: "保存计划失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                ) {
+                    Text(if (savingPlan) "保存中…" else "保存")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !savingPlan,
+                    onClick = { showSaveDialog = false },
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 

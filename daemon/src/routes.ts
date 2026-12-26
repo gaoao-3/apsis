@@ -2668,6 +2668,14 @@ export function createApiRouter(ctx: AppContext): Hono {
       }
     }
 
+    const initialModelSpec = ctx.engines.normalizeInitialModelAndThinking({
+      channelId: resolvedChannel.id,
+      engine,
+      provider: body.provider ?? project?.defaultProvider ?? resolvedChannel.config.defaultProvider ?? null,
+      modelId: body.modelId ?? project?.defaultModelId ?? resolvedChannel.config.defaultModelId ?? null,
+      thinkingLevel: body.thinkingLevel ?? resolvedChannel.config.defaultThinkingLevel ?? null,
+    });
+
     const thread = ctx.db.createThread({
       id: tempId,
       projectId: project?.id ?? null,
@@ -2675,9 +2683,9 @@ export function createApiRouter(ctx: AppContext): Hono {
       cwd,
       worktreePath,
       branch,
-      provider: body.provider ?? project?.defaultProvider ?? resolvedChannel.config.defaultProvider ?? null,
-      modelId: body.modelId ?? project?.defaultModelId ?? resolvedChannel.config.defaultModelId ?? null,
-      thinkingLevel: body.thinkingLevel ?? resolvedChannel.config.defaultThinkingLevel ?? "medium",
+      provider: initialModelSpec.provider,
+      modelId: initialModelSpec.modelId,
+      thinkingLevel: initialModelSpec.thinkingLevel,
       engine,
       channelId: resolvedChannel.id,
       agyAccount: resolvedAgyAccount,

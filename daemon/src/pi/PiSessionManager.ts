@@ -429,6 +429,13 @@ export class PiSessionManager {
       const exact = this.cachedRawModels.get(`${provider}/${modelId}`);
       if (exact) return exact;
     }
+    if (modelId) {
+      const resolved = resolveModelRef(this.cachedModels, provider, modelId);
+      if (resolved) {
+        const mapped = this.cachedRawModels.get(`${resolved.provider}/${resolved.id}`);
+        if (mapped) return mapped;
+      }
+    }
     return undefined;
   }
 
@@ -1006,7 +1013,14 @@ export class PiSessionManager {
         clampPiThinkingLevel(input.thinkingLevel, managed.availableThinkingLevels) ??
         input.thinkingLevel;
       await managed.proc.call("set_thinking_level", { level: targetLevel });
-      this.db.updateThread(input.threadId, { thinkingLevel: targetLevel });
+      const stateAfter = await managed.proc
+        .call<Record<string, unknown>>("get_state", {}, 4_000)
+        .catch(() => null);
+      const appliedLevel =
+        typeof stateAfter?.thinkingLevel === "string"
+          ? (stateAfter.thinkingLevel as ThinkingLevel)
+          : targetLevel;
+      this.db.updateThread(input.threadId, { thinkingLevel: appliedLevel });
     }
 
     this.broadcastShellSnapshot();

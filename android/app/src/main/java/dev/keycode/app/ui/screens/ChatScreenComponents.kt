@@ -1928,34 +1928,11 @@ private fun ChatComposerDockSection(
                 }
             },
             onSelectThinking = { lv ->
-                val prevThread = thread
-                val prevLevels = detail?.availableThinkingLevels
-                store.applyLocalModelThinkingUpdate(threadId = threadId, thinkingLevel = lv)
                 scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.updateModelAndThinking(
-                            creds = creds,
-                            threadId = threadId,
-                            thinkingLevel = lv,
-                        )
-                    }.onSuccess { res ->
-                        store.applyLocalModelThinkingUpdate(
-                            threadId = threadId,
-                            thinkingLevel = res.thread?.thinkingLevel ?: lv,
-                            availableThinkingLevels = res.availableThinkingLevels,
-                            updatedThread = res.thread,
-                        )
-                    }.onFailure {
-                        if (prevThread != null) {
-                            store.applyLocalModelThinkingUpdate(
-                                threadId = threadId,
-                                availableThinkingLevels = prevLevels,
-                                updatedThread = prevThread,
-                            )
+                    store.updateThreadThinking(threadId = threadId, level = lv)
+                        .onFailure {
+                            Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
-                    }
                 }
             },
             onOpenContextSheet = onShowContextSheet,
@@ -2652,34 +2629,11 @@ private fun ChatEngineAndModelModals(
             thinkingLevel = thread?.thinkingLevel ?: "medium",
             thinkingLevels = detail?.availableThinkingLevels.orEmpty(),
             onSelectThinking = { lv ->
-                val prevThread = thread
-                val prevLevels = detail?.availableThinkingLevels
-                store.applyLocalModelThinkingUpdate(threadId = threadId, thinkingLevel = lv)
                 scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching {
-                        store.api.updateModelAndThinking(
-                            creds = creds,
-                            threadId = threadId,
-                            thinkingLevel = lv,
-                        )
-                    }.onSuccess { res ->
-                        store.applyLocalModelThinkingUpdate(
-                            threadId = threadId,
-                            thinkingLevel = res.thread?.thinkingLevel ?: lv,
-                            availableThinkingLevels = res.availableThinkingLevels,
-                            updatedThread = res.thread,
-                        )
-                    }.onFailure {
-                        if (prevThread != null) {
-                            store.applyLocalModelThinkingUpdate(
-                                threadId = threadId,
-                                availableThinkingLevels = prevLevels,
-                                updatedThread = prevThread,
-                            )
+                    store.updateThreadThinking(threadId = threadId, level = lv)
+                        .onFailure {
+                            Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
-                    }
                 }
             },
             onSwitchChannel = {

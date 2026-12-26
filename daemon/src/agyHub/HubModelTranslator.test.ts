@@ -60,4 +60,10 @@ test("HubModelTranslator maps family ids, slugs and thinking levels to valid pla
   // Unknown model falls back safely to default (never stale M318)
   assert.notEqual(tr.resolvePlanModel("gemini-3.8-flash"), "MODEL_PLACEHOLDER_M318");
   assert.equal(tr.resolvePlanModel(null, "medium"), "MODEL_PLACEHOLDER_M537");
+
+  // When defaultPlanModel itself belongs to a thinking family (not Orchestrator), null requestedModelId still honors thinkingLevel!
+  tr.setDefaultPlanModel("MODEL_PLACEHOLDER_M532"); // gemini-4-neon-high
+  assert.equal(tr.resolvePlanModel(null, "low"), "MODEL_PLACEHOLDER_M534");
+  assert.equal(tr.resolvePlanModel(null, "medium"), "MODEL_PLACEHOLDER_M533");
+  assert.equal(tr.resolvePlanModel(null, "high"), "MODEL_PLACEHOLDER_M532");
 });

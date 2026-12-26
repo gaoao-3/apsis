@@ -263,7 +263,16 @@ export class EngineRouter {
     const enteringPi = summary.engine !== "pi" && targetEngine === "pi";
     const piSaved = this.db.getPiModelSelection(threadId);
     const channelDefaultProvider = resolvedChannel?.config.defaultProvider ?? null;
-    const channelDefaultModelId = resolvedChannel?.config.defaultModelId ?? null;
+    const rawChannelDefaultModelId = resolvedChannel?.config.defaultModelId ?? null;
+    const normalizedHubDefaults =
+      targetIsHub && this.agyHub
+        ? this.agyHub.normalizeInitialModelAndThinking({
+            modelId: !sameEngine || !sameChannel ? rawChannelDefaultModelId : summary.modelId,
+            thinkingLevel: !sameChannel ? (resolvedChannel?.config.defaultThinkingLevel ?? null) : summary.thinkingLevel,
+            channelId: targetChannelId,
+          })
+        : null;
+    const channelDefaultModelId = normalizedHubDefaults ? normalizedHubDefaults.modelId : rawChannelDefaultModelId;
     const targetSupportsModes = targetEngine === "agy" || isCliHarness(targetEngine);
 
     this.db.updateThread(threadId, {
@@ -284,9 +293,11 @@ export class EngineRouter {
       ...(targetSupportsModes && !sameChannel && resolvedChannel?.config.defaultPermission
         ? { agyPermission: resolvedChannel.config.defaultPermission }
         : {}),
-      ...(!sameChannel && resolvedChannel?.config.defaultThinkingLevel
-        ? { thinkingLevel: resolvedChannel.config.defaultThinkingLevel }
-        : {}),
+      ...(normalizedHubDefaults && (!sameEngine || !sameChannel)
+        ? { thinkingLevel: normalizedHubDefaults.thinkingLevel }
+        : !sameChannel && resolvedChannel?.config.defaultThinkingLevel
+          ? { thinkingLevel: resolvedChannel.config.defaultThinkingLevel }
+          : {}),
       contextSeed: seed,
       status: "idle",
       lastError: null,
@@ -305,7 +316,7 @@ export class EngineRouter {
               modelId: summary.modelId ?? channelDefaultModelId,
             }
           : {
-              provider: isCliHarness(targetEngine) ? targetEngine : null,
+              provider: isCliHarness(targetEngine) ? targetEngine : targetEngine === "agy" ? "agy" : null,
               modelId: !sameEngine || !sameChannel ? channelDefaultModelId : summary.modelId,
             }),
     });
@@ -313,6 +324,36 @@ export class EngineRouter {
     const updated = this.db.getThreadSummary(threadId);
     if (!updated) throw new Error("会话不存在");
     return updated;
+  }
+
+  normalizeInitialModelAndThinking(input: {
+    readonly channelId?: string | null;
+    readonly engine: ThreadEngine;
+    readonly provider?: string | null;
+    readonly modelId?: string | null;
+    readonly thinkingLevel?: ThinkingLevel | null;
+  }): {
+    readonly provider: string | null;
+    readonly modelId: string | null;
+    readonly thinkingLevel: ThinkingLevel;
+  } {
+    if (input.engine === "agy" && this.isHubChannel(input.channelId) && this.agyHub) {
+      const norm = this.agyHub.normalizeInitialModelAndThinking({
+        modelId: input.modelId,
+        thinkingLevel: input.thinkingLevel,
+        channelId: input.channelId,
+      });
+      return {
+        provider: input.provider ?? (norm.modelId ? "agy" : null),
+        modelId: norm.modelId,
+        thinkingLevel: norm.thinkingLevel,
+      };
+    }
+    return {
+      provider: input.provider ?? null,
+      modelId: input.modelId ?? null,
+      thinkingLevel: input.thinkingLevel ?? "medium",
+    };
   }
 
   engineFor(threadId: string): ThreadEngine {

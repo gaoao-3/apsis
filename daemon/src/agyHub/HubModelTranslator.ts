@@ -322,10 +322,17 @@ export class HubModelTranslator {
       }
     }
 
-    return (
+    const fallbackPlanModel =
       this.defaultPlanModel ??
-      (this.entries.length > 0 ? this.entries[0]!.planModel : DEFAULT_FALLBACK_PLAN_MODEL)
-    );
+      (this.entries.length > 0 ? this.entries[0]!.planModel : DEFAULT_FALLBACK_PLAN_MODEL);
+    if (normalizedThinking) {
+      const fallbackEntry = this.byPlanModel.get(fallbackPlanModel);
+      if (fallbackEntry && fallbackEntry.thinking !== null) {
+        const overridden = this.resolveFamilyPlanModel(fallbackEntry.family, normalizedThinking);
+        if (overridden) return overridden;
+      }
+    }
+    return fallbackPlanModel;
   }
 
   /** Canonical hub modelId slug for storage on ThreadSummary. */

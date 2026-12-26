@@ -2034,7 +2034,9 @@ export class AgySessionManager {
    * 更老的版本把它编码在模型 id 后缀里，那时这里就没有档位可选。
    */
   private extractThinkingLevels(configOptions: readonly AcpConfigOption[]): readonly ThinkingLevel[] {
-    const option = configOptions.find((candidate) => candidate.category === "thought_level");
+    const option = configOptions.find(
+      (candidate) => candidate.category === "thought_level" || candidate.id === "thought_level",
+    );
     const values = flattenAcpConfigOptionChoices(option).map((entry) => entry.value);
     return values.filter((value): value is ThinkingLevel => VALID_THINKING_LEVELS.has(value));
   }
@@ -2075,7 +2077,9 @@ export class AgySessionManager {
   private extractCurrentThinkingLevel(
     configOptions: readonly AcpConfigOption[],
   ): ThinkingLevel | null {
-    const value = configOptions.find((option) => option.category === "thought_level")?.currentValue;
+    const value = configOptions.find(
+      (option) => option.category === "thought_level" || option.id === "thought_level",
+    )?.currentValue;
     return value && VALID_THINKING_LEVELS.has(value) ? (value as ThinkingLevel) : null;
   }
 

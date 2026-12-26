@@ -1356,20 +1356,6 @@ private fun ChannelEditorSheet(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("默认思考深度（可选）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val levels = listOf("", "off", "low", "medium", "high", "xhigh")
-                    levels.forEach { lvl ->
-                        FilterChip(
-                            selected = defaultThinkingLevel == lvl,
-                            onClick = { defaultThinkingLevel = lvl },
-                            label = { Text(if (lvl.isEmpty()) "不指定" else lvl) },
-                        )
-                    }
-                }
             } else {
                 OutlinedTextField(
                     value = defaultModelId,
@@ -1406,6 +1392,25 @@ private fun ChannelEditorSheet(
                             )
                         }
                     }
+                }
+            }
+
+            Text("默认思考深度（可选）", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val levels = when (driver) {
+                    "agy", "codex" -> listOf("", "low", "medium", "high", "xhigh")
+                    "claude" -> listOf("", "off", "low", "medium", "high", "max")
+                    else -> listOf("", "off", "low", "medium", "high", "xhigh", "max")
+                }
+                levels.forEach { lvl ->
+                    FilterChip(
+                        selected = defaultThinkingLevel == lvl,
+                        onClick = { defaultThinkingLevel = lvl },
+                        label = { Text(if (lvl.isEmpty()) "不指定" else lvl) },
+                    )
                 }
             }
 

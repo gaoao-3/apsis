@@ -182,6 +182,10 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    /** Per-thread sequence + in-flight override preventing WS snapshots or older RPCs from snapping thinking depth back. */
+    private val thinkingUpdateSeq = ConcurrentHashMap<String, AtomicInteger>()
+    private val inFlightThinkingOverride = ConcurrentHashMap<String, Pair<Int, String>>()
+
     /** 列表快照自适应合帧，避免流式心跳与侧栏/转场动画争抢主线程重组预算。 */
     private val shellSnapshotCoalescer = SingleAdaptiveCoalescer<List<ThreadSummary>>(
         scheduler = KeyCodeMotionScheduler.Global,
@@ -189,21 +193,89 @@ class KeyCodeStore(private val appContext: Context) {
         baseWindowMs = 32L,
     ) { list ->
         var nextActiveDetail: ThreadDetail? = null
+        var refreshLevelsForThreadId: String? = null
+        val adjustedList = list.map { t ->
+            val override = inFlightThinkingOverride[t.id]
+            if (override != null && t.thinkingLevel != override.second) {
+                t.copy(thinkingLevel = override.second)
+            } else {
+                t
+            }
+        }
         _state.update { st ->
             val activeDetail = st.activeThreadDetail
-            val updatedThread = activeDetail?.let { d -> list.find { it.id == d.thread.id } }
+            val updatedThread = activeDetail?.let { d -> adjustedList.find { it.id == d.thread.id } }
             val nextDetail = if (activeDetail != null && updatedThread != null) {
+                if (updatedThread.modelId != activeDetail.thread.modelId) {
+                    refreshLevelsForThreadId = updatedThread.id
+                }
                 activeDetail.copy(thread = updatedThread).also { nextActiveDetail = it }
             } else {
                 activeDetail
             }
             st.copy(
-                threads = list.filter { it.archivedAt == null },
+                threads = adjustedList.filter { it.archivedAt == null },
                 activeThreadDetail = nextDetail,
             )
         }
         nextActiveDetail?.let { cacheThreadDetail(it) }
+        refreshLevelsForThreadId?.let { tid ->
+            if (!inFlightThinkingOverride.containsKey(tid)) {
+                scope.launch { openThread(tid) }
+            }
+        }
         syncKeepAliveService()
+    }
+
+    /**
+     * Race-proof thinking depth update: optimistically updates UI & cache at 0ms, shields against
+     * intervening WS `shell.snapshot` bounce while in flight, drops stale out-of-order responses,
+     * and rolls back cleanly if the latest request fails.
+     */
+    suspend fun updateThreadThinking(
+        threadId: String,
+        level: String,
+    ): Result<KeyCodeApi.ModelThinkingUpdateResult> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("未连接宿主机"))
+        val seq = thinkingUpdateSeq.computeIfAbsent(threadId) { AtomicInteger(0) }.incrementAndGet()
+        val prevDetail = _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId }
+        val prevThread = prevDetail?.thread ?: _state.value.threads.find { it.id == threadId }
+        val prevLevels = prevDetail?.availableThinkingLevels
+        val token = seq to level
+        inFlightThinkingOverride[threadId] = token
+        applyLocalModelThinkingUpdate(threadId = threadId, thinkingLevel = level)
+
+        val result = runCatching {
+            api.updateModelAndThinking(
+                creds = creds,
+                threadId = threadId,
+                thinkingLevel = level,
+            )
+        }
+
+        val isLatest = thinkingUpdateSeq[threadId]?.get() == seq
+        inFlightThinkingOverride.remove(threadId, token)
+        if (!isLatest) {
+            return result
+        }
+
+        result.onSuccess { res ->
+            applyLocalModelThinkingUpdate(
+                threadId = threadId,
+                thinkingLevel = res.thread?.thinkingLevel ?: level,
+                availableThinkingLevels = res.availableThinkingLevels,
+                updatedThread = res.thread,
+            )
+        }.onFailure {
+            if (prevThread != null) {
+                applyLocalModelThinkingUpdate(
+                    threadId = threadId,
+                    availableThinkingLevels = prevLevels,
+                    updatedThread = prevThread,
+                )
+            }
+        }
+        return result
     }
 
     /**

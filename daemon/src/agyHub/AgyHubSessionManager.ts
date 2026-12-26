@@ -281,13 +281,39 @@ export class AgyHubSessionManager {
     return null;
   }
 
+  private resolveDefaultModelForChannel(channelId?: string | null): string | null {
+    const ch = this.channels?.getChannel(channelId ?? this.channelId);
+    const configured = ch?.config.defaultModelId?.trim();
+    return configured || this.defaultModelIdHint;
+  }
+
+  /**
+   * Splits a possibly-suffixed Hub modelId (e.g. legacy channel default "gemini-4-neon-medium")
+   * into a clean family modelId ("gemini-4-neon") + fallback thinkingLevel ("medium").
+   */
+  normalizeInitialModelAndThinking(input: {
+    readonly modelId?: string | null;
+    readonly thinkingLevel?: ThinkingLevel | null;
+    readonly channelId?: string | null;
+  }): { readonly modelId: string | null; readonly thinkingLevel: ThinkingLevel } {
+    const rawModel = input.modelId?.trim() || this.resolveDefaultModelForChannel(input.channelId);
+    const family = rawModel ? (this.translator.familyModelId(rawModel) ?? rawModel) : null;
+    const extracted = rawModel ? this.translator.extractThinkingFromModelId(rawModel) : null;
+    const supported = this.translator.getAvailableThinkingLevels(family);
+    const desired = input.thinkingLevel ?? extracted ?? "medium";
+    const resolvedThinking =
+      supported.length > 0
+        ? (clampHubThinkingLevel(desired, supported) ?? desired)
+        : desired;
+    return {
+      modelId: family,
+      thinkingLevel: resolvedThinking,
+    };
+  }
+
   getAvailableThinkingLevels(threadId?: string): readonly ThinkingLevel[] {
     const summary = threadId ? this.db.getThreadSummary(threadId) : null;
-    const channelDefault =
-      summary?.channelId
-        ? this.channels?.getChannel(summary.channelId)?.config.defaultModelId ?? null
-        : null;
-    const activeModel = summary?.modelId ?? channelDefault ?? this.defaultModelIdHint;
+    const activeModel = summary?.modelId ?? this.resolveDefaultModelForChannel(summary?.channelId);
     return this.translator.getAvailableThinkingLevels(activeModel);
   }
 
@@ -511,7 +537,7 @@ export class AgyHubSessionManager {
     const orchSettings = loadHubOrchestratorSettings(this.db);
     const orchState = await this.getOrchestratorSettingsState(false).catch(() => null);
     const dispatch = resolveOrchestratorDispatch({
-      requestedModelId: summary.modelId ?? this.defaultModelIdHint,
+      requestedModelId: summary.modelId ?? this.resolveDefaultModelForChannel(summary.channelId),
       thinkingLevel: summary.thinkingLevel,
       translator: this.translator,
       settings: orchSettings,
@@ -792,11 +818,7 @@ export class AgyHubSessionManager {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
     await this.refreshModelCatalog(false).catch(() => undefined);
-    const channelDefault =
-      summary.channelId
-        ? this.channels?.getChannel(summary.channelId)?.config.defaultModelId ?? null
-        : null;
-    const currentModel = summary.modelId ?? channelDefault ?? this.defaultModelIdHint;
+    const currentModel = summary.modelId ?? this.resolveDefaultModelForChannel(summary.channelId);
     const family = this.translator.familyModelId(currentModel);
     const supported = this.translator.getAvailableThinkingLevels(family);
     if (supported.length === 0) {
@@ -1189,7 +1211,10 @@ export class AgyHubSessionManager {
     this.slashCommandsPromise = (async () => {
       try {
         await this.refreshModelCatalog(false).catch(() => undefined);
-        const planModel = this.translator.resolvePlanModel(this.defaultModelIdHint, "medium");
+        const planModel = this.translator.resolvePlanModel(
+          this.resolveDefaultModelForChannel(this.channelId),
+          "medium",
+        );
         const raw = await this.client.getSlashCommands({
           cascadeConfig: {
             plannerConfig: {
@@ -2417,7 +2442,11 @@ export class AgyHubSessionManager {
 
     await sub.subagentRegistry.ensureActiveChildStream(cleanChild);
     await this.refreshModelCatalog(false).catch(() => undefined);
-    const planModel = this.translator.resolvePlanModel(summary.modelId ?? this.defaultModelIdHint, summary.thinkingLevel) ?? undefined;
+    const planModel =
+      this.translator.resolvePlanModel(
+        summary.modelId ?? this.resolveDefaultModelForChannel(summary.channelId),
+        summary.thinkingLevel,
+      ) ?? undefined;
     await this.client.sendUserCascadeMessage({
       cascadeId: cleanChild,
       items: [{ text: clean }],
@@ -3267,14 +3296,15 @@ export class AgyHubSessionManager {
     sideId: string,
     text: string,
   ): Promise<void> {
+    await this.refreshModelCatalog(false).catch(() => undefined);
     const planModel = this.translator.resolvePlanModel(
-      summary.modelId ?? this.defaultModelIdHint,
+      summary.modelId ?? this.resolveDefaultModelForChannel(summary.channelId),
       summary.thinkingLevel,
     );
     const cpSettings = loadHubControlPlaneSettings(this.db);
     const plannerConfig = applyControlPlaneToPlannerConfig(
       {
-        ...(planModel ? { requestedModel: { model: planModel } } : {}),
+        ...(planModel ? { planModel } : {}),
         conversational: { plannerMode: "CONVERSATIONAL_PLANNER_MODE_DEFAULT", agenticMode: false },
       },
       cpSettings,

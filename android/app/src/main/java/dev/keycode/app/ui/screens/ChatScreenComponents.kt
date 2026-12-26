@@ -1519,6 +1519,7 @@ internal fun ChatBottomDockContainer(
     onRetryLoading: () -> Unit,
     onOpenSubagent: (String) -> Unit,
     onShowAgyQuotaSheet: () -> Unit,
+    onShowModelPicker: () -> Unit = {},
     onShowContextSheet: () -> Unit,
     onShowPromptStashSheet: () -> Unit,
     onAnnotateAttachment: (AttachmentRef) -> Unit,
@@ -1632,6 +1633,7 @@ internal fun ChatBottomDockContainer(
             onTriggerScrollToBottom = onTriggerScrollToBottom,
             onRetryLoading = onRetryLoading,
             onOpenSubagent = onOpenSubagent,
+            onShowModelPicker = onShowModelPicker,
             onShowContextSheet = onShowContextSheet,
             onShowPromptStashSheet = onShowPromptStashSheet,
             onAnnotateAttachment = onAnnotateAttachment,
@@ -1695,6 +1697,7 @@ private fun ChatComposerDockSection(
     onTriggerScrollToBottom: () -> Unit,
     onRetryLoading: () -> Unit,
     onOpenSubagent: (String) -> Unit,
+    onShowModelPicker: () -> Unit = {},
     onShowContextSheet: () -> Unit,
     onShowPromptStashSheet: () -> Unit,
     onAnnotateAttachment: (AttachmentRef) -> Unit,
@@ -1787,6 +1790,7 @@ private fun ChatComposerDockSection(
         val threadOutboxItems = remember(state.offlineOutbox, threadId) {
             state.offlineOutbox.filter { it.threadId == threadId }
         }
+        var autoResumeBusy by remember(threadId) { mutableStateOf(false) }
         val attachedDrawerEntries = buildChatAttachedDrawerEntries(
             store = store,
             state = state,
@@ -1800,6 +1804,10 @@ private fun ChatComposerDockSection(
             onFreshSessionArmedChange = onFreshSessionArmedChange,
             daemonQueueItems = daemonQueueItems,
             onDaemonQueueItemsChange = onDaemonQueueItemsChange,
+            autoResumeBusy = autoResumeBusy,
+            onAutoResumeBusyChange = { autoResumeBusy = it },
+            onShowModelPicker = onShowModelPicker,
+            onTriggerScrollToBottom = onTriggerScrollToBottom,
             onRetryLoading = onRetryLoading,
         )
 
@@ -2078,6 +2086,10 @@ private fun buildChatAttachedDrawerEntries(
     onFreshSessionArmedChange: (Boolean) -> Unit,
     daemonQueueItems: List<DaemonQueuedMessageItem>,
     onDaemonQueueItemsChange: (List<DaemonQueuedMessageItem>) -> Unit,
+    autoResumeBusy: Boolean = false,
+    onAutoResumeBusyChange: (Boolean) -> Unit = {},
+    onShowModelPicker: () -> Unit = {},
+    onTriggerScrollToBottom: () -> Unit = {},
     onRetryLoading: () -> Unit,
 ): List<ComposerDrawerEntry> {
     val pendingRequest = thread?.pendingRequest
@@ -2183,6 +2195,101 @@ private fun buildChatAttachedDrawerEntries(
                                     .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
                             }
                         },
+                    )
+                },
+            )
+        }
+        val autoResumeState = thread?.autoResume
+        if (autoResumeState != null && thread.status != "running" && thread.status != "waiting") {
+            add(
+                ComposerDrawerEntry(
+                    id = "auto-resume:${autoResumeState.armed}:${autoResumeState.updatedAt}",
+                    group = ComposerDrawerGroup.ATTENTION,
+                    tone = if (autoResumeState.armed) ComposerDrawerTone.DEFAULT else ComposerDrawerTone.WARNING,
+                ) {
+                    dev.keycode.app.ui.components.AutoResumeDrawerRow(
+                        autoResume = autoResumeState,
+                        busy = autoResumeBusy,
+                        onArmWithReset = {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                onAutoResumeBusyChange(true)
+                                runCatching {
+                                    store.api.armThreadAutoResume(
+                                        creds = creds,
+                                        threadId = threadId,
+                                        resumeAt = autoResumeState.resetAt,
+                                    )
+                                }.onSuccess {
+                                    store.openThread(threadId)
+                                    Toast.makeText(context, "已武装到点自动续跑", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "设置自动续跑失败", Toast.LENGTH_SHORT).show()
+                                }
+                                onAutoResumeBusyChange(false)
+                            }
+                        },
+                        onArmDelayMinutes = { mins ->
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                onAutoResumeBusyChange(true)
+                                runCatching {
+                                    store.api.armThreadAutoResume(
+                                        creds = creds,
+                                        threadId = threadId,
+                                        delayMinutes = mins,
+                                    )
+                                }.onSuccess {
+                                    store.openThread(threadId)
+                                    Toast.makeText(context, "已武装 $mins 分钟后自动续跑", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "设置自动续跑失败", Toast.LENGTH_SHORT).show()
+                                }
+                                onAutoResumeBusyChange(false)
+                            }
+                        },
+                        onCancelArm = {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                onAutoResumeBusyChange(true)
+                                runCatching {
+                                    store.api.cancelThreadAutoResume(creds, threadId, dismiss = false)
+                                }.onSuccess {
+                                    store.openThread(threadId)
+                                    Toast.makeText(context, "已取消自动续跑", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "取消失败", Toast.LENGTH_SHORT).show()
+                                }
+                                onAutoResumeBusyChange(false)
+                            }
+                        },
+                        onDismiss = {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                onAutoResumeBusyChange(true)
+                                runCatching {
+                                    store.api.cancelThreadAutoResume(creds, threadId, dismiss = true)
+                                }.onSuccess {
+                                    store.openThread(threadId)
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "忽略失败", Toast.LENGTH_SHORT).show()
+                                }
+                                onAutoResumeBusyChange(false)
+                            }
+                        },
+                        onRetryNow = {
+                            val retryPrompt = autoResumeState.prompt.ifBlank { "继续完成刚才未完成的任务" }
+                            onTriggerScrollToBottom()
+                            scope.launch {
+                                store.currentCreds()?.let { creds ->
+                                    runCatching { store.api.cancelThreadAutoResume(creds, threadId, dismiss = true) }
+                                }
+                            }
+                            store.sendOptimistic(threadId, retryPrompt, "auto", emptyList()) { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onSwitchModel = onShowModelPicker,
                     )
                 },
             )

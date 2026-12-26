@@ -102,6 +102,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -184,15 +187,21 @@ import dev.keycode.app.ui.components.DslRecentThreadItem
 import dev.keycode.app.ui.components.DrawerInboxFilter
 import dev.keycode.app.ui.components.DrawerRowDensity
 import dev.keycode.app.ui.components.DrawerSwipeAction
+import dev.keycode.app.ui.components.LocalProjectFaviconAuth
 import dev.keycode.app.ui.components.ProjectAvatarBadge
+import dev.keycode.app.ui.components.ProjectFaviconAuth
+import dev.keycode.app.ui.components.SnoozePreset
 import dev.keycode.app.ui.components.ThreadRowDisplayConfig
 import dev.keycode.app.ui.components.ThreadRowMetaLine
 import dev.keycode.app.ui.components.ThreadRowMetaSlot
 import dev.keycode.app.ui.components.ThreadRowStatusSlot
 import dev.keycode.app.ui.components.clampDrawerSwipeOffset
 import dev.keycode.app.ui.components.computeDrawerInboxFilterCounts
+import dev.keycode.app.ui.components.computeSnoozeTarget
 import dev.keycode.app.ui.components.filterDrawerInboxThreads
+import dev.keycode.app.ui.components.formatSnoozeRemaining
 import dev.keycode.app.ui.components.highlightMatches
+import dev.keycode.app.ui.components.isThreadSnoozed
 import dev.keycode.app.ui.components.resolveDrawerSwipeAction
 import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
 import dev.keycode.app.ui.components.resolveThreadRowStatus
@@ -498,6 +507,12 @@ fun MainShellScreen(
         }
     }
 
+    val faviconAuth = remember(state.connectionState, state.hostname) {
+        store.currentCreds()?.let { ProjectFaviconAuth(baseUrl = it.baseUrl, accessToken = it.accessToken) }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalProjectFaviconAuth provides faviconAuth,
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
@@ -742,6 +757,7 @@ fun MainShellScreen(
             },
         )
     }
+    } // end LocalProjectFaviconAuth CompositionLocalProvider
 
     if (showAddProjectSheet) {
         AddProjectSheet(
@@ -913,9 +929,11 @@ private fun GeminiFloatingDrawerContent(
     val haptic = LocalHapticFeedback.current
     var searchFocused by remember { mutableStateOf(false) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var snoozedExpanded by rememberSaveable { mutableStateOf(false) }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     var activeInboxFilterKey by rememberSaveable { mutableStateOf(DrawerInboxFilter.ALL.key) }
     var showRowEditorSheet by remember { mutableStateOf(false) }
+    var snoozingThread by remember { mutableStateOf<ThreadSummary?>(null) }
     var pendingDeleteWorktreeThread by remember { mutableStateOf<ThreadSummary?>(null) }
     var deletingWorktreeThread by remember { mutableStateOf(false) }
     var drawerGlobalHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
@@ -957,13 +975,42 @@ private fun GeminiFloatingDrawerContent(
         }
     }
 
-    val inboxFilter = DrawerInboxFilter.fromKey(activeInboxFilterKey)
-    val inboxCounts = remember(threads, unseenCompletedThreadIds) {
-        computeDrawerInboxFilterCounts(threads, unseenCompletedThreadIds)
+    val hasAnySnoozed = remember(threads) { threads.any { !it.snoozedUntil.isNullOrBlank() } }
+    var snoozeNowMs by remember(hasAnySnoozed) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasAnySnoozed) {
+        if (!hasAnySnoozed) return@LaunchedEffect
+        while (true) {
+            snoozeNowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(30_000L)
+        }
     }
-    val filteredThreads = remember(threads, searchQuery, inboxFilter, unseenCompletedThreadIds) {
-        val byStatus = filterDrawerInboxThreads(threads, inboxFilter, unseenCompletedThreadIds)
+    val snoozedThreads = remember(threads, snoozeNowMs) {
+        threads.filter { isThreadSnoozed(it, snoozeNowMs) }
+            .sortedBy { it.snoozedUntil.orEmpty() }
+    }
+    val unsnoozedThreads = remember(threads, snoozeNowMs) {
+        threads.filter { !isThreadSnoozed(it, snoozeNowMs) }
+    }
+    val unsnoozeThread: (ThreadSummary) -> Unit = { target ->
+        scope.launch {
+            val creds = store.currentCreds() ?: return@launch
+            runCatching { store.api.patchThread(creds, target.id, clearSnooze = true) }
+                .onSuccess {
+                    store.refreshBootstrap()
+                    Toast.makeText(context, "已唤醒会话", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { Toast.makeText(context, it.message ?: "取消稍后提醒失败", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    val inboxFilter = DrawerInboxFilter.fromKey(activeInboxFilterKey)
+    val inboxCounts = remember(unsnoozedThreads, unseenCompletedThreadIds) {
+        computeDrawerInboxFilterCounts(unsnoozedThreads, unseenCompletedThreadIds)
+    }
+    val filteredThreads = remember(threads, unsnoozedThreads, searchQuery, inboxFilter, unseenCompletedThreadIds) {
         val q = searchQuery.trim().lowercase()
+        val basePool = if (q.isEmpty()) unsnoozedThreads else threads
+        val byStatus = filterDrawerInboxThreads(basePool, inboxFilter, unseenCompletedThreadIds)
         val list = if (q.isEmpty()) byStatus else byStatus.filter {
             it.title.lowercase().contains(q) ||
                 it.projectName.orEmpty().lowercase().contains(q) ||
@@ -1357,6 +1404,8 @@ private fun GeminiFloatingDrawerContent(
                                             rootPath = proj.rootPath,
                                             size = 18.dp,
                                             emphasize = hasRunningOrWaiting,
+                                            projectId = proj.id,
+                                            hasFavicon = proj.hasFavicon,
                                         )
                                         Text(
                                             text = proj.name,
@@ -1452,6 +1501,8 @@ private fun GeminiFloatingDrawerContent(
                                                 },
                                                 onRename = { onRenameThread(thread) },
                                                 onAiSummarize = { runAiSummarizeThread(thread) },
+                                                onSnooze = { snoozingThread = thread },
+                                                onUnsnooze = if (isThreadSnoozed(thread, snoozeNowMs)) ({ unsnoozeThread(thread) }) else null,
                                                 onArchive = { archiveThreadWithUndo(thread) },
                                                 onDelete = {
                                                     if (thread.worktreePath != null) {
@@ -1512,6 +1563,8 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                     onRename = { onRenameThread(thread) },
                                     onAiSummarize = { runAiSummarizeThread(thread) },
+                                    onSnooze = { snoozingThread = thread },
+                                    onUnsnooze = if (isThreadSnoozed(thread, snoozeNowMs)) ({ unsnoozeThread(thread) }) else null,
                                     onArchive = { archiveThreadWithUndo(thread) },
                                     onDelete = {
                                         if (thread.worktreePath != null) {
@@ -1525,6 +1578,103 @@ private fun GeminiFloatingDrawerContent(
                                         }
                                     },
                                 )
+                            }
+                        }
+                    }
+
+                    // 可折叠「稍后提醒」收件箱区（P1-4：暂离主列表，展示唤醒倒计时并支持随时恢复）
+                    if (snoozedThreads.isNotEmpty() && inboxFilter == DrawerInboxFilter.ALL && trimmedSearchQuery.isEmpty()) {
+                        item(key = "snoozed_section", contentType = "snoozed_section") {
+                            val snoozeRotState = animateFloatAsState(
+                                targetValue = if (snoozedExpanded) 90f else 0f,
+                                animationSpec = MotionTokens.MicroSpring,
+                                label = "snoozed-chevron",
+                            )
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            snoozedExpanded = !snoozedExpanded
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.mutedText,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .graphicsLayer { rotationZ = snoozeRotState.value },
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "稍后提醒 (${snoozedThreads.size})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.secondaryText,
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = snoozedExpanded,
+                                    enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(tween(140)),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(start = if (useCardedDrawerThreads) 8.dp else 10.dp, top = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(if (useCardedDrawerThreads) 5.dp else 2.dp),
+                                    ) {
+                                        snoozedThreads.forEach { thread ->
+                                            DrawerThreadRow(
+                                                thread = thread,
+                                                selected = thread.id == activeThreadId,
+                                                hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                                                hasUnsentDraft = thread.id in unsentDraftThreadIds,
+                                                isBentoStyle = useCardedDrawerThreads,
+                                                softCardSurface = isSoftDrawerSurface,
+                                                hasWallpaperBackdrop = showDrawerWallpaper,
+                                                cornerDp = drawerRowCorner,
+                                                rowConfig = rowConfig,
+                                                snoozeRemainingLabel = formatSnoozeRemaining(thread.snoozedUntil, snoozeNowMs),
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onSelectThread(thread.id)
+                                                },
+                                                onPinToggle = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                    }
+                                                },
+                                                onRename = { onRenameThread(thread) },
+                                                onAiSummarize = { runAiSummarizeThread(thread) },
+                                                onSnooze = { snoozingThread = thread },
+                                                onUnsnooze = { unsnoozeThread(thread) },
+                                                onArchive = { archiveThreadWithUndo(thread) },
+                                                onDelete = {
+                                                    if (thread.worktreePath != null) {
+                                                        pendingDeleteWorktreeThread = thread
+                                                    } else {
+                                                        scope.launch {
+                                                            val creds = store.currentCreds() ?: return@launch
+                                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                                                .onSuccess { store.refreshBootstrap() }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1817,6 +1967,30 @@ private fun GeminiFloatingDrawerContent(
                             scope.launch { store.prefs.setThreadRowShowElapsedTimer(enabled) }
                         },
                         onDismiss = { showRowEditorSheet = false },
+                    )
+                }
+
+                snoozingThread?.let { target ->
+                    SnoozeThreadPickerSheet(
+                        threadTitle = target.title.ifBlank { "未命名会话" },
+                        alreadySnoozed = isThreadSnoozed(target, snoozeNowMs),
+                        onPickIso = { iso, hintLabel ->
+                            snoozingThread = null
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.patchThread(creds, target.id, snoozedUntil = iso) }
+                                    .onSuccess {
+                                        store.refreshBootstrap()
+                                        Toast.makeText(context, "已设置稍后提醒（$hintLabel）", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "设置稍后提醒失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onClearSnooze = {
+                            snoozingThread = null
+                            unsnoozeThread(target)
+                        },
+                        onDismiss = { snoozingThread = null },
                     )
                 }
             }
@@ -2714,10 +2888,13 @@ private fun DrawerThreadRow(
     cornerDp: Dp = if (isBentoStyle) 11.dp else 10.dp,
     rowConfig: ThreadRowDisplayConfig = ThreadRowDisplayConfig(),
     highlight: String = "",
+    snoozeRemainingLabel: String? = null,
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
     onAiSummarize: (() -> Unit)? = null,
+    onSnooze: (() -> Unit)? = null,
+    onUnsnooze: (() -> Unit)? = null,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -2769,12 +2946,13 @@ private fun DrawerThreadRow(
         label = "drawer-row-border",
     )
 
-    val timeText = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+    val timeText = snoozeRemainingLabel ?: remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
     val statusSpec = remember(
         thread.status,
         thread.isCompacting,
         thread.pendingRequest?.id,
         thread.pendingRequest?.method,
+        thread.autoResume?.armed,
         hasUnseenCompletion,
         selected,
         isArchived,
@@ -3064,6 +3242,19 @@ private fun DrawerThreadRow(
                                 leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
                                 onClick = { menuOpen = false; onPinToggle() },
                             )
+                            if (onUnsnooze != null) {
+                                DropdownMenuItem(
+                                    text = { Text("取消稍后提醒") },
+                                    leadingIcon = { Icon(Icons.Rounded.Schedule, null, tint = palette.accent, modifier = Modifier.size(17.dp)) },
+                                    onClick = { menuOpen = false; onUnsnooze() },
+                                )
+                            } else if (onSnooze != null && thread.status != "running" && thread.status != "waiting") {
+                                DropdownMenuItem(
+                                    text = { Text("稍后提醒") },
+                                    leadingIcon = { Icon(Icons.Rounded.Schedule, null, modifier = Modifier.size(17.dp)) },
+                                    onClick = { menuOpen = false; onSnooze() },
+                                )
+                            }
                         }
                         DropdownMenuItem(
                             text = { Text("重命名") },
@@ -3113,6 +3304,119 @@ private fun DrawerThreadRow(
                         .fillMaxWidth()
                         .padding(start = 23.dp, end = 22.dp),
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SnoozeThreadPickerSheet(
+    threadTitle: String,
+    alreadySnoozed: Boolean,
+    onPickIso: (iso: String, clockHint: String) -> Unit,
+    onClearSnooze: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val nowMs = remember { System.currentTimeMillis() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.card,
+        contentColor = palette.foreground,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "稍后提醒",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.foreground,
+                )
+                Text(
+                    text = "「$threadTitle」将暂时收纳至侧栏底部，到点后自动回到主列表并提醒。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.well)
+                    .border(0.7.dp, palette.hairline, RoundedCornerShape(14.dp)),
+            ) {
+                SnoozePreset.entries.forEachIndexed { idx, preset ->
+                    val (iso, clockHint) = remember(preset, nowMs) { computeSnoozeTarget(preset, nowMs) }
+                    if (idx > 0) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.45f), thickness = 0.5.dp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPickIso(iso, clockHint)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.foreground,
+                            )
+                        }
+                        Text(
+                            text = clockHint,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+            }
+            if (alreadySnoozed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClearSnooze()
+                        }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "立即取消稍后提醒",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                    )
+                }
             }
         }
     }

@@ -94,7 +94,19 @@ export interface ProjectRecord {
   readonly rootPath: string;
   readonly defaultProvider: string | null;
   readonly defaultModelId: string | null;
+  /** 宿主机在项目根目录下探测到可用 Favicon / App 图标时为 true（Wave P1-B）。 */
+  readonly hasFavicon?: boolean;
   readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ThreadAutoResumeState {
+  readonly reason: "usage_limit" | "manual";
+  readonly sourceError: string;
+  readonly resetAt: string | null;
+  readonly resumeAt: string | null;
+  readonly prompt: string;
+  readonly armed: boolean;
   readonly updatedAt: string;
 }
 
@@ -269,6 +281,10 @@ export interface ThreadSummary {
   readonly cacheHitRate: number;
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
+  /** 稍后提醒截止时间戳（ISO-8601），未延后或已唤醒时为 null（Wave P1-B）。 */
+  readonly snoozedUntil?: string | null;
+  /** 429 / 配额限流后的到点自动续跑候选或武装状态（Wave P1-B）。 */
+  readonly autoResume?: ThreadAutoResumeState | null;
   /** 最近一次进入 running 状态的时间戳（ISO-8601），非 running 时为 null。 */
   readonly runningStartedAt?: string | null;
   readonly updatedAt: string;

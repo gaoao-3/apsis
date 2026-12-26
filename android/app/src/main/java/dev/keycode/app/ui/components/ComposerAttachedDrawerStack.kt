@@ -33,7 +33,12 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -746,5 +751,199 @@ fun FreshSessionArmedDrawerRow(
                 modifier = Modifier.size(14.dp),
             )
         }
+    }
+}
+
+/**
+ * 429 / 配额限流「到点自动续跑」贴合抽屉行（Wave P1-B）：
+ * - 展示上游解析出的重置时间或实时倒计时；
+ * - 未武装时支持一键「到点自动续跑」（或自选 +2m / +5m / +15m）、「立即重试」与「换模型」；
+ * - 已武装时展示等宽倒计时，支持「取消续跑」或提前「立即重试」。
+ */
+@Composable
+fun AutoResumeDrawerRow(
+    autoResume: dev.keycode.app.data.ThreadAutoResumeState,
+    busy: Boolean = false,
+    onArmWithReset: () -> Unit,
+    onArmDelayMinutes: (Int) -> Unit,
+    onCancelArm: () -> Unit,
+    onDismiss: () -> Unit,
+    onRetryNow: () -> Unit,
+    onSwitchModel: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val mono = LocalCodeFontFamily.current
+
+    val targetIso = if (autoResume.armed) autoResume.resumeAt else autoResume.resetAt
+    var nowMs by remember(targetIso, autoResume.armed) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(targetIso, autoResume.armed) {
+        if (targetIso.isNullOrBlank()) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val countdown = formatCountdownShort(targetIso, nowMs)
+    val clockHm = formatLocalClockHm(targetIso)
+    val hasFutureReset = !autoResume.armed && formatCountdownShort(autoResume.resetAt, nowMs) != null
+    val accentTint = if (autoResume.armed) palette.accent else palette.warning
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = accentTint,
+                modifier = Modifier.size(14.5.dp),
+            )
+            Text(
+                text = when {
+                    autoResume.armed && countdown != null -> "已武装自动续跑 · $countdown 后"
+                    autoResume.armed -> "正在触发自动续跑…"
+                    clockHm != null && countdown != null -> "配额受限 · $clockHm 重置（$countdown 后）"
+                    else -> "配额暂时受限（429）"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = if (autoResume.armed) mono else MaterialTheme.typography.labelSmall.fontFamily,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = palette.foreground.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !busy) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismiss()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "忽略限流提示",
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(13.5.dp),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (autoResume.armed) {
+                AutoResumePillButton(
+                    label = if (busy) "处理中…" else "取消续跑",
+                    primary = false,
+                    enabled = !busy,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCancelArm()
+                    },
+                )
+                AutoResumePillButton(
+                    label = "立即重试",
+                    primary = true,
+                    enabled = !busy,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRetryNow()
+                    },
+                )
+            } else {
+                if (hasFutureReset) {
+                    AutoResumePillButton(
+                        label = if (busy) "武装中…" else "到点自动续跑",
+                        primary = true,
+                        enabled = !busy,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onArmWithReset()
+                        },
+                    )
+                } else {
+                    listOf(2, 5, 15).forEach { mins ->
+                        AutoResumePillButton(
+                            label = "+${mins}m 续跑",
+                            primary = mins == 2,
+                            enabled = !busy,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onArmDelayMinutes(mins)
+                            },
+                        )
+                    }
+                }
+                AutoResumePillButton(
+                    label = "立即重试",
+                    primary = false,
+                    enabled = !busy,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRetryNow()
+                    },
+                )
+                AutoResumePillButton(
+                    label = "换模型",
+                    primary = false,
+                    enabled = !busy,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSwitchModel()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoResumePillButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Box(
+        modifier = Modifier
+            .springPress(0.94f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (primary) palette.accentSoft else palette.well)
+            .border(
+                width = 0.65.dp,
+                color = if (primary) palette.accent.copy(alpha = 0.55f) else palette.hairline,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (primary) palette.accent else palette.secondaryText,
+            maxLines = 1,
+        )
     }
 }

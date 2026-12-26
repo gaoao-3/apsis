@@ -91,6 +91,11 @@ import {
   extractPreviewRefererPort,
   proxyLoopbackRequest,
 } from "./preview/previewService.ts";
+import {
+  hasProjectFavicon,
+  resolveProjectFavicon,
+} from "./projects/projectFavicon.ts";
+import { DEFAULT_AUTO_RESUME_PROMPT } from "./threads/threadAutomation.ts";
 import type { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
@@ -432,7 +437,10 @@ export function createApiRouter(ctx: AppContext): Hono {
       environmentId: ctx.environmentId,
       hostname: os.hostname(),
       homeDir: os.homedir(),
-      projects: ctx.db.listProjects(),
+      projects: ctx.db.listProjects().map((p) => ({
+        ...p,
+        hasFavicon: hasProjectFavicon(p.rootPath),
+      })),
       threads: ctx.db.listThreadSummaries(includeArchived),
       models: catalog.models,
       commands: catalog.commands,
@@ -2478,7 +2486,25 @@ export function createApiRouter(ctx: AppContext): Hono {
       defaultProvider: body.defaultProvider,
       defaultModelId: body.defaultModelId,
     });
-    return c.json({ project });
+    return c.json({ project: { ...project, hasFavicon: hasProjectFavicon(project.rootPath) } });
+  });
+
+  app.get("/api/projects/:id/favicon", (c) => {
+    const project = ctx.db.getProject(c.req.param("id"));
+    if (!project) return c.json({ error: "项目不存在" }, 404);
+    const favicon = resolveProjectFavicon(project.rootPath);
+    if (!favicon) return c.body(null, 404);
+    if (c.req.header("if-none-match") === favicon.etag) {
+      return c.body(null, 304);
+    }
+    return new Response(new Uint8Array(favicon.bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": favicon.mimeType,
+        "Cache-Control": "private, max-age=300",
+        ETag: favicon.etag,
+      },
+    });
   });
 
   app.delete("/api/projects/:id", (c) => {
@@ -2888,7 +2914,20 @@ export function createApiRouter(ctx: AppContext): Hono {
       title?: string;
       pinned?: boolean;
       archived?: boolean;
+      snoozedUntil?: string | null;
     };
+    let parsedSnoozedUntil: string | null | undefined = undefined;
+    if (body.snoozedUntil !== undefined) {
+      if (body.snoozedUntil === null || body.snoozedUntil === "") {
+        parsedSnoozedUntil = null;
+      } else {
+        const ms = Date.parse(body.snoozedUntil);
+        if (!Number.isFinite(ms)) {
+          return c.json({ error: "无效的稍后提醒时间格式" }, 400);
+        }
+        parsedSnoozedUntil = new Date(ms).toISOString();
+      }
+    }
     const now = new Date().toISOString();
     const wasActive = existing.status === "running" || existing.status === "waiting";
     ctx.db.updateThread(id, {
@@ -2896,6 +2935,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       ...(body.title?.trim() ? { titleLocked: true } : {}),
       pinnedAt: body.pinned === undefined ? undefined : body.pinned ? now : null,
       archivedAt: body.archived === undefined ? undefined : body.archived ? now : null,
+      ...(parsedSnoozedUntil !== undefined ? { snoozedUntil: parsedSnoozedUntil } : {}),
       ...(body.archived === true && wasActive
         ? { status: "interrupted" as const, isCompacting: false }
         : {}),
@@ -2914,6 +2954,94 @@ export function createApiRouter(ctx: AppContext): Hono {
         ...(body.archived !== undefined ? { archived: body.archived } : {}),
       });
     }
+    const updated = ctx.db.getThreadSummary(id)!;
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    if (ctx.sseHub.listenerCount(id) > 0) {
+      ctx.sseHub.publish(id, {
+        type: "thread.updated",
+        payload: { threadId: id, thread: updated },
+      });
+    }
+    return c.json({ thread: updated });
+  });
+
+  app.post("/api/threads/:id/auto-resume", async (c) => {
+    const id = c.req.param("id");
+    const existing = ctx.db.getThreadSummary(id);
+    if (!existing) return c.json({ error: "会话不存在" }, 404);
+    if (existing.archivedAt) return c.json({ error: "已归档会话无法武装自动续跑" }, 400);
+    if (existing.status === "running" || existing.status === "waiting") {
+      return c.json({ error: "会话正在运行或等待确认中" }, 400);
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      resumeAt?: string | null;
+      delayMinutes?: number;
+      prompt?: string;
+    };
+    const nowMs = Date.now();
+    let targetMs: number | null = null;
+    if (typeof body.delayMinutes === "number" && Number.isFinite(body.delayMinutes) && body.delayMinutes > 0) {
+      const clampedMin = Math.min(Math.max(body.delayMinutes, 0.1), 24 * 60);
+      targetMs = nowMs + Math.round(clampedMin * 60_000);
+    } else if (typeof body.resumeAt === "string" && body.resumeAt.trim()) {
+      const parsed = Date.parse(body.resumeAt);
+      if (!Number.isFinite(parsed)) {
+        return c.json({ error: "无效的续跑时间格式" }, 400);
+      }
+      targetMs = Math.max(parsed, nowMs + 5_000);
+    } else if (existing.autoResume?.resetAt) {
+      const parsed = Date.parse(existing.autoResume.resetAt);
+      if (Number.isFinite(parsed)) {
+        targetMs = Math.max(parsed, nowMs + 5_000);
+      }
+    }
+    if (targetMs === null) {
+      targetMs = nowMs + 2 * 60_000;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const nextState = {
+      reason: existing.autoResume?.reason ?? ("usage_limit" as const),
+      sourceError: existing.autoResume?.sourceError ?? existing.lastError ?? "配额受限，等待自动续跑",
+      resetAt: existing.autoResume?.resetAt ?? null,
+      resumeAt: new Date(targetMs).toISOString(),
+      prompt: body.prompt?.trim() || existing.autoResume?.prompt || DEFAULT_AUTO_RESUME_PROMPT,
+      armed: true,
+      updatedAt: nowIso,
+    };
+    ctx.db.updateThread(id, { autoResume: nextState });
+    const updated = ctx.db.getThreadSummary(id)!;
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    if (ctx.sseHub.listenerCount(id) > 0) {
+      ctx.sseHub.publish(id, {
+        type: "thread.updated",
+        payload: { threadId: id, thread: updated },
+      });
+    }
+    return c.json({ thread: updated });
+  });
+
+  app.delete("/api/threads/:id/auto-resume", async (c) => {
+    const id = c.req.param("id");
+    const existing = ctx.db.getThreadSummary(id);
+    if (!existing) return c.json({ error: "会话不存在" }, 404);
+    const dismiss = c.req.query("dismiss") === "1" || c.req.query("dismiss") === "true";
+    const nextState =
+      dismiss || !existing.autoResume
+        ? null
+        : {
+            ...existing.autoResume,
+            armed: false,
+            updatedAt: new Date().toISOString(),
+          };
+    ctx.db.updateThread(id, { autoResume: nextState });
     const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",

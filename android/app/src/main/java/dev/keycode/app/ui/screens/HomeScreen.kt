@@ -1508,6 +1508,8 @@ internal fun NewThreadSheet(
                                     name = p.name,
                                     rootPath = p.rootPath,
                                     size = 18.dp,
+                                    projectId = p.id,
+                                    hasFavicon = p.hasFavicon,
                                 )
                             },
                             label = { Text(p.name) },

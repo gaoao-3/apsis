@@ -113,4 +113,35 @@ class ThreadInboxAndP1HelpersTest {
         )
         assertNotEquals(ThreadRowPreset.COMPACT, detectMatchingThreadRowPreset(engineering))
     }
+
+    @Test
+    fun snoozeAndAutoResumeHelpersFormatCountdownsAndStatusSlotCleanly() {
+        val nowMs = java.time.Instant.parse("2026-12-27T04:00:00Z").toEpochMilli()
+        val snoozedThread = thread("t_snz").copy(snoozedUntil = "2026-12-27T04:30:00Z")
+        val expiredSnooze = thread("t_exp").copy(snoozedUntil = "2026-12-27T03:59:00Z")
+        val waitingSnooze = thread("t_wait", status = "waiting").copy(snoozedUntil = "2026-12-27T06:00:00Z")
+
+        assertTrue(isThreadSnoozed(snoozedThread, nowMs))
+        assertFalse(isThreadSnoozed(expiredSnooze, nowMs))
+        assertFalse(isThreadSnoozed(waitingSnooze, nowMs))
+        assertEquals("30m 后", formatSnoozeRemaining("2026-12-27T04:30:00Z", nowMs))
+        assertEquals("2h 后", formatSnoozeRemaining("2026-12-27T06:00:00Z", nowMs))
+        assertEquals("14:05", formatCountdownShort("2026-12-27T04:14:05Z", nowMs))
+        assertEquals("2h 15m", formatCountdownShort("2026-12-27T06:15:00Z", nowMs))
+        assertNull(formatCountdownShort("2026-12-27T03:59:00Z", nowMs))
+
+        val (iso30, _) = computeSnoozeTarget(SnoozePreset.MIN_30, nowMs, java.time.ZoneOffset.UTC)
+        assertEquals("2026-12-27T04:30:00Z", iso30)
+
+        val armedStatus = resolveThreadRowStatus(
+            status = "error",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            autoResumeArmed = true,
+        )
+        assertEquals(ThreadRowStatusKind.AUTO_RESUME, armedStatus?.kind)
+        assertEquals("待续跑", armedStatus?.label)
+    }
 }

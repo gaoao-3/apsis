@@ -2713,6 +2713,8 @@ private fun WelcomeHeroComposerChipRow(
                         name = selectedProject.name,
                         rootPath = selectedProject.rootPath,
                         size = 15.dp,
+                        projectId = selectedProject.id,
+                        hasFavicon = selectedProject.hasFavicon,
                     )
                 } else {
                     KcIcon(
@@ -2750,6 +2752,8 @@ private fun WelcomeHeroComposerChipRow(
                                 name = proj.name,
                                 rootPath = proj.rootPath,
                                 size = 18.dp,
+                                projectId = proj.id,
+                                hasFavicon = proj.hasFavicon,
                             )
                         },
                         text = { Text(proj.name) },

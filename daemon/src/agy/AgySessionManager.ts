@@ -82,6 +82,7 @@ import {
   readLatestAgyCompactionInfo,
   readLatestAgyStepTelemetry,
 } from "./telemetryReader.ts";
+import { buildUsageLimitAutoResume } from "../threads/threadAutomation.ts";
 import {
   formatAgyTurnFailureMessage,
   watchAgyTurnOutcome,
@@ -3847,6 +3848,13 @@ export class AgySessionManager {
             this.health.mark(managed.accountId, "disabled", errorMsg.slice(0, 300));
           }
           this.finishTurn(managed, totalUsage, errorMsg);
+          const autoResumeCandidate =
+            silentFailure.kind === "usage_limit"
+              ? buildUsageLimitAutoResume({
+                  sourceError: errorMsg,
+                  resetAt: silentFailure.resetAt,
+                })
+              : null;
           if (silentFailure.threadBroken) {
             const recoverySeed =
               this.db.getContextSeed(threadId) ??
@@ -3856,10 +3864,15 @@ export class AgySessionManager {
               ...(recoverySeed ? { contextSeed: recoverySeed } : {}),
               status: "error",
               lastError: errorMsg,
+              autoResume: autoResumeCandidate,
             });
             managed.sessionId = null;
           } else {
-            this.db.updateThread(threadId, { status: "error", lastError: errorMsg });
+            this.db.updateThread(threadId, {
+              status: "error",
+              lastError: errorMsg,
+              autoResume: autoResumeCandidate,
+            });
           }
           this.broadcastShellSnapshot();
           this.emitSettled(threadId, "failed", errorMsg);

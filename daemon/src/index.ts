@@ -36,6 +36,7 @@ import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
 import { syncBuiltinSkills } from "./themes/builtinSkills.ts";
+import { ThreadAutomationService } from "./threads/threadAutomation.ts";
 import { ThreadTitleService } from "./titles/ThreadTitleService.ts";
 import { WsHub } from "./ws.ts";
 
@@ -200,6 +201,7 @@ function main(): void {
   const terminal = new TerminalService(eventBus, { dataDir: config.dataDir });
   const externalSessions = new ExternalSessionService(db, channels);
   const scheduler = new ScheduledTaskService({ db, engines, channels, fcm, eventBus });
+  const threadAutomation = new ThreadAutomationService({ db, engines, wsHub, sseHub, fcm });
   const checkpoints = new CheckpointService(db);
   messageQueue = new MessageQueueService({ db, dispatcher: engines, eventBus, checkpoints });
   const doctor = new DoctorService({
@@ -459,6 +461,8 @@ function main(): void {
       void externalSessions.syncExternalUsageToLedger().catch(() => null);
       // 启动定时巡检任务调度器
       scheduler.start();
+      // 启动会话 Snooze 唤醒与 429 自动续跑巡检
+      threadAutomation.start();
       // 按用户配置的周期（默认 30 分钟，可自由调整/关闭）串行自动刷新 Antigravity 账号额度
       engines.startAgyQuotaAutoRefresh();
       // 按用户策略（默认关闭，开启后定期巡检）自动回收超期旧会话与孤立缓存
@@ -470,6 +474,7 @@ function main(): void {
 
   const gracefulStop = () => {
     agyReclaim.stop();
+    threadAutomation.stop();
     scheduler.stop();
     messageQueue?.dispose();
     terminal.disposeAll();

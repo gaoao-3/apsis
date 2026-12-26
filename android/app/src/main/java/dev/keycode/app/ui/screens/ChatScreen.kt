@@ -1640,6 +1640,7 @@ fun ChatScreen(
                 },
                 onOpenSubagent = openSubagentSheet,
                 onShowAgyQuotaSheet = { showAgyQuotaSheet = true },
+                onShowModelPicker = { showModelPicker = true },
                 onShowContextSheet = { showContextSheet = true },
                 onShowPromptStashSheet = { showPromptStashSheet = true },
                 onAnnotateAttachment = { att -> annotatingAttachment = att },

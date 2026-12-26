@@ -332,14 +332,49 @@ class KeyCodeApi {
         title: String? = null,
         pinned: Boolean? = null,
         archived: Boolean? = null,
+        snoozedUntil: String? = null,
+        clearSnooze: Boolean = false,
     ): ThreadSummary {
         val body =
             buildJsonObject {
                 if (title != null) put("title", JsonPrimitive(title))
                 if (pinned != null) put("pinned", JsonPrimitive(pinned))
                 if (archived != null) put("archived", JsonPrimitive(archived))
+                when {
+                    clearSnooze -> put("snoozedUntil", kotlinx.serialization.json.JsonNull)
+                    snoozedUntil != null -> put("snoozedUntil", JsonPrimitive(snoozedUntil))
+                }
             }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "PATCH", "/api/threads/$threadId", body.toString())
+        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
+        return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
+    }
+
+    suspend fun armThreadAutoResume(
+        creds: ConnectionCredentials,
+        threadId: String,
+        resumeAt: String? = null,
+        delayMinutes: Int? = null,
+        prompt: String? = null,
+    ): ThreadSummary {
+        val body =
+            buildJsonObject {
+                if (!resumeAt.isNullOrBlank()) put("resumeAt", JsonPrimitive(resumeAt))
+                if (delayMinutes != null && delayMinutes > 0) put("delayMinutes", JsonPrimitive(delayMinutes))
+                if (!prompt.isNullOrBlank()) put("prompt", JsonPrimitive(prompt))
+            }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/auto-resume", body.toString())
+        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
+        return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
+    }
+
+    suspend fun cancelThreadAutoResume(
+        creds: ConnectionCredentials,
+        threadId: String,
+        dismiss: Boolean = false,
+    ): ThreadSummary {
+        val path = if (dismiss) "/api/threads/$threadId/auto-resume?dismiss=1" else "/api/threads/$threadId/auto-resume"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "DELETE", path)
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
     }

@@ -159,7 +159,20 @@ data class ProjectRecord(
     val rootPath: String,
     val defaultProvider: String? = null,
     val defaultModelId: String? = null,
+    val hasFavicon: Boolean = false,
     val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ThreadAutoResumeState(
+    val reason: String = "usage_limit",
+    val sourceError: String = "",
+    val resetAt: String? = null,
+    val resumeAt: String? = null,
+    val prompt: String = "",
+    val armed: Boolean = false,
     val updatedAt: String = "",
 )
 
@@ -244,6 +257,10 @@ data class ThreadSummary(
     val cacheHitRate: Double = 0.0,
     val pinnedAt: String? = null,
     val archivedAt: String? = null,
+    /** 稍后提醒截止时间戳（ISO-8601），未延后或已唤醒时为 null（Wave P1-B）。 */
+    val snoozedUntil: String? = null,
+    /** 429 / 配额限流后的自动续跑候选或已武装状态（Wave P1-B）。 */
+    val autoResume: ThreadAutoResumeState? = null,
     /** 最近一次进入 running 状态的时间戳（ISO-8601），旧版 Daemon 未下发时为 null。 */
     val runningStartedAt: String? = null,
     val updatedAt: String = "",

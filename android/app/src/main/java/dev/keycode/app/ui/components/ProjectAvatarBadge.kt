@@ -3,23 +3,44 @@ package dev.keycode.app.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.util.Locale
+
+/** 宿主机项目 Favicon 鉴权加载上下文（由主壳层统一注入，避免层层透传凭证）。 */
+@Immutable
+data class ProjectFaviconAuth(
+    val baseUrl: String,
+    val accessToken: String,
+)
+
+val LocalProjectFaviconAuth = compositionLocalOf<ProjectFaviconAuth?> { null }
 
 /** 项目彩色双字母徽标规格（按项目路径稳定哈希，供抽屉树与选项目菜单统一复用）。 */
 @Immutable
@@ -116,7 +137,9 @@ private val PROJECT_BADGE_TONES = listOf(
 )
 
 /**
- * 项目彩色双字母徽标（Wave P1-A）；已预留 `faviconUrl` 与 `authToken` 槽位以便 Wave P1-B 无缝接入宿主机真实 Favicon。
+ * 项目视觉徽标（Wave P1-A/P1-B）：
+ * - 当宿主机声明 `hasFavicon = true` 且已连接时，通过 Coil 3 带 Bearer 鉴权加载真实项目 Favicon（支持 PNG/WebP/SVG）；
+ * - 无 Favicon、加载中或解码失败时无缝展示稳定哈希彩色双字母徽标，零空白闪烁。
  */
 @Composable
 fun ProjectAvatarBadge(
@@ -124,11 +147,15 @@ fun ProjectAvatarBadge(
     rootPath: String = "",
     size: Dp = 18.dp,
     emphasize: Boolean = false,
-    @Suppress("UNUSED_PARAMETER") faviconUrl: String? = null,
-    @Suppress("UNUSED_PARAMETER") authToken: String? = null,
+    projectId: String? = null,
+    hasFavicon: Boolean = false,
+    faviconUrl: String? = null,
+    authToken: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val localAuth = LocalProjectFaviconAuth.current
     val isDark = palette.canvas.luminance() < 0.18f
     val spec = remember(name, rootPath) { resolveProjectBadgeSpec(name = name, rootPath = rootPath) }
     val tone = PROJECT_BADGE_TONES[spec.toneIndex % PROJECT_BADGE_TONES.size]
@@ -148,22 +175,63 @@ fun ProjectAvatarBadge(
         else -> (size.value * 0.46f).coerceIn(7.5f, 13f)
     }
 
+    val effectiveUrl = remember(faviconUrl, projectId, hasFavicon, localAuth?.baseUrl) {
+        when {
+            !faviconUrl.isNullOrBlank() -> faviconUrl
+            hasFavicon && !projectId.isNullOrBlank() && !localAuth?.baseUrl.isNullOrBlank() ->
+                "${localAuth!!.baseUrl.trimEnd('/')}/api/projects/$projectId/favicon"
+            else -> null
+        }
+    }
+    val effectiveToken = authToken ?: localAuth?.accessToken
+    var faviconLoaded by remember(effectiveUrl) { mutableStateOf(false) }
+    var faviconFailed by remember(effectiveUrl) { mutableStateOf(false) }
+    val imageRequest = remember(effectiveUrl, effectiveToken) {
+        effectiveUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .apply {
+                    if (!effectiveToken.isNullOrBlank()) {
+                        httpHeaders(
+                            NetworkHeaders.Builder()
+                                .set("Authorization", "Bearer $effectiveToken")
+                                .build(),
+                        )
+                    }
+                }
+                .crossfade(140)
+                .build()
+        }
+    }
+
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(bgColor)
+            .background(if (faviconLoaded && !faviconFailed) Color.Transparent else bgColor)
             .border(if (emphasize) 1.dp else 0.65.dp, borderColor, shape),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = spec.monogram,
-            color = fgColor,
-            fontSize = fontSizeSp.sp,
-            lineHeight = (fontSizeSp + 1f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false,
-        )
+        if (!faviconLoaded || faviconFailed) {
+            Text(
+                text = spec.monogram,
+                color = fgColor,
+                fontSize = fontSizeSp.sp,
+                lineHeight = (fontSizeSp + 1f).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        if (imageRequest != null && !faviconFailed) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onSuccess = { faviconLoaded = true },
+                onError = { faviconFailed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }

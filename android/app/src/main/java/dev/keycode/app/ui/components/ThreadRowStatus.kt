@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import dev.keycode.app.R
 import androidx.compose.material3.Icon
@@ -204,6 +205,7 @@ fun resolveThreadTimerStartIso(
 enum class ThreadRowStatusKind {
     APPROVAL,
     INPUT,
+    AUTO_RESUME,
     FAILED,
     COMPACTING,
     RUNNING,
@@ -229,6 +231,7 @@ fun resolveThreadRowStatus(
     hasUnseenCompletion: Boolean,
     isSelected: Boolean,
     isArchived: Boolean = false,
+    autoResumeArmed: Boolean = false,
 ): ThreadRowStatusSpec? {
     if (isArchived) return null
     val normalizedStatus = status.trim().lowercase()
@@ -249,6 +252,11 @@ fun resolveThreadRowStatus(
                 )
             }
         }
+        normalizedStatus == "error" && autoResumeArmed -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.AUTO_RESUME,
+            label = "待续跑",
+            emphasizeTitle = true,
+        )
         normalizedStatus == "error" -> ThreadRowStatusSpec(
             kind = ThreadRowStatusKind.FAILED,
             label = "失败",
@@ -292,6 +300,7 @@ fun resolveThreadRowStatus(
     hasUnseenCompletion = hasUnseenCompletion,
     isSelected = isSelected,
     isArchived = isArchived,
+    autoResumeArmed = thread.autoResume?.armed == true,
 )
 
 /** 左侧引擎品牌图标透明度（对齐 T3 Code 克制降权策略）。 */
@@ -338,6 +347,7 @@ fun threadRowStatusColor(
 ): Color = when (kind) {
     ThreadRowStatusKind.APPROVAL -> palette.warning
     ThreadRowStatusKind.INPUT -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+    ThreadRowStatusKind.AUTO_RESUME -> palette.warning
     ThreadRowStatusKind.FAILED -> palette.danger
     ThreadRowStatusKind.COMPACTING,
     ThreadRowStatusKind.RUNNING -> palette.accent
@@ -423,6 +433,12 @@ fun ThreadRowStatusSlot(
                 contentDescription = null,
                 tint = tone,
                 modifier = Modifier.size(12.dp),
+            )
+            statusSpec.kind == ThreadRowStatusKind.AUTO_RESUME -> Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(11.5.dp),
             )
             statusSpec.kind == ThreadRowStatusKind.FAILED -> Icon(
                 imageVector = Icons.Rounded.ErrorOutline,

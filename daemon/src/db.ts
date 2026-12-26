@@ -18,6 +18,7 @@ import type {
   ProjectRecord,
   QueuedMessageRecord,
   ThinkingLevel,
+  ThreadAutoResumeState,
   ThreadEngine,
   ThreadMessage,
   ThreadStatus,
@@ -29,6 +30,7 @@ import type {
 } from "./types.ts";
 import { computeMessageCostBreakdown, resolveModelPricing } from "./modelPricing.ts";
 import { resolveEffectiveContextWindow } from "./modelWindow.ts";
+import { buildUsageLimitAutoResume, detectUsageLimitFromError } from "./threads/threadAutomation.ts";
 
 export type UsageScope = "all" | "apsis";
 
@@ -242,6 +244,8 @@ interface ThreadRow {
   latest_assistant_preview: string | null;
   pinned_at: string | null;
   archived_at: string | null;
+  snoozed_until: string | null;
+  auto_resume_json: string | null;
   running_started_at: string | null;
   created_at: string;
   updated_at: string;
@@ -318,6 +322,8 @@ export class KeyCodeDatabase {
         latest_assistant_preview TEXT,
         pinned_at TEXT,
         archived_at TEXT,
+        snoozed_until TEXT,
+        auto_resume_json TEXT,
         running_started_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -567,6 +573,12 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("running_started_at")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN running_started_at TEXT");
+    }
+    if (!threadColumns.has("snoozed_until")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN snoozed_until TEXT");
+    }
+    if (!threadColumns.has("auto_resume_json")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN auto_resume_json TEXT");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
 
@@ -997,6 +1009,8 @@ export class KeyCodeDatabase {
       latestAssistantPreview: string | null;
       pinnedAt: string | null;
       archivedAt: string | null;
+      snoozedUntil: string | null;
+      autoResume: ThreadAutoResumeState | null;
       runningStartedAt: string | null;
     }>,
   ): void {
@@ -1052,6 +1066,34 @@ export class KeyCodeDatabase {
     mapField("latest_assistant_preview", patch.latestAssistantPreview);
     mapField("pinned_at", patch.pinnedAt);
     mapField("archived_at", patch.archivedAt);
+    if (patch.snoozedUntil !== undefined) {
+      mapField("snoozed_until", patch.snoozedUntil);
+    } else if (patch.status === "running" || patch.status === "waiting" || patch.archivedAt) {
+      // 用户继续发消息、收到待审批/提问、或归档时自动解除稍后提醒
+      mapField("snoozed_until", null);
+    }
+    if (patch.autoResume !== undefined) {
+      mapField("auto_resume_json", patch.autoResume ? JSON.stringify(patch.autoResume) : null);
+    } else if (
+      patch.status === "running" ||
+      patch.archivedAt ||
+      patch.modelId !== undefined ||
+      patch.provider !== undefined ||
+      patch.channelId !== undefined
+    ) {
+      // 开始新回合、归档或切换模型/渠道后自动撤防旧的限流续跑状态
+      mapField("auto_resume_json", null);
+    } else if (patch.status === "error" && patch.lastError) {
+      const detected = detectUsageLimitFromError(patch.lastError, new Date(nowIso));
+      if (detected.isUsageLimit) {
+        const candidate = buildUsageLimitAutoResume({
+          sourceError: patch.lastError,
+          resetAt: detected.resetAt,
+          now: new Date(nowIso),
+        });
+        mapField("auto_resume_json", JSON.stringify(candidate));
+      }
+    }
 
     if (sets.length === 0) return;
     sets.push("updated_at = ?");
@@ -1189,6 +1231,26 @@ export class KeyCodeDatabase {
       }
     }
 
+    let autoResume: ThreadAutoResumeState | null = null;
+    if (row.auto_resume_json) {
+      try {
+        const parsed = JSON.parse(row.auto_resume_json) as Partial<ThreadAutoResumeState>;
+        if (parsed && typeof parsed.prompt === "string") {
+          autoResume = {
+            reason: parsed.reason === "manual" ? "manual" : "usage_limit",
+            sourceError: typeof parsed.sourceError === "string" ? parsed.sourceError : "",
+            resetAt: typeof parsed.resetAt === "string" ? parsed.resetAt : null,
+            resumeAt: typeof parsed.resumeAt === "string" ? parsed.resumeAt : null,
+            prompt: parsed.prompt,
+            armed: Boolean(parsed.armed),
+            updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : row.updated_at,
+          };
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+
     return {
       id: row.id,
       projectId: row.project_id,
@@ -1221,10 +1283,69 @@ export class KeyCodeDatabase {
       cacheHitRate,
       pinnedAt: row.pinned_at,
       archivedAt: row.archived_at,
+      snoozedUntil: row.snoozed_until ?? null,
+      autoResume,
       runningStartedAt: row.running_started_at ?? null,
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     };
+  }
+
+  /** 唤醒所有已到点的 Snooze 会话，返回唤醒后的最新摘要列表。 */
+  clearDueSnoozes(nowIso: string): ThreadSummary[] {
+    const dueRows = this.sqlite
+      .prepare(
+        `SELECT id FROM threads
+         WHERE archived_at IS NULL AND snoozed_until IS NOT NULL AND snoozed_until <= ?`,
+      )
+      .all(nowIso) as Array<{ id: string }>;
+    if (dueRows.length === 0) return [];
+    const woke: ThreadSummary[] = [];
+    for (const row of dueRows) {
+      this.sqlite
+        .prepare("UPDATE threads SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
+        .run(nowIso, row.id);
+      const summary = this.getThreadSummary(row.id);
+      if (summary) woke.push(summary);
+    }
+    return woke;
+  }
+
+  /**
+   * 原子认领所有已武装且到点的自动续跑会话：
+   * 仅认领非归档且非运行/待审批状态的线程，并立即清空 `auto_resume_json` 避免并发重触发。
+   */
+  claimDueAutoResumeThreads(
+    nowIso: string,
+  ): Array<{ thread: ThreadSummary; autoResume: ThreadAutoResumeState }> {
+    const candidates = this.sqlite
+      .prepare(
+        `SELECT t.*, p.name AS project_name, c.context_json
+         FROM threads t
+         LEFT JOIN projects p ON t.project_id = p.id
+         LEFT JOIN thread_context_stats c ON t.id = c.thread_id
+         WHERE t.archived_at IS NULL
+           AND t.auto_resume_json IS NOT NULL
+           AND t.status NOT IN ('running', 'waiting')`,
+      )
+      .all() as unknown as ThreadRow[];
+    const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(nowMs) || candidates.length === 0) return [];
+    const claimed: Array<{ thread: ThreadSummary; autoResume: ThreadAutoResumeState }> = [];
+    for (const row of candidates) {
+      const summary = this.hydrateSummary(row);
+      const ar = summary.autoResume;
+      if (!ar || !ar.armed || !ar.resumeAt) continue;
+      const dueMs = Date.parse(ar.resumeAt);
+      if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+      const res = this.sqlite
+        .prepare("UPDATE threads SET auto_resume_json = NULL, updated_at = ? WHERE id = ? AND auto_resume_json IS NOT NULL")
+        .run(nowIso, summary.id);
+      if (Number(res.changes ?? 0) > 0) {
+        claimed.push({ thread: { ...summary, autoResume: null }, autoResume: ar });
+      }
+    }
+    return claimed;
   }
 
   // --- Messages ---

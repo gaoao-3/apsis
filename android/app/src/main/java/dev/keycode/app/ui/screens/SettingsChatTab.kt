@@ -985,6 +985,102 @@ internal fun ChatTab(
                         },
                     )
                 }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                var showThreadRowEditor by remember { mutableStateOf(false) }
+                val rowDisplayConfig = remember(
+                    prefs.drawerRowDensity,
+                    prefs.threadRowTitleMaxLines,
+                    prefs.threadRowMetaSlots,
+                    prefs.threadRowShowElapsedTimer,
+                ) {
+                    dev.keycode.app.ui.components.ThreadRowDisplayConfig(
+                        detailed = dev.keycode.app.ui.components.DrawerRowDensity.fromKey(prefs.drawerRowDensity) ==
+                            dev.keycode.app.ui.components.DrawerRowDensity.DETAILED,
+                        titleMaxLines = prefs.threadRowTitleMaxLines,
+                        visibleSlots = prefs.threadRowMetaSlots,
+                        showElapsedTimer = prefs.threadRowShowElapsedTimer,
+                    )
+                }
+                val rowSummary = remember(rowDisplayConfig) {
+                    dev.keycode.app.ui.components.summarizeThreadRowConfig(rowDisplayConfig)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showThreadRowEditor = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "会话列表行样式",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "自定义侧边栏标题行数、实时秒表与分支/模型/待办等元信息槽。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = rowSummary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "编辑会话列表行样式",
+                            tint = palette.mutedText,
+                        )
+                    }
+                }
+                if (showThreadRowEditor) {
+                    ThreadRowCustomizationSheet(
+                        config = rowDisplayConfig,
+                        onSelectPreset = { preset ->
+                            scope.launch { store.prefs.applyThreadRowPreset(preset) }
+                        },
+                        onToggleDetailed = { enabled ->
+                            scope.launch {
+                                store.prefs.setDrawerRowDensity(if (enabled) "detailed" else "compact")
+                            }
+                        },
+                        onSelectTitleMaxLines = { lines ->
+                            scope.launch { store.prefs.setThreadRowTitleMaxLines(lines) }
+                        },
+                        onToggleMetaSlot = { slotKey ->
+                            val nextSlots = if (slotKey in rowDisplayConfig.visibleSlots) {
+                                rowDisplayConfig.visibleSlots - slotKey
+                            } else {
+                                rowDisplayConfig.visibleSlots + slotKey
+                            }
+                            scope.launch {
+                                store.prefs.setThreadRowMetaSlots(nextSlots)
+                                if (!rowDisplayConfig.detailed && slotKey in nextSlots) {
+                                    store.prefs.setDrawerRowDensity("detailed")
+                                }
+                            }
+                        },
+                        onToggleElapsedTimer = { enabled ->
+                            scope.launch { store.prefs.setThreadRowShowElapsedTimer(enabled) }
+                        },
+                        onDismiss = { showThreadRowEditor = false },
+                    )
+                }
             }
         }
 

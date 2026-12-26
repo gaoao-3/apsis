@@ -181,11 +181,17 @@ import dev.keycode.app.ui.components.DslHomeRenderActions
 import dev.keycode.app.ui.components.DslHomeRenderData
 import dev.keycode.app.ui.components.DslHomeTreeRenderer
 import dev.keycode.app.ui.components.DslRecentThreadItem
+import dev.keycode.app.ui.components.DrawerInboxFilter
 import dev.keycode.app.ui.components.DrawerRowDensity
 import dev.keycode.app.ui.components.DrawerSwipeAction
+import dev.keycode.app.ui.components.ProjectAvatarBadge
+import dev.keycode.app.ui.components.ThreadRowDisplayConfig
 import dev.keycode.app.ui.components.ThreadRowMetaLine
+import dev.keycode.app.ui.components.ThreadRowMetaSlot
 import dev.keycode.app.ui.components.ThreadRowStatusSlot
 import dev.keycode.app.ui.components.clampDrawerSwipeOffset
+import dev.keycode.app.ui.components.computeDrawerInboxFilterCounts
+import dev.keycode.app.ui.components.filterDrawerInboxThreads
 import dev.keycode.app.ui.components.highlightMatches
 import dev.keycode.app.ui.components.resolveDrawerSwipeAction
 import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
@@ -252,6 +258,9 @@ private data class MainShellUiSlice(
     val unseenCompletedThreadIds: Set<String>,
     val unsentDraftThreadIds: Set<String>,
     val drawerRowDensity: String = "compact",
+    val threadRowTitleMaxLines: Int = 1,
+    val threadRowMetaSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
+    val threadRowShowElapsedTimer: Boolean = true,
 )
 
 @Composable
@@ -287,6 +296,9 @@ fun MainShellScreen(
                     unseenCompletedThreadIds = s.unseenCompletedThreadIds,
                     unsentDraftThreadIds = s.unsentDraftThreadIds,
                     drawerRowDensity = s.preferences.drawerRowDensity,
+                    threadRowTitleMaxLines = s.preferences.threadRowTitleMaxLines,
+                    threadRowMetaSlots = s.preferences.threadRowMetaSlots,
+                    threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
                 )
             }
             .distinctUntilChanged()
@@ -308,6 +320,9 @@ fun MainShellScreen(
             unseenCompletedThreadIds = s.unseenCompletedThreadIds,
             unsentDraftThreadIds = s.unsentDraftThreadIds,
             drawerRowDensity = s.preferences.drawerRowDensity,
+            threadRowTitleMaxLines = s.preferences.threadRowTitleMaxLines,
+            threadRowMetaSlots = s.preferences.threadRowMetaSlots,
+            threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
         )
     }
     val state by shellSliceFlow.collectAsState(initial = initialShellSlice)
@@ -495,7 +510,12 @@ fun MainShellScreen(
                 collapsedProjects = state.collapsedProjects,
                 unseenCompletedThreadIds = state.unseenCompletedThreadIds,
                 unsentDraftThreadIds = state.unsentDraftThreadIds,
-                drawerRowDensity = state.drawerRowDensity,
+                rowConfig = ThreadRowDisplayConfig(
+                    detailed = DrawerRowDensity.fromKey(state.drawerRowDensity) == DrawerRowDensity.DETAILED,
+                    titleMaxLines = state.threadRowTitleMaxLines,
+                    visibleSlots = state.threadRowMetaSlots,
+                    showElapsedTimer = state.threadRowShowElapsedTimer,
+                ),
                 activeThreadId = activeThreadId,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
@@ -865,7 +885,7 @@ private fun GeminiFloatingDrawerContent(
     collapsedProjects: Set<String>,
     unseenCompletedThreadIds: Set<String>,
     unsentDraftThreadIds: Set<String>,
-    drawerRowDensity: String = "compact",
+    rowConfig: ThreadRowDisplayConfig = ThreadRowDisplayConfig(),
     activeThreadId: String?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -894,6 +914,8 @@ private fun GeminiFloatingDrawerContent(
     var searchFocused by remember { mutableStateOf(false) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
+    var activeInboxFilterKey by rememberSaveable { mutableStateOf(DrawerInboxFilter.ALL.key) }
+    var showRowEditorSheet by remember { mutableStateOf(false) }
     var pendingDeleteWorktreeThread by remember { mutableStateOf<ThreadSummary?>(null) }
     var deletingWorktreeThread by remember { mutableStateOf(false) }
     var drawerGlobalHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
@@ -935,9 +957,14 @@ private fun GeminiFloatingDrawerContent(
         }
     }
 
-    val filteredThreads = remember(threads, searchQuery) {
+    val inboxFilter = DrawerInboxFilter.fromKey(activeInboxFilterKey)
+    val inboxCounts = remember(threads, unseenCompletedThreadIds) {
+        computeDrawerInboxFilterCounts(threads, unseenCompletedThreadIds)
+    }
+    val filteredThreads = remember(threads, searchQuery, inboxFilter, unseenCompletedThreadIds) {
+        val byStatus = filterDrawerInboxThreads(threads, inboxFilter, unseenCompletedThreadIds)
         val q = searchQuery.trim().lowercase()
-        val list = if (q.isEmpty()) threads else threads.filter {
+        val list = if (q.isEmpty()) byStatus else byStatus.filter {
             it.title.lowercase().contains(q) ||
                 it.projectName.orEmpty().lowercase().contains(q) ||
                 it.modelId.orEmpty().lowercase().contains(q) ||
@@ -992,7 +1019,7 @@ private fun GeminiFloatingDrawerContent(
     val isBentoDrawer = drawerTokens?.useBentoStudio == true
     val drawerDsl = activeDrawerPack?.layoutDsl?.drawer
     val drawerDslBackdrop = activeDrawerPack?.effectiveBackdropFor("drawer")
-    val isDetailedDrawerRows = DrawerRowDensity.fromKey(drawerRowDensity) == DrawerRowDensity.DETAILED
+    val isDetailedDrawerRows = rowConfig.detailed
     val useCardedDrawerThreads = isBentoDrawer || drawerDsl?.threadsStyle == dev.keycode.app.ui.theme.DslDrawerThreadsStyle.CARDED
     val useGridDrawerDock = isBentoDrawer || drawerDsl?.dockStyle == dev.keycode.app.ui.theme.DslDrawerDockStyle.GRID_3X2
     val showDrawerWallpaper = hasDrawerPackWallpaper && when {
@@ -1143,6 +1170,7 @@ private fun GeminiFloatingDrawerContent(
                         val next = if (isDetailedDrawerRows) "compact" else "detailed"
                         scope.launch { store.prefs.setDrawerRowDensity(next) }
                     },
+                    onOpenRowEditor = { showRowEditorSheet = true },
                     onToggleSearch = {
                         if (searchExpanded || searchQuery.isNotEmpty()) {
                             searchExpanded = false
@@ -1191,6 +1219,77 @@ private fun GeminiFloatingDrawerContent(
                     onSelectThread = onSelectThread,
                 )
 
+                // P1-1 多并行收件箱状态筛选胶囊（全部 / 待处理 / 运行中）
+                if (threads.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val chipSpecs = listOf(
+                            Triple(DrawerInboxFilter.ALL, inboxCounts.all, false),
+                            Triple(DrawerInboxFilter.ATTENTION, inboxCounts.attention, true),
+                            Triple(DrawerInboxFilter.RUNNING, inboxCounts.running, true),
+                        )
+                        chipSpecs.forEach { (filterItem, count, showCountBadge) ->
+                            val active = inboxFilter == filterItem
+                            val accentTone = when (filterItem) {
+                                DrawerInboxFilter.ATTENTION -> if (count > 0) palette.warning else palette.accent
+                                else -> palette.accent
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.95f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            active -> accentTone.copy(alpha = if (dark) 0.22f else 0.14f)
+                                            showDrawerWallpaper -> palette.card.copy(alpha = if (dark) 0.48f else 0.72f)
+                                            else -> palette.well
+                                        },
+                                    )
+                                    .border(
+                                        width = 0.7.dp,
+                                        color = if (active) accentTone.copy(alpha = 0.55f) else palette.hairline.copy(alpha = 0.55f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeInboxFilterKey = filterItem.key
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = filterItem.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (active) accentTone else palette.secondaryText,
+                                    maxLines = 1,
+                                )
+                                if (showCountBadge && count > 0) {
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = if (active) accentTone else palette.mutedText,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 按项目树状分组的会话列表
                 val railColor = if (showDrawerWallpaper) palette.hairline.copy(alpha = 0.55f) else palette.hairline
                 LazyColumn(
@@ -1201,11 +1300,14 @@ private fun GeminiFloatingDrawerContent(
                     orderedProjects.forEach { proj ->
                         val projThreads = threadsByProject[proj.id].orEmpty()
                         val hasThreads = projThreads.isNotEmpty()
+                        if (inboxFilter != DrawerInboxFilter.ALL && !hasThreads) {
+                            return@forEach
+                        }
                         if (trimmedSearchQuery.isNotEmpty() && !hasThreads && !proj.name.contains(trimmedSearchQuery, ignoreCase = true)) {
                             return@forEach
                         }
                         val hasRunningOrWaiting = projThreads.any { it.status == "running" || it.status == "waiting" }
-                        val isCollapsed = (proj.id in collapsedProjects && searchQuery.isBlank()) || !hasThreads
+                        val isCollapsed = (proj.id in collapsedProjects && searchQuery.isBlank() && inboxFilter == DrawerInboxFilter.ALL) || !hasThreads
 
                         item(key = "proj_${proj.id}", contentType = "proj_group") {
                             Column(
@@ -1250,14 +1352,11 @@ private fun GeminiFloatingDrawerContent(
                                                 .size(14.dp)
                                                 .graphicsLayer { rotationZ = chevronRotState.value },
                                         )
-                                        KcIcon(
-                                            resId = R.drawable.ic_kc_folder,
-                                            size = 14.dp,
-                                            tint = when {
-                                                hasRunningOrWaiting -> palette.accent
-                                                hasThreads -> palette.secondaryText
-                                                else -> palette.mutedText.copy(alpha = 0.72f)
-                                            },
+                                        ProjectAvatarBadge(
+                                            name = proj.name,
+                                            rootPath = proj.rootPath,
+                                            size = 18.dp,
+                                            emphasize = hasRunningOrWaiting,
                                         )
                                         Text(
                                             text = proj.name,
@@ -1338,7 +1437,7 @@ private fun GeminiFloatingDrawerContent(
                                                 softCardSurface = isSoftDrawerSurface,
                                                 hasWallpaperBackdrop = showDrawerWallpaper,
                                                 cornerDp = drawerRowCorner,
-                                                detailed = isDetailedDrawerRows,
+                                                rowConfig = rowConfig,
                                                 highlight = trimmedSearchQuery,
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1398,7 +1497,7 @@ private fun GeminiFloatingDrawerContent(
                                     softCardSurface = isSoftDrawerSurface,
                                     hasWallpaperBackdrop = showDrawerWallpaper,
                                     cornerDp = drawerRowCorner,
-                                    detailed = isDetailedDrawerRows,
+                                    rowConfig = rowConfig,
                                     highlight = trimmedSearchQuery,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1430,8 +1529,8 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
 
-                    // 可折叠「已归档」入口（仅存在归档会话时出现，搜索命中时自动展开并降权）
-                    if (filteredArchived.isNotEmpty()) {
+                    // 可折叠「已归档」入口（仅存在归档会话时出现，状态筛选激活且未搜索时先收起聚焦活跃任务）
+                    if (filteredArchived.isNotEmpty() && (inboxFilter == DrawerInboxFilter.ALL || trimmedSearchQuery.isNotEmpty())) {
                         val showArchivedList = archivedExpanded || trimmedSearchQuery.isNotEmpty()
                         item(key = "archived_section", contentType = "archived_section") {
                             val archRotState = animateFloatAsState(
@@ -1490,7 +1589,7 @@ private fun GeminiFloatingDrawerContent(
                                                 softCardSurface = isSoftDrawerSurface,
                                                 hasWallpaperBackdrop = showDrawerWallpaper,
                                                 cornerDp = drawerRowCorner,
-                                                detailed = isDetailedDrawerRows,
+                                                rowConfig = rowConfig,
                                                 highlight = trimmedSearchQuery,
                                                 onClick = { onSelectThread(thread.id) },
                                                 onPinToggle = {},
@@ -1568,7 +1667,39 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
 
-                    if (filteredThreads.isEmpty() && filteredArchived.isEmpty() && projects.isEmpty()) {
+                    if (inboxFilter != DrawerInboxFilter.ALL && filteredThreads.isEmpty()) {
+                        item(key = "empty_inbox_filter") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "当前「${inboxFilter.label}」筛选下暂无会话",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedText,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeInboxFilterKey = DrawerInboxFilter.ALL.key
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = "查看全部会话",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (filteredThreads.isEmpty() && filteredArchived.isEmpty() && projects.isEmpty()) {
                         item(key = "empty_drawer") {
                             Text(
                                 text = if (searchQuery.isNotBlank()) "未找到匹配的会话或项目" else "暂无会话，点击右上角「新对话」直接开始。",
@@ -1654,12 +1785,47 @@ private fun GeminiFloatingDrawerContent(
                     onOpenBrowser = onOpenBrowser,
                     onOpenSettings = onOpenSettings,
                 )
+
+                if (showRowEditorSheet) {
+                    ThreadRowCustomizationSheet(
+                        config = rowConfig,
+                        onSelectPreset = { preset ->
+                            scope.launch { store.prefs.applyThreadRowPreset(preset) }
+                        },
+                        onToggleDetailed = { enabled ->
+                            scope.launch {
+                                store.prefs.setDrawerRowDensity(if (enabled) "detailed" else "compact")
+                            }
+                        },
+                        onSelectTitleMaxLines = { lines ->
+                            scope.launch { store.prefs.setThreadRowTitleMaxLines(lines) }
+                        },
+                        onToggleMetaSlot = { slotKey ->
+                            val nextSlots = if (slotKey in rowConfig.visibleSlots) {
+                                rowConfig.visibleSlots - slotKey
+                            } else {
+                                rowConfig.visibleSlots + slotKey
+                            }
+                            scope.launch {
+                                store.prefs.setThreadRowMetaSlots(nextSlots)
+                                if (!rowConfig.detailed && slotKey in nextSlots) {
+                                    store.prefs.setDrawerRowDensity("detailed")
+                                }
+                            }
+                        },
+                        onToggleElapsedTimer = { enabled ->
+                            scope.launch { store.prefs.setThreadRowShowElapsedTimer(enabled) }
+                        },
+                        onDismiss = { showRowEditorSheet = false },
+                    )
+                }
             }
             }
         }
         }
     }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerHeaderBar(
     isBentoDrawer: Boolean,
@@ -1672,6 +1838,7 @@ private fun DrawerHeaderBar(
     searchVisible: Boolean,
     detailedRows: Boolean,
     onToggleRowDensity: () -> Unit,
+    onOpenRowEditor: () -> Unit,
     onToggleSearch: () -> Unit,
     onAddProject: () -> Unit,
     onStartNewChat: () -> Unit,
@@ -1746,15 +1913,21 @@ private fun DrawerHeaderBar(
                     .springPress(0.90f)
                     .clip(CircleShape)
                     .background(if (detailedRows) palette.selected else Color.Transparent)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleRowDensity()
-                    },
+                    .combinedClickable(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleRowDensity()
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onOpenRowEditor()
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (detailedRows) Icons.Outlined.ViewAgenda else Icons.Rounded.Dehaze,
-                    contentDescription = if (detailedRows) "切换单行紧凑" else "切换双行详情",
+                    contentDescription = if (detailedRows) "切换单行紧凑（长按自定义行样式）" else "切换双行详情（长按自定义行样式）",
                     tint = if (detailedRows) palette.foreground else palette.secondaryText,
                     modifier = Modifier.size(16.5.dp),
                 )
@@ -2539,7 +2712,7 @@ private fun DrawerThreadRow(
     softCardSurface: Boolean = false,
     hasWallpaperBackdrop: Boolean = false,
     cornerDp: Dp = if (isBentoStyle) 11.dp else 10.dp,
-    detailed: Boolean = false,
+    rowConfig: ThreadRowDisplayConfig = ThreadRowDisplayConfig(),
     highlight: String = "",
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
@@ -2550,6 +2723,8 @@ private fun DrawerThreadRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val detailed = rowConfig.detailed
+    val titleMaxLines = rowConfig.safeTitleMaxLines
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
@@ -2776,12 +2951,13 @@ private fun DrawerThreadRow(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = if (titleMaxLines > 1) Alignment.Top else Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 // 左侧固定保留引擎图标（不再被状态点顶掉），按 T3 策略对空闲/归档行降权
                 Box(
                     modifier = Modifier
+                        .padding(top = if (titleMaxLines > 1) 2.dp else 0.dp)
                         .size(16.dp)
                         .graphicsLayer { alpha = brandAlpha },
                     contentAlignment = Alignment.Center,
@@ -2795,7 +2971,7 @@ private fun DrawerThreadRow(
                 }
                 Row(
                     modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = if (titleMaxLines > 1) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.5.dp),
                 ) {
                     if (hasUnsentDraft && !selected && !isArchived) {
@@ -2813,7 +2989,7 @@ private fun DrawerThreadRow(
                             fontWeight = if (emphasizeTitle && !isArchived) FontWeight.Medium else FontWeight.Normal,
                         ),
                         color = titleColor,
-                        maxLines = 1,
+                        maxLines = titleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -2831,7 +3007,7 @@ private fun DrawerThreadRow(
                                 .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
                         )
                     }
-                    if (!detailed && !thread.worktreePath.isNullOrBlank()) {
+                    if (!detailed && !thread.worktreePath.isNullOrBlank() && ThreadRowMetaSlot.WORKTREE.key in rowConfig.visibleSlots) {
                         Text(
                             text = "WT",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -2860,6 +3036,8 @@ private fun DrawerThreadRow(
                     fallbackTime = timeText,
                     isSelected = selected,
                     startedAtIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
+                    showElapsedTimer = rowConfig.showElapsedTimer,
+                    modifier = Modifier.padding(top = if (titleMaxLines > 1) 1.5.dp else 0.dp),
                 )
                 Box {
                     Box(
@@ -2919,6 +3097,9 @@ private fun DrawerThreadRow(
                 }
             }
             if (detailed) {
+                val cleanModel = remember(thread.modelId) {
+                    thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(null, it) }
+                }
                 ThreadRowMetaLine(
                     branch = thread.branch,
                     worktreePath = thread.worktreePath,
@@ -2926,6 +3107,8 @@ private fun DrawerThreadRow(
                     todoTotal = thread.todoSummary.total,
                     contextPercent = thread.contextPercent,
                     isArchived = isArchived,
+                    modelLabel = cleanModel,
+                    visibleSlots = rowConfig.visibleSlots,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 23.dp, end = 22.dp),

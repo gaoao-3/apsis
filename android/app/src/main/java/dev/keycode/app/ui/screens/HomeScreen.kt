@@ -1503,6 +1503,13 @@ internal fun NewThreadSheet(
                         FilterChip(
                             selected = selectedProjectId == p.id,
                             onClick = { selectedProjectId = p.id },
+                            leadingIcon = {
+                                dev.keycode.app.ui.components.ProjectAvatarBadge(
+                                    name = p.name,
+                                    rootPath = p.rootPath,
+                                    size = 18.dp,
+                                )
+                            },
                             label = { Text(p.name) },
                         )
                     }

@@ -2708,11 +2708,19 @@ private fun WelcomeHeroComposerChipRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                KcIcon(
-                    resId = R.drawable.ic_kc_folder,
-                    size = 13.5.dp,
-                    tint = if (isT3HomeComposer) palette.mutedText else palette.accent,
-                )
+                if (selectedProject != null) {
+                    dev.keycode.app.ui.components.ProjectAvatarBadge(
+                        name = selectedProject.name,
+                        rootPath = selectedProject.rootPath,
+                        size = 15.dp,
+                    )
+                } else {
+                    KcIcon(
+                        resId = R.drawable.ic_kc_folder,
+                        size = 13.5.dp,
+                        tint = if (isT3HomeComposer) palette.mutedText else palette.accent,
+                    )
+                }
                 Text(
                     text = selectedProject?.name ?: "选择项目",
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -2737,6 +2745,13 @@ private fun WelcomeHeroComposerChipRow(
             ) {
                 projects.forEach { proj ->
                     DropdownMenuItem(
+                        leadingIcon = {
+                            dev.keycode.app.ui.components.ProjectAvatarBadge(
+                                name = proj.name,
+                                rootPath = proj.rootPath,
+                                size = 18.dp,
+                            )
+                        },
                         text = { Text(proj.name) },
                         onClick = {
                             onSelectProject(proj.id)

@@ -50,6 +50,95 @@ enum class DrawerRowDensity(val key: String) {
     }
 }
 
+/** 线程行第二行可定制的 5 枚元信息槽位（P1-2）。 */
+enum class ThreadRowMetaSlot(
+    val key: String,
+    val label: String,
+) {
+    BRANCH("branch", "分支名"),
+    WORKTREE("worktree", "WT 标记"),
+    MODEL("model", "精简模型"),
+    TODOS("todos", "待办进度"),
+    CONTEXT("context", "上下文 %"),
+    ;
+
+    companion object {
+        val ALL_KEYS: Set<String> = entries.mapTo(LinkedHashSet()) { it.key }
+        val DEFAULT_KEYS: Set<String> = setOf(BRANCH.key, WORKTREE.key, TODOS.key, CONTEXT.key)
+
+        fun normalize(raw: Set<String>?): Set<String> =
+            raw?.filterTo(LinkedHashSet()) { it in ALL_KEYS } ?: DEFAULT_KEYS
+    }
+}
+
+/** 线程行外观完整展示配置（向下 100% 兼容原有 `drawerRowDensity`）。 */
+data class ThreadRowDisplayConfig(
+    val detailed: Boolean = false,
+    val titleMaxLines: Int = 1,
+    val visibleSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
+    val showElapsedTimer: Boolean = true,
+) {
+    val safeTitleMaxLines: Int get() = titleMaxLines.coerceIn(1, 2)
+}
+
+/** 线程行编辑器内置的 3 套一键预设。 */
+enum class ThreadRowPreset(
+    val key: String,
+    val label: String,
+    val subtitle: String,
+    val density: DrawerRowDensity,
+    val titleMaxLines: Int,
+    val slots: Set<String>,
+    val showElapsedTimer: Boolean,
+) {
+    COMPACT(
+        key = "compact",
+        label = "单行极简",
+        subtitle = "标题单行 + 状态槽",
+        density = DrawerRowDensity.COMPACT,
+        titleMaxLines = 1,
+        slots = setOf(ThreadRowMetaSlot.WORKTREE.key),
+        showElapsedTimer = true,
+    ),
+    BALANCED(
+        key = "balanced",
+        label = "双行均衡",
+        subtitle = "两行标题 + 分支/待办",
+        density = DrawerRowDensity.DETAILED,
+        titleMaxLines = 2,
+        slots = ThreadRowMetaSlot.DEFAULT_KEYS,
+        showElapsedTimer = true,
+    ),
+    ENGINEERING(
+        key = "engineering",
+        label = "工程全览",
+        subtitle = "两行 + 全部 5 项元信息",
+        density = DrawerRowDensity.DETAILED,
+        titleMaxLines = 2,
+        slots = ThreadRowMetaSlot.ALL_KEYS,
+        showElapsedTimer = true,
+    ),
+}
+
+fun detectMatchingThreadRowPreset(config: ThreadRowDisplayConfig): ThreadRowPreset? =
+    ThreadRowPreset.entries.firstOrNull { preset ->
+        val presetDetailed = preset.density == DrawerRowDensity.DETAILED
+        presetDetailed == config.detailed &&
+            preset.titleMaxLines == config.safeTitleMaxLines &&
+            preset.showElapsedTimer == config.showElapsedTimer &&
+            (!presetDetailed || preset.slots == config.visibleSlots)
+    }
+
+fun summarizeThreadRowConfig(config: ThreadRowDisplayConfig): String {
+    val preset = detectMatchingThreadRowPreset(config)
+    if (preset != null) return preset.label
+    return if (!config.detailed) {
+        if (config.safeTitleMaxLines > 1) "两行精简" else "单行自定义"
+    } else {
+        "自定义 · ${config.visibleSlots.size} 项"
+    }
+}
+
 /** 抽屉线程行左右滑动动作判定结果。 */
 enum class DrawerSwipeAction {
     NONE,
@@ -226,18 +315,21 @@ fun formatMiddleTruncatedBranch(branch: String, maxChars: Int = 20): String {
     return "${clean.take(head)}…${clean.takeLast(tail)}"
 }
 
-/** 判断双行详情模式下的第二行是否有内容；全空时整行折叠不留空白。 */
+/** 判断双行详情模式下的第二行是否有内容；全空或已关闭全部槽位时整行折叠不留空白。 */
 fun hasThreadRowMeta(
     branch: String?,
     worktreePath: String?,
     todoTotal: Int,
     contextPercent: Double,
     channelLabel: String? = null,
+    modelLabel: String? = null,
+    visibleSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
 ): Boolean = !channelLabel.isNullOrBlank() ||
-    !branch.isNullOrBlank() ||
-    !worktreePath.isNullOrBlank() ||
-    todoTotal > 0 ||
-    contextPercent > 0.0
+    (ThreadRowMetaSlot.BRANCH.key in visibleSlots && !branch.isNullOrBlank()) ||
+    (ThreadRowMetaSlot.WORKTREE.key in visibleSlots && !worktreePath.isNullOrBlank()) ||
+    (ThreadRowMetaSlot.MODEL.key in visibleSlots && !modelLabel.isNullOrBlank()) ||
+    (ThreadRowMetaSlot.TODOS.key in visibleSlots && todoTotal > 0) ||
+    (ThreadRowMetaSlot.CONTEXT.key in visibleSlots && contextPercent > 0.0)
 
 fun threadRowStatusColor(
     kind: ThreadRowStatusKind,
@@ -262,6 +354,7 @@ fun ThreadRowStatusSlot(
     modifier: Modifier = Modifier,
     asPill: Boolean = false,
     startedAtIso: String? = null,
+    showElapsedTimer: Boolean = true,
 ) {
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.18f
@@ -283,8 +376,8 @@ fun ThreadRowStatusSlot(
         return
     }
 
-    val startMs = remember(statusSpec.pulse, startedAtIso) {
-        if (statusSpec.pulse) parseIsoTimestampMs(startedAtIso) else null
+    val startMs = remember(statusSpec.pulse, startedAtIso, showElapsedTimer) {
+        if (statusSpec.pulse && showElapsedTimer) parseIsoTimestampMs(startedAtIso) else null
     }
     var nowMs by remember(startMs) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startMs) {
@@ -364,7 +457,7 @@ fun ThreadRowStatusSlot(
     }
 }
 
-/** 折叠式第二行元信息（无内容自动折叠不占高）。 */
+/** 折叠式第二行元信息（无内容自动折叠不占高，支持按 `visibleSlots` 动态定制）。 */
 @Composable
 fun ThreadRowMetaLine(
     branch: String?,
@@ -374,17 +467,37 @@ fun ThreadRowMetaLine(
     contextPercent: Double,
     modifier: Modifier = Modifier,
     isArchived: Boolean = false,
+    modelLabel: String? = null,
+    visibleSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
 ) {
-    if (!hasThreadRowMeta(branch = branch, worktreePath = worktreePath, todoTotal = todoTotal, contextPercent = contextPercent)) {
+    if (
+        !hasThreadRowMeta(
+            branch = branch,
+            worktreePath = worktreePath,
+            todoTotal = todoTotal,
+            contextPercent = contextPercent,
+            modelLabel = modelLabel,
+            visibleSlots = visibleSlots,
+        )
+    ) {
         return
     }
     val palette = LocalKeyCodePalette.current
     val metaColor = palette.mutedText.copy(alpha = if (isArchived) 0.56f else 0.85f)
-    val shortBranch = remember(branch) {
-        branch?.takeIf { it.isNotBlank() }?.let { formatMiddleTruncatedBranch(it, maxChars = 18) }
+    val showBranch = ThreadRowMetaSlot.BRANCH.key in visibleSlots
+    val showWorktree = ThreadRowMetaSlot.WORKTREE.key in visibleSlots
+    val showModel = ThreadRowMetaSlot.MODEL.key in visibleSlots
+    val showTodos = ThreadRowMetaSlot.TODOS.key in visibleSlots
+    val showContext = ThreadRowMetaSlot.CONTEXT.key in visibleSlots
+
+    val shortBranch = remember(branch, showBranch) {
+        if (showBranch) branch?.takeIf { it.isNotBlank() }?.let { formatMiddleTruncatedBranch(it, maxChars = 18) } else null
     }
-    val ctxLabel = remember(contextPercent) {
-        if (contextPercent > 0.0) {
+    val cleanModel = remember(modelLabel, showModel) {
+        if (showModel) modelLabel?.trim()?.takeIf { it.isNotBlank() } else null
+    }
+    val ctxLabel = remember(contextPercent, showContext) {
+        if (showContext && contextPercent > 0.0) {
             "窗口 ${formatCompactContextPercent(1, contextPercent)}"
         } else {
             null
@@ -420,7 +533,7 @@ fun ThreadRowMetaLine(
                 )
             }
         }
-        if (!worktreePath.isNullOrBlank()) {
+        if (showWorktree && !worktreePath.isNullOrBlank()) {
             Text(
                 text = "WT",
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -435,7 +548,20 @@ fun ThreadRowMetaLine(
                     .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
             )
         }
-        if (todoTotal > 0) {
+        if (cleanModel != null) {
+            Text(
+                text = cleanModel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = metaColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (showTodos && todoTotal > 0) {
             Text(
                 text = "待办 $todoCompleted/$todoTotal",
                 style = MaterialTheme.typography.labelSmall.copy(

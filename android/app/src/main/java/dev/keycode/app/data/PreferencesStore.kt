@@ -179,6 +179,12 @@ data class AppPreferences(
     val hideCompletedSideSubagents: Boolean = false,
     /** 抽屉线程行密度：compact（单行紧凑）/ detailed（双行折叠元信息）。 */
     val drawerRowDensity: String = "compact",
+    /** 抽屉线程行标题最大显示行数（1 或 2）。 */
+    val threadRowTitleMaxLines: Int = 1,
+    /** 抽屉线程行第二行启用的元信息槽位（branch / worktree / model / todos / context）。 */
+    val threadRowMetaSlots: Set<String> = dev.keycode.app.ui.components.ThreadRowMetaSlot.DEFAULT_KEYS,
+    /** 抽屉线程行运行中是否显示等宽实时秒表。 */
+    val threadRowShowElapsedTimer: Boolean = true,
     /** 运行中发送消息时的默认行为：steer（实时引导）/ queue（排队发送）；长按发送键可单次反转。 */
     val followUpBehavior: String = "steer",
     /** 打开会话时定位到用户最后一条消息置顶（便于从头阅读长回复）。 */
@@ -274,6 +280,9 @@ class PreferencesStore(
         val HIDE_COMPLETED_SIDE_TODO = booleanPreferencesKey("hide_completed_side_todo")
         val HIDE_COMPLETED_SIDE_SUBAGENTS = booleanPreferencesKey("hide_completed_side_subagents")
         val DRAWER_ROW_DENSITY = stringPreferencesKey("drawer_row_density")
+        val THREAD_ROW_TITLE_MAX_LINES = intPreferencesKey("thread_row_title_max_lines")
+        val THREAD_ROW_META_SLOTS = stringSetPreferencesKey("thread_row_meta_slots")
+        val THREAD_ROW_SHOW_ELAPSED_TIMER = booleanPreferencesKey("thread_row_show_elapsed_timer")
         val FOLLOW_UP_BEHAVIOR = stringPreferencesKey("follow_up_behavior")
         val OPEN_THREAD_AT_LAST_USER_MESSAGE = booleanPreferencesKey("open_thread_at_last_user_message")
         val STREAMING_HAPTICS_ENABLED = booleanPreferencesKey("streaming_haptics_enabled")
@@ -448,6 +457,9 @@ class PreferencesStore(
                 hideCompletedSideTodo = prefs[Keys.HIDE_COMPLETED_SIDE_TODO] ?: false,
                 hideCompletedSideSubagents = prefs[Keys.HIDE_COMPLETED_SIDE_SUBAGENTS] ?: false,
                 drawerRowDensity = prefs[Keys.DRAWER_ROW_DENSITY] ?: "compact",
+                threadRowTitleMaxLines = (prefs[Keys.THREAD_ROW_TITLE_MAX_LINES] ?: 1).coerceIn(1, 2),
+                threadRowMetaSlots = dev.keycode.app.ui.components.ThreadRowMetaSlot.normalize(prefs[Keys.THREAD_ROW_META_SLOTS]),
+                threadRowShowElapsedTimer = prefs[Keys.THREAD_ROW_SHOW_ELAPSED_TIMER] ?: true,
                 followUpBehavior = prefs[Keys.FOLLOW_UP_BEHAVIOR] ?: "steer",
                 openThreadAtLastUserMessage = prefs[Keys.OPEN_THREAD_AT_LAST_USER_MESSAGE] ?: false,
                 streamingHapticsEnabled = prefs[Keys.STREAMING_HAPTICS_ENABLED] ?: false,
@@ -970,6 +982,28 @@ class PreferencesStore(
 
     suspend fun setResizeImageAttachments(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.RESIZE_IMAGE_ATTACHMENTS] = enabled }
+    }
+
+    suspend fun setThreadRowTitleMaxLines(lines: Int) {
+        context.keyCodeDataStore.edit { it[Keys.THREAD_ROW_TITLE_MAX_LINES] = lines.coerceIn(1, 2) }
+    }
+
+    suspend fun setThreadRowMetaSlots(slots: Set<String>) {
+        val clean = dev.keycode.app.ui.components.ThreadRowMetaSlot.normalize(slots)
+        context.keyCodeDataStore.edit { it[Keys.THREAD_ROW_META_SLOTS] = clean }
+    }
+
+    suspend fun setThreadRowShowElapsedTimer(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THREAD_ROW_SHOW_ELAPSED_TIMER] = enabled }
+    }
+
+    suspend fun applyThreadRowPreset(preset: dev.keycode.app.ui.components.ThreadRowPreset) {
+        context.keyCodeDataStore.edit {
+            it[Keys.DRAWER_ROW_DENSITY] = preset.density.key
+            it[Keys.THREAD_ROW_TITLE_MAX_LINES] = preset.titleMaxLines
+            it[Keys.THREAD_ROW_META_SLOTS] = preset.slots
+            it[Keys.THREAD_ROW_SHOW_ELAPSED_TIMER] = preset.showElapsedTimer
+        }
     }
 
     private val outboxJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }

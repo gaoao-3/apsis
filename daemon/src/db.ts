@@ -1205,6 +1205,23 @@ export class KeyCodeDatabase {
     return row ? mapMessageRow(row) : null;
   }
 
+  updateMessageText(threadId: string, messageId: string, text: string, createdAt = new Date().toISOString()): void {
+    this.sqlite
+      .prepare("UPDATE messages SET text = ?, created_at = ? WHERE thread_id = ? AND id = ?")
+      .run(text, createdAt, threadId, messageId);
+  }
+
+  deleteMessage(threadId: string, messageId: string): void {
+    this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, messageId);
+  }
+
+  hasConversationMessages(threadId: string): boolean {
+    const row = this.sqlite
+      .prepare("SELECT 1 AS ok FROM messages WHERE thread_id = ? AND role != 'system' LIMIT 1")
+      .get(threadId) as { ok?: number } | undefined;
+    return Boolean(row?.ok);
+  }
+
   listMessages(threadId: string): ThreadMessage[] {
     const rows = this.sqlite
       .prepare(

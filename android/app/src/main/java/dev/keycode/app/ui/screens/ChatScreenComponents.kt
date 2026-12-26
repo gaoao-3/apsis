@@ -878,6 +878,7 @@ private fun ChatTimelineList(
                         )
                     }
                     is ChatTimelineItem.SystemMessage -> {
+                        val isPendingHandoff = timelineItems.lastOrNull()?.stableKey == item.stableKey
                         MessageItem(
                             message = item.message,
                             toolDisplayMode = state.preferences.toolDisplayMode,
@@ -893,6 +894,7 @@ private fun ChatTimelineList(
                             onQuoteText = onQuoteText,
                             onDirectQuote = stableOnDirectQuote,
                             onInsertToInput = stableOnInsertToInput,
+                            isPendingSystemNotice = isPendingHandoff,
                         )
                     }
                     is ChatTimelineItem.AssistantTurn -> {

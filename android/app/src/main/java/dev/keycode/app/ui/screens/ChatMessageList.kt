@@ -187,7 +187,9 @@ import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.AgyUsageMessageCard
 import dev.keycode.app.ui.components.ContextDetailsSheet
+import dev.keycode.app.ui.components.HandoffSystemDivider
 import dev.keycode.app.ui.components.HostFileLinkTarget
+import dev.keycode.app.ui.components.parseHandoffSystemNotice
 import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
@@ -323,6 +325,8 @@ internal fun MessageItem(
     onDirectQuote: ((String) -> Unit)? = null,
     /** 「重新编辑 / 转发 / 翻译」直接填入输入框；为空时退回到 onQuoteText / 剪贴板。 */
     onInsertToInput: ((String) -> Unit)? = null,
+    /** 位于时间线最末尾且待携带摘要的系统交接行，显示「上下文待交接」。 */
+    isPendingSystemNotice: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -349,13 +353,20 @@ internal fun MessageItem(
 
         "system" -> {
             val compactionNotice = remember(message.text) { parseCompactionSystemNotice(message.text) }
-            if (compactionNotice != null) {
-                CompactionSystemDivider(
+            val handoffNotice = remember(message.text) {
+                if (compactionNotice == null) parseHandoffSystemNotice(message.text) else null
+            }
+            when {
+                compactionNotice != null -> CompactionSystemDivider(
                     notice = compactionNotice,
                     modifier = modifier,
                 )
-            } else {
-                SystemNoticeDivider(
+                handoffNotice != null -> HandoffSystemDivider(
+                    notice = handoffNotice,
+                    isPending = isPendingSystemNotice,
+                    modifier = modifier,
+                )
+                else -> SystemNoticeDivider(
                     text = message.text,
                     modifier = modifier,
                 )

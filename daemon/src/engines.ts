@@ -1,9 +1,17 @@
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
+import {
+  cleanModelDisplayLabel,
+  formatChannelEndpointLabel,
+  formatEngineFallbackName,
+  planHandoffNoticeUpdate,
+  type HandoffNoticeSpec,
+} from "./handoffNotice.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
 import type { HubConnectClient } from "./agyHub/HubConnectClient.ts";
@@ -323,7 +331,98 @@ export class EngineRouter {
 
     const updated = this.db.getThreadSummary(threadId);
     if (!updated) throw new Error("会话不存在");
+
+    const fromChannelName =
+      this.channels?.getChannel(summary.channelId ?? summary.engine)?.name ??
+      formatEngineFallbackName(summary.engine);
+    const toChannelName =
+      resolvedChannel?.name ??
+      this.channels?.getChannel(updated.channelId ?? updated.engine)?.name ??
+      formatEngineFallbackName(updated.engine);
+    const fromLabel = formatChannelEndpointLabel({
+      channelName: fromChannelName,
+      engine: summary.engine,
+      modelName: this.resolveKnownModelName(summary.engine, summary.channelId, summary.provider, summary.modelId),
+      modelId: summary.modelId,
+      provider: summary.provider,
+    });
+    const toLabel = formatChannelEndpointLabel({
+      channelName: toChannelName,
+      engine: updated.engine,
+      modelName: this.resolveKnownModelName(updated.engine, updated.channelId, updated.provider, updated.modelId),
+      modelId: updated.modelId,
+      provider: updated.provider,
+    });
+    const isContextHandoff = !sameEngine || transportChanged || !sameAccount;
+    this.recordHandoffNotice(threadId, {
+      kind: isContextHandoff ? "context_handoff" : "channel_switch",
+      fromLabel,
+      toLabel,
+      carriedHistory: isContextHandoff && Boolean(seed),
+      freshContext: isContextHandoff && !seed && input.carryHistory === false,
+    });
+
     return updated;
+  }
+
+  private resolveKnownModelName(
+    engine: ThreadEngine,
+    channelId: string | null | undefined,
+    provider: string | null | undefined,
+    modelId: string | null | undefined,
+  ): string | null {
+    const id = modelId?.trim();
+    if (!id) return null;
+    if (engine === "agy") {
+      if (this.isHubChannel(channelId) && this.agyHub) {
+        const hit = this.agyHub.listHubModels().find((m) => m.modelId === id);
+        if (hit?.name) return hit.name;
+      }
+      const agyHit = this.agy.getKnownModels().find((m) => m.modelId === id);
+      if (agyHit?.name) return agyHit.name;
+    } else if (isCliHarness(engine)) {
+      const hit = this.harness.listModels(engine).find((m) => m.id === id);
+      if (hit?.name) return hit.name;
+    } else {
+      const piModels = this.pi.getCachedCatalog().models;
+      const hit =
+        piModels.find((m) => m.id === id && (!provider || m.provider === provider)) ??
+        piModels.find((m) => m.id === id);
+      if (hit?.name) return hit.name;
+    }
+    return null;
+  }
+
+  private recordHandoffNotice(
+    threadId: string,
+    spec: HandoffNoticeSpec,
+    nextChannelLabelWithModel?: string | null,
+  ): void {
+    const lastMessage = this.db.listMessagesTail(threadId, 1)[0] ?? null;
+    const plan = planHandoffNoticeUpdate({
+      hasConversationMessages: this.db.hasConversationMessages(threadId),
+      lastMessage,
+      next: spec,
+      nextChannelLabelWithModel,
+    });
+    const nowIso = new Date().toISOString();
+    if (plan.action === "append") {
+      this.db.appendMessage({
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: plan.text,
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: nowIso,
+      });
+    } else if (plan.action === "update") {
+      this.db.updateMessageText(threadId, plan.messageId, plan.text, nowIso);
+    } else if (plan.action === "delete") {
+      this.db.deleteMessage(threadId, plan.messageId);
+    }
   }
 
   normalizeInitialModelAndThinking(input: {
@@ -570,25 +669,67 @@ export class EngineRouter {
     readonly modelId?: string;
     readonly thinkingLevel?: ThinkingLevel;
   }): Promise<{ readonly availableThinkingLevels: readonly ThinkingLevel[] }> {
-    const engine = this.engineFor(input.threadId);
+    const before = this.db.getThreadSummary(input.threadId);
+    const engine = before?.engine ?? this.engineFor(input.threadId);
+    let result: { readonly availableThinkingLevels: readonly ThinkingLevel[] };
     if (isCliHarness(engine)) {
-      return this.harness.updateModelAndThinking(input);
-    }
-    if (engine !== "agy") {
-      return this.pi.updateModelAndThinking(input);
-    }
-    if (this.isHubThread(input.threadId) && this.agyHub) {
+      result = await this.harness.updateModelAndThinking(input);
+    } else if (engine !== "agy") {
+      result = await this.pi.updateModelAndThinking(input);
+    } else if (this.isHubThread(input.threadId) && this.agyHub) {
       if (input.modelId) await this.agyHub.updateModel(input.threadId, input.modelId);
       if (input.thinkingLevel) await this.agyHub.updateThinking(input.threadId, input.thinkingLevel);
-      return { availableThinkingLevels: this.agyHub.getAvailableThinkingLevels(input.threadId) };
+      result = { availableThinkingLevels: this.agyHub.getAvailableThinkingLevels(input.threadId) };
+    } else {
+      if (input.modelId) {
+        await this.agy.updateModel(input.threadId, input.modelId);
+      }
+      if (input.thinkingLevel) {
+        await this.agy.updateThinking(input.threadId, input.thinkingLevel);
+      }
+      result = { availableThinkingLevels: this.agy.getAvailableThinkingLevels(input.threadId) };
     }
-    if (input.modelId) {
-      await this.agy.updateModel(input.threadId, input.modelId);
+
+    const after = this.db.getThreadSummary(input.threadId);
+    if (
+      before &&
+      after &&
+      input.modelId &&
+      (before.modelId !== after.modelId || before.provider !== after.provider)
+    ) {
+      const fromModel = cleanModelDisplayLabel({
+        modelName: this.resolveKnownModelName(before.engine, before.channelId, before.provider, before.modelId),
+        modelId: before.modelId,
+        provider: before.provider,
+      });
+      const toModel = cleanModelDisplayLabel({
+        modelName: this.resolveKnownModelName(after.engine, after.channelId, after.provider, after.modelId),
+        modelId: after.modelId,
+        provider: after.provider,
+      });
+      if (fromModel && toModel) {
+        const toChannelName =
+          this.channels?.getChannel(after.channelId ?? after.engine)?.name ??
+          formatEngineFallbackName(after.engine);
+        const channelWithModel = formatChannelEndpointLabel({
+          channelName: toChannelName,
+          engine: after.engine,
+          modelName: toModel,
+          modelId: after.modelId,
+          provider: after.provider,
+        });
+        this.recordHandoffNotice(
+          input.threadId,
+          {
+            kind: "model_switch",
+            fromLabel: fromModel,
+            toLabel: toModel,
+          },
+          channelWithModel,
+        );
+      }
     }
-    if (input.thinkingLevel) {
-      await this.agy.updateThinking(input.threadId, input.thinkingLevel);
-    }
-    return { availableThinkingLevels: this.agy.getAvailableThinkingLevels(input.threadId) };
+    return result;
   }
 
   async updateAgyPermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
@@ -1260,6 +1401,7 @@ const SEED_HEADER =
 export function buildContextSeed(messages: readonly ThreadMessage[]): string | null {
   const lines: string[] = [];
   for (const message of messages) {
+    if (message.role === "system") continue;
     const text = (message.text ?? "").trim();
     if (!text) continue;
     const who = message.role === "user" ? "用户" : "助手";

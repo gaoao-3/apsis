@@ -3119,9 +3119,13 @@ export function createApiRouter(ctx: AppContext): Hono {
         modelId: body.modelId,
         thinkingLevel: body.thinkingLevel,
       });
+      const thread = ctx.db.getThreadSummary(id);
+      if (thread && ctx.sseHub.listenerCount(id) > 0) {
+        ctx.sseHub.publish(id, { type: "thread.updated", payload: { threadId: id, thread } });
+      }
       return c.json({
         ...res,
-        thread: ctx.db.getThreadSummary(id),
+        thread,
       });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换模型失败" }, 400);

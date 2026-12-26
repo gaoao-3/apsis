@@ -1,8 +1,15 @@
+import { pathToFileURL } from "node:url";
 import type {
   AgyCapabilitiesOverview,
+  AgyCustomizationItem,
+  AgyCustomizationKind,
+  AgyCustomizationScope,
   AgyMcpRuntimeStatus,
   AgyMcpServerInfo,
   AgyPluginInfo,
+  HubAuthAccountInfo,
+  HubAuthProviderInfo,
+  HubBackgroundTaskInfo,
 } from "../agy/AgyCapabilitiesService.ts";
 import type { HubConnectClient } from "./HubConnectClient.ts";
 
@@ -205,9 +212,24 @@ export function mergeHubCapabilitiesData(
     readonly allPlugins?: Record<string, unknown> | null;
     readonly pluginUpdates?: Record<string, unknown> | null;
     readonly permissionSettings?: Record<string, unknown> | null;
+    readonly authProviders?: Record<string, unknown> | null;
+    readonly customizationStates?: Record<string, unknown> | null;
+    readonly backgroundTasks?: Record<string, unknown> | null;
   },
 ): AgyCapabilitiesOverview {
   const updatesMap = extractUpdatesMap(hubData.pluginUpdates ?? null);
+
+  // 0. 解析认证提供方与支持 OAuth 的目录 MCP 列表
+  const parsedAuthProviders = parsePluginAuthProviders(hubData.authProviders ?? null);
+  const oauthCatalogMcpNames = new Set<string>();
+  const rawCatalogMcps = Array.isArray(hubData.authProviders?.catalogMcpServers)
+    ? hubData.authProviders.catalogMcpServers
+    : [];
+  for (const entry of rawCatalogMcps) {
+    const o = asObj(entry);
+    const sn = asStr(o?.serverName);
+    if (sn) oauthCatalogMcpNames.add(sn.toLowerCase());
+  }
 
   // 1. 合并 MCP 实时状态
   const rawStates = Array.isArray(hubData.mcpStates?.states) ? hubData.mcpStates.states : [];
@@ -222,6 +244,9 @@ export function mergeHubCapabilitiesData(
       readonly toolNames: string[];
       readonly toolErrors: string[];
       readonly scope: string;
+      readonly hasAuthToken: boolean;
+      readonly authUrl: string | null;
+      readonly supportsOAuth: boolean;
     }
   >();
 
@@ -245,6 +270,13 @@ export function mergeHubCapabilitiesData(
     const toolErrors = Array.from(
       new Set([...(serverError ? [serverError] : []), ...rawToolErrors]),
     );
+    const hasAuthToken = st.hasAuthToken === true;
+    const authUrl = asStr(st.authUrl);
+    const supportsOAuth =
+      hasAuthToken ||
+      Boolean(authUrl) ||
+      oauthCatalogMcpNames.has(serverName.toLowerCase()) ||
+      Boolean(asStr(spec?.serverUrl) && (hasAuthToken || authUrl));
     const parsed = {
       serverName,
       pluginName,
@@ -254,6 +286,9 @@ export function mergeHubCapabilitiesData(
       toolNames,
       toolErrors,
       scope: asStr(spec?.customizationScope) ?? "global",
+      hasAuthToken,
+      authUrl,
+      supportsOAuth,
     };
     stateByKey.set(serverName.toLowerCase(), parsed);
     if (originalName) stateByKey.set(originalName.toLowerCase(), parsed);
@@ -277,11 +312,17 @@ export function mergeHubCapabilitiesData(
     matchedStateNames.add(st.serverName.toLowerCase());
     return {
       ...mcp,
+      enabled: st.runtimeStatus === "disabled" ? false : mcp.enabled,
       runtimeStatus: st.runtimeStatus,
       serverVersion: st.serverVersion,
       toolsCount: st.toolsCount,
       toolNames: st.toolNames,
       toolErrors: st.toolErrors,
+      hubServerName: st.serverName,
+      hasAuthToken: st.hasAuthToken,
+      authUrl: st.authUrl,
+      supportsOAuth: st.supportsOAuth,
+      canHubToggle: true,
     };
   });
 
@@ -308,6 +349,11 @@ export function mergeHubCapabilitiesData(
       toolsCount: parsed.toolsCount,
       toolNames: parsed.toolNames,
       toolErrors: parsed.toolErrors,
+      hubServerName: parsed.serverName,
+      hasAuthToken: parsed.hasAuthToken,
+      authUrl: parsed.authUrl,
+      supportsOAuth: parsed.supportsOAuth,
+      canHubToggle: true,
     });
   }
 
@@ -355,14 +401,23 @@ export function mergeHubCapabilitiesData(
     enrichedPlugins.push(applyHubPluginFields(base, hp, updatesMap));
   }
 
+  // 3. 合并 Hub 实时加载态定制项（GetCustomizationStates）
+  const enrichedCustomizations = mergeCustomizationStates(
+    overview.customizations,
+    hubData.customizationStates ?? null,
+  );
+  const parsedTasks = parseBackgroundTasks(hubData.backgroundTasks ?? null);
   const globalPreset = asStr(hubData.permissionSettings?.globalPreset);
 
   return {
     ...overview,
     mcpServers: enrichedMcps.sort((a, b) => a.name.localeCompare(b.name)),
     plugins: enrichedPlugins.sort((a, b) => a.name.localeCompare(b.name)),
+    customizations: enrichedCustomizations,
     hubConnected: true,
     hubPermissionPreset: globalPreset,
+    authProviders: parsedAuthProviders,
+    backgroundTasks: parsedTasks,
   };
 }
 
@@ -412,17 +467,34 @@ export class HubCapabilitiesBridge {
     const alive = await hubClient.checkHealth().catch(() => false);
     if (!alive) return { ...overview, hubConnected: false };
 
-    const [mcpStates, allPlugins, pluginUpdates, permissionSettings] = await Promise.all([
+    const workspaceUris = overview.workspacePath
+      ? [pathToFileURL(overview.workspacePath).href]
+      : [];
+    const [
+      mcpStates,
+      allPlugins,
+      pluginUpdates,
+      permissionSettings,
+      authProviders,
+      customizationStates,
+      backgroundTasks,
+    ] = await Promise.all([
       hubClient.getMcpServerStates().catch(() => null),
       hubClient.getAllPlugins().catch(() => null),
       hubClient.getMarketplacePluginUpdates().catch(() => null),
       hubClient.getPermissionSettings().catch(() => null),
+      hubClient.listPluginAuthProviders().catch(() => null),
+      hubClient.getCustomizationStates(workspaceUris).catch(() => null),
+      hubClient.listBackgroundTasks().catch(() => null),
     ]);
     return mergeHubCapabilitiesData(overview, {
       mcpStates,
       allPlugins,
       pluginUpdates,
       permissionSettings,
+      authProviders,
+      customizationStates,
+      backgroundTasks,
     });
   }
 
@@ -706,6 +778,339 @@ export class HubCapabilitiesBridge {
     await hubClient.revokePluginPermissionGrant(input);
     return this.getPermissions(hubClient);
   }
+
+  async toggleHubMcpServer(
+    hubClient: HubConnectClient | null,
+    serverName: string,
+    enabled: boolean,
+  ): Promise<{ ok: true; serverName: string; enabled: boolean }> {
+    const clean = serverName.trim();
+    if (!clean) throw new Error("MCP 服务名不能为空");
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.toggleMcpServer({ serverName: clean, enabled });
+    return { ok: true, serverName: clean, enabled };
+  }
+
+  async startMcpOAuth(
+    hubClient: HubConnectClient | null,
+    serverName: string,
+  ): Promise<{ readonly serverName: string; readonly authUrl: string; readonly mode: number }> {
+    const clean = serverName.trim();
+    if (!clean) throw new Error("MCP 服务名不能为空");
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    try {
+      const res = await hubClient.startMcpOAuthSignIn({ serverName: clean, mode: 2 });
+      const authUrl = asStr(res.authUrl);
+      if (authUrl) {
+        return {
+          serverName: clean,
+          authUrl,
+          mode: typeof res.mode === "number" ? res.mode : 2,
+        };
+      }
+    } catch {
+      // Fallback to authUrl exposed on GetMcpServerStates when StartMcpOAuthSignIn is unavailable.
+    }
+    const statesRes = await hubClient.getMcpServerStates().catch(() => null);
+    const states = Array.isArray(statesRes?.states) ? statesRes.states : [];
+    for (const raw of states) {
+      const st = asObj(raw);
+      const spec = asObj(st?.spec);
+      const name = asStr(spec?.serverName) ?? asStr(spec?.originalServerName);
+      if (name?.toLowerCase() === clean.toLowerCase()) {
+        const fallbackUrl = asStr(st?.authUrl);
+        if (fallbackUrl) {
+          return { serverName: clean, authUrl: fallbackUrl, mode: 2 };
+        }
+      }
+    }
+    throw new Error(`未获取到 ${clean} 的 OAuth 授权链接（可能已完成授权或不支持远程登录）`);
+  }
+
+  async completeMcpOAuth(
+    hubClient: HubConnectClient | null,
+    serverName: string,
+    authorizationCode: string,
+  ): Promise<{ ok: true; serverName: string }> {
+    const clean = serverName.trim();
+    const code = authorizationCode.trim();
+    if (!clean || !code) throw new Error("请填写服务名和授权码");
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.completeMcpOAuth({ serverName: clean, authorizationCode: code });
+    await hubClient.refreshMcpServers().catch(() => null);
+    return { ok: true, serverName: clean };
+  }
+
+  async disconnectMcpOAuth(
+    hubClient: HubConnectClient | null,
+    serverName: string,
+    account?: string,
+  ): Promise<{ ok: true; serverName: string }> {
+    const clean = serverName.trim();
+    if (!clean) throw new Error("MCP 服务名不能为空");
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.disconnectMcpOAuth({ serverName: clean, account: account?.trim() || undefined });
+    await hubClient.refreshMcpServers().catch(() => null);
+    return { ok: true, serverName: clean };
+  }
+
+  async startPluginAuth(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly plugin: string;
+      readonly provider: string;
+      readonly accountId?: string;
+      readonly addAccount?: boolean;
+    },
+  ): Promise<{ readonly authUrl: string; readonly accountId: string | null; readonly mode: number }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const plugin = input.plugin.trim();
+    const provider = input.provider.trim();
+    if (!plugin || !provider) throw new Error("缺少插件或认证提供方标识");
+    const res = await hubClient.startPluginAuthSignIn({
+      plugin,
+      provider,
+      accountId: input.accountId?.trim() || undefined,
+      addAccount: input.addAccount,
+      mode: 2,
+    });
+    const authUrl = asStr(res.authUrl);
+    if (!authUrl) throw new Error("Hub 未返回授权链接");
+    return {
+      authUrl,
+      accountId: asStr(res.accountId),
+      mode: typeof res.mode === "number" ? res.mode : 2,
+    };
+  }
+
+  async completePluginAuth(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly plugin: string;
+      readonly provider: string;
+      readonly secret: string;
+      readonly accountId?: string;
+      readonly addAccount?: boolean;
+    },
+  ): Promise<{ ok: true }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const plugin = input.plugin.trim();
+    const provider = input.provider.trim();
+    const secret = input.secret.trim();
+    if (!plugin || !provider || !secret) throw new Error("请填写完整的授权码或凭据");
+    await hubClient.signInPluginAuthProvider({
+      plugin,
+      provider,
+      secret,
+      accountId: input.accountId?.trim() || undefined,
+      addAccount: input.addAccount,
+    });
+    await hubClient.refreshMcpServers().catch(() => null);
+    return { ok: true };
+  }
+
+  async signOutPluginAuth(
+    hubClient: HubConnectClient | null,
+    input: { readonly plugin: string; readonly provider: string; readonly accountId?: string },
+  ): Promise<{ ok: true }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.signOutPluginAuthProvider({
+      plugin: input.plugin.trim(),
+      provider: input.provider.trim(),
+      accountId: input.accountId?.trim() || undefined,
+    });
+    await hubClient.refreshMcpServers().catch(() => null);
+    return { ok: true };
+  }
+
+  async setDefaultPluginAuthAccount(
+    hubClient: HubConnectClient | null,
+    input: { readonly plugin: string; readonly provider: string; readonly accountId: string },
+  ): Promise<{ ok: true }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.setDefaultPluginAuthAccount({
+      plugin: input.plugin.trim(),
+      provider: input.provider.trim(),
+      accountId: input.accountId.trim(),
+    });
+    return { ok: true };
+  }
+
+  async listBackgroundTasks(
+    hubClient: HubConnectClient | null,
+  ): Promise<{ readonly hubConnected: boolean; readonly tasks: readonly HubBackgroundTaskInfo[] }> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return { hubConnected: false, tasks: [] };
+    }
+    const raw = await hubClient.listBackgroundTasks().catch((): Record<string, unknown> => ({}));
+    return { hubConnected: true, tasks: parseBackgroundTasks(raw) };
+  }
+}
+
+export function parsePluginAuthProviders(
+  raw: Record<string, unknown> | null,
+): HubAuthProviderInfo[] {
+  const list = Array.isArray(raw?.providers) ? raw.providers : [];
+  const out: HubAuthProviderInfo[] = [];
+  for (const entry of list) {
+    const o = asObj(entry);
+    if (!o) continue;
+    const plugin = asStr(o.plugin);
+    const provider = asStr(o.provider);
+    if (!plugin || !provider) continue;
+    const rawAccounts = Array.isArray(o.accounts) ? o.accounts : [];
+    const accounts: HubAuthAccountInfo[] = [];
+    for (const acc of rawAccounts) {
+      const ao = asObj(acc);
+      if (!ao) continue;
+      const accountId = asStr(ao.accountId) ?? asStr(ao.id);
+      if (!accountId) continue;
+      accounts.push({
+        accountId,
+        label: asStr(ao.label),
+        email: asStr(ao.email),
+        isDefault: ao.isDefault === true,
+      });
+    }
+    out.push({
+      plugin,
+      provider,
+      type: asStr(o.type) ?? "oauth2",
+      displayName: asStr(o.displayName) ?? `${plugin} · ${provider}`,
+      accounts,
+    });
+  }
+  return out;
+}
+
+export function parseBackgroundTasks(
+  raw: Record<string, unknown> | null,
+): HubBackgroundTaskInfo[] {
+  const list = Array.isArray(raw?.tasks) ? raw.tasks : [];
+  const out: HubBackgroundTaskInfo[] = [];
+  for (const entry of list) {
+    const o = asObj(entry);
+    if (!o) continue;
+    const task = asObj(o.task) ?? o;
+    const taskId = asStr(task.taskId) ?? asStr(o.taskId);
+    const conversationId = asStr(o.conversationId) ?? "";
+    if (!taskId) continue;
+    const toolName = asStr(task.toolName) ?? "background";
+    const title = asStr(task.toolSummary) ?? toolName;
+    out.push({
+      taskId,
+      conversationId,
+      stepIndex: typeof task.stepIndex === "number" ? task.stepIndex : 0,
+      toolName,
+      title,
+      startedAt: asStr(task.startTime),
+      isDaemon: task.isDaemon === true,
+    });
+  }
+  return out;
+}
+
+function mapHubCustomizationKind(rawType: string): AgyCustomizationKind | null {
+  const u = rawType.toUpperCase();
+  if (u.includes("SKILL")) return "skill";
+  if (u.includes("RULE")) return "rule";
+  if (u.includes("HOOK")) return "hook";
+  if (u.includes("AGENT")) return "agent";
+  if (u.includes("COMMAND") || u.includes("WORKFLOW")) return "command";
+  return null;
+}
+
+function mapHubCustomizationScope(rawScope: string, pluginName: string | null): AgyCustomizationScope {
+  if (pluginName) return "plugin";
+  const u = rawScope.toUpperCase();
+  if (u.includes("WORKSPACE") || u.includes("PROJECT")) return "workspace";
+  if (u.includes("BUILTIN")) return "builtin";
+  return "global";
+}
+
+function mapHubCustomizationStatus(rawStatus: string): "enabled" | "disabled" | "error" {
+  const u = rawStatus.toUpperCase();
+  if (u.includes("DISABLED")) return "disabled";
+  if (u.includes("ERROR") || u.includes("FAIL")) return "error";
+  return "enabled";
+}
+
+function mergeCustomizationStates(
+  existing: readonly AgyCustomizationItem[],
+  rawStates: Record<string, unknown> | null,
+): AgyCustomizationItem[] {
+  const states = Array.isArray(rawStates?.states) ? rawStates.states : [];
+  if (states.length === 0) return [...existing];
+
+  type ParsedState = {
+    readonly kind: AgyCustomizationKind;
+    readonly name: string;
+    readonly path: string;
+    readonly scope: AgyCustomizationScope;
+    readonly hubStatus: "enabled" | "disabled" | "error";
+    readonly pluginName: string | null;
+  };
+  const byPath = new Map<string, ParsedState>();
+  const byKindName = new Map<string, ParsedState>();
+  const allParsed: ParsedState[] = [];
+
+  for (const entry of states) {
+    const o = asObj(entry);
+    if (!o) continue;
+    const kind = mapHubCustomizationKind(asStr(o.type) ?? "");
+    if (!kind) continue;
+    const name = asStr(o.name);
+    if (!name) continue;
+    const filePath = asStr(o.path) ?? "";
+    const pluginName = asStr(o.pluginName);
+    const parsed: ParsedState = {
+      kind,
+      name,
+      path: filePath,
+      scope: mapHubCustomizationScope(asStr(o.scope) ?? "", pluginName),
+      hubStatus: mapHubCustomizationStatus(asStr(o.status) ?? ""),
+      pluginName,
+    };
+    allParsed.push(parsed);
+    if (filePath) byPath.set(filePath, parsed);
+    byKindName.set(`${kind}:${name.toLowerCase()}`, parsed);
+  }
+
+  const seenPaths = new Set<string>();
+  const seenKindNames = new Set<string>();
+  const out: AgyCustomizationItem[] = existing.map((item) => {
+    const st =
+      (item.path ? byPath.get(item.path) : undefined) ??
+      byKindName.get(`${item.kind}:${item.name.toLowerCase()}`);
+    if (item.path) seenPaths.add(item.path);
+    seenKindNames.add(`${item.kind}:${item.name.toLowerCase()}`);
+    if (!st) return item;
+    return {
+      ...item,
+      hubStatus: st.hubStatus,
+      pluginName: st.pluginName ?? item.pluginName ?? null,
+    };
+  });
+
+  // 补齐 Hub 已加载但本地目录扫不到的技能/规则（如内置或插件动态注入项）
+  for (const st of allParsed) {
+    const kn = `${st.kind}:${st.name.toLowerCase()}`;
+    if ((st.path && seenPaths.has(st.path)) || seenKindNames.has(kn)) continue;
+    seenKindNames.add(kn);
+    if (st.path) seenPaths.add(st.path);
+    out.push({
+      kind: st.kind,
+      name: st.name,
+      description: st.pluginName ? `来自插件 ${st.pluginName}` : st.scope === "builtin" ? "Hub 内置" : "",
+      scope: st.scope,
+      path: st.path,
+      sizeBytes: 0,
+      editable: false,
+      hubStatus: st.hubStatus,
+      pluginName: st.pluginName,
+    });
+  }
+  return out;
 }
 
 export function buildMarketplaceCatalogPayload(opts: {

@@ -328,6 +328,17 @@ data class AgyModelQuotaItem(
 
 @Immutable
 @Serializable
+data class AgyBankedQuotaReset(
+    val resetId: String = "",
+    val displayLabel: String = "额度重置券",
+    val remainingCount: Int = 0,
+    val claimable: Boolean = true,
+    val expireTime: String? = null,
+    val bucketIds: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
 data class AgyAccountQuota(
     val accountId: String,
     val planTier: String? = null,
@@ -343,6 +354,7 @@ data class AgyAccountQuota(
     val availablePromptCredits: Int? = null,
     val availableFlowCredits: Int? = null,
     val modelQuotas: List<AgyModelQuotaItem> = emptyList(),
+    val bankedResets: List<AgyBankedQuotaReset> = emptyList(),
 )
 
 @Serializable
@@ -1689,6 +1701,11 @@ data class AgyMcpServerInfo(
     val toolsCount: Int? = null,
     val toolNames: List<String> = emptyList(),
     val toolErrors: List<String> = emptyList(),
+    val hubServerName: String? = null,
+    val hasAuthToken: Boolean = false,
+    val authUrl: String? = null,
+    val supportsOAuth: Boolean = false,
+    val canHubToggle: Boolean = false,
 )
 
 @Immutable
@@ -1725,6 +1742,54 @@ data class AgyCustomizationItem(
     val path: String = "",
     val sizeBytes: Long = 0L,
     val editable: Boolean = false,
+    val hubStatus: String? = null, // "enabled" | "disabled" | "error"
+    val pluginName: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubAuthAccountInfo(
+    val accountId: String = "",
+    val label: String? = null,
+    val email: String? = null,
+    val isDefault: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubAuthProviderInfo(
+    val plugin: String = "",
+    val provider: String = "",
+    val type: String = "oauth2",
+    val displayName: String = "",
+    val accounts: List<HubAuthAccountInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubOAuthStartResponse(
+    val serverName: String = "",
+    val authUrl: String = "",
+    val accountId: String? = null,
+    val mode: Int = 2,
+)
+
+@Immutable
+@Serializable
+data class HubBackgroundTaskInfo(
+    val taskId: String = "",
+    val conversationId: String = "",
+    val stepIndex: Int = 0,
+    val toolName: String = "",
+    val title: String = "",
+    val startedAt: String? = null,
+    val isDaemon: Boolean = false,
+)
+
+@Serializable
+data class HubBackgroundTasksResponse(
+    val hubConnected: Boolean = false,
+    val tasks: List<HubBackgroundTaskInfo> = emptyList(),
 )
 
 @Immutable
@@ -1834,6 +1899,8 @@ data class AgyCapabilitiesOverview(
     val storage: AgyStorageSummary = AgyStorageSummary(),
     val hubConnected: Boolean = false,
     val hubPermissionPreset: String? = null,
+    val authProviders: List<HubAuthProviderInfo> = emptyList(),
+    val backgroundTasks: List<HubBackgroundTaskInfo> = emptyList(),
 )
 
 // --- Antigravity Hub 插件商店、自定义市场与全局权限 ---

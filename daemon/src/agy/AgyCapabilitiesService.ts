@@ -46,6 +46,12 @@ export interface AgyMcpServerInfo {
   readonly toolsCount?: number;
   readonly toolNames?: readonly string[];
   readonly toolErrors?: readonly string[];
+  /** Hub 内部注册的服务名（用于 ToggleMcpServer / OAuth 授权流）。 */
+  readonly hubServerName?: string | null;
+  readonly hasAuthToken?: boolean;
+  readonly authUrl?: string | null;
+  readonly supportsOAuth?: boolean;
+  readonly canHubToggle?: boolean;
 }
 
 export interface AgyPluginHookDetail {
@@ -91,6 +97,34 @@ export interface AgyCustomizationItem {
   readonly path: string;
   readonly sizeBytes: number;
   readonly editable: boolean;
+  /** 来自 Hub `GetCustomizationStates` 的实时加载态（enabled / disabled / error）。 */
+  readonly hubStatus?: "enabled" | "disabled" | "error" | null;
+  readonly pluginName?: string | null;
+}
+
+export interface HubAuthAccountInfo {
+  readonly accountId: string;
+  readonly label: string | null;
+  readonly email: string | null;
+  readonly isDefault: boolean;
+}
+
+export interface HubAuthProviderInfo {
+  readonly plugin: string;
+  readonly provider: string;
+  readonly type: string;
+  readonly displayName: string;
+  readonly accounts: readonly HubAuthAccountInfo[];
+}
+
+export interface HubBackgroundTaskInfo {
+  readonly taskId: string;
+  readonly conversationId: string;
+  readonly stepIndex: number;
+  readonly toolName: string;
+  readonly title: string;
+  readonly startedAt: string | null;
+  readonly isDaemon: boolean;
 }
 
 export interface AgyCustomizationContent {
@@ -133,6 +167,10 @@ export interface AgyCapabilitiesOverview {
   readonly hubConnected?: boolean;
   /** 来自 Hub `GetPermissionSettings` 的全局权限预设。 */
   readonly hubPermissionPreset?: string | null;
+  /** 来自 Hub `ListPluginAuthProviders` 的插件认证提供方及账号列表。 */
+  readonly authProviders?: readonly HubAuthProviderInfo[];
+  /** 来自 Hub `ListBackgroundTasks` 的实时后台任务。 */
+  readonly backgroundTasks?: readonly HubBackgroundTaskInfo[];
 }
 
 export interface AddAgyMcpServerInput {

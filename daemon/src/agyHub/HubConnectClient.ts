@@ -590,6 +590,145 @@ export class HubConnectClient {
     return this.unary("ListPluginAuthProviders", input, { idempotent: true, timeoutMs: 8_000 });
   }
 
+  startMcpOAuthSignIn(input: {
+    readonly serverName: string;
+    readonly mode?: number;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "StartMcpOAuthSignIn",
+      { serverName: input.serverName, mode: input.mode ?? 2 },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  completeMcpOAuth(input: {
+    readonly serverName: string;
+    readonly authorizationCode: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "CompleteMcpOAuth",
+      { serverName: input.serverName, authorizationCode: input.authorizationCode },
+      { idempotent: false, timeoutMs: 20_000 },
+    );
+  }
+
+  disconnectMcpOAuth(input: {
+    readonly serverName: string;
+    readonly account?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "DisconnectMcpOAuth",
+      {
+        serverName: input.serverName,
+        ...(input.account ? { account: input.account } : {}),
+      },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  startPluginAuthSignIn(input: {
+    readonly plugin: string;
+    readonly provider: string;
+    readonly accountId?: string;
+    readonly addAccount?: boolean;
+    readonly mode?: number;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "StartPluginAuthSignIn",
+      {
+        plugin: input.plugin,
+        provider: input.provider,
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+        ...(input.addAccount !== undefined ? { addAccount: input.addAccount } : {}),
+        mode: input.mode ?? 2,
+      },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  signInPluginAuthProvider(input: {
+    readonly plugin: string;
+    readonly provider: string;
+    readonly secret: string;
+    readonly accountId?: string;
+    readonly addAccount?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "SignInPluginAuthProvider",
+      {
+        plugin: input.plugin,
+        provider: input.provider,
+        secret: input.secret,
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+        ...(input.addAccount !== undefined ? { addAccount: input.addAccount } : {}),
+      },
+      { idempotent: false, timeoutMs: 20_000 },
+    );
+  }
+
+  signOutPluginAuthProvider(input: {
+    readonly plugin: string;
+    readonly provider: string;
+    readonly accountId?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "SignOutPluginAuthProvider",
+      {
+        plugin: input.plugin,
+        provider: input.provider,
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+      },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  setDefaultPluginAuthAccount(input: {
+    readonly plugin: string;
+    readonly provider: string;
+    readonly accountId: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary("SetDefaultPluginAuthAccount", input, { idempotent: false, timeoutMs: 10_000 });
+  }
+
+  setPluginAuthAccountLabel(input: {
+    readonly plugin: string;
+    readonly provider: string;
+    readonly accountId: string;
+    readonly label: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary("SetPluginAuthAccountLabel", input, { idempotent: false, timeoutMs: 10_000 });
+  }
+
+  toggleMcpServer(input: {
+    readonly serverName: string;
+    readonly enabled: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ToggleMcpServer",
+      { serverName: input.serverName, enabled: input.enabled },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  getCustomizationStates(workspaceUris: readonly string[] = []): Promise<Record<string, unknown>> {
+    return this.unary("GetCustomizationStates", { workspaceUris }, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  claimBankedQuotaReset(input: {
+    readonly resetId: string;
+    readonly requestId: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ClaimBankedQuotaReset",
+      { resetId: input.resetId, requestId: input.requestId },
+      { idempotent: false, timeoutMs: 15_000 },
+    );
+  }
+
+  listBackgroundTasks(): Promise<Record<string, unknown>> {
+    return this.unary("ListBackgroundTasks", {}, { idempotent: true, timeoutMs: 8_000 });
+  }
+
   getSlashCommands(input: {
     readonly cascadeConfig?: Record<string, unknown>;
     readonly cascadeId?: string;

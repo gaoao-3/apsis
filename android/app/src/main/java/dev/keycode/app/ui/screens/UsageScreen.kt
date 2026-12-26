@@ -613,11 +613,14 @@ fun UsageScreen(
                         )
                     } else {
                         // QUOTA TAB: Onyx Live Status Strip + Account Quota Cards
+                        var claimingResetId by remember { mutableStateOf<String?>(null) }
+                        val context = androidx.compose.ui.platform.LocalContext.current
                         UsageQuotaTabContent(
                             accounts = orderedAgyAccounts,
                             refreshingAll = state.agyQuotaRefreshingAll,
                             refreshingIds = state.agyQuotaRefreshingIds,
                             refreshIntervalMinutes = state.agyQuotaRefreshIntervalMinutes,
+                            claimingResetId = claimingResetId,
                             nowMs = liveClockMs,
                             cardBg = cardBg,
                             cardBorder = cardBorder,
@@ -627,6 +630,35 @@ fun UsageScreen(
                                 scope.launch {
                                     store.loadAgyQuotas(accountId = id, force = true)
                                     liveClockMs = System.currentTimeMillis()
+                                }
+                            },
+                            onClaimBankedReset = { reset ->
+                                if (claimingResetId != null) return@UsageQuotaTabContent
+                                claimingResetId = reset.resetId
+                                scope.launch {
+                                    val creds = store.currentCreds()
+                                    if (creds == null) {
+                                        claimingResetId = null
+                                        return@launch
+                                    }
+                                    runCatching {
+                                        store.api.claimAgyBankedQuotaReset(creds, reset.resetId)
+                                    }.onSuccess {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "已使用「${reset.displayLabel}」刷新配额",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                        store.loadAgyQuotas(force = true)
+                                        liveClockMs = System.currentTimeMillis()
+                                    }.onFailure { err ->
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            err.message ?: "领取额度重置券失败",
+                                            android.widget.Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                    claimingResetId = null
                                 }
                             },
                             onUpdateRefreshInterval = { minutes ->
@@ -2113,11 +2145,13 @@ private fun UsageQuotaTabContent(
     refreshingAll: Boolean,
     refreshingIds: Set<String>,
     refreshIntervalMinutes: Int,
+    claimingResetId: String?,
     nowMs: Long,
     cardBg: Color,
     cardBorder: Color,
     palette: KeyCodePalette,
     onRefreshAccount: (String) -> Unit,
+    onClaimBankedReset: (dev.keycode.app.data.AgyBankedQuotaReset) -> Unit,
     onUpdateRefreshInterval: (Int) -> Unit,
 ) {
     var syncSettingsExpanded by remember { mutableStateOf(false) }
@@ -2509,11 +2543,13 @@ private fun UsageQuotaTabContent(
             index = idx,
             account = account,
             isRefreshing = refreshingAll || account.id in refreshingIds,
+            claimingResetId = claimingResetId,
             nowMs = nowMs,
             cardBg = cardBg,
             cardBorder = cardBorder,
             palette = palette,
             onRefresh = { onRefreshAccount(account.id) },
+            onClaimBankedReset = onClaimBankedReset,
         )
     }
 }
@@ -2524,11 +2560,13 @@ private fun RefinedAgyAccountCard(
     index: Int,
     account: AgyAccountInfo,
     isRefreshing: Boolean,
+    claimingResetId: String?,
     nowMs: Long,
     cardBg: Color,
     cardBorder: Color,
     palette: KeyCodePalette,
     onRefresh: () -> Unit,
+    onClaimBankedReset: (dev.keycode.app.data.AgyBankedQuotaReset) -> Unit,
 ) {
     val quota = account.quota
     val isArchived = !account.enabled
@@ -2784,6 +2822,14 @@ private fun RefinedAgyAccountCard(
                     }
                 }
             }
+        }
+
+        if (!isArchived && quota != null && quota.bankedResets.isNotEmpty()) {
+            dev.keycode.app.ui.components.HubBankedQuotaResetsStrip(
+                resets = quota.bankedResets,
+                claimingResetId = claimingResetId,
+                onConfirmClaim = onClaimBankedReset,
+            )
         }
 
         // 仅展示有效积分与非冲突套餐项（过滤空的 creditAmount，且已有 planTier 时不重复显示冲突的内部 planName）

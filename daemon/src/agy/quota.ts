@@ -39,6 +39,15 @@ export interface AgyModelQuotaItem {
   readonly tagTitle: string | null;
 }
 
+export interface AgyBankedQuotaReset {
+  readonly resetId: string;
+  readonly displayLabel: string;
+  readonly remainingCount: number;
+  readonly claimable: boolean;
+  readonly expireTime: string | null;
+  readonly bucketIds: readonly string[];
+}
+
 export interface AgyAccountQuota {
   readonly accountId: string;
   readonly planTier: string | null;
@@ -55,6 +64,7 @@ export interface AgyAccountQuota {
   readonly availablePromptCredits?: number | null;
   readonly availableFlowCredits?: number | null;
   readonly modelQuotas?: readonly AgyModelQuotaItem[];
+  readonly bankedResets?: readonly AgyBankedQuotaReset[];
 }
 
 export interface AgyRuntimeSpec {
@@ -695,6 +705,43 @@ export function parseHubQuotaResponse(opts: {
 
   if (groups.length === 0) return null;
 
+  const bankedResets: AgyBankedQuotaReset[] = [];
+  const rawBanked = Array.isArray(root?.bankedResets) ? root.bankedResets : [];
+  for (const entry of rawBanked) {
+    if (!entry || typeof entry !== "object") continue;
+    const b = entry as Record<string, unknown>;
+    const resetId = typeof b.resetId === "string" ? b.resetId.trim() : "";
+    const remainingCount =
+      typeof b.remainingCount === "number" && Number.isFinite(b.remainingCount)
+        ? Math.max(0, Math.floor(b.remainingCount))
+        : 0;
+    if (!resetId || remainingCount <= 0) continue;
+    const displayLabel =
+      typeof b.displayLabel === "string" && b.displayLabel.trim()
+        ? b.displayLabel.trim()
+        : "额度重置券";
+    const expireRaw = typeof b.expireTime === "string" && b.expireTime.trim() ? b.expireTime.trim() : null;
+    const bucketIds = Array.isArray(b.bucketIds)
+      ? b.bucketIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+    bankedResets.push({
+      resetId,
+      displayLabel,
+      remainingCount,
+      claimable: b.claimable !== false,
+      expireTime: expireRaw,
+      bucketIds,
+    });
+  }
+  bankedResets.sort((a, b) => {
+    const ta = a.expireTime ? Date.parse(a.expireTime) : Number.POSITIVE_INFINITY;
+    const tb = b.expireTime ? Date.parse(b.expireTime) : Number.POSITIVE_INFINITY;
+    const na = Number.isFinite(ta) ? ta : Number.POSITIVE_INFINITY;
+    const nb = Number.isFinite(tb) ? tb : Number.POSITIVE_INFINITY;
+    if (na !== nb) return na - nb;
+    return a.resetId.localeCompare(b.resetId);
+  });
+
   return {
     accountId: opts.accountId,
     planTier,
@@ -710,6 +757,7 @@ export function parseHubQuotaResponse(opts: {
     availablePromptCredits,
     availableFlowCredits,
     modelQuotas: modelQuotas.length > 0 ? modelQuotas : (opts.previous?.modelQuotas ?? []),
+    bankedResets,
   };
 }
 

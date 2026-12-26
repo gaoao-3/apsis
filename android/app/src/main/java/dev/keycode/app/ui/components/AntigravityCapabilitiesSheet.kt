@@ -297,6 +297,9 @@ fun AntigravityCapabilitiesSheet(
     var permissionsLoading by remember { mutableStateOf(false) }
     var permissionsUpdating by remember { mutableStateOf(false) }
     var permissionsReloadNonce by remember { mutableIntStateOf(0) }
+    var oauthTarget by remember { mutableStateOf<HubOAuthTarget?>(null) }
+    var liveBackgroundTasks by remember(cacheKey) { mutableStateOf<List<dev.keycode.app.data.HubBackgroundTaskInfo>?>(null) }
+    var bgTasksLoading by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab, cacheKey, marketplaceReloadNonce) {
         if (activeTab != AgyCapTab.MARKETPLACE && marketplaceReloadNonce == 0) return@LaunchedEffect
@@ -585,7 +588,12 @@ fun AntigravityCapabilitiesSheet(
                                         val key = "mcp:${server.name}"
                                         mutatingKeys = mutatingKeys + key
                                         runCatching {
-                                            store.api.toggleAgyMcpServer(creds, server.name, enabled)
+                                            store.api.toggleAgyMcpServer(
+                                                creds = creds,
+                                                name = server.name,
+                                                enabled = enabled,
+                                                hubServerName = server.hubServerName,
+                                            )
                                         }.onSuccess {
                                             Toast.makeText(
                                                 context,
@@ -599,6 +607,14 @@ fun AntigravityCapabilitiesSheet(
                                         mutatingKeys = mutatingKeys - key
                                     }
                                 },
+                                onOpenOAuth = { server ->
+                                    oauthTarget = HubOAuthTarget.McpServer(
+                                        displayName = server.name,
+                                        hubServerName = server.hubServerName ?: server.name,
+                                        hasAuthToken = server.hasAuthToken,
+                                        initialAuthUrl = server.authUrl,
+                                    )
+                                },
                                 onRequestDelete = { server -> pendingDeleteMcp = server },
                             )
                         }
@@ -607,11 +623,15 @@ fun AntigravityCapabilitiesSheet(
                             AgyPluginsTabContent(
                                 modifier = Modifier.weight(1f),
                                 plugins = data.plugins,
+                                authProviders = data.authProviders,
                                 hubConnected = data.hubConnected,
                                 mutatingKeys = mutatingKeys,
                                 onOpenMarketplace = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     activeTab = AgyCapTab.MARKETPLACE
+                                },
+                                onOpenPluginAuth = { provider ->
+                                    oauthTarget = HubOAuthTarget.PluginProvider(provider)
                                 },
                                 onOpenReadme = { plugin -> viewingPluginReadme = plugin },
                                 onUpgradePlugin = { plugin ->
@@ -741,6 +761,18 @@ fun AntigravityCapabilitiesSheet(
                                 modifier = Modifier.weight(1f),
                                 storage = data.storage,
                                 homePath = data.homePath,
+                                hubConnected = data.hubConnected,
+                                backgroundTasks = liveBackgroundTasks ?: data.backgroundTasks,
+                                bgTasksLoading = bgTasksLoading,
+                                onRefreshBackgroundTasks = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        bgTasksLoading = true
+                                        runCatching { store.api.fetchHubBackgroundTasks(creds) }
+                                            .onSuccess { liveBackgroundTasks = it.tasks }
+                                        bgTasksLoading = false
+                                    }
+                                },
                                 hubPermissions = hubPermissions,
                                 permissionsLoading = permissionsLoading,
                                 permissionsUpdating = permissionsUpdating,
@@ -1048,6 +1080,15 @@ fun AntigravityCapabilitiesSheet(
         )
     }
 
+    oauthTarget?.let { target ->
+        HubOAuthSignInDialog(
+            store = store,
+            target = target,
+            onCompleted = { triggerReload(force = true) },
+            onDismiss = { oauthTarget = null },
+        )
+    }
+
     viewingMarketplaceItem?.let { item ->
         HubMarketplaceDetailSheet(
             store = store,
@@ -1201,6 +1242,7 @@ private fun AgyMcpTabContent(
     onJumpToPlugins: () -> Unit,
     onAddServer: (name: String, transport: String, commandOrUrl: String, args: List<String>, env: Map<String, String>) -> Unit,
     onToggleServer: (AgyMcpServerInfo, Boolean) -> Unit,
+    onOpenOAuth: (AgyMcpServerInfo) -> Unit,
     onRequestDelete: (AgyMcpServerInfo) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1444,7 +1486,7 @@ private fun AgyMcpTabContent(
                                 )
                             }
                         }
-                        if (isPluginProvided) {
+                        if (isPluginProvided && !server.canHubToggle) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1464,8 +1506,26 @@ private fun AgyMcpTabContent(
                             Switch(
                                 checked = server.enabled,
                                 onCheckedChange = { next -> onToggleServer(server, next) },
-                                enabled = !server.readOnly && !busy,
+                                enabled = (!server.readOnly || server.canHubToggle) && !busy,
                                 colors = onyxSwitchColors(palette),
+                            )
+                        }
+                    }
+                    if (server.supportsOAuth) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (server.hasAuthToken) "OAuth 已授权" else "需要 OAuth 登录授权",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (server.hasAuthToken) palette.secondaryText else palette.warning,
+                            )
+                            HubTonalMiniButton(
+                                label = if (server.hasAuthToken) "管理授权" else "去登录",
+                                emphasized = !server.hasAuthToken,
+                                onClick = { onOpenOAuth(server) },
                             )
                         }
                     }
@@ -1556,9 +1616,11 @@ private fun AgyMcpTabContent(
 private fun AgyPluginsTabContent(
     modifier: Modifier,
     plugins: List<AgyPluginInfo>,
+    authProviders: List<dev.keycode.app.data.HubAuthProviderInfo>,
     hubConnected: Boolean,
     mutatingKeys: Set<String>,
     onOpenMarketplace: () -> Unit,
+    onOpenPluginAuth: (dev.keycode.app.data.HubAuthProviderInfo) -> Unit,
     onOpenReadme: (AgyPluginInfo) -> Unit,
     onUpgradePlugin: (AgyPluginInfo) -> Unit,
     onRequestUninstall: (AgyPluginInfo) -> Unit,
@@ -1711,6 +1773,9 @@ private fun AgyPluginsTabContent(
                         }
                     }
 
+                    val pluginAuthProvider = remember(authProviders, plugin.name) {
+                        authProviders.firstOrNull { it.plugin.equals(plugin.name, ignoreCase = true) }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1721,6 +1786,14 @@ private fun AgyPluginsTabContent(
                                 label = "查看说明",
                                 emphasized = false,
                                 onClick = { onOpenReadme(plugin) },
+                            )
+                        }
+                        if (pluginAuthProvider != null) {
+                            val accCount = pluginAuthProvider.accounts.size
+                            HubTonalMiniButton(
+                                label = if (accCount > 0) "账号 ($accCount)" else "授权登录",
+                                emphasized = accCount == 0,
+                                onClick = { onOpenPluginAuth(pluginAuthProvider) },
                             )
                         }
                         if (!plugin.updateAvailableVersion.isNullOrBlank() && !plugin.marketplaceId.isNullOrBlank()) {
@@ -1978,9 +2051,17 @@ private fun AgyCustomizationCard(
             )
             if (item.scope == "plugin") {
                 HubMicroBadge(
-                    text = "插件",
+                    text = item.pluginName?.takeIf { it.isNotBlank() } ?: "插件",
                     tint = palette.mutedText,
                 )
+            }
+            item.hubStatus?.let { st ->
+                val (stLabel, stTint) = when (st) {
+                    "disabled" -> "已停用" to palette.mutedText
+                    "error" -> "异常" to palette.danger
+                    else -> "Hub 已加载" to palette.success
+                }
+                HubMicroBadge(text = stLabel, tint = stTint)
             }
             Text(
                 text = item.name,
@@ -2280,6 +2361,10 @@ private fun AgyStorageTabContent(
     modifier: Modifier,
     storage: AgyStorageSummary,
     homePath: String,
+    hubConnected: Boolean,
+    backgroundTasks: List<dev.keycode.app.data.HubBackgroundTaskInfo>,
+    bgTasksLoading: Boolean,
+    onRefreshBackgroundTasks: () -> Unit,
     hubPermissions: HubPermissionsState?,
     permissionsLoading: Boolean,
     permissionsUpdating: Boolean,
@@ -2321,6 +2406,14 @@ private fun AgyStorageTabContent(
                 onSelectPreset = onSelectPermissionPreset,
                 onRevokeGrant = onRevokePluginGrant,
                 onRefresh = onRefreshPermissions,
+            )
+        }
+        item(key = "hub-background-tasks") {
+            HubBackgroundTasksCard(
+                hubConnected = hubConnected,
+                tasks = backgroundTasks,
+                loading = bgTasksLoading,
+                onRefresh = onRefreshBackgroundTasks,
             )
         }
         item(key = "storage-reclaim") {

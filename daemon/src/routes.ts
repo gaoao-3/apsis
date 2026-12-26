@@ -866,13 +866,33 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.post("/api/antigravity/mcp/:name/toggle", async (c) => {
     const name = c.req.param("name");
-    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      hubServerName?: string;
+    };
+    const enabled = body.enabled !== false;
     try {
       const managedRt = ctx.engines.getAntigravityManagedRuntime();
       const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
-      await agyCapabilities.toggleMcpServer(name, body.enabled !== false, { profileDir });
-      await ctx.engines.getHubClient()?.refreshMcpServers().catch(() => null);
-      return c.json({ ok: true, name, enabled: body.enabled !== false });
+      const hubClient = ctx.engines.getHubClient();
+      const hubTarget = body.hubServerName?.trim() || name;
+      let toggledViaHub = false;
+      if (hubClient && (await hubClient.checkHealth().catch(() => false))) {
+        try {
+          await hubCapsBridge.toggleHubMcpServer(hubClient, hubTarget, enabled);
+          toggledViaHub = true;
+        } catch {
+          toggledViaHub = false;
+        }
+      }
+      if (toggledViaHub) {
+        // Best-effort sync back to mcp_config.json for global custom servers (plugin MCPs aren't in mcp_config.json).
+        await agyCapabilities.toggleMcpServer(name, enabled, { profileDir }).catch(() => null);
+      } else {
+        await agyCapabilities.toggleMcpServer(name, enabled, { profileDir });
+        await hubClient?.refreshMcpServers().catch(() => null);
+      }
+      return c.json({ ok: true, name, hubServerName: hubTarget, enabled, viaHub: toggledViaHub });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换 MCP 状态失败" }, 400);
     }
@@ -1072,6 +1092,160 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(
         { error: err instanceof Error ? err.message : "撤销插件权限失败" },
         400,
+      );
+    }
+  });
+
+  // ---- Antigravity Hub MCP & 插件 OAuth 远程授权码闭环 + 后台任务 ----
+
+  app.post("/api/antigravity/auth/mcp/:serverName/start", async (c) => {
+    const serverName = c.req.param("serverName");
+    try {
+      const res = await hubCapsBridge.startMcpOAuth(ctx.engines.getHubClient(), serverName);
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "获取 MCP 授权链接失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/mcp/:serverName/complete", async (c) => {
+    const serverName = c.req.param("serverName");
+    const body = (await c.req.json().catch(() => ({}))) as { authorizationCode?: string };
+    try {
+      const res = await hubCapsBridge.completeMcpOAuth(
+        ctx.engines.getHubClient(),
+        serverName,
+        body.authorizationCode ?? "",
+      );
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "提交 MCP 授权码失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/mcp/:serverName/disconnect", async (c) => {
+    const serverName = c.req.param("serverName");
+    const body = (await c.req.json().catch(() => ({}))) as { account?: string };
+    try {
+      const res = await hubCapsBridge.disconnectMcpOAuth(
+        ctx.engines.getHubClient(),
+        serverName,
+        body.account,
+      );
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "断开 MCP 授权失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/plugin/start", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      plugin?: string;
+      provider?: string;
+      accountId?: string;
+      addAccount?: boolean;
+    };
+    try {
+      const res = await hubCapsBridge.startPluginAuth(ctx.engines.getHubClient(), {
+        plugin: body.plugin ?? "",
+        provider: body.provider ?? "",
+        accountId: body.accountId,
+        addAccount: body.addAccount,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "获取插件授权链接失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/plugin/complete", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      plugin?: string;
+      provider?: string;
+      secret?: string;
+      authorizationCode?: string;
+      accountId?: string;
+      addAccount?: boolean;
+    };
+    try {
+      const res = await hubCapsBridge.completePluginAuth(ctx.engines.getHubClient(), {
+        plugin: body.plugin ?? "",
+        provider: body.provider ?? "",
+        secret: body.secret ?? body.authorizationCode ?? "",
+        accountId: body.accountId,
+        addAccount: body.addAccount,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "提交插件授权失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/plugin/sign-out", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      plugin?: string;
+      provider?: string;
+      accountId?: string;
+    };
+    try {
+      const res = await hubCapsBridge.signOutPluginAuth(ctx.engines.getHubClient(), {
+        plugin: body.plugin ?? "",
+        provider: body.provider ?? "",
+        accountId: body.accountId,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "退出插件账号失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/auth/plugin/default-account", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      plugin?: string;
+      provider?: string;
+      accountId?: string;
+    };
+    try {
+      const res = await hubCapsBridge.setDefaultPluginAuthAccount(ctx.engines.getHubClient(), {
+        plugin: body.plugin ?? "",
+        provider: body.provider ?? "",
+        accountId: body.accountId ?? "",
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "切换插件默认账号失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/background-tasks", async (c) => {
+    try {
+      const res = await hubCapsBridge.listBackgroundTasks(ctx.engines.getHubClient());
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub 后台任务失败" },
+        502,
       );
     }
   });
@@ -1317,6 +1491,39 @@ export function createApiRouter(ctx: AppContext): Hono {
       accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
       refreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
     });
+  });
+
+  app.post("/api/antigravity/quota/claim-reset", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      resetId?: string;
+      requestId?: string;
+    };
+    const resetId = typeof body.resetId === "string" ? body.resetId.trim() : "";
+    if (!resetId) return c.json({ error: "缺少 resetId" }, 400);
+    const hubClient = ctx.engines.getHubClient();
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return c.json({ error: "Antigravity Hub 未在线，无法领取额度重置券" }, 503);
+    }
+    try {
+      await hubClient.claimBankedQuotaReset({
+        resetId,
+        requestId: body.requestId?.trim() || crypto.randomUUID(),
+      });
+      const rawQuotas = await ctx.engines.queryAllAgyQuotas(true);
+      const hubQuota = rawQuotas.length === 0 ? await ctx.engines.queryHubDirectQuota() : null;
+      const quotas = hubQuota ? [hubQuota] : rawQuotas;
+      return c.json({
+        ok: true,
+        resetId,
+        quotas,
+        accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "领取额度重置券失败" },
+        400,
+      );
+    }
   });
 
   app.put("/api/antigravity/quota/settings", async (c) => {

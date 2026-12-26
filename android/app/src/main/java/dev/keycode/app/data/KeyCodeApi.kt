@@ -2335,9 +2335,13 @@ class KeyCodeApi {
         creds: ConnectionCredentials,
         name: String,
         enabled: Boolean,
+        hubServerName: String? = null,
     ): AgyActionOkResponse {
         val payload = buildJsonObject {
             put("enabled", JsonPrimitive(enabled))
+            if (!hubServerName.isNullOrBlank()) {
+                put("hubServerName", JsonPrimitive(hubServerName))
+            }
         }
         return request(
             creds.baseUrl,
@@ -2506,6 +2510,159 @@ class KeyCodeApi {
             creds.accessToken,
             "DELETE",
             "/api/antigravity/plugins/grants",
+            payload.toString(),
+        )
+    }
+
+    suspend fun startHubMcpOAuth(
+        creds: ConnectionCredentials,
+        serverName: String,
+    ): HubOAuthStartResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/mcp/${enc(serverName)}/start",
+            "{}",
+        )
+
+    suspend fun completeHubMcpOAuth(
+        creds: ConnectionCredentials,
+        serverName: String,
+        authorizationCode: String,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("authorizationCode", JsonPrimitive(authorizationCode))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/mcp/${enc(serverName)}/complete",
+            payload.toString(),
+        )
+    }
+
+    suspend fun disconnectHubMcpOAuth(
+        creds: ConnectionCredentials,
+        serverName: String,
+        account: String? = null,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            if (!account.isNullOrBlank()) put("account", JsonPrimitive(account))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/mcp/${enc(serverName)}/disconnect",
+            payload.toString(),
+        )
+    }
+
+    suspend fun startHubPluginAuth(
+        creds: ConnectionCredentials,
+        plugin: String,
+        provider: String,
+        accountId: String? = null,
+        addAccount: Boolean = false,
+    ): HubOAuthStartResponse {
+        val payload = buildJsonObject {
+            put("plugin", JsonPrimitive(plugin))
+            put("provider", JsonPrimitive(provider))
+            if (!accountId.isNullOrBlank()) put("accountId", JsonPrimitive(accountId))
+            if (addAccount) put("addAccount", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/plugin/start",
+            payload.toString(),
+        )
+    }
+
+    suspend fun completeHubPluginAuth(
+        creds: ConnectionCredentials,
+        plugin: String,
+        provider: String,
+        secret: String,
+        accountId: String? = null,
+        addAccount: Boolean = false,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("plugin", JsonPrimitive(plugin))
+            put("provider", JsonPrimitive(provider))
+            put("secret", JsonPrimitive(secret))
+            if (!accountId.isNullOrBlank()) put("accountId", JsonPrimitive(accountId))
+            if (addAccount) put("addAccount", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/plugin/complete",
+            payload.toString(),
+        )
+    }
+
+    suspend fun signOutHubPluginAuth(
+        creds: ConnectionCredentials,
+        plugin: String,
+        provider: String,
+        accountId: String? = null,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("plugin", JsonPrimitive(plugin))
+            put("provider", JsonPrimitive(provider))
+            if (!accountId.isNullOrBlank()) put("accountId", JsonPrimitive(accountId))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/plugin/sign-out",
+            payload.toString(),
+        )
+    }
+
+    suspend fun setDefaultHubPluginAuthAccount(
+        creds: ConnectionCredentials,
+        plugin: String,
+        provider: String,
+        accountId: String,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("plugin", JsonPrimitive(plugin))
+            put("provider", JsonPrimitive(provider))
+            put("accountId", JsonPrimitive(accountId))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/auth/plugin/default-account",
+            payload.toString(),
+        )
+    }
+
+    suspend fun fetchHubBackgroundTasks(
+        creds: ConnectionCredentials,
+    ): HubBackgroundTasksResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/background-tasks", fastRead = true)
+
+    suspend fun claimAgyBankedQuotaReset(
+        creds: ConnectionCredentials,
+        resetId: String,
+    ): AgyQuotaResponse {
+        val payload = buildJsonObject {
+            put("resetId", JsonPrimitive(resetId))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/quota/claim-reset",
             payload.toString(),
         )
     }

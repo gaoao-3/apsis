@@ -1,9 +1,14 @@
 package dev.keycode.app.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -598,6 +603,50 @@ fun ChatScreen(
     var userScrolling by remember(threadId) { mutableStateOf(false) }
     // 右上角单行极简工作区拓展浮层开关
     var showWorkspaceMenu by remember(threadId) { mutableStateOf(false) }
+
+    // Milestone 5: Hub Full-Duplex Live Voice Call
+    val voiceController = remember(threadId) {
+        dev.keycode.app.voice.HubVoiceCallController(context.applicationContext, scope)
+    }
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.dispose() }
+    }
+    val voiceCallUiState by voiceController.state.collectAsState()
+    var showVoiceCallSheet by remember(threadId) { mutableStateOf(false) }
+    var voiceHealth by remember(threadId) { mutableStateOf<dev.keycode.app.data.HubVoiceHealthResponse?>(null) }
+    LaunchedEffect(showVoiceCallSheet, threadId) {
+        if (!showVoiceCallSheet || thread?.channelId != "agy-hub") return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchHubVoiceHealth(creds) }
+            .onSuccess { voiceHealth = it }
+    }
+    val startHubVoiceCallWithPermission: (Boolean) -> Unit = { granted ->
+        val creds = store.currentCreds()
+        if (creds == null) {
+            Toast.makeText(context, "尚未连接到开发主机", Toast.LENGTH_SHORT).show()
+        } else {
+            if (!granted) {
+                Toast.makeText(context, "未授予麦克风权限，将以静音收听/文字注入模式接入语音通话", Toast.LENGTH_LONG).show()
+            }
+            voiceController.startCall(creds = creds, threadId = threadId, hasMicPermission = granted)
+        }
+    }
+    val voiceMicPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        startHubVoiceCallWithPermission(granted)
+    }
+    val requestStartVoiceCall: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startHubVoiceCallWithPermission(true)
+        } else {
+            voiceMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val timelineItems =
         remember(messages, liveStream) {
@@ -1548,10 +1597,46 @@ fun ChatScreen(
                     battleInitialPrompt = inputText.value
                     showBattleArenaSheet = true
                 }) else null,
+                onOpenVoiceCall = if (thread?.channelId == "agy-hub") ({
+                    showVoiceCallSheet = true
+                }) else null,
+                voiceCallActive = voiceCallUiState.isLive,
                 onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
+
+            // Milestone 5: 最小化后的实时语音通话悬浮胶囊（支持一边看 diff/代码一边继续通话）
+            if (voiceCallUiState.isLive && !showVoiceCallSheet) {
+                dev.keycode.app.ui.components.HubVoiceCallMiniPill(
+                    uiState = voiceCallUiState,
+                    onExpand = { showVoiceCallSheet = true },
+                    onToggleMute = { voiceController.toggleMute() },
+                    onHangup = { voiceController.stopCall(keepTranscript = true) },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topBarHeightDp + 6.dp, start = 16.dp, end = 16.dp)
+                        .zIndex(4f),
+                )
+            }
         }
+    }
+
+    if (showVoiceCallSheet && thread?.channelId == "agy-hub") {
+        dev.keycode.app.ui.components.HubVoiceCallSheet(
+            threadTitle = thread.title,
+            uiState = voiceCallUiState,
+            voices = voiceHealth?.voices.orEmpty(),
+            hubVoiceReady = voiceHealth?.ready ?: true,
+            onSelectVoice = { voiceController.selectVoice(it) },
+            onSelectSpeed = { voiceController.setPlaybackSpeed(it) },
+            onStartCall = requestStartVoiceCall,
+            onHangup = { voiceController.stopCall(keepTranscript = true) },
+            onToggleMute = { voiceController.toggleMute() },
+            onToggleSpeaker = { voiceController.toggleSpeaker() },
+            onSendText = { voiceController.sendTextTranscript(it) },
+            onMinimize = { showVoiceCallSheet = false },
+            onDismiss = { showVoiceCallSheet = false },
+        )
     }
 
 

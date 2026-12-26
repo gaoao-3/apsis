@@ -2618,3 +2618,25 @@ data class HubGeneratedCommitMessage(
     val fullMessage: String = "",
     val repoRoot: String? = null,
 )
+
+// --- Milestone 5: Hub Full-Duplex Live Voice Call ---
+
+@Immutable
+@Serializable
+data class HubVoicePresetDto(
+    val name: String = "Fola",
+    val toneLabel: String = "",
+    val deepRgb: List<Int> = listOf(30, 46, 108),
+    val coreRgb: List<Int> = listOf(104, 142, 228),
+    val glintRgb: List<Int> = listOf(206, 222, 250),
+)
+
+@Immutable
+@Serializable
+data class HubVoiceHealthResponse(
+    val hubConnected: Boolean = false,
+    val ready: Boolean = false,
+    val state: String = "offline",
+    val voices: List<HubVoicePresetDto> = emptyList(),
+    val defaultVoice: String = "Fola",
+)

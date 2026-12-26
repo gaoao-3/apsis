@@ -54,6 +54,7 @@ import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import { HubCapabilitiesBridge } from "./agyHub/HubCapabilitiesBridge.ts";
+import { fetchHubVoiceHealth } from "./agyHub/HubVoiceBridge.ts";
 import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgyAccountLoginService } from "./agy/accountLogin.ts";
@@ -1181,6 +1182,20 @@ export function createApiRouter(ctx: AppContext): Hono {
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : "读取 Hub AI 动态失败" },
+        502,
+      );
+    }
+  });
+
+  // ---- Milestone 5: Hub Full-Duplex Live Voice Health & Presets ----
+
+  app.get("/api/antigravity/hub/voice/health", async (c) => {
+    try {
+      const health = await fetchHubVoiceHealth(ctx.engines.getHubClient());
+      return c.json(health);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub 语音服务状态失败" },
         502,
       );
     }

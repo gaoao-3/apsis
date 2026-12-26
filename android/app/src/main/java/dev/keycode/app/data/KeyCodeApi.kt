@@ -3189,5 +3189,18 @@ class KeyCodeApi {
             longOp = true,
         )
 
+    // --- Milestone 5: Hub Full-Duplex Live Voice Call ---
+
+    suspend fun fetchHubVoiceHealth(
+        creds: ConnectionCredentials,
+    ): HubVoiceHealthResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/hub/voice/health",
+            fastRead = true,
+        )
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

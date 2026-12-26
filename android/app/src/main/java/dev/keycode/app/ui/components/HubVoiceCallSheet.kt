@@ -1,0 +1,732 @@
+package dev.keycode.app.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.data.HubVoicePresetDto
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.voice.DEFAULT_HUB_VOICE_PRESETS
+import dev.keycode.app.voice.HubVoiceCallPhase
+import dev.keycode.app.voice.HubVoiceCallUiState
+import java.util.Locale
+
+private fun rgbColor(rgb: List<Int>, fallback: Color): Color {
+    if (rgb.size < 3) return fallback
+    return Color(rgb[0].coerceIn(0, 255), rgb[1].coerceIn(0, 255), rgb[2].coerceIn(0, 255))
+}
+
+internal fun formatCallDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    val mins = safe / 60L
+    val secs = safe % 60L
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HubVoiceCallSheet(
+    threadTitle: String,
+    uiState: HubVoiceCallUiState,
+    voices: List<HubVoicePresetDto> = DEFAULT_HUB_VOICE_PRESETS,
+    hubVoiceReady: Boolean = true,
+    onSelectVoice: (String) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onStartCall: () -> Unit,
+    onHangup: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onSendText: (String) -> Unit,
+    onMinimize: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val resolvedVoices = voices.ifEmpty { DEFAULT_HUB_VOICE_PRESETS }
+    val activeVoice = remember(uiState.voiceName, resolvedVoices) {
+        resolvedVoices.firstOrNull { it.name.equals(uiState.voiceName, ignoreCase = true) }
+            ?: resolvedVoices.first()
+    }
+    val deepColor = remember(activeVoice) { rgbColor(activeVoice.deepRgb, Color(0xFF1E2E6C)) }
+    val coreColor = remember(activeVoice) { rgbColor(activeVoice.coreRgb, Color(0xFF688EE4)) }
+    val glintColor = remember(activeVoice) { rgbColor(activeVoice.glintRgb, Color(0xFFCEDEFA)) }
+
+    var showTextInput by remember { mutableStateOf(false) }
+    var draftText by remember { mutableStateOf("") }
+    val transcriptListState = rememberLazyListState()
+
+    LaunchedEffect(uiState.lines.size, uiState.lines.lastOrNull()?.text) {
+        if (uiState.lines.isNotEmpty()) {
+            transcriptListState.animateScrollToItem(uiState.lines.lastIndex)
+        }
+    }
+
+    ApsisModalBottomSheet(
+        onDismissRequest = {
+            if (uiState.isLive) onMinimize() else onDismiss()
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (uiState.phase) {
+                                        HubVoiceCallPhase.LISTENING, HubVoiceCallPhase.SPEAKING -> palette.success
+                                        HubVoiceCallPhase.CONNECTING, HubVoiceCallPhase.RETRYING -> palette.warning
+                                        HubVoiceCallPhase.ERROR -> palette.danger
+                                        else -> palette.mutedText
+                                    },
+                                ),
+                        )
+                        Text(
+                            text = "Hub 实时语音通话",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        if (uiState.isLive) {
+                            Text(
+                                text = formatCallDuration(uiState.elapsedSeconds),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = palette.secondaryText,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.well)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = uiState.statusMessage ?: threadTitle.ifBlank { "当前 Hub 会话" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (uiState.phase == HubVoiceCallPhase.ERROR) palette.danger else palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (uiState.isLive) {
+                        IconButton(onClick = onMinimize) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "最小化为悬浮条",
+                                tint = palette.secondaryText,
+                            )
+                        }
+                    }
+                    IconButton(onClick = { if (uiState.isLive) onMinimize() else onDismiss() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = palette.secondaryText,
+                        )
+                    }
+                }
+            }
+
+            // Animated Voice Orb
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(152.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                HubVoiceAnimatedOrb(
+                    deepColor = deepColor,
+                    coreColor = coreColor,
+                    glintColor = glintColor,
+                    phase = uiState.phase,
+                    energy = maxOf(uiState.micLevel, uiState.agentLevel),
+                    voiceName = activeVoice.name,
+                    toneLabel = activeVoice.toneLabel,
+                )
+            }
+
+            // AskQuestion voice progress banner
+            uiState.activeAskQuestion?.let { aq ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft)
+                        .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "语音交互确认（步骤 #${aq.cascadeStepIndex} · 已答 ${aq.answers.size} 项）— 可直接口头回答",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.foreground,
+                    )
+                }
+            }
+
+            // Live Bilingual Teleprompter
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 92.dp, max = 168.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                if (uiState.lines.isEmpty()) {
+                    Text(
+                        text = if (uiState.isLive) {
+                            "实时字幕就绪——支持随时插话打断（Barge-in），对话内容同步写入主会话。"
+                        } else if (!hubVoiceReady) {
+                            "本机 Hub 语音服务暂未就绪，请检查宿主机 `agy --hub` 状态。"
+                        } else {
+                            "选择音色后点击下方「开始通话」，即可与当前 Hub 会话全双工实时语音协作。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                } else {
+                    LazyColumn(
+                        state = transcriptListState,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    ) {
+                        items(uiState.lines, key = { it.id }) { line ->
+                            val isUser = line.speaker == "user"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = if (isUser) "你" else activeVoice.name,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isUser) palette.mutedText else coreColor,
+                                    modifier = Modifier.width(34.dp),
+                                )
+                                Text(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontStyle = if (line.interim) FontStyle.Italic else FontStyle.Normal,
+                                    ),
+                                    color = if (line.interim) palette.mutedText else palette.foreground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 9-Voice Picker Row
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "音色（9 款官方声线）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                    // Playback Speed Pills
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(0.8f to "0.8×", 1.0f to "1.0×", 1.25f to "1.25×", 1.5f to "1.5×").forEach { (spd, lbl) ->
+                            val picked = kotlin.math.abs(uiState.playbackSpeed - spd) < 0.05f
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (picked) palette.selected else palette.well)
+                                    .border(0.75.dp, if (picked) palette.border else palette.hairline, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectSpeed(spd)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum",
+                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (picked) palette.foreground else palette.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    resolvedVoices.forEach { preset ->
+                        val selected = preset.name.equals(activeVoice.name, ignoreCase = true)
+                        val dotColor = rgbColor(preset.coreRgb, palette.accent)
+                        val pillShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(if (selected) palette.selected else palette.well)
+                                .border(
+                                    0.75.dp,
+                                    if (selected) dotColor.copy(alpha = 0.7f) else palette.hairline,
+                                    pillShape,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectVoice(preset.name)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                text = preset.name,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) palette.foreground else palette.secondaryText,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Optional Text-Into-Call Quick Input
+            AnimatedVisibility(visible = showTextInput && uiState.isLive) {
+                val shape = RoundedCornerShape(11.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(palette.well)
+                        .border(0.75.dp, palette.hairline, shape)
+                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (draftText.isEmpty()) {
+                            Text(
+                                text = "在通话中发送文字指令…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                            )
+                        }
+                        BasicTextField(
+                            value = draftText,
+                            onValueChange = { draftText = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    IconButton(
+                        enabled = draftText.isNotBlank(),
+                        onClick = {
+                            onSendText(draftText)
+                            draftText = ""
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "发送文字",
+                            tint = if (draftText.isNotBlank()) palette.accent else palette.mutedText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            // Bottom Call Controls Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Speaker / Earpiece
+                VoiceRoundControlButton(
+                    icon = if (uiState.speakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
+                    label = if (uiState.speakerOn) "扬声器" else "听筒",
+                    active = uiState.speakerOn,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSpeaker()
+                    },
+                )
+
+                // Mute / Unmute
+                VoiceRoundControlButton(
+                    icon = if (uiState.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    label = if (uiState.muted) "已静音" else "麦克风",
+                    active = uiState.muted,
+                    dangerTint = uiState.muted,
+                    enabled = uiState.isLive,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleMute()
+                    },
+                )
+
+                // Primary Call / Hangup Button
+                val isLive = uiState.isLive
+                val primaryBg = if (isLive) palette.danger else coreColor
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(primaryBg)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (isLive) onHangup() else onStartCall()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isLive) Icons.Rounded.CallEnd else Icons.Rounded.Call,
+                            contentDescription = if (isLive) "挂断" else "开始通话",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Text(
+                        text = if (isLive) "挂断" else "开始通话",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (isLive) palette.danger else palette.foreground,
+                    )
+                }
+
+                // Keyboard text-inject toggle
+                VoiceRoundControlButton(
+                    icon = Icons.Rounded.Keyboard,
+                    label = "文字",
+                    active = showTextInput,
+                    enabled = uiState.isLive,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showTextInput = !showTextInput
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubVoiceAnimatedOrb(
+    deepColor: Color,
+    coreColor: Color,
+    glintColor: Color,
+    phase: HubVoiceCallPhase,
+    energy: Float,
+    voiceName: String,
+    toneLabel: String,
+) {
+    val palette = LocalKeyCodePalette.current
+    val infinite = rememberInfiniteTransition(label = "voice-orb-idle")
+    val breath by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "voice-orb-breath",
+    )
+    val smoothEnergy by animateFloatAsState(
+        targetValue = energy.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 90),
+        label = "voice-orb-energy",
+    )
+
+    Box(contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(144.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val baseRadius = size.minDimension * 0.28f
+            val pulseBoost = if (phase == HubVoiceCallPhase.IDLE || phase == HubVoiceCallPhase.ENDED) {
+                breath * 3.dp.toPx()
+            } else {
+                (breath * 4.dp.toPx()) + (smoothEnergy * 18.dp.toPx())
+            }
+            val outerR = baseRadius + pulseBoost + 18.dp.toPx()
+            val midR = baseRadius + pulseBoost * 0.6f + 6.dp.toPx()
+
+            // Outer ambient halo
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(coreColor.copy(alpha = 0.26f + smoothEnergy * 0.22f), Color.Transparent),
+                    center = center,
+                    radius = outerR,
+                ),
+                radius = outerR,
+                center = center,
+            )
+            // Mid ring
+            drawCircle(
+                color = coreColor.copy(alpha = 0.22f + smoothEnergy * 0.18f),
+                radius = midR,
+                center = center,
+            )
+            // Main voice orb with official 3-stop palette
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glintColor, coreColor, deepColor),
+                    center = Offset(center.x - baseRadius * 0.28f, center.y - baseRadius * 0.28f),
+                    radius = baseRadius * 1.45f,
+                ),
+                radius = baseRadius + smoothEnergy * 6.dp.toPx(),
+                center = center,
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = voiceName,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+            )
+            if (toneLabel.isNotBlank()) {
+                Text(
+                    text = toneLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Color.White.copy(alpha = 0.82f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRoundControlButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    dangerTint: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val bg = when {
+        !enabled -> palette.well.copy(alpha = 0.5f)
+        dangerTint -> palette.dangerSoft
+        active -> palette.selected
+        else -> palette.well
+    }
+    val fg = when {
+        !enabled -> palette.mutedText.copy(alpha = 0.45f)
+        dangerTint -> palette.danger
+        active -> palette.foreground
+        else -> palette.secondaryText
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(0.75.dp, if (active) palette.border else palette.hairline, CircleShape)
+                .clickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = fg,
+        )
+    }
+}
+
+/**
+ * Floating minimized call pill docked below the chat top bar while the user inspects diffs/code mid-call.
+ */
+@Composable
+fun HubVoiceCallMiniPill(
+    uiState: HubVoiceCallUiState,
+    onExpand: () -> Unit,
+    onToggleMute: () -> Unit,
+    onHangup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(palette.card)
+            .border(0.85.dp, palette.success.copy(alpha = 0.45f), shape)
+            .clickable(onClick = onExpand)
+            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (uiState.muted) palette.warning else palette.success),
+        )
+        Text(
+            text = "${uiState.voiceName} · ${formatCallDuration(uiState.elapsedSeconds)}",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = palette.foreground,
+        )
+        uiState.lines.lastOrNull()?.text?.takeIf { it.isNotBlank() }?.let { snippet ->
+            Text(
+                text = snippet,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (uiState.muted) palette.dangerSoft else palette.well)
+                .clickable(onClick = onToggleMute),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (uiState.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                contentDescription = "静音切换",
+                tint = if (uiState.muted) palette.danger else palette.foreground,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(palette.danger)
+                .clickable(onClick = onHangup),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CallEnd,
+                contentDescription = "挂断通话",
+                tint = Color.White,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}

@@ -2999,6 +2999,27 @@ export class AgyHubSessionManager {
     this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos: [] } });
   }
 
+  /** Milestone 5: 确保会话已绑定并启动 Hub cascade，并挂载实时状态订阅以同步语音回合输出。 */
+  async ensureHubCascadeForVoice(threadId: string): Promise<{ readonly cascadeId: string; readonly hubBaseUrl: string }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (!this.isHubChannelId(summary.channelId)) {
+      throw new Error("语音实时通话仅支持 Antigravity Hub 会话");
+    }
+    await this.client.ensureHubRunning();
+    let cascadeId = summary.agySessionId;
+    if (!cascadeId) {
+      cascadeId = crypto.randomUUID();
+      this.db.updateThread(threadId, { agySessionId: cascadeId });
+    }
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    sub.threadIds.add(threadId);
+    await this.ensureCascadeStarted(cascadeId, summary, "");
+    this.ensureSubscribed(sub);
+    const hubBaseUrl = await this.client.getEndpointBaseUrl();
+    return { cascadeId, hubBaseUrl };
+  }
+
   setTodos(threadId: string, todos: readonly TodoItem[]): void {
     this.db.setTodos(threadId, todos);
     this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos } });

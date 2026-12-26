@@ -13,6 +13,7 @@ import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
+import { createHubVoiceProxySession, type HubVoiceProxySession } from "./agyHub/HubVoiceBridge.ts";
 import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { buildAgyToolHandlers } from "./agy/toolHandlers.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
@@ -277,6 +278,82 @@ function main(): void {
         },
         onClose() {
           if (registered) wsHub.unregister(registered);
+        },
+      };
+    }),
+  );
+
+  // Milestone 5: Full-Duplex Hub Voice Call WebSocket Bridge (16kHz PCM up / 24kHz PCM + JSON down)
+  app.get(
+    "/api/hub/voice/ws",
+    upgradeWebSocket((c) => {
+      const token =
+        extractBearerToken(c.req.header("authorization")) ??
+        c.req.query("token")?.trim() ??
+        null;
+      const device = token ? db.findDeviceByTokenHash(sha256(token)) : null;
+      const threadId = c.req.query("threadId")?.trim() ?? "";
+      const voice = c.req.query("voice")?.trim() ?? "Fola";
+      const sampleRate = Number(c.req.query("sampleRate") ?? "16000");
+      const playbackSpeed = Number(c.req.query("playbackSpeed") ?? "1.0");
+      const planModel = Number(c.req.query("planModel") ?? "0");
+
+      let voiceSession: HubVoiceProxySession | null = null;
+      let closedEarly = false;
+      const pendingMessages: unknown[] = [];
+
+      return {
+        onOpen(_evt, ws) {
+          if (!device) {
+            ws.close(4401, "Unauthorized");
+            return;
+          }
+          if (!threadId) {
+            ws.send(JSON.stringify({ type: "error", message: "缺少 threadId 参数" }));
+            ws.close(4400, "Missing threadId");
+            return;
+          }
+          void engines
+            .ensureHubCascadeForVoice(threadId)
+            .then(({ cascadeId, hubBaseUrl }) => {
+              if (closedEarly) return;
+              voiceSession = createHubVoiceProxySession(ws, {
+                hubBaseUrl,
+                conversationId: cascadeId,
+                voice,
+                sampleRate: Number.isFinite(sampleRate) ? sampleRate : 16000,
+                playbackSpeed: Number.isFinite(playbackSpeed) ? playbackSpeed : 1.0,
+                planModel: Number.isFinite(planModel) ? planModel : 0,
+              });
+              for (const queued of pendingMessages) {
+                voiceSession.handleClientMessage(queued);
+              }
+              pendingMessages.length = 0;
+            })
+            .catch((err: unknown) => {
+              if (closedEarly) return;
+              ws.send(
+                JSON.stringify({
+                  type: "error",
+                  message: err instanceof Error ? err.message : "初始化语音通话失败",
+                }),
+              );
+              ws.close(1011, "Voice init failed");
+            });
+        },
+        onMessage(evt) {
+          if (closedEarly) return;
+          if (voiceSession) {
+            voiceSession.handleClientMessage(evt.data);
+          } else if (pendingMessages.length < 16) {
+            pendingMessages.push(evt.data);
+          }
+        },
+        onClose() {
+          closedEarly = true;
+          pendingMessages.length = 0;
+          voiceSession?.close(1000, "Client disconnected");
+          voiceSession = null;
         },
       };
     }),

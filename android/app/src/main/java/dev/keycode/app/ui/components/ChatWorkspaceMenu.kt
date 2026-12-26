@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -200,6 +201,8 @@ fun ChatWorkspaceExtensionOverlay(
     onForkThread: () -> Unit,
     onExportMarkdown: (() -> Unit)? = null,
     onOpenBattleMode: (() -> Unit)? = null,
+    onOpenVoiceCall: (() -> Unit)? = null,
+    voiceCallActive: Boolean = false,
     onOpenAgyCapabilities: () -> Unit,
     onReturnHome: () -> Unit,
 ) {
@@ -345,6 +348,20 @@ fun ChatWorkspaceExtensionOverlay(
                             onClick = {
                                 onDismiss()
                                 onOpenBattleMode()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenVoiceCall != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = if (voiceCallActive) "通话中" else "语音通话",
+                            highlighted = voiceCallActive,
+                            highlightColor = palette.success,
+                            iconVector = Icons.Rounded.GraphicEq,
+                            onClick = {
+                                onDismiss()
+                                onOpenVoiceCall()
                             },
                         ),
                     )

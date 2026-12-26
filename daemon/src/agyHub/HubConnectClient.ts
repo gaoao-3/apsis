@@ -160,6 +160,28 @@ export class HubConnectClient {
     return this.endpoint;
   }
 
+  async getEndpointBaseUrl(): Promise<string> {
+    const ep = await this.getEndpoint();
+    return ep.baseUrl;
+  }
+
+  async fetchVoiceHealth(): Promise<{ readonly ready: boolean; readonly state: string } | null> {
+    try {
+      const ep = await this.getEndpoint();
+      const res = await fetch(`${ep.baseUrl}/voice/health`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { ready?: boolean; state?: string };
+      return {
+        ready: body.ready === true,
+        state: typeof body.state === "string" ? body.state : body.ready ? "ready" : "unknown",
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async checkHealth(): Promise<boolean> {
     try {
       const ep = await this.getEndpoint();

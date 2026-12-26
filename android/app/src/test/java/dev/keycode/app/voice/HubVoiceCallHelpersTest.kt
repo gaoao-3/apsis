@@ -59,4 +59,83 @@ class HubVoiceCallHelpersTest {
         assertEquals(2, s3.size)
         assertEquals("agent", s3[1].speaker)
     }
+
+    @Test
+    fun `shouldEmitVoiceLevel throttles tiny jitter while always allowing zero drop`() {
+        assertEquals(false, shouldEmitVoiceLevel(previous = 0.4f, next = 0.45f, elapsedMs = 10L))
+        assertEquals(false, shouldEmitVoiceLevel(previous = 0.4f, next = 0.41f, elapsedMs = 100L))
+        assertEquals(true, shouldEmitVoiceLevel(previous = 0.4f, next = 0.55f, elapsedMs = 40L))
+        assertEquals(true, shouldEmitVoiceLevel(previous = 0.2f, next = 0f, elapsedMs = 5L))
+    }
+
+    @Test
+    fun `smoothVoiceEnergy attacks faster than it releases`() {
+        val attacked = smoothVoiceEnergy(previous = 0f, raw = 1f)
+        val released = smoothVoiceEnergy(previous = 1f, raw = 0f)
+        assertTrue("Expected fast attack, got $attacked", attacked > 0.5f)
+        assertTrue("Expected gentler release, got $released", released > 0.7f)
+    }
+
+    @Test
+    fun `selectPreferredCommunicationDeviceType prefers headsets over earpiece when speaker is off`() {
+        // Available: speaker(2), earpiece(1), bluetooth SCO(7), wired headset(3)
+        assertEquals(
+            7,
+            selectPreferredCommunicationDeviceType(listOf(2, 1, 7, 3), speakerOn = false),
+        )
+        // BLE headset(26) wins over SCO(7)
+        assertEquals(
+            26,
+            selectPreferredCommunicationDeviceType(listOf(2, 1, 7, 26), speakerOn = false),
+        )
+        // Speaker explicitly on chooses speaker(2)
+        assertEquals(
+            2,
+            selectPreferredCommunicationDeviceType(listOf(2, 1, 7, 26), speakerOn = true),
+        )
+        // Fallback to earpiece(1) when no headset is connected
+        assertEquals(
+            1,
+            selectPreferredCommunicationDeviceType(listOf(2, 1), speakerOn = false),
+        )
+    }
+
+    @Test
+    fun `shouldSendMutedKeepalive emits sparse silent frame every interval`() {
+        assertEquals(false, shouldSendMutedKeepalive(0))
+        assertEquals(false, shouldSendMutedKeepalive(5))
+        assertEquals(true, shouldSendMutedKeepalive(10))
+        assertEquals(true, shouldSendMutedKeepalive(20))
+    }
+
+    @Test
+    fun `shouldAutoReconnectVoiceCall retries transient drops and stops on fatal or user hangup`() {
+        assertEquals(true, shouldAutoReconnectVoiceCall(userStopped = false, closeCode = 1006, attempt = 0))
+        assertEquals(true, shouldAutoReconnectVoiceCall(userStopped = false, closeCode = null, attempt = 2))
+        assertEquals(false, shouldAutoReconnectVoiceCall(userStopped = false, closeCode = 1006, attempt = 3))
+        assertEquals(false, shouldAutoReconnectVoiceCall(userStopped = true, closeCode = 1006, attempt = 0))
+        assertEquals(false, shouldAutoReconnectVoiceCall(userStopped = false, closeCode = 1000, attempt = 0))
+        assertEquals(false, shouldAutoReconnectVoiceCall(userStopped = false, closeCode = 4401, attempt = 0))
+        assertEquals(1000L, voiceReconnectBackoffMs(0))
+        assertEquals(2000L, voiceReconnectBackoffMs(1))
+        assertEquals(4000L, voiceReconnectBackoffMs(2))
+    }
+
+    @Test
+    fun `jitter prebuffer, rtt calculation, and audio focus mute rules behave accurately`() {
+        assertEquals(false, shouldReleaseJitterPrebuffer(queuedFrames = 1, alreadyPrimed = false))
+        assertEquals(true, shouldReleaseJitterPrebuffer(queuedFrames = 3, alreadyPrimed = false))
+        assertEquals(true, shouldReleaseJitterPrebuffer(queuedFrames = 1, alreadyPrimed = true))
+
+        assertEquals(42L, computeRttMs(sentAtMs = 1000L, receivedAtMs = 1042L))
+        assertEquals(null, computeRttMs(sentAtMs = 0L, receivedAtMs = 100L))
+        assertEquals(null, computeRttMs(sentAtMs = 2000L, receivedAtMs = 1000L))
+
+        // Focus loss auto-mutes only if user had not already muted
+        assertEquals(true to true, resolveMuteForAudioFocus(false, false, android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        assertEquals(true to false, resolveMuteForAudioFocus(true, false, android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        // Focus gain restores unmute only if auto-muted by focus loss
+        assertEquals(false to false, resolveMuteForAudioFocus(true, true, android.media.AudioManager.AUDIOFOCUS_GAIN))
+        assertEquals(true to false, resolveMuteForAudioFocus(true, false, android.media.AudioManager.AUDIOFOCUS_GAIN))
+    }
 }

@@ -7,8 +7,12 @@ import {
   handleAgentEnd,
   handleAgentSettled,
   handleAgentStart,
+  handleTurnStart,
 } from "./handlers/agentLifecycle.ts";
-import { calibrateStreamSnapshot } from "./handlers/streaming.ts";
+import { handleMessageEnd } from "./handlers/messageEnd.ts";
+import { calibrateStreamSnapshot, handleMessageStart, handleMessageUpdate } from "./handlers/streaming.ts";
+import { ingestUsage } from "./usageTracker.ts";
+import type { ContextStats } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
 import {
@@ -278,5 +282,100 @@ test("agent_end fallback settles Pi 0.73.x once and deduplicates native agent_se
     assert.deepEqual(settledCalls, ["completed", "completed"]);
   } finally {
     clearAgentEndFallbackTimer(managed);
+  }
+});
+
+test("Pi streaming lifecycle measures TTFT and speedTps into ContextStats and committed usage", () => {
+  let savedStats: ContextStats = {
+    contextTokens: 0,
+    contextWindow: 200_000,
+    contextPercent: 0,
+    turnInputTokens: 0,
+    turnCachedTokens: 0,
+    turnCacheHitRate: 0,
+    totalInputTokens: 0,
+    totalCachedTokens: 0,
+    totalOutputTokens: 0,
+    cumulativeCacheHitRate: 0,
+    totalCostUsd: 0,
+  };
+  let committedMsgUsage: Record<string, unknown> | null = null;
+  const origDateNow = Date.now;
+  let clock = 1_700_000_000_000;
+  Date.now = () => clock;
+
+  try {
+    const rt = {
+      db: {
+        getThreadSummary: () => ({ id: "t-ttft", provider: "anthropic", modelId: "claude-sonnet-4-6" }),
+        getContextStats: () => savedStats,
+        setContextStats: (_tid: string, st: ContextStats) => {
+          savedStats = st;
+        },
+        listMessagesTail: () => [],
+        updateThread: () => {},
+      },
+      bus: {
+        broadcastAll: () => {},
+        broadcastThread: () => {},
+      },
+      getCachedModels: () => [],
+      scheduleStreamFlush: () => {},
+      flushStreamNow: () => {},
+      ingestUsage: (m: ManagedSession, u: Record<string, unknown>, commit: boolean) =>
+        ingestUsage(rt, m, u, commit),
+      commitActiveAssistantTurn: (m: ManagedSession) => {
+        committedMsgUsage = m.activeTurn?.lastUsage ?? null;
+        m.activeTurn = null;
+      },
+    } as unknown as PiEventRuntime;
+
+    const managed = {
+      threadId: "t-ttft",
+      channelId: "pi",
+      proc: {} as ManagedSession["proc"],
+      cwd: "/tmp",
+      contextWindow: 200_000,
+      activeTurn: null,
+      availableThinkingLevels: ["off", "low"],
+      nativeCompacting: false,
+      heldPrompts: [],
+      lastActivityAt: 0,
+      streamFlushTimer: null,
+      lastStderr: null,
+    } as ManagedSession;
+
+    // 1. Request starts at t=0
+    handleTurnStart(rt, managed);
+    // 2. Provider SSE headers arrive at t=+120ms -> message_start preserves turn_start anchor
+    clock += 120;
+    handleMessageStart(rt, managed, { message: { role: "assistant" } });
+    // 3. First substantive delta arrives at t=+850ms
+    clock += 730;
+    handleMessageUpdate(rt, managed, {
+      assistantMessageEvent: { type: "thinking_delta", delta: "let me check" },
+    });
+    // 4. Subsequent text delta does NOT overwrite firstTokenAt
+    clock += 500;
+    handleMessageUpdate(rt, managed, {
+      assistantMessageEvent: { type: "text_delta", delta: "Done." },
+    });
+    // 5. Message finishes at t=+1850ms (1000ms streaming for 80 output tokens => 80 tok/s)
+    clock += 500;
+    handleMessageEnd(rt, managed, {
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        usage: { input: 2000, cacheRead: 1000, output: 80, totalTokens: 3080, cost: { total: 0.01 } },
+      },
+    });
+
+    assert.equal(savedStats.lastTurnTtftMs, 850);
+    assert.equal(savedStats.lastTurnSpeedTps, 80);
+    assert.ok(committedMsgUsage);
+    assert.equal((committedMsgUsage as { ttftMs?: number }).ttftMs, 850);
+    assert.equal((committedMsgUsage as { speedTps?: number }).speedTps, 80);
+  } finally {
+    Date.now = origDateNow;
   }
 });

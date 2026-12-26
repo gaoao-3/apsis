@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   HubTrajectoryReducer,
   mapStepToToolCall,
+  normalizeHubUserInputText,
 } from "./HubTrajectoryReducer.ts";
 import type { ContextStats } from "../types.ts";
 
@@ -392,4 +393,253 @@ test("mapStepToToolCall projects CODE_ACTION edit, create, overwrite, and delete
   assert.equal(deleteTc.toolName, "delete_file");
   assert.equal(deleteTc.resultText, "删除文件: /tmp/hub_diff_demo/old.ts (+0/-4 lines)");
   assert.equal(JSON.parse(deleteTc.argsJson).action, "delete");
+});
+
+test("contextStats extracts lastTurnTtftMs from generatorMetadataUpdate, step metadata, and live streaming", () => {
+  const prev = {
+    contextTokens: 0, contextWindow: 512000, contextPercent: 0,
+    turnInputTokens: 0, turnCachedTokens: 0, turnCacheHitRate: 0,
+    totalInputTokens: 0, totalCachedTokens: 0, totalOutputTokens: 0,
+    cumulativeCacheHitRate: 0, totalCostUsd: 0,
+  } satisfies ContextStats;
+
+  // 1. generatorMetadataUpdate with protobuf Duration string ("1.425s" -> 1425ms)
+  const r1 = new HubTrajectoryReducer();
+  r1.applyUpdate({
+    mainTrajectoryUpdate: {
+      generatorMetadataUpdate: {
+        indices: [0],
+        generatorMetadata: [
+          { chatModel: { timeToFirstToken: "1.425s" } },
+        ],
+      },
+      stepsUpdate: {
+        totalLength: 2,
+        indices: [0, 1],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "hi" }, "2026-12-26T10:00:00.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: {
+              createdAt: "2026-12-26T10:00:01.000Z",
+              completedAt: "2026-12-26T10:00:05.000Z",
+              generatorMetadataIndex: 0,
+              modelUsage: { inputTokens: "1000", outputTokens: "100" },
+            },
+            plannerResponse: { response: "hello" },
+          },
+        ],
+      },
+    },
+  });
+  const st1 = r1.contextStats(prev);
+  assert.equal(st1?.lastTurnTtftMs, 1425);
+
+  // 2. Live streaming observation: empty RUNNING planner step at t0 -> first delta at t0+1350ms
+  const r2 = new HubTrajectoryReducer();
+  const t0 = Date.parse("2026-12-26T10:05:00.000Z");
+  r2.applyUpdate(
+    {
+      status: "CASCADE_RUN_STATUS_RUNNING",
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          totalLength: 2,
+          indices: [0, 1],
+          steps: [
+            step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "live" }, "2026-12-26T10:04:59.500Z"),
+            {
+              type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+              status: "CORTEX_STEP_STATUS_RUNNING",
+              metadata: { createdAt: "2026-12-26T10:05:00.000Z" },
+              plannerResponse: {},
+            },
+          ],
+        },
+      },
+    },
+    t0,
+  );
+  // First chunk arrives 1350ms later
+  r2.applyUpdate(
+    {
+      status: "CASCADE_RUN_STATUS_RUNNING",
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          totalLength: 2,
+          indices: [1],
+          steps: [
+            {
+              type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+              status: "CORTEX_STEP_STATUS_RUNNING",
+              metadata: { createdAt: "2026-12-26T10:05:00.000Z" },
+              plannerResponse: { thinking: "thinking..." },
+            },
+          ],
+        },
+      },
+    },
+    t0 + 1350,
+  );
+  // Later final chunk does NOT overwrite observed TTFT
+  r2.applyUpdate(
+    {
+      status: "CASCADE_RUN_STATUS_IDLE",
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          totalLength: 2,
+          indices: [1],
+          steps: [
+            {
+              type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+              status: "CORTEX_STEP_STATUS_DONE",
+              metadata: {
+                createdAt: "2026-12-26T10:05:00.000Z",
+                completedAt: "2026-12-26T10:05:04.000Z",
+                modelUsage: { inputTokens: "1200", outputTokens: "160" },
+              },
+              plannerResponse: { thinking: "thinking...", response: "final answer" },
+            },
+          ],
+        },
+      },
+    },
+    t0 + 4000,
+  );
+  const st2 = r2.contextStats(prev);
+  assert.equal(st2?.lastTurnTtftMs, 1350);
+});
+
+
+test("normalizeHubUserInputText strips contextSeed, legacy summary prefix, and voice instructions/context", () => {
+  // 1. Legacy contextSeed (Image 1)
+  const legacy = [
+    "以下是此前对话摘要（由 Antigravity Hub 会话整理）：",
+    "用户: 貌似容易自动挂断",
+    "助手: 已修复",
+    "",
+    "---",
+    "",
+    "用户最新指令：",
+    "补齐",
+  ].join("\n");
+  assert.equal(normalizeHubUserInputText(legacy), "补齐");
+
+  const legacyEmpty = [
+    "以下是此前对话摘要（由 Antigravity Hub 会话整理）：",
+    "用户: hi",
+    "",
+    "---",
+    "",
+    "用户最新指令：",
+  ].join("\n");
+  assert.equal(normalizeHubUserInputText(legacyEmpty), "[历史对话摘要]");
+
+  // 2. Wrapped contextSeed should be stripped and NOT falsely satisfy hasApsisContextInjected()
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        indices: [0],
+        steps: [{
+          type: "CORTEX_STEP_TYPE_USER_INPUT",
+          status: "CORTEX_STEP_STATUS_DONE",
+          userInput: { items: [{ text: "<apsis-context>\n以下是此前对话摘要：foo\n</apsis-context>\n\n继续优化底栏" }] },
+        }],
+      },
+    },
+  });
+  assert.equal(r.hasApsisContextInjected(), false);
+  const p = r.projectTurns("t-seed");
+  assert.equal(p.firstUserText, "继续优化底栏");
+  assert.equal(p.settledMessages[0]?.text, "继续优化底栏");
+
+  // 3. Voice instructions + talker_agent_context (Image 3)
+  const voiceRaw = [
+    "<voice_instructions>",
+    "With <talker_agent_context>, a live voice handles casual chat.",
+    "</voice_instructions>",
+    "<talker_agent_context>",
+    '[2026-12-26T05:53:22-08:00] user: "跟进一下这个项目的状态。"',
+    '[2026-12-26T05:53:24-08:00] talker: "已完成Pi引擎首字延时的全链路埋点。"',
+    '[2026-12-26T05:57:05-08:00] user: "咱们的通话是怎么实现的。"',
+    '[2026-12-26T05:57:09-08:00] talker: "To proceed with updating..."',
+    "</talker_agent_context>",
+  ].join("\n");
+  assert.equal(normalizeHubUserInputText(voiceRaw), "🎙 咱们的通话是怎么实现的。");
+});
+
+test("projectTurns classifies agent_message into from_subagent, system_event, and from_peer", () => {
+  const ROOT = "0778c908-0000-0000-0000-000000000000";
+  const CHILD = "aaaaaaaa-1111-2222-3333-444444444444";
+  const PEER = "bbbbbbbb-5555-6666-7777-888888888888";
+
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        indices: [0, 1, 2, 3, 4],
+        steps: [
+          {
+            type: "CORTEX_STEP_TYPE_USER_INPUT",
+            status: "CORTEX_STEP_STATUS_DONE",
+            userInput: { items: [{ text: "start" }] },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_INVOKE_SUBAGENT",
+            status: "CORTEX_STEP_STATUS_DONE",
+            invokeSubagent: {
+              subagents: [{ role: "Worker", typeName: "self" }],
+              results: [{ conversationId: CHILD }],
+            },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            systemMessage: {
+              eventType: "agent_message",
+              renderInfo: { title: "Message from Worker (self)", contentBlocks: [{ markdown: "done" }] },
+              agentMessage: { sender: CHILD, recipient: ROOT },
+            },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            systemMessage: {
+              eventType: "agent_message",
+              renderInfo: { title: "Message from 0778c908", contentBlocks: [{ markdown: "APK build finished" }] },
+              agentMessage: { sender: ROOT, recipient: ROOT },
+            },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            systemMessage: {
+              eventType: "agent_message",
+              agentMessage: { sender: PEER, recipient: ROOT, content: "peer update" },
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  const proj = r.projectTurns("t-cls", { cascadeId: ROOT });
+  const replies = proj.settledMessages
+    .flatMap((m) => m.toolCalls)
+    .filter((tc) => tc.toolName === "send_message");
+  assert.equal(replies.length, 3);
+
+  const d0 = JSON.parse(replies[0]!.argsJson) as { direction: string };
+  const d1 = JSON.parse(replies[1]!.argsJson) as { direction: string };
+  const d2 = JSON.parse(replies[2]!.argsJson) as { direction: string };
+  assert.equal(d0.direction, "from_subagent");
+  assert.equal(d1.direction, "system_event");
+  assert.equal(d2.direction, "from_peer");
+  assert.match(replies[1]!.argsSummary, /后台通知：APK build finished/);
+  assert.match(replies[2]!.argsSummary, /来自会话 bbbbbbbb 的消息/);
 });

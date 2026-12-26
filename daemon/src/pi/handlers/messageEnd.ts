@@ -13,6 +13,10 @@ export function handleMessageEnd(
   ev: Record<string, unknown>,
 ): void {
   const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
+  if (msg.role === "user") {
+    managed.pendingRequestStartedAt = Date.now();
+    return;
+  }
   if (msg.role !== "assistant") return;
 
   if (managed.streamFlushTimer) {
@@ -53,6 +57,15 @@ export function handleMessageEnd(
     }
   }
 
+  if (turn && turn.currentRequestFirstTokenAt === null && (turn.text.length > 0 || turn.thinking.length > 0 || turn.toolCalls.size > 0)) {
+    const now = Date.now();
+    turn.currentRequestFirstTokenAt = now;
+    const rawTtft = now - turn.lastRequestStartedAt;
+    if (rawTtft > 0) {
+      turn.lastRequestTtftMs = Math.round(rawTtft);
+    }
+  }
+
   const usageObj =
     typeof msg.usage === "object" && msg.usage !== null
       ? (msg.usage as Record<string, unknown>)
@@ -64,10 +77,12 @@ export function handleMessageEnd(
       turn.lastUsage = {
         input: committedUsage.inputTokens,
         cacheRead: committedUsage.cachedTokens,
-        cacheWrite: 0,
+        cacheWrite: committedUsage.cacheWriteTokens ?? 0,
         output: committedUsage.outputTokens,
         totalTokens:
           committedUsage.inputTokens + committedUsage.cachedTokens + committedUsage.outputTokens,
+        speedTps: committedUsage.speedTps ?? null,
+        ttftMs: committedUsage.ttftMs ?? null,
         costUsd: committedUsage.costUsd,
       };
     }

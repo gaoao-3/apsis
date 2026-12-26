@@ -64,18 +64,56 @@ data class HubWebAgentReply(
     val body: String,
 )
 
+@Immutable
+data class HubSystemNotice(
+    val toolCallId: String,
+    val kind: String, // system_event | from_peer
+    val label: String,
+    val body: String,
+)
+
 internal fun isHubInvokeSubagentTool(tc: ToolCallRecord): Boolean =
     tc.taskKind == "subagent" || tc.toolName.trim().lowercase() == "invoke_subagent"
 
 private val hubSubJson = Json { ignoreUnknownKeys = true }
 
-internal fun isHubAgentReplyTool(tc: ToolCallRecord): Boolean {
-    if (tc.toolName != "send_message") return false
-    if (!tc.argsJson.contains("from_subagent")) return false
+private fun extractHubMessageDirection(tc: ToolCallRecord): String? {
+    if (tc.toolName != "send_message") return null
+    if (!tc.argsJson.contains("direction")) return null
     return runCatching {
-        hubSubJson.parseToJsonElement(tc.argsJson).jsonObject["direction"]?.jsonPrimitive?.content == "from_subagent"
-    }.getOrDefault(false)
+        hubSubJson.parseToJsonElement(tc.argsJson).jsonObject["direction"]?.jsonPrimitive?.content
+    }.getOrNull()
 }
+
+internal fun isHubAgentReplyTool(tc: ToolCallRecord): Boolean =
+    extractHubMessageDirection(tc) == "from_subagent"
+
+internal fun isHubSystemNoticeTool(tc: ToolCallRecord): Boolean {
+    val dir = extractHubMessageDirection(tc)
+    return dir == "system_event" || dir == "from_peer"
+}
+
+internal fun buildHubSystemNotices(toolCalls: List<ToolCallRecord>): List<HubSystemNotice> {
+    val out = ArrayList<HubSystemNotice>()
+    for (tc in toolCalls) {
+        val dir = extractHubMessageDirection(tc) ?: continue
+        if (dir != "system_event" && dir != "from_peer") continue
+        val label = tc.argsSummary.trim().takeIf { it.isNotBlank() }
+            ?: if (dir == "from_peer") "来自其他会话的消息" else "后台任务通知"
+        out.add(
+            HubSystemNotice(
+                toolCallId = tc.toolCallId,
+                kind = dir,
+                label = label,
+                body = tc.resultText.orEmpty(),
+            ),
+        )
+    }
+    return out
+}
+
+internal val PATH_NOTIFICATIONS =
+    "M160-200v-80h80v-280q0-83 50-147.5T420-792v-28q0-25 17.5-42.5T480-880q25 0 42.5 17.5T540-820v28q80 20 130 84.5T720-560v280h80v80H160Zm320-300Zm0 420q-33 0-56.5-23.5T400-160h160q0 33-23.5 56.5T480-80ZM320-280h320v-280q0-66-47-113t-113-47q-66 0-113 47t-47 113v280Z"
 
 internal fun buildHubWebSubagentRefs(
     toolCalls: List<ToolCallRecord>,
@@ -304,7 +342,8 @@ fun HubSubagentWebInlineSection(
     val summaries = LocalSubagentTreeData.current
     val refs = remember(toolCalls, summaries) { buildHubWebSubagentRefs(toolCalls, summaries) }
     val replies = remember(toolCalls, summaries) { buildHubWebAgentReplies(toolCalls, summaries) }
-    if (refs.isEmpty() && replies.isEmpty()) return
+    val systemNotices = remember(toolCalls) { buildHubSystemNotices(toolCalls) }
+    if (refs.isEmpty() && replies.isEmpty() && systemNotices.isEmpty()) return
 
     val palette = LocalKeyCodePalette.current
 
@@ -359,6 +398,79 @@ fun HubSubagentWebInlineSection(
                     fontSize = 13.5.sp,
                     color = palette.foreground,
                 )
+            }
+        }
+
+        // Background task / self-event / peer notifications: visually distinct from real subagents, grouped when >= 2.
+        if (systemNotices.size == 1) {
+            val notice = systemNotices[0]
+            var open by rememberSaveable(notice.toolCallId) { mutableStateOf(false) }
+            HubWebCollapsibleRow(
+                label = notice.label,
+                expanded = open,
+                onToggle = { open = !open },
+                leading = {
+                    Box16 {
+                        MaterialSymbolPath(
+                            pathData = PATH_NOTIFICATIONS,
+                            iconSize = 14.dp,
+                            color = palette.secondaryText.copy(alpha = 0.7f),
+                        )
+                    }
+                },
+            )
+            if (open && notice.body.isNotBlank()) {
+                Text(
+                    text = notice.body,
+                    modifier = Modifier.padding(start = 24.dp, end = 8.dp, bottom = 6.dp),
+                    fontSize = 13.sp,
+                    color = palette.mutedText,
+                )
+            }
+        } else if (systemNotices.size >= 2) {
+            val allSelfEvents = systemNotices.all { it.kind == "system_event" }
+            val groupLabel = if (allSelfEvents) {
+                "后台通知 (${systemNotices.size})"
+            } else {
+                "内部消息 (${systemNotices.size})"
+            }
+            var groupOpen by rememberSaveable("hub-sys-group:${systemNotices.first().toolCallId}") { mutableStateOf(false) }
+            HubWebCollapsibleRow(
+                label = groupLabel,
+                expanded = groupOpen,
+                onToggle = { groupOpen = !groupOpen },
+                leading = {
+                    Box16 {
+                        MaterialSymbolPath(
+                            pathData = PATH_NOTIFICATIONS,
+                            iconSize = 14.dp,
+                            color = palette.secondaryText.copy(alpha = 0.7f),
+                        )
+                    }
+                },
+            )
+            if (groupOpen) {
+                Column(
+                    modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (notice in systemNotices) {
+                        var itemOpen by rememberSaveable(notice.toolCallId) { mutableStateOf(false) }
+                        HubWebCollapsibleRow(
+                            label = notice.label,
+                            expanded = itemOpen,
+                            onToggle = { itemOpen = !itemOpen },
+                        )
+                        if (itemOpen && notice.body.isNotBlank()) {
+                            Text(
+                                text = notice.body,
+                                modifier = Modifier.padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
+                                fontSize = 13.sp,
+                                color = palette.mutedText,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

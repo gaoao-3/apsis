@@ -833,6 +833,9 @@ export class PiSessionManager {
       return { disposition: "queued_compacting", message: userMsg };
     }
 
+    if (command === "prompt") {
+      managed.pendingRequestStartedAt = Date.now();
+    }
     try {
       const res = (await managed.proc.call<{ disposition?: string }>(command, params, 20_000)) ?? {};
       return { disposition: res.disposition ?? "started", message: userMsg };

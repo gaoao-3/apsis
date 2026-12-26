@@ -6,6 +6,7 @@ import type {
 } from "../types.ts";
 import type { TodoItem } from "../types.ts";
 
+import { hasApsisContextBlock, stripApsisContextBlock } from "../artifacts.ts";
 import { mapUpdateStepsToolCard, projectHubTodosFromSteps } from "./HubTodoProjector.ts";
 /**
  * Pure state container + mappers for Antigravity Hub `StreamAgentStateUpdates`.
@@ -42,6 +43,7 @@ export interface ProjectedMessageDraft {
     readonly outputTokens: number;
     readonly thinkingTokens?: number;
     readonly responseTokens?: number;
+    readonly ttftMs?: number | null;
     readonly costUsd: number;
   } | null;
   readonly createdAt: string;
@@ -78,8 +80,56 @@ function asNum(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+const MAX_PLAUSIBLE_TTFT_MS = 600_000;
+
+function parseProtoDurationMs(v: unknown): number | null {
+  if (typeof v === "string") {
+    const s = v.trim();
+    const secMatch = /^(\d+(?:\.\d+)?)s$/i.exec(s);
+    if (secMatch) {
+      const ms = Math.round(Number(secMatch[1]) * 1000);
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    const msMatch = /^(\d+(?:\.\d+)?)ms$/i.exec(s);
+    if (msMatch) {
+      const ms = Math.round(Number(msMatch[1]));
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    return null;
+  }
+  const obj = asObj(v);
+  if (!obj) return null;
+  const sec = Number(obj.seconds ?? 0);
+  const nanos = Number(obj.nanos ?? 0);
+  if (!Number.isFinite(sec) || !Number.isFinite(nanos)) return null;
+  const ms = Math.round(sec * 1000 + nanos / 1e6);
+  return ms > 0 ? ms : null;
+}
+
+function hasPlannerSubstantiveOutput(step: HubStep): boolean {
+  const pr = asObj(step.plannerResponse);
+  if (!pr) return false;
+  if (asStr(pr.response)?.trim()) return true;
+  if (asStr(pr.thinking)?.trim()) return true;
+  if (asStr(pr.thought)?.trim()) return true;
+  if (Array.isArray(pr.toolCalls) && pr.toolCalls.length > 0) return true;
+  return false;
+}
+
+function isStepTerminalStatus(status: string | null): boolean {
+  return (
+    status === "CORTEX_STEP_STATUS_DONE" ||
+    status === "CORTEX_STEP_STATUS_ERROR" ||
+    status === "CORTEX_STEP_STATUS_CANCELED"
+  );
+}
+
 export class HubTrajectoryReducer {
   private readonly steps = new Map<number, HubStep>();
+  private readonly generatorMetadata = new Map<number, Record<string, unknown>>();
+  private readonly plannerStartAtMs = new Map<number, number>();
+  private readonly observedTtftMsByStep = new Map<number, number>();
+  private hydrated = false;
   private totalLength = 0;
   private turns: HubTurnBoundary[] = [];
   getTurns(): readonly HubTurnBoundary[] {
@@ -99,7 +149,7 @@ export class HubTrajectoryReducer {
   trajectoryChanged = false;
 
   /** Apply one `update` object from `StreamAgentStateUpdatesResponse`. */
-  applyUpdate(update: Record<string, unknown>): { changedStepCount: number } {
+  applyUpdate(update: Record<string, unknown>, nowMs = Date.now()): { changedStepCount: number } {
     const st = asStr(update.status);
     if (st) this.status = st;
     const ex = asStr(update.executableStatus);
@@ -111,6 +161,10 @@ export class HubTrajectoryReducer {
       // Hub PRUNE / Revert / Fork switches trajectoryId and replays the retained prefix.
       // Drop stale sparse entries immediately so old steps never leak into new projection.
       this.steps.clear();
+      this.generatorMetadata.clear();
+      this.plannerStartAtMs.clear();
+      this.observedTtftMsByStep.clear();
+      this.hydrated = false;
       this.totalLength = 0;
       this.trajectoryChanged = true;
       this.removedFromIndex = 0;
@@ -168,6 +222,26 @@ export class HubTrajectoryReducer {
     }
 
     const m = asObj(update.mainTrajectoryUpdate);
+    const gmu = m ? asObj(m.generatorMetadataUpdate) : null;
+    if (gmu) {
+      const gmsRaw = Array.isArray(gmu.generatorMetadata)
+        ? (gmu.generatorMetadata as unknown[])
+        : Array.isArray(gmu.entries)
+          ? (gmu.entries as unknown[])
+          : [];
+      const gmIdxRaw = Array.isArray(gmu.indices) ? (gmu.indices as unknown[]) : null;
+      const gmBounds = asObj(gmu.pageBounds);
+      let gmFallbackIdx = asNum(gmBounds?.startIndex) ?? 0;
+      if (gmFallbackIdx < 0) gmFallbackIdx = 0;
+      for (let i = 0; i < gmsRaw.length; i++) {
+        const gmObj = asObj(gmsRaw[i]);
+        if (!gmObj) continue;
+        const fromIdx = gmIdxRaw ? asNum(gmIdxRaw[i]) : null;
+        const idx = fromIdx ?? gmFallbackIdx + i;
+        this.generatorMetadata.set(idx, gmObj);
+      }
+    }
+
     const su = m ? asObj(m.stepsUpdate) : null;
     let changed = 0;
     this.removedFromIndex = null;
@@ -178,6 +252,8 @@ export class HubTrajectoryReducer {
           for (const k of [...this.steps.keys()]) {
             if (k >= tl) {
               this.steps.delete(k);
+              this.plannerStartAtMs.delete(k);
+              this.observedTtftMsByStep.delete(k);
               this.removedFromIndex =
                 this.removedFromIndex === null ? k : Math.min(this.removedFromIndex, k);
             }
@@ -198,10 +274,43 @@ export class HubTrajectoryReducer {
         const idx = fromIdx ?? fallbackIdx + i;
         this.steps.set(idx, stepObj);
         changed++;
+
+        if (asStr(stepObj.type) === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
+          const terminal = isStepTerminalStatus(asStr(stepObj.status));
+          const hasOut = hasPlannerSubstantiveOutput(stepObj);
+          const createdIso = asStr(asObj(stepObj.metadata)?.createdAt);
+          const createdMs = createdIso ? Date.parse(createdIso) : Number.NaN;
+          if (!hasOut && !terminal) {
+            if (!this.plannerStartAtMs.has(idx)) {
+              const anchor =
+                Number.isFinite(createdMs) && nowMs - createdMs >= 0 && nowMs - createdMs < MAX_PLAUSIBLE_TTFT_MS
+                  ? createdMs
+                  : nowMs;
+              this.plannerStartAtMs.set(idx, anchor);
+            }
+          } else if (hasOut && !this.observedTtftMsByStep.has(idx)) {
+            const startedAt = this.plannerStartAtMs.get(idx);
+            if (startedAt !== undefined) {
+              const ttft = Math.round(nowMs - startedAt);
+              if (ttft > 0 && ttft < MAX_PLAUSIBLE_TTFT_MS) {
+                this.observedTtftMsByStep.set(idx, ttft);
+              }
+            } else if (this.hydrated && !terminal && Number.isFinite(createdMs)) {
+              const ttft = Math.round(nowMs - createdMs);
+              if (ttft > 0 && ttft < MAX_PLAUSIBLE_TTFT_MS) {
+                this.observedTtftMsByStep.set(idx, ttft);
+              }
+            }
+          }
+        }
       }
       if (tl === null && this.totalLength < this.steps.size) {
         this.totalLength = Math.max(...this.steps.keys()) + 1;
       }
+    }
+
+    if (changed > 0 || su !== null) {
+      this.hydrated = true;
     }
 
     // If hub reports non-running status and explicit idle without fullyIdle field,
@@ -215,9 +324,19 @@ export class HubTrajectoryReducer {
       ? (trajectoryObj.steps as unknown[])
       : [];
     this.steps.clear();
+    this.generatorMetadata.clear();
+    this.plannerStartAtMs.clear();
+    this.observedTtftMsByStep.clear();
     for (let i = 0; i < steps.length; i++) {
       const so = asObj(steps[i]);
       if (so) this.steps.set(i, so);
+    }
+    const gms = Array.isArray(trajectoryObj.generatorMetadata)
+      ? (trajectoryObj.generatorMetadata as unknown[])
+      : [];
+    for (let i = 0; i < gms.length; i++) {
+      const gm = asObj(gms[i]);
+      if (gm) this.generatorMetadata.set(i, gm);
     }
     this.totalLength = steps.length;
     const st = asStr(trajectoryObj.status);
@@ -227,6 +346,7 @@ export class HubTrajectoryReducer {
     this.fullyIdle = this.status === "CASCADE_RUN_STATUS_IDLE";
     this.lastError = null;
     this.trajectoryChanged = false;
+    this.hydrated = true;
   }
 
   get totalSteps(): number {
@@ -270,6 +390,15 @@ export class HubTrajectoryReducer {
     }
     return last;
   }
+
+  hasApsisContextInjected(): boolean {
+    for (const { step } of this.getSortedSteps()) {
+      if (step.type !== "CORTEX_STEP_TYPE_USER_INPUT") continue;
+      const raw = extractRawUserInputText(step);
+      if (hasApsisContextBlock(raw) && raw.includes("apsis-artifact")) return true;
+    }
+    return false;
+  }
   /** Project current Todo list using Hub Web's exact update_steps projection rules. */
   extractTodos(): TodoItem[] | null {
     return projectHubTodosFromSteps(this.getSortedSteps());
@@ -277,9 +406,20 @@ export class HubTrajectoryReducer {
 
   projectTurns(
     threadId: string,
-    opts?: { readonly isForeignMessageId?: (id: string) => boolean },
+    opts?: {
+      readonly isForeignMessageId?: (id: string) => boolean;
+      readonly cascadeId?: string;
+    },
   ): HubTurnProjection {
     const sorted = this.getSortedSteps();
+    const knownSubagentIds = new Set<string>();
+    for (const { step } of sorted) {
+      if (asStr(step.type) !== "CORTEX_STEP_TYPE_INVOKE_SUBAGENT") continue;
+      for (const desc of extractSubagentChildDescriptors(step)) {
+        if (desc.conversationId) knownSubagentIds.add(desc.conversationId.toLowerCase());
+      }
+    }
+    const currentCascadeId = opts?.cascadeId?.trim().toLowerCase() || null;
 
     // Build ordered segments: user steps + following assistant segments.
     type Segment =
@@ -393,11 +533,37 @@ export class HubTrajectoryReducer {
           accCreatedAt = stepCreatedAt(step);
         }
         accEndIndex = index;
+        const senderLower = agentReply.sender.trim().toLowerCase();
+        const isKnownSubagent =
+          Boolean(senderLower) && senderLower !== "unknown" && knownSubagentIds.has(senderLower);
+        let direction: "from_subagent" | "system_event" | "from_peer";
+        let argsSummary: string;
+        if (isKnownSubagent) {
+          direction = "from_subagent";
+          argsSummary = agentReply.title ?? "子代理回信";
+        } else if (
+          (currentCascadeId && senderLower === currentCascadeId) ||
+          !senderLower ||
+          senderLower === "unknown"
+        ) {
+          direction = "system_event";
+          argsSummary = summarizeSystemEventTitle(agentReply.text);
+        } else if (knownSubagentIds.size > 0 || currentCascadeId) {
+          direction = "from_peer";
+          argsSummary = agentReply.title ?? `来自会话 ${agentReply.sender.slice(0, 8)} 的消息`;
+        } else {
+          direction = "from_subagent";
+          argsSummary = agentReply.title ?? "子代理回信";
+        }
         accTools.push({
           toolCallId: `hub-agent-reply-${index}`,
           toolName: "send_message",
-          argsSummary: agentReply.title ?? "子代理回信",
-          argsJson: JSON.stringify({ sender: agentReply.sender, direction: "from_subagent" }),
+          argsSummary,
+          argsJson: JSON.stringify({
+            sender: agentReply.sender,
+            direction,
+            ...(agentReply.title ? { title: agentReply.title } : {}),
+          }),
           status: "completed",
           resultText: agentReply.text,
           durationMs: null,
@@ -602,11 +768,16 @@ export class HubTrajectoryReducer {
     let turnResp = 0;
     let turnGenDurationMs = 0;
     let turnTimedOutTok = 0;
+    let turnLastTtftMs: number | null = null;
     let lastRequestAt: string | null = prev.lastRequestAt ?? null;
 
     for (const [stepIndex, step] of ordered) {
       if (!step || asStr(step.type) !== "CORTEX_STEP_TYPE_PLANNER_RESPONSE") continue;
       const meta = asObj(step.metadata);
+      if (stepIndex > lastUserStepIndex) {
+        const stepTtft = this.extractStepTtftMs(stepIndex, meta);
+        if (stepTtft !== null) turnLastTtftMs = stepTtft;
+      }
       const mu = asObj(meta?.modelUsage);
       if (!mu) continue;
 
@@ -645,7 +816,7 @@ export class HubTrajectoryReducer {
       }
     }
 
-    if (!cw && !hasUsage) return null;
+    if (!cw && !hasUsage && turnLastTtftMs === null) return null;
 
     const used = (cw ? asNum(cw.estimatedTokensUsed) : null) ?? prev.contextTokens;
     const win = (cw ? asNum(cw.maxContextTokens) : null) ?? prev.contextWindow;
@@ -705,10 +876,43 @@ export class HubTrajectoryReducer {
             lastTurnSpeedTps: computedTps,
           }
         : {}),
+      ...(turnLastTtftMs !== null || prev.lastTurnTtftMs !== undefined
+        ? { lastTurnTtftMs: turnLastTtftMs ?? prev.lastTurnTtftMs ?? null }
+        : {}),
       ...(breakdown.length > 0
         ? { breakdownSource: "measured" as const, breakdown }
         : {}),
     };
+  }
+
+  private extractStepTtftMs(stepIndex: number, meta: Record<string, unknown> | null): number | null {
+    if (meta) {
+      const explicitMs = asNum(meta.ttftMs) ?? asNum(meta.timeToFirstTokenMs);
+      if (explicitMs !== null && explicitMs > 0) return Math.round(explicitMs);
+
+      const directDur = parseProtoDurationMs(meta.timeToFirstToken);
+      if (directDur !== null) return directDur;
+
+      const inlineGm = asObj(meta.generatorMetadata);
+      const inlineChat = inlineGm ? asObj(inlineGm.chatModel) : null;
+      const inlineDur = parseProtoDurationMs(inlineChat?.timeToFirstToken);
+      if (inlineDur !== null) return inlineDur;
+
+      const gmIdxRaw = meta.generatorMetadataIndex ?? meta.genMetadataIndex;
+      const gmIdx =
+        typeof gmIdxRaw === "number"
+          ? gmIdxRaw
+          : typeof gmIdxRaw === "string" && /^\d+$/.test(gmIdxRaw)
+            ? Number(gmIdxRaw)
+            : null;
+      if (gmIdx !== null) {
+        const gm = this.generatorMetadata.get(gmIdx);
+        const chatModel = gm ? asObj(gm.chatModel) : null;
+        const gmDur = parseProtoDurationMs(chatModel?.timeToFirstToken);
+        if (gmDur !== null) return gmDur;
+      }
+    }
+    return this.observedTtftMsByStep.get(stepIndex) ?? null;
   }
 }
 
@@ -717,7 +921,7 @@ export function stepCreatedAt(step: HubStep): string {
   return asStr(meta?.createdAt) ?? new Date().toISOString();
 }
 
-export function extractUserInputText(step: HubStep): string {
+function extractRawUserInputText(step: HubStep): string {
   const ui = asObj(step.userInput);
   if (!ui) return "";
   const ur = asStr(ui.userResponse);
@@ -730,6 +934,98 @@ export function extractUserInputText(step: HubStep): string {
     if (t) parts.push(t);
   }
   return parts.join("\n");
+}
+
+const LEGACY_CONTEXT_SEED_RE =
+  /^以下是此前对话摘要（由 Antigravity Hub 会话整理）：[\s\S]*?\n---\n+用户最新指令：\n?/;
+const VOICE_INSTRUCTIONS_RE = /\s*<voice_instructions>[\s\S]*?<\/voice_instructions>\s*/gi;
+const TALKER_AGENT_CONTEXT_RE = /<talker_agent_context>([\s\S]*?)<\/talker_agent_context>/gi;
+const TALKER_LINE_RE = /^\[[^\]]+\]\s*(user|talker):\s*([\s\S]*)$/i;
+
+function stripLegacyHubContextSeed(text: string): string {
+  if (!text.startsWith("以下是此前对话摘要（由 Antigravity Hub 会话整理）：")) {
+    return text;
+  }
+  const match = LEGACY_CONTEXT_SEED_RE.exec(text);
+  if (!match) return text;
+  const remainder = text.slice(match[0].length).trim();
+  return remainder || "[历史对话摘要]";
+}
+
+function unquoteVoiceUtterance(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("“") && trimmed.endsWith("”") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function extractVoiceUserInput(text: string): string {
+  if (!text.includes("<voice_instructions>") && !text.includes("<talker_agent_context>")) {
+    return text;
+  }
+  let cleaned = text.replace(VOICE_INSTRUCTIONS_RE, "\n").trim();
+  let lastUserLine: string | null = null;
+  let hadTalkerContext = false;
+
+  cleaned = cleaned
+    .replace(TALKER_AGENT_CONTEXT_RE, (_full, inner: string) => {
+      hadTalkerContext = true;
+      let currentRole: "user" | "talker" | null = null;
+      let currentParts: string[] = [];
+      const flush = () => {
+        if (currentRole === "user" && currentParts.length > 0) {
+          const utterance = unquoteVoiceUtterance(currentParts.join(" "));
+          if (utterance) lastUserLine = utterance;
+        }
+        currentRole = null;
+        currentParts = [];
+      };
+      for (const rawLine of inner.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const m = TALKER_LINE_RE.exec(line);
+        if (m) {
+          flush();
+          currentRole = m[1]!.toLowerCase() === "user" ? "user" : "talker";
+          if (m[2]?.trim()) currentParts.push(m[2].trim());
+        } else if (currentRole) {
+          currentParts.push(line);
+        }
+      }
+      flush();
+      return "";
+    })
+    .trim();
+
+  if (cleaned) return cleaned;
+  if (lastUserLine) return `🎙 ${lastUserLine}`;
+  if (hadTalkerContext) return "[语音指令]";
+  return cleaned;
+}
+
+function summarizeSystemEventTitle(text: string): string {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^#+\s*/, "").replace(/[*_`]/g, "").trim())
+    .find(Boolean);
+  if (!firstLine) return "后台任务通知";
+  return firstLine.length > 28 ? `后台通知：${firstLine.slice(0, 27)}…` : `后台通知：${firstLine}`;
+}
+
+export function normalizeHubUserInputText(raw: string): string {
+  if (!raw) return "";
+  let text = stripApsisContextBlock(raw);
+  text = stripLegacyHubContextSeed(text);
+  text = extractVoiceUserInput(text);
+  return text;
+}
+
+export function extractUserInputText(step: HubStep): string {
+  return normalizeHubUserInputText(extractRawUserInputText(step));
 }
 
 export function extractUserMedia(

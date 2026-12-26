@@ -278,6 +278,9 @@ export function handleAutoRetryEnd(
 ): void {
   managed.autoRetrying = false;
   const outcome = formatPiAutoRetryEndNotice(ev);
+  if (outcome.ok) {
+    managed.pendingRequestStartedAt = Date.now();
+  }
   appendSystemNotice(rt, managed.threadId, outcome.text);
   // 重试成功时清除此前暂存的错误，避免 agent_settled 误判回合失败
   rt.db.updateThread(managed.threadId, {

@@ -604,13 +604,8 @@ fun ChatScreen(
     // 右上角单行极简工作区拓展浮层开关
     var showWorkspaceMenu by remember(threadId) { mutableStateOf(false) }
 
-    // Milestone 5: Hub Full-Duplex Live Voice Call
-    val voiceController = remember(threadId) {
-        dev.keycode.app.voice.HubVoiceCallController(context.applicationContext, scope)
-    }
-    DisposableEffect(voiceController) {
-        onDispose { voiceController.dispose() }
-    }
+    // Milestone 5: Hub Full-Duplex Live Voice Call (hosted in KeyCodeStore so leaving/rotating screen never hangs up)
+    val voiceController = store.voiceCallController
     val voiceCallUiState by voiceController.state.collectAsState()
     var showVoiceCallSheet by remember(threadId) { mutableStateOf(false) }
     var voiceHealth by remember(threadId) { mutableStateOf<dev.keycode.app.data.HubVoiceHealthResponse?>(null) }
@@ -636,7 +631,13 @@ fun ChatScreen(
             if (!granted) {
                 Toast.makeText(context, "未授予麦克风权限，将以静音收听/文字注入模式接入语音通话", Toast.LENGTH_LONG).show()
             }
-            voiceController.startCall(creds = creds, threadId = threadId, hasMicPermission = granted)
+            voiceController.startCall(
+                creds = creds,
+                threadId = threadId,
+                threadTitle = thread?.title.orEmpty(),
+                hasMicPermission = granted,
+                keepTranscript = voiceCallUiState.phase == dev.keycode.app.voice.HubVoiceCallPhase.ERROR,
+            )
         }
     }
     val voiceMicPermLauncher = rememberLauncherForActivityResult(
@@ -1484,6 +1485,18 @@ fun ChatScreen(
                 }
             }
 
+            val bottomInsetPx = WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(density)
+            val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
+            dev.keycode.app.ui.components.BottomDockFrostedScrim(
+                baseColor = palette.canvas,
+                dark = chromeDark,
+                backdrop = if (captureChatBackdrop) chatBackdrop else null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(bottomBarHeightDp + bottomInsetDp + 44.dp),
+            )
+
             ChatBottomDockContainer(
                 store = store,
                 state = state,
@@ -1751,6 +1764,9 @@ fun ChatScreen(
         onAgyModelsChange = { agyModels = it },
         isAgyThread = isAgyThread,
         isCliHarnessThread = isCliHarnessThread,
+        supportsHarnessModes = supportsHarnessModes,
+        agyModes = agyModes,
+        agySandboxAvailable = agySandboxAvailable,
         canCompact = canCompact,
         currentDriver = currentDriver,
         workspaceCwd = workspaceCwd,

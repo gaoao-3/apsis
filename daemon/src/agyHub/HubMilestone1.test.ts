@@ -24,7 +24,10 @@ interface RecordedRpc {
 
 async function startMockHub(
   t: test.TestContext,
-  handler: (method: string, body: Record<string, unknown>) => { status?: number; json: unknown },
+  handler: (
+    method: string,
+    body: Record<string, unknown>,
+  ) => { status?: number; json?: unknown; stream?: unknown[] },
 ): Promise<{ client: HubConnectClient; recorded: RecordedRpc[] }> {
   const recorded: RecordedRpc[] = [];
   const server = http.createServer((req, res) => {
@@ -38,13 +41,27 @@ async function startMockHub(
       }
       const method = (req.url ?? "").split("/").pop() ?? "";
       if (req.headers["content-type"] === "application/connect+json") {
-        // Empty valid end-stream envelope for background subscriptions.
+        const frames: Buffer[] = [];
+        const rawStream = Buffer.concat(chunks);
+        const body =
+          rawStream.length > 5
+            ? (JSON.parse(rawStream.subarray(5).toString("utf8")) as Record<string, unknown>)
+            : {};
+        const out = method === "StreamAgentStateUpdates" ? handler(method, body) : { stream: [] };
+        for (const item of out.stream ?? []) {
+          const payload = Buffer.from(JSON.stringify(item), "utf8");
+          const hdr = Buffer.alloc(5);
+          hdr[0] = 0x00;
+          hdr.writeUInt32BE(payload.length, 1);
+          frames.push(hdr, payload);
+        }
         const endBuf = Buffer.alloc(7);
         endBuf[0] = 0x02;
         endBuf.writeUInt32BE(2, 1);
         endBuf.write("{}", 5, "utf8");
+        frames.push(endBuf);
         res.writeHead(200, { "Content-Type": "application/connect+json" });
-        res.end(endBuf);
+        res.end(Buffer.concat(frames));
         return;
       }
       const raw = Buffer.concat(chunks).toString("utf8");
@@ -52,7 +69,7 @@ async function startMockHub(
       recorded.push({ method, body });
       const out = handler(method, body);
       res.writeHead(out.status ?? 200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(out.json));
+      res.end(JSON.stringify(out.json ?? {}));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -520,4 +537,117 @@ test("formatThreadMessagesAsMarkdown formats local fallback with metadata, think
   assert.match(md, /Checked gradle logs/);
   assert.match(md, /`run_command — pnpm test` \(completed\)/);
   assert.match(md, /Build is fixed\./);
+});
+
+test("AgyHubSessionManager injects Apsis artifact context once and extracts inline artifacts without duplicating on replay", async (t) => {
+  const db = makeTempDb(t);
+  const bus = makeStubBus();
+  let sendCount = 0;
+  const { client, recorded } = await startMockHub(t, (method) => {
+    if (method === "SendUserCascadeMessage") {
+      sendCount += 1;
+      return { json: {} };
+    }
+    if (method === "StreamAgentStateUpdates") {
+      if (sendCount === 0) return { stream: [] };
+      return {
+        stream: [
+          {
+            update: {
+              trajectoryId: "traj-art",
+              status: "CASCADE_RUN_STATUS_IDLE",
+              fullyIdle: true,
+              mainTrajectoryUpdate: {
+                stepsUpdate: {
+                  indices: [0, 1],
+                  steps: [
+                    {
+                      type: "CORTEX_STEP_TYPE_USER_INPUT",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      userInput: {
+                        items: [{ text: "<apsis-context>\nrules\n</apsis-context>\n\n帮我做个看板" }],
+                      },
+                    },
+                    {
+                      type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      plannerResponse: {
+                        response: [
+                          "好的：",
+                          '```apsis-artifact title="Hub 看板" kind="html" note="v1"',
+                          "<!DOCTYPE html><html><body><h1>Hub Board</h1></body></html>",
+                          "```",
+                        ].join("\n"),
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      };
+    }
+    return { json: {} };
+  });
+
+  const mgr = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr.shutdown());
+
+  const proj = db.upsertProject({ name: "demo", rootPath: os.tmpdir() });
+  const thread = db.createThread({
+    projectId: proj.id,
+    title: "Hub Artifact Test",
+    cwd: os.tmpdir(),
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+  });
+
+  await mgr.sendMessage({ threadId: thread.id, text: "帮我做个看板", mode: "auto" });
+  const firstSend = recorded.filter((r) => r.method === "SendUserCascadeMessage")[0];
+  assert.ok(firstSend);
+  const firstText = String(((firstSend.body.items as Array<Record<string, unknown>>)[0] as { text?: string }).text ?? "");
+  assert.ok(firstText.includes("<apsis-context>"));
+  assert.ok(firstText.includes("apsis-artifact"));
+  assert.ok(firstText.includes("帮我做个看板"));
+
+  // Second message on same cascade should NOT re-inject <apsis-context>
+  await mgr.sendMessage({ threadId: thread.id, text: "再加一个筛选器", mode: "auto" });
+  const secondSend = recorded.filter((r) => r.method === "SendUserCascadeMessage")[1];
+  assert.ok(secondSend);
+  const secondText = String(((secondSend.body.items as Array<Record<string, unknown>>)[0] as { text?: string }).text ?? "");
+  assert.ok(!secondText.includes("<apsis-context>"));
+  assert.equal(secondText, "再加一个筛选器");
+
+  // Wait for stream reconciliation (after initial empty stream's 800ms backoff) to persist extracted artifact & stripped user message
+  let artifacts = db.listArtifacts({ threadId: thread.id });
+  for (let i = 0; i < 80 && artifacts.length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+    artifacts = db.listArtifacts({ threadId: thread.id });
+  }
+  assert.equal(artifacts.length, 1);
+  assert.equal(artifacts[0]!.title, "Hub 看板");
+
+  const msgs = db.listMessages(thread.id);
+  const projectedUser = msgs.find((m) => m.id.endsWith(":hub-u:0"));
+  assert.equal(projectedUser?.text, "帮我做个看板");
+  const projectedAssistant = msgs.find((m) => m.id.endsWith(":hub-a:1"));
+  assert.equal(projectedAssistant?.text, `好的：\n<!--apsis-artifact: ${artifacts[0]!.id}-->`);
+
+  // Also test replay after restart via importHubSession/re-sync (new manager instance against same DB) -> no duplicate artifact created
+  mgr.shutdown();
+  const mgr2 = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr2.shutdown());
+  const cascadeId = db.getThreadSummary(thread.id)?.agySessionId ?? "";
+  assert.ok(cascadeId);
+  await mgr2.revertToMessage({
+    threadId: thread.id,
+    messageId: `${thread.id}:hub-a:1`,
+    conversationOnly: true,
+  }).catch(() => undefined);
+  assert.equal(db.listArtifacts({ threadId: thread.id }).length, 1);
+  // Thread preview should use [页面产物] rather than raw HTML or marker comment
+  const preview = db.getThreadSummary(thread.id)?.latestAssistantPreview ?? "";
+  assert.ok(!preview.includes("<!DOCTYPE html>"), `unexpected HTML in preview: ${preview}`);
+  assert.ok(!preview.includes("<!--apsis-artifact:"), `unexpected raw marker in preview: ${preview}`);
 });

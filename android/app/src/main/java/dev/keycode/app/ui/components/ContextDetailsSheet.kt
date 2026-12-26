@@ -911,36 +911,39 @@ private fun ContextTelemetryInstrumentCard(
 
     Column(modifier = deckMod) {
         if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .drawWithContent {
-                        drawContent()
-                        val strokeW = 0.75.dp.toPx()
-                        val padY = 13.dp.toPx()
-                        val h = (size.height - padY * 2f).coerceAtLeast(0f)
-                        val x1 = size.width / 3f
-                        val x2 = size.width * 2f / 3f
-                        drawRect(dividerColor, Offset(x1, padY), Size(strokeW, h))
-                        drawRect(dividerColor, Offset(x2, padY), Size(strokeW, h))
-                    }
-                    .padding(vertical = 11.dp),
-            ) {
-                TelemetryCell(
-                    label = "本轮缓存命中",
-                    value = if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—",
-                    sub = if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存",
-                    valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
-                    modifier = Modifier.weight(1f),
-                )
-                TelemetryCell(
-                    label = "输出速率",
-                    value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
-                    sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
-                    valueColor = palette.foreground,
-                    modifier = Modifier.weight(1f),
-                )
-                if (hasCostMetrics) {
+            val cacheValue =
+                if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—"
+            val cacheSub =
+                if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存"
+            val cacheColor = if (hasCacheMetrics) palette.success else palette.mutedText
+            val speedValue =
+                stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—"
+            val speedSub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复"
+            val ttftValue = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
+                if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
+            } ?: "—"
+
+            if (hasCostMetrics) {
+                // 有费用数据时采用 2×2 仪表网格，确保「累计费用」与「首字延迟」同时清晰展示且不拥挤
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val strokeW = 0.75.dp.toPx()
+                            val padY = 13.dp.toPx()
+                            val h = (size.height - padY * 2f).coerceAtLeast(0f)
+                            drawRect(dividerColor, Offset(size.width / 2f, padY), Size(strokeW, h))
+                        }
+                        .padding(vertical = 11.dp),
+                ) {
+                    TelemetryCell(
+                        label = "本轮缓存命中",
+                        value = cacheValue,
+                        sub = cacheSub,
+                        valueColor = cacheColor,
+                        modifier = Modifier.weight(1f),
+                    )
                     TelemetryCell(
                         label = "累计费用",
                         value = String.format(Locale.US, "$%.3f", stats.totalCostUsd),
@@ -948,12 +951,68 @@ private fun ContextTelemetryInstrumentCard(
                         valueColor = palette.warning,
                         modifier = Modifier.weight(1f),
                     )
-                } else {
+                }
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val strokeW = 0.75.dp.toPx()
+                            val padY = 13.dp.toPx()
+                            val h = (size.height - padY * 2f).coerceAtLeast(0f)
+                            drawRect(dividerColor, Offset(size.width / 2f, padY), Size(strokeW, h))
+                        }
+                        .padding(vertical = 11.dp),
+                ) {
+                    TelemetryCell(
+                        label = "输出速率",
+                        value = speedValue,
+                        sub = speedSub,
+                        valueColor = palette.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
                     TelemetryCell(
                         label = "首字延迟",
-                        value = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
-                            if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
-                        } ?: "—",
+                        value = ttftValue,
+                        sub = "TTFT",
+                        valueColor = palette.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val strokeW = 0.75.dp.toPx()
+                            val padY = 13.dp.toPx()
+                            val h = (size.height - padY * 2f).coerceAtLeast(0f)
+                            val x1 = size.width / 3f
+                            val x2 = size.width * 2f / 3f
+                            drawRect(dividerColor, Offset(x1, padY), Size(strokeW, h))
+                            drawRect(dividerColor, Offset(x2, padY), Size(strokeW, h))
+                        }
+                        .padding(vertical = 11.dp),
+                ) {
+                    TelemetryCell(
+                        label = "本轮缓存命中",
+                        value = cacheValue,
+                        sub = cacheSub,
+                        valueColor = cacheColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TelemetryCell(
+                        label = "输出速率",
+                        value = speedValue,
+                        sub = speedSub,
+                        valueColor = palette.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TelemetryCell(
+                        label = "首字延迟",
+                        value = ttftValue,
                         sub = "TTFT",
                         valueColor = palette.foreground,
                         modifier = Modifier.weight(1f),

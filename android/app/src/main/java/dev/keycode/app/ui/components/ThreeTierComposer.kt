@@ -1054,6 +1054,12 @@ fun ThreeTierComposer(
             thinkingLevel = thinkingLevel,
             thinkingLevels = availableThinkingLevels,
             onSelectThinking = onSelectThinking,
+            agyModes = agyModes,
+            agySandboxAvailable = agySandboxAvailable,
+            agyMode = pendingAgyMode ?: agyMode,
+            onSelectAgyMode = onSelectAgyMode,
+            agyPermission = pendingAgyPermission ?: agyPermission,
+            onSelectAgyPermission = onSelectAgyPermission,
             onRefreshModels = onRefreshModels,
             orchestratorSummary = orchestratorSummary,
             onOpenOrchestratorSettings = onOpenOrchestratorSettings,
@@ -1864,46 +1870,23 @@ private fun ComposerLeftToolStrip(
                         maxLines = 1,
                     )
                 }
+                val activeModeId = pendingAgyMode ?: agyMode
+                if (agyModes.isNotEmpty() && onSelectAgyMode != null && (activeModeId == "yolo" || activeModeId == "auto")) {
+                    val dotColor = if (activeModeId == "yolo") Color(0xFFEF4444) else palette.accent
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor.copy(alpha = 0.85f)),
+                    )
+                }
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "切换模型与思考深度",
+                    contentDescription = "切换模型、思考深度与权限模式",
                     modifier = Modifier.size(12.dp),
                     tint = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
-        }
-
-        if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
-            ComposerAgyModeChip(
-                dark = dark,
-                isT3MinimalComposer = isT3MinimalComposer,
-                isSoftTintComposer = isSoftTintComposer,
-                agyModes = agyModes,
-                agySandboxAvailable = agySandboxAvailable,
-                agyMode = agyMode,
-                pendingAgyMode = pendingAgyMode,
-                onSelectAgyMode = onSelectAgyMode,
-                isUnifiedModeChip = onSelectAgyPermission == null,
-                showModeMenu = showModeMenu,
-                onShowModeMenuChange = onShowModeMenuChange,
-                composerBoundsInWindow = composerBoundsInWindow,
-                menuHorizontalEdgeMargin = menuHorizontalEdgeMargin,
-            )
-        }
-
-        if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
-            ComposerAgyPermissionChip(
-                dark = dark,
-                isT3MinimalComposer = isT3MinimalComposer,
-                isSoftTintComposer = isSoftTintComposer,
-                agyPermission = agyPermission,
-                pendingAgyPermission = pendingAgyPermission,
-                onSelectAgyPermission = onSelectAgyPermission,
-                showPermissionMenu = showPermissionMenu,
-                onShowPermissionMenuChange = onShowPermissionMenuChange,
-                composerBoundsInWindow = composerBoundsInWindow,
-                menuHorizontalEdgeMargin = menuHorizontalEdgeMargin,
-            )
         }
     }
 }
@@ -3397,6 +3380,13 @@ fun ModelPickerSheet(
     thinkingLevel: String = "off",
     thinkingLevels: List<String> = emptyList(),
     onSelectThinking: ((String) -> Unit)? = null,
+    /** 与模型/思考深度同层展示的运行与权限模式；已从输入栏迁入此面板。 */
+    agyModes: List<AgyModeInfo> = emptyList(),
+    agySandboxAvailable: Boolean = true,
+    agyMode: String? = null,
+    onSelectAgyMode: ((String) -> Unit)? = null,
+    agyPermission: String = "follow",
+    onSelectAgyPermission: ((String) -> Unit)? = null,
     onSwitchChannel: (() -> Unit)? = null,
     orchestratorSummary: String? = null,
     onOpenOrchestratorSettings: (() -> Unit)? = null,
@@ -3645,6 +3635,162 @@ fun ModelPickerSheet(
                     }
                 }
             }
+            // 权限/运行模式与思考深度同层展示：不再占用输入栏横向空间。
+            if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
+                val effectiveModeId = agyMode?.takeIf { id -> agyModes.any { it.id == id } } ?: agyModes.first().id
+                val currentMode = agyModes.firstOrNull { it.id == effectiveModeId }
+                val currentModeLabel = currentMode?.let { agyModeLabel(it.id, it.name) } ?: agyModeLabel(effectiveModeId)
+                val restrictedSuffix = if (effectiveModeId == "auto" && !agySandboxAvailable) "（受限）" else ""
+                val modeDesc = agyModeDescription(effectiveModeId, currentMode?.description)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "权限模式",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.mutedText,
+                        )
+                        Text(
+                            text = "$currentModeLabel$restrictedSuffix",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (effectiveModeId == "yolo") palette.danger else palette.secondaryText,
+                        )
+                    }
+                    val trackShape = RoundedCornerShape(11.dp)
+                    val itemShape = RoundedCornerShape(8.dp)
+                    val segScheduler = LocalMotionScheduler.current
+                    val selectedIndex = agyModes.indexOfFirst { it.id == effectiveModeId }.coerceAtLeast(0)
+                    val thumbIndexState = animateFloatAsState(
+                        targetValue = selectedIndex.toFloat(),
+                        animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
+                        label = "mode-seg-thumb",
+                    )
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(trackShape)
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, trackShape)
+                            .padding(3.dp),
+                    ) {
+                        val count = agyModes.size.coerceAtLeast(1)
+                        val gap = 3.dp
+                        val totalGap = gap * (count - 1)
+                        val slotWidth = ((maxWidth - totalGap) / count).coerceAtLeast(1.dp)
+                        val stepPx = with(LocalDensity.current) { (slotWidth + gap).toPx() }
+                        Box(modifier = Modifier.matchParentSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(slotWidth)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        translationX = thumbIndexState.value * stepPx
+                                    }
+                                    .clip(itemShape)
+                                    .background(palette.keySurface)
+                                    .border(0.75.dp, palette.hairline, itemShape),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            for (mode in agyModes) {
+                                val selected = mode.id == effectiveModeId
+                                val isYolo = mode.id == "yolo"
+                                val labelColor by animateColorAsState(
+                                    targetValue = when {
+                                        selected && isYolo -> palette.danger
+                                        selected -> palette.foreground
+                                        else -> palette.mutedText
+                                    },
+                                    animationSpec = MotionTokens.ColorFadeTween,
+                                    label = "mode-seg-color-${mode.id}",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .springPress(0.95f)
+                                        .clip(itemShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            segScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
+                                            onSelectAgyMode(mode.id)
+                                        }
+                                        .padding(vertical = 7.dp, horizontal = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = agyModeChipLabel(mode.id, mode.name),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = labelColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!modeDesc.isNullOrBlank()) {
+                        Text(
+                            text = modeDesc,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // 兼容旧式独立权限策略切换（当调用方显式传入 onSelectAgyPermission 时展示）
+            if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
+                val permOptions = listOf("follow", "ask", "auto")
+                val trackShape = RoundedCornerShape(11.dp)
+                val itemShape = RoundedCornerShape(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(trackShape)
+                        .background(palette.well)
+                        .border(0.75.dp, palette.hairline, trackShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    for (permId in permOptions) {
+                        val selected = agyPermission == permId
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(itemShape)
+                                .background(if (selected) palette.keySurface else Color.Transparent)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectAgyPermission(permId)
+                                }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = agyPermissionLabel(permId),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) palette.foreground else palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (groups.size > 1) {
                 Row(
                     modifier = Modifier

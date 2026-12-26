@@ -300,6 +300,7 @@ fun MainShellScreen(
         }
     }
 
+    val voiceCallUiState by store.voiceCallController.state.collectAsState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var activeThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastVisitedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -620,41 +621,62 @@ fun MainShellScreen(
                         )
                     }
                 } else {
-                    GeminiWelcomeCanvas(
-                        store = store,
-                        projects = state.projects,
-                        threads = state.threads,
-                        lastVisitedThreadId = lastVisitedThreadId,
-                        connectionState = state.connectionState,
-                        connectionError = state.connectionError,
-                        latencyMs = state.latencyMs,
-                        attentionCount = attentionCount + runningCount,
-                        onOpenDrawer = {
-                            dismissKeyboard()
-                            scope.launch { drawerState.open() }
-                        },
-                        onOpenHost = onOpenHost,
-                        onOpenUsage = onOpenUsage,
-                        onOpenNewThreadSheet = { pid ->
-                            newThreadPresetProjectId = pid
-                            showNewThreadSheet = true
-                        },
-                        onOpenExistingThread = { tid ->
-                            activeThreadId = tid
-                            lastVisitedThreadId = tid
-                            allowHomeExit = false
-                        },
-                        onCreatedAndSent = { tid ->
-                            activeThreadId = tid
-                            lastVisitedThreadId = tid
-                            allowHomeExit = false
-                        },
-                        onOpenScheduledTasks = { showScheduledTasksSheet = true },
-                        onOpenCapabilities = { showAgyCapabilitiesSheet = true },
-                        onOpenAppearance = { onOpenSettingsSubPage("appearance") },
-                        onOpenBrowser = onOpenBrowser,
-                        onOpenExternalSessions = { showExternalSessionsSheet = true },
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        GeminiWelcomeCanvas(
+                            store = store,
+                            projects = state.projects,
+                            threads = state.threads,
+                            lastVisitedThreadId = lastVisitedThreadId,
+                            connectionState = state.connectionState,
+                            connectionError = state.connectionError,
+                            latencyMs = state.latencyMs,
+                            attentionCount = attentionCount + runningCount,
+                            onOpenDrawer = {
+                                dismissKeyboard()
+                                scope.launch { drawerState.open() }
+                            },
+                            onOpenHost = onOpenHost,
+                            onOpenUsage = onOpenUsage,
+                            onOpenNewThreadSheet = { pid ->
+                                newThreadPresetProjectId = pid
+                                showNewThreadSheet = true
+                            },
+                            onOpenExistingThread = { tid ->
+                                activeThreadId = tid
+                                lastVisitedThreadId = tid
+                                allowHomeExit = false
+                            },
+                            onCreatedAndSent = { tid ->
+                                activeThreadId = tid
+                                lastVisitedThreadId = tid
+                                allowHomeExit = false
+                            },
+                            onOpenScheduledTasks = { showScheduledTasksSheet = true },
+                            onOpenCapabilities = { showAgyCapabilitiesSheet = true },
+                            onOpenAppearance = { onOpenSettingsSubPage("appearance") },
+                            onOpenBrowser = onOpenBrowser,
+                            onOpenExternalSessions = { showExternalSessionsSheet = true },
+                        )
+                        if (voiceCallUiState.isLive && voiceCallUiState.activeThreadId != null) {
+                            dev.keycode.app.ui.components.HubVoiceCallMiniPill(
+                                uiState = voiceCallUiState,
+                                onExpand = {
+                                    val targetTid = voiceCallUiState.activeThreadId
+                                    if (targetTid != null) {
+                                        activeThreadId = targetTid
+                                        lastVisitedThreadId = targetTid
+                                        allowHomeExit = false
+                                    }
+                                },
+                                onToggleMute = { store.voiceCallController.toggleMute() },
+                                onHangup = { store.voiceCallController.stopCall(keepTranscript = true) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 128.dp, start = 16.dp, end = 16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

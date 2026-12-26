@@ -40,6 +40,8 @@ export interface HubDiscoveryOptions {
   readonly autoStart?: boolean;
   /** Max time to wait for auto-started hub to become healthy. */
   readonly startupTimeoutMs?: number;
+  /** Extra environment variables merged when auto-starting `agy --hub` (e.g. apsis-artifact CLI env). */
+  readonly spawnEnv?: Readonly<Record<string, string>>;
 }
 
 interface ResolvedEndpoint {
@@ -221,6 +223,7 @@ export class HubConnectClient {
       stdio: "ignore",
       env: {
         ...process.env,
+        ...(this.options.spawnEnv ?? {}),
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       },
     });

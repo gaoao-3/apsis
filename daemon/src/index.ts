@@ -178,7 +178,7 @@ function main(): void {
     disabledAgyAccountsDir: runtimeConfig.agyDisabledAccountsDir,
     extraGeminiDirs: [agy.managedRuntime.profileDir],
   });
-  const agyHub = new AgyHubSessionManager(db, eventBus, channels);
+  const agyHub = new AgyHubSessionManager(db, eventBus, channels, { config: runtimeConfig });
   const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness, undefined, agyHub);
   agyHub.start();
   const titleService = new ThreadTitleService({

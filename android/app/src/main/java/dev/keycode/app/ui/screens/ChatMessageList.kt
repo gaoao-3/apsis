@@ -673,50 +673,106 @@ private fun UserMessageAttachmentsColumn(
     onOpenAttachment: (AttachmentRef) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val audioAttachments = remember(attachments) {
+        attachments.filter { classifyAttachmentMedia(it) == AttachmentMediaKind.AUDIO }
+    }
+    val collapseAudio = audioAttachments.size >= 2
+    val otherAttachments = remember(attachments, collapseAudio) {
+        if (collapseAudio) attachments.filter { classifyAttachmentMedia(it) != AttachmentMediaKind.AUDIO } else attachments
+    }
+    var audioExpanded by remember(attachments) { mutableStateOf(false) }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (attachment in attachments) {
-            val kind = classifyAttachmentMedia(attachment)
+        if (collapseAudio) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onOpenAttachment(attachment) }
+                    .clickable { audioExpanded = !audioExpanded }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
-                    imageVector = attachmentMediaIcon(kind),
-                    contentDescription = attachmentMediaBadgeLabel(kind),
+                    imageVector = attachmentMediaIcon(AttachmentMediaKind.AUDIO),
+                    contentDescription = "语音输入",
                     tint = palette.accent,
                     modifier = Modifier.size(15.dp),
                 )
-                if (kind != AttachmentMediaKind.OTHER) {
-                    Text(
-                        text = attachmentMediaBadgeLabel(kind),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.accentSoft.copy(alpha = 0.7f))
-                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                    )
-                }
                 Text(
-                    text = attachment.name,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "语音输入 · ${audioAttachments.size} 段音频",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = palette.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (attachment.sizeBytes > 0) {
-                    Text(
-                        text = formatBytes(attachment.sizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
+                Icon(
+                    imageVector = if (audioExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (audioExpanded) "收起音频" else "展开音频",
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            if (audioExpanded) {
+                Column(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (attachment in audioAttachments) {
+                        UserAttachmentRow(attachment = attachment, onOpenAttachment = onOpenAttachment)
+                    }
                 }
             }
+        }
+        for (attachment in otherAttachments) {
+            UserAttachmentRow(attachment = attachment, onOpenAttachment = onOpenAttachment)
+        }
+    }
+}
+
+@Composable
+private fun UserAttachmentRow(
+    attachment: AttachmentRef,
+    onOpenAttachment: (AttachmentRef) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val kind = classifyAttachmentMedia(attachment)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onOpenAttachment(attachment) }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = attachmentMediaIcon(kind),
+            contentDescription = attachmentMediaBadgeLabel(kind),
+            tint = palette.accent,
+            modifier = Modifier.size(15.dp),
+        )
+        if (kind != AttachmentMediaKind.OTHER) {
+            Text(
+                text = attachmentMediaBadgeLabel(kind),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.accentSoft.copy(alpha = 0.7f))
+                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+            )
+        }
+        Text(
+            text = attachment.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (attachment.sizeBytes > 0) {
+            Text(
+                text = formatBytes(attachment.sizeBytes),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
         }
     }
 }
@@ -1483,7 +1539,9 @@ internal fun AssistantTurnItem(
         }
         val toolExcludePredicate: ((dev.keycode.app.data.ToolCallRecord) -> Boolean)? = if (isHubAgy) {
             { tc ->
-                tc.taskKind == "subagent" || dev.keycode.app.ui.components.isHubAgentReplyTool(tc)
+                tc.taskKind == "subagent" ||
+                    dev.keycode.app.ui.components.isHubAgentReplyTool(tc) ||
+                    dev.keycode.app.ui.components.isHubSystemNoticeTool(tc)
             }
         } else {
             null

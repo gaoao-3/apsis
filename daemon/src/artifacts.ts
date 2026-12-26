@@ -30,6 +30,34 @@ export const APSIS_CLIENT_RENDER_INSTRUCTIONS = `客户端渲染、页面产物�
   3. HTML 页面产物应做到移动端友好（自适应宽度、支持 \`prefers-color-scheme\` 深浅色、单文件自包含 CSS/JS，避免依赖外网 CDN）；可调用 \`window.apsis\` 桥接能力：\`sendAction("短句")\`（将用户选择发回会话）、\`copyText(str)\`（复制文本到系统剪贴板）、\`toast(msg)\`（原生轻提示）、\`haptic("light"|"confirm"|"heavy")\`（触感反馈）、\`openArtifact("art_xxx")\`（跳转到另一产物并支持返回）、\`downloadFile(name, contentOrDataUrl, mimeType)\`（导出 CSV/JSON/PNG 等文件）、\`getState/setState(k,v)\`（按产物隔离的本地状态持久化），以及内置的 **Apsis Motion Kit**（已自动注入 \`#apsis-motion-kit\`，随客户端自动适配 \`data-apsis-style="retro"|"glass"\`）：CSS 类 \`.apsis-reveal\`（滚动/首屏错峰浮现）、\`.apsis-press\`（弹簧按压+自动微震动）、\`.apsis-eq\`（3 列实时遥测波形）、\`.apsis-rail\`（分段/流光进度轨）、\`.apsis-badge-run\`（运行态雷达环）、\`.apsis-handle\`/\`[data-apsis-handle]\`（拖拽手柄）、\`.apsis-board\`/\`.apsis-lane\`/\`[data-apsis-kanban]\`（横向看板泳道容器）、\`.apsis-chart\` 搭配 \`.apsis-bar\`/\`.apsis-bar-h\`/\`.apsis-line\`/\`.apsis-area\`/\`.apsis-dot\`/\`.apsis-ring\`（滚动入场图表元素），以及 JS API \`window.apsis.motion.configure({speed,intensity,haptics,style})\`（全局调速/幅度/触感）、\`sweep(el,{color,duration,pop})\`（确认横扫）、\`shake(el,{color,duration})\`（阻尼微颤）、\`stagger(selector,{step,from})\`（错峰显影）、\`flipNumber(el,val,{direction:'up'|'down'|'pop',card,bounce})\`（数字卡片翻牌跳动）、\`countUp(el,target,{easing:'outCubic'|'outBack',cardBounce,prefix,suffix})\`（数字滚动）、\`transition(target,nextElOrFn,{preset:'slide-left'|'slide-right'|'depth'|'fade-up'|'pixel-wipe',duration,distance})\`（页面/Tab 转场）、\`sortable(container,{group,handle,longPress,onReorder,onMove})\`（触控拖拽排序 + 跨组 2D FLIP 换位）、\`kanban(board,{laneSelector,listSelector,handle,onMove})\`（横向多泳道看板拖拽 + 边缘自动滚屏 + 空泳道落位 + 跨泳道触感）与 \`animateChart(root,{duration,step,easing:'spring'|'outBack'|'steps'})\`（柱状/折线面积/环形图入场与重播）。
 - 下一步快捷胶囊：仅在每轮最终回复最末尾（所有代码块之外），可附带 1~2 行简短的 \`<!--apsis-next: 用户最可能输入的下一步短句-->\`。`;
 
+export const APSIS_PROMPT_CONTEXT_START = "<apsis-context>";
+export const APSIS_PROMPT_CONTEXT_END = "</apsis-context>";
+
+/** 供 Antigravity Hub 会话注入的包装指令块；投影回客户端时会被自动剥离。 */
+export function buildApsisHubContextBlock(threadId: string, workspaceCwd: string | null): string {
+  const cliHint = workspaceCwd
+    ? `若通过命令行调用 \`apsis-artifact create\`，请附带 \`--thread "${threadId}" --cwd "${workspaceCwd}"\`；`
+    : `若通过命令行调用 \`apsis-artifact create\`，请附带 \`--thread "${threadId}"\`；`;
+  const hubNote = [
+    `注：当前为 Antigravity Hub 会话。${cliHint}`,
+    "若当前 shell 中 `apsis-artifact` 不可用或返回 401（例如 Hub 为外部启动或跨 daemon 重启存活），请直接使用上述第 2 种方式输出 ```apsis-artifact title=\"标题\" kind=\"html\" note=\"说明\"``` 代码块，服务端会自动入库并转为交互卡片。",
+  ].join("");
+  return `${APSIS_PROMPT_CONTEXT_START}\n${APSIS_CLIENT_RENDER_INSTRUCTIONS}\n${hubNote}\n${APSIS_PROMPT_CONTEXT_END}`;
+}
+
+/** 剥离注入到 Hub 用户消息首部或尾部的 `<apsis-context>...</apsis-context>` 隐藏上下文块。 */
+export function stripApsisContextBlock(text: string): string {
+  if (!text || !text.includes(APSIS_PROMPT_CONTEXT_START)) return text;
+  const startEsc = APSIS_PROMPT_CONTEXT_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const endEsc = APSIS_PROMPT_CONTEXT_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`\\s*${startEsc}[\\s\\S]*?${endEsc}\\s*`, "g");
+  return text.replace(re, "\n\n").trim();
+}
+
+export function hasApsisContextBlock(text: string): boolean {
+  return text.includes(APSIS_PROMPT_CONTEXT_START) && text.includes(APSIS_PROMPT_CONTEXT_END);
+}
+
 interface ParsedFenceAttrs {
   readonly id?: string;
   readonly title?: string;
@@ -76,9 +104,23 @@ export interface ExtractInlineArtifactsResult {
   readonly artifacts: readonly ArtifactSummary[];
 }
 
+const ARTIFACT_FENCE_PATTERN = /(`{3,}|~{3,})[ \t]*apsis-artifact([^\n]*)\n([\s\S]*?)\n\1[ \t]*(?=\n|$)/g;
+const ARTIFACT_MARKER_PATTERN = /<!--apsis-artifact:\s*(art_[a-zA-Z0-9_-]+)\s*-->/g;
+
+function collectArtifactMarkerIds(src: string): string[] {
+  const ids: string[] = [];
+  const re = new RegExp(ARTIFACT_MARKER_PATTERN.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    ids.push(m[1]!);
+  }
+  return ids;
+}
+
 /**
  * 扫描助手最终回复中的 ```apsis-artifact ... ``` 围栏，自动落库为版本化产物，
  * 并将冗长源码替换为紧凑的 `<!--apsis-artifact: art_xxx-->` 卡片标记。
+ * 传入 `existingText` 时，会复用该消息先前已落库的围栏标记 ID，避免重投影/重启时重复创建产物。
  */
 export function extractInlineArtifactsFromMessage(input: {
   readonly text: string;
@@ -86,19 +128,41 @@ export function extractInlineArtifactsFromMessage(input: {
   readonly bus?: DaemonEventBus;
   readonly threadId: string;
   readonly workspaceCwd: string | null;
+  readonly existingText?: string | null;
 }): ExtractInlineArtifactsResult {
-  const { text, db, bus, threadId, workspaceCwd } = input;
+  const { text, db, bus, threadId, workspaceCwd, existingText } = input;
   if (!text || !text.includes("apsis-artifact")) {
     return { text, artifacts: [] };
   }
 
-  const fencePattern = /(`{3,}|~{3,})[ \t]*apsis-artifact([^\n]*)\n([\s\S]*?)\n\1[ \t]*(?=\n|$)/g;
+  const reusableIds: string[] = [];
+  if (existingText && existingText.includes("<!--apsis-artifact:")) {
+    const textWithoutFences = text.replace(new RegExp(ARTIFACT_FENCE_PATTERN.source, "g"), "");
+    const literalCounts = new Map<string, number>();
+    for (const id of collectArtifactMarkerIds(textWithoutFences)) {
+      literalCounts.set(id, (literalCounts.get(id) ?? 0) + 1);
+    }
+    for (const id of collectArtifactMarkerIds(existingText)) {
+      const remain = literalCounts.get(id) ?? 0;
+      if (remain > 0) {
+        literalCounts.set(id, remain - 1);
+      } else {
+        reusableIds.push(id);
+      }
+    }
+  }
+
+  const fencePattern = new RegExp(ARTIFACT_FENCE_PATTERN.source, "g");
   const createdOrUpdated: ArtifactSummary[] = [];
 
   const replaced = text.replace(fencePattern, (fullMatch, _fence, attrRaw: string, body: string) => {
     const content = body.trim();
     if (!content || Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {
       return fullMatch;
+    }
+    const reusedId = reusableIds.shift();
+    if (reusedId) {
+      return `<!--apsis-artifact: ${reusedId}-->`;
     }
     const attrs = parseArtifactFenceAttrs(attrRaw ?? "");
     const kind = normalizeArtifactKind(attrs.kind);

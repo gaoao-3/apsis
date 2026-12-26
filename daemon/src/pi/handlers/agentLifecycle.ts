@@ -30,8 +30,15 @@ export function handleAgentStart(rt: PiEventRuntime, managed: ManagedSession): v
   clearAgentEndFallbackTimer(managed);
   managed.turnSettled = false;
   managed.autoRetrying = false;
+  managed.pendingRequestStartedAt = managed.pendingRequestStartedAt ?? Date.now();
   rt.db.updateThread(managed.threadId, { status: "running", lastError: null });
   rt.broadcastShellSnapshot();
+}
+
+export function handleTurnStart(_rt: PiEventRuntime, managed: ManagedSession): void {
+  if (managed.pendingRequestStartedAt == null) {
+    managed.pendingRequestStartedAt = Date.now();
+  }
 }
 
 export function handleAgentEnd(rt: PiEventRuntime, managed: ManagedSession): void {

@@ -41,7 +41,10 @@ export function commitActiveAssistantTurn(
       ? {
           inputTokens: turn.lastUsage.input,
           cachedTokens: turn.lastUsage.cacheRead,
+          cacheWriteTokens: turn.lastUsage.cacheWrite,
           outputTokens: turn.lastUsage.output,
+          speedTps: turn.lastUsage.speedTps ?? null,
+          ttftMs: turn.lastUsage.ttftMs ?? null,
           costUsd: turn.lastUsage.costUsd,
         }
       : null,

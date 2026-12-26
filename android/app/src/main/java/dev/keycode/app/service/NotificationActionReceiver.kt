@@ -19,6 +19,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val store = app.store
 
         when (action) {
+            VoiceCallForegroundService.ACTION_VOICE_TOGGLE_MUTE -> {
+                store.voiceCallController.toggleMute()
+                return
+            }
+
+            VoiceCallForegroundService.ACTION_VOICE_HANGUP -> {
+                store.voiceCallController.stopCall(keepTranscript = true)
+                return
+            }
+
             FluidCloudLiveUpdates.ACTION_DISMISS_ISLAND -> {
                 store.fluidCloud.dismissTransient()
                 return

@@ -159,6 +159,13 @@ class KeyCodeStore(private val appContext: Context) {
     val appUpdater = AppUpdateController(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    /** 全局唯一 Hub 实时语音通话控制器，跨页面切换/旋转屏幕保持通话不断线。 */
+    val voiceCallController = dev.keycode.app.voice.HubVoiceCallController(
+        appContext = appContext,
+        scope = scope,
+        baseClient = api.httpClient,
+    )
+
     private val _state = MutableStateFlow(KeyCodeUiState())
     val state: StateFlow<KeyCodeUiState> = _state.asStateFlow()
 
@@ -541,6 +548,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     /** 轻量前台保活服务检测到系统网络切换（Wi-Fi/5G/VPN）时触发秒级重连与漏消息补拉。 */
     fun onBackgroundNetworkChanged() {
+        voiceCallController.onNetworkChanged()
         val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
         activeCredentials = creds
         if (NotificationHelper.isAppForeground) return

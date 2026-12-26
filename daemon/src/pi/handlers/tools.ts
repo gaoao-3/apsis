@@ -87,5 +87,7 @@ export function handleToolEnd(
     rt.broadcastShellSnapshot();
   }
 
+  // 工具执行完毕后立即锚定下一次 LLM 请求开始时刻，防止无 turn_start 事件时丢失首字延迟。
+  managed.pendingRequestStartedAt = Date.now();
   rt.flushStreamNow(managed);
 }

@@ -218,4 +218,148 @@ describe("VoiceProtoCodec (M5)", () => {
 
     session.close();
   });
+
+  it("preserves strict FIFO ordering for sync binary frames and drops stale mic audio under backpressure", () => {
+    const clientReceived: Array<string | Uint8Array> = [];
+    const upstreamSent: Uint8Array[] = [];
+    let upstreamInstance: Record<string, unknown> = {};
+
+    const mockClientWs = {
+      send(data: string | Uint8Array) {
+        clientReceived.push(data);
+      },
+      close() {},
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    const session = createHubVoiceProxySession(mockClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-voice-2",
+      voice: "Fola",
+      maxUpstreamReconnects: 0,
+      createUpstreamSocket: () => {
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          bufferedAmount: 0,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          send(data: Uint8Array) {
+            upstreamSent.push(data);
+          },
+          close() {
+            this.readyState = WebSocket.CLOSED;
+          },
+        };
+        upstreamInstance = fake;
+        return fake as unknown as WebSocket;
+      },
+    });
+
+    (upstreamInstance.onopen as () => void)();
+
+    // Downstream voice_audio followed immediately by clear_audio must arrive synchronously in exact order
+    (upstreamInstance.onmessage as (ev: { data: unknown }) => void)({
+      data: new Uint8Array(lenField(1, [0x01, 0x02])).buffer,
+    });
+    (upstreamInstance.onmessage as (ev: { data: unknown }) => void)({
+      data: new Uint8Array(lenField(9, [])).buffer,
+    });
+    assert.equal(clientReceived.length, 4); // bridge_connecting, bridge_open, voice_audio, clear_audio
+    assert.ok(clientReceived[2] instanceof Uint8Array);
+    assert.equal(JSON.parse(clientReceived[3] as string).type, "clear_audio");
+
+    // Normal mic audio passes through; oversized bufferedAmount drops stale mic frames
+    session.handleClientMessage(new Uint8Array([1, 2, 3, 4]));
+    assert.equal(upstreamSent.length, 1);
+    upstreamInstance.bufferedAmount = 128 * 1024;
+    session.handleClientMessage(new Uint8Array([5, 6, 7, 8]));
+    assert.equal(upstreamSent.length, 1);
+
+    // Abnormal close emits friendly 1006 message with abnormal=true
+    (upstreamInstance.onclose as (ev: { code: number; reason: string }) => void)({ code: 1006, reason: "" });
+    const lastJson = JSON.parse(clientReceived[clientReceived.length - 1] as string) as {
+      type: string;
+      abnormal?: boolean;
+      reason?: string;
+    };
+    assert.equal(lastJson.type, "bridge_closed");
+    assert.equal(lastJson.abnormal, true);
+    assert.ok(lastJson.reason?.includes("agy --hub"));
+  });
+
+  it("transparently reconnects local Hub upstream without closing the phone WebSocket", async () => {
+    const clientReceived: Array<string | Uint8Array> = [];
+    let clientClosed = false;
+    const sockets: Array<Record<string, unknown>> = [];
+
+    const mockClientWs = {
+      send(data: string | Uint8Array) {
+        clientReceived.push(data);
+      },
+      close() {
+        clientClosed = true;
+      },
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    const session = createHubVoiceProxySession(mockClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-voice-retry",
+      voice: "Fola",
+      playbackSpeed: 1.25,
+      maxUpstreamReconnects: 2,
+      reconnectBaseDelayMs: 10,
+      createUpstreamSocket: () => {
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          bufferedAmount: 0,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          sent: [] as Uint8Array[],
+          send(data: Uint8Array) {
+            this.sent.push(data);
+          },
+          close() {
+            this.readyState = WebSocket.CLOSED;
+          },
+        };
+        sockets.push(fake);
+        return fake as unknown as WebSocket;
+      },
+    });
+
+    (sockets[0]!.onopen as () => void)();
+    // Drop first local upstream abnormally -> client WS stays OPEN and receives retrying status
+    (sockets[0]!.onclose as (ev: { code: number; reason: string }) => void)({ code: 1006, reason: "" });
+    assert.equal(clientClosed, false);
+
+    const retrying = JSON.parse(clientReceived[clientReceived.length - 1] as string) as {
+      type: string;
+      state: string;
+      attempt: number;
+    };
+    assert.equal(retrying.type, "status");
+    assert.equal(retrying.state, "retrying");
+    assert.equal(retrying.attempt, 1);
+
+    // Wait for reconnect timer -> second upstream socket created and re-applies playbackSpeed
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(sockets.length, 2);
+    (sockets[1]!.onopen as () => void)();
+    assert.equal(clientClosed, false);
+    assert.equal((sockets[1]!.sent as Uint8Array[]).length, 1); // re-sent settings_update
+
+    const recovered = JSON.parse(clientReceived[clientReceived.length - 1] as string) as {
+      type: string;
+      state: string;
+    };
+    assert.equal(recovered.type, "status");
+    assert.equal(recovered.state, "listening");
+
+    session.close();
+  });
 });

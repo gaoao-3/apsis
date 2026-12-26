@@ -2365,6 +2365,9 @@ internal fun ChatScreenModalsHost(
     onAgyModelsChange: (List<ModelDescriptor>) -> Unit,
     isAgyThread: Boolean,
     isCliHarnessThread: Boolean,
+    supportsHarnessModes: Boolean = false,
+    agyModes: List<AgyModeInfo> = emptyList(),
+    agySandboxAvailable: Boolean = true,
     canCompact: Boolean,
     currentDriver: String,
     workspaceCwd: String?,
@@ -2444,6 +2447,9 @@ internal fun ChatScreenModalsHost(
         onAgyModelsChange = onAgyModelsChange,
         isAgyThread = isAgyThread,
         isCliHarnessThread = isCliHarnessThread,
+        supportsHarnessModes = supportsHarnessModes,
+        agyModes = agyModes,
+        agySandboxAvailable = agySandboxAvailable,
         canCompact = canCompact,
         currentDriver = currentDriver,
         showModelPicker = showModelPicker,
@@ -2544,6 +2550,9 @@ private fun ChatEngineAndModelModals(
     onAgyModelsChange: (List<ModelDescriptor>) -> Unit,
     isAgyThread: Boolean,
     isCliHarnessThread: Boolean,
+    supportsHarnessModes: Boolean = false,
+    agyModes: List<AgyModeInfo> = emptyList(),
+    agySandboxAvailable: Boolean = true,
     canCompact: Boolean,
     currentDriver: String,
     showModelPicker: Boolean,
@@ -2572,6 +2581,24 @@ private fun ChatEngineAndModelModals(
             .onSuccess { hubOrchestratorState = it }
     }
     if (showModelPicker) {
+        val modalModes = when {
+            !supportsHarnessModes -> emptyList()
+            isAgyThread -> normalizeUnifiedAgyModes(agyModes)
+            else -> agyModes
+        }
+        val modalResolvedMode = if (isAgyThread) {
+            resolveUnifiedAgyModeId(
+                agyMode = thread?.agyMode,
+                agyPermission = thread?.agyPermission,
+                modes = modalModes,
+            )
+        } else {
+            thread?.agyMode
+        }
+        var modalPendingMode by remember(threadId) { mutableStateOf<String?>(null) }
+        LaunchedEffect(modalResolvedMode) {
+            if (modalPendingMode != null && modalResolvedMode == modalPendingMode) modalPendingMode = null
+        }
         ModelPickerSheet(
             models = when {
                 isAgyThread -> agyModels
@@ -2636,6 +2663,43 @@ private fun ChatEngineAndModelModals(
                         }
                 }
             },
+            agyModes = modalModes,
+            agySandboxAvailable = agySandboxAvailable,
+            agyMode = modalPendingMode ?: modalResolvedMode,
+            onSelectAgyMode = if (modalModes.isNotEmpty()) {
+                { modeId ->
+                    modalPendingMode = modeId
+                    scope.launch {
+                        val creds = store.currentCreds() ?: run {
+                            modalPendingMode = null
+                            return@launch
+                        }
+                        runCatching {
+                            if (isAgyThread) {
+                                if (modeId == "yolo") {
+                                    val modeRes = runCatching { store.api.updateAgyMode(creds, threadId, "yolo") }
+                                    if (modeRes.isFailure) {
+                                        store.api.updateAgyPermission(creds, threadId, "auto")
+                                    }
+                                } else {
+                                    store.api.updateAgyMode(creds, threadId, modeId)
+                                    val desiredPerm = if (modeId == "default") "ask" else "follow"
+                                    if (thread?.agyPermission != desiredPerm) {
+                                        runCatching { store.api.updateAgyPermission(creds, threadId, desiredPerm) }
+                                    }
+                                }
+                            } else {
+                                store.api.updateAgyMode(creds, threadId, modeId)
+                            }
+                        }
+                            .onSuccess { store.openThread(threadId) }
+                            .onFailure {
+                                modalPendingMode = null
+                                Toast.makeText(context, it.message ?: "切换模式失败", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
+            } else null,
             onSwitchChannel = {
                 onShowModelPickerChange(false)
                 onShowEngineSheetChange(true)

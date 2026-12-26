@@ -25,12 +25,22 @@ export function handleMessageStart(
   ev: Record<string, unknown>,
 ): void {
   const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
+  if (msg.role === "user") {
+    managed.pendingRequestStartedAt = Date.now();
+    return;
+  }
   if (msg.role !== "assistant") return;
   const turn = ensureActiveTurn(managed);
   turn.currentMessageTextStart = turn.text.length;
   turn.currentMessageThinkingStart = turn.thinking.length;
-  // 每次新的 LLM 请求发出时刷新缓存 TTL 起算点（对齐 t3code）
-  turn.lastRequestStartedAt = Date.now();
+  // 每次新的 LLM 请求发出时刷新缓存 TTL 与 TTFT 起算点（优先复用 prompt/turn_start 锚点）
+  const now = Date.now();
+  turn.lastRequestStartedAt =
+    typeof managed.pendingRequestStartedAt === "number" && managed.pendingRequestStartedAt > 0
+      ? Math.min(managed.pendingRequestStartedAt, now)
+      : now;
+  managed.pendingRequestStartedAt = null;
+  turn.currentRequestFirstTokenAt = null;
   rt.scheduleStreamFlush(managed);
 }
 
@@ -42,6 +52,20 @@ export function handleMessageUpdate(
   const turn = ensureActiveTurn(managed);
   const sub = (ev.assistantMessageEvent as Record<string, unknown> | undefined) ?? {};
   const subType = typeof sub.type === "string" ? sub.type : "";
+
+  const isSubstantiveDelta =
+    (subType === "text_delta" && typeof sub.delta === "string" && sub.delta.length > 0) ||
+    (subType === "thinking_delta" && typeof sub.delta === "string" && sub.delta.length > 0) ||
+    subType === "toolcall_start" ||
+    subType === "toolcall_delta";
+  if (isSubstantiveDelta && turn.currentRequestFirstTokenAt === null) {
+    const now = Date.now();
+    turn.currentRequestFirstTokenAt = now;
+    const rawTtft = now - turn.lastRequestStartedAt;
+    if (rawTtft > 0) {
+      turn.lastRequestTtftMs = Math.round(rawTtft);
+    }
+  }
 
   if (subType === "text_delta" && typeof sub.delta === "string") {
     turn.text += sub.delta;

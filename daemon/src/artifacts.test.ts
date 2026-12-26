@@ -5,9 +5,12 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  buildApsisHubContextBlock,
   buildArtifactProcessEnv,
   ensureArtifactCliDir,
   extractInlineArtifactsFromMessage,
+  hasApsisContextBlock,
+  stripApsisContextBlock,
 } from "./artifacts.ts";
 import { KeyCodeDatabase } from "./db.ts";
 
@@ -169,4 +172,81 @@ test("ensureArtifactCliDir 与 buildArtifactProcessEnv 正确生成可执行 CLI
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("extractInlineArtifactsFromMessage 传入 existingText 时复用已落库标记且不重复创建产物", () => {
+  const { db, dir } = createTempDb();
+  try {
+    const cliArt = db.createArtifact({
+      title: "CLI 创建的产物",
+      kind: "html",
+      content: "<h1>CLI</h1>",
+      threadId: "thr_hub",
+      workspaceCwd: "/tmp/hub",
+    });
+
+    const rawFirst = [
+      `CLI 产物：<!--apsis-artifact: ${cliArt.id}-->`,
+      '```apsis-artifact title="围栏产物 1" kind="html"',
+      "<h1>Fence 1</h1>",
+      "```",
+    ].join("\n");
+
+    const first = extractInlineArtifactsFromMessage({
+      text: rawFirst,
+      db,
+      threadId: "thr_hub",
+      workspaceCwd: "/tmp/hub",
+    });
+    assert.equal(first.artifacts.length, 1);
+    const fence1Id = first.artifacts[0]!.id;
+    assert.equal(db.listArtifacts({ threadId: "thr_hub" }).length, 2);
+
+    // 同一消息重投影（如重启后 initialLoad）：应复用 fence1Id，不新建重复产物
+    const replay = extractInlineArtifactsFromMessage({
+      text: rawFirst,
+      existingText: first.text,
+      db,
+      threadId: "thr_hub",
+      workspaceCwd: "/tmp/hub",
+    });
+    assert.equal(replay.artifacts.length, 0);
+    assert.equal(replay.text, first.text);
+    assert.equal(db.listArtifacts({ threadId: "thr_hub" }).length, 2);
+
+    // 同一消息后续新增第二个围栏：复用第一个，只新建第二个
+    const rawWithSecond = [
+      rawFirst,
+      '```apsis-artifact title="围栏产物 2" kind="svg"',
+      "<svg></svg>",
+      "```",
+    ].join("\n");
+    const second = extractInlineArtifactsFromMessage({
+      text: rawWithSecond,
+      existingText: first.text,
+      db,
+      threadId: "thr_hub",
+      workspaceCwd: "/tmp/hub",
+    });
+    assert.equal(second.artifacts.length, 1);
+    assert.ok(second.text.includes(`<!--apsis-artifact: ${cliArt.id}-->`));
+    assert.ok(second.text.includes(`<!--apsis-artifact: ${fence1Id}-->`));
+    assert.ok(second.text.includes(`<!--apsis-artifact: ${second.artifacts[0]!.id}-->`));
+    assert.equal(db.listArtifacts({ threadId: "thr_hub" }).length, 3);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildApsisHubContextBlock 与 stripApsisContextBlock 往返保留纯用户正文", () => {
+  const block = buildApsisHubContextBlock("thr_123", "/tmp/demo");
+  assert.equal(hasApsisContextBlock(block), true);
+  assert.ok(block.includes('--thread "thr_123" --cwd "/tmp/demo"'));
+  assert.ok(block.includes("apsis-artifact"));
+
+  const combined = `${block}\n\n帮我做一个交互式看板`;
+  assert.equal(hasApsisContextBlock(combined), true);
+  assert.equal(stripApsisContextBlock(combined), "帮我做一个交互式看板");
+  assert.equal(stripApsisContextBlock("普通消息不变"), "普通消息不变");
 });

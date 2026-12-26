@@ -4,6 +4,7 @@ import {
   handleAgentSettled,
   handleAgentStart,
   handleThinkingLevelChanged,
+  handleTurnStart,
 } from "./agentLifecycle.ts";
 import {
   handleAutoRetryEnd,
@@ -25,6 +26,7 @@ export const PI_EVENT_HANDLERS: Readonly<Record<string, PiEventHandler>> = {
   agent_start: handleAgentStart,
   agent_end: handleAgentEnd,
   agent_settled: handleAgentSettled,
+  turn_start: handleTurnStart,
   thinking_level_changed: handleThinkingLevelChanged,
 
   message_start: handleMessageStart,

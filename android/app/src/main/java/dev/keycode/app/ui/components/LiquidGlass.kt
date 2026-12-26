@@ -26,8 +26,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
@@ -101,6 +104,92 @@ fun LiquidGlassBackdrop(content: @Composable () -> Unit) {
     }
     CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
         content()
+    }
+}
+
+/**
+ * 底部输入坞渐进式高斯模糊遮罩：
+ * - 上缘羽化 0% → 65%（柔和过渡，不截断滚过底栏的消息）；
+ * - 中段及底部（遥测条与系统手势栏）渐变为扎实磨砂 + 主题底色压暗/压白，消除「太透太突兀」感；
+ * - 零透镜畸变，滚动时自动轻量降采样以保持 120Hz 流畅。
+ */
+@Composable
+fun BottomDockFrostedScrim(
+    baseColor: Color,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = LocalLiquidBackdrop.current,
+    blurRadius: Dp = 28.dp,
+) {
+    val materialMode = LocalGlassMaterialMode.current
+    val motionScheduler = LocalMotionScheduler.current
+    val fidelity by motionScheduler.fidelity.collectAsState()
+    val blurScale = motionScheduler.recommendedBlurScale()
+    val useBackdropBlur = backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT
+
+    val scrimBrush = remember(baseColor, dark, useBackdropBlur) {
+        Brush.verticalGradient(
+            colorStops = if (useBackdropBlur) {
+                arrayOf(
+                    0.00f to Color.Transparent,
+                    0.18f to baseColor.copy(alpha = if (dark) 0.42f else 0.48f),
+                    0.42f to baseColor.copy(alpha = if (dark) 0.78f else 0.82f),
+                    0.68f to baseColor.copy(alpha = if (dark) 0.92f else 0.94f),
+                    1.00f to baseColor.copy(alpha = 0.98f),
+                )
+            } else {
+                arrayOf(
+                    0.00f to Color.Transparent,
+                    0.18f to baseColor.copy(alpha = if (dark) 0.52f else 0.56f),
+                    0.44f to baseColor.copy(alpha = if (dark) 0.86f else 0.88f),
+                    0.72f to baseColor.copy(alpha = if (dark) 0.96f else 0.97f),
+                    1.00f to baseColor.copy(alpha = 0.99f),
+                )
+            },
+        )
+    }
+    val blurFadeMask = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.16f to Color.Black.copy(alpha = 0.65f),
+                0.36f to Color.Black.copy(alpha = 0.96f),
+                1.00f to Color.Black,
+            ),
+        )
+    }
+
+    Box(modifier = modifier) {
+        if (useBackdropBlur && backdrop != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush = blurFadeMask, blendMode = BlendMode.DstIn)
+                        }
+                    }
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { RectangleShape },
+                        effects = {
+                            val inMotion = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
+                            val radiusPx = (blurRadius * blurScale).toPx()
+                            blur(if (inMotion) radiusPx * 0.70f else radiusPx)
+                        },
+                        highlight = null,
+                        shadow = null,
+                        innerShadow = null,
+                    ),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(scrimBrush),
+        )
     }
 }
 
@@ -413,10 +502,10 @@ fun Modifier.liquidGlassComposer(
             baseColor = baseColor,
             dark = dark,
             shadowElevation = if (dark) (if (focused) 10.dp else 7.dp) else (if (focused) 6.dp else 4.5.dp),
-            surfaceAlpha = if (dark) 0.62f else 0.78f,
-            liquidSurfaceAlpha = if (dark) 0.26f else 0.36f,
-            blurRadius = 20.dp,
-            liquidBlurRadius = 5.dp,
+            surfaceAlpha = if (dark) 0.82f else 0.88f,
+            liquidSurfaceAlpha = if (dark) 0.62f else 0.72f,
+            blurRadius = 24.dp,
+            liquidBlurRadius = 16.dp,
             enableLens = true,
             lensHeight = 18.dp,
             lensAmount = 38.dp,

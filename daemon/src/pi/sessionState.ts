@@ -9,8 +9,14 @@ export interface ActiveTurnState {
   /** 当前 assistant 子消息在 `text` / `thinking` 中的起始偏移，供 `text_end` / `thinking_end` 终值校准。 */
   currentMessageTextStart: number;
   currentMessageThinkingStart: number;
-  /** 最近一次 assistant 请求开始的毫秒时间戳（用于按请求发出时刻计算缓存 TTL）。 */
+  /** 最近一次 assistant 请求开始的毫秒时间戳（用于按请求发出时刻计算缓存 TTL 与 TTFT）。 */
   lastRequestStartedAt: number;
+  /** 当前 assistant 子消息收到首个实质性输出的毫秒时间戳，用于计算 TTFT 与流式速率。 */
+  currentRequestFirstTokenAt: number | null;
+  /** 本回合最近一次测得的首字延迟（毫秒）。 */
+  lastRequestTtftMs: number | null;
+  /** 本回合最近一次测得的流式输出速率（tok/s）。 */
+  lastRequestSpeedTps: number | null;
   toolCalls: Map<string, ToolCallRecord>;
   toolArgsRaw: Map<string, Record<string, unknown>>;
   lastUsage: {
@@ -19,6 +25,8 @@ export interface ActiveTurnState {
     cacheWrite: number;
     output: number;
     totalTokens: number;
+    speedTps?: number | null;
+    ttftMs?: number | null;
     costUsd: number;
   } | null;
 }
@@ -55,6 +63,8 @@ export interface ManagedSession {
   flushingHeldPrompts?: boolean;
   /** 按 requestId 记录带超时的 extension_ui_request 自动过期定时器。 */
   pendingRequestTimers?: Map<string, ReturnType<typeof setTimeout>>;
+  /** 下一次 assistant LLM 请求发出时的毫秒时间戳（由 prompt/agent_start/turn_start/tool_end 锚定）。 */
+  pendingRequestStartedAt?: number | null;
   lastActivityAt: number;
   streamFlushTimer: ReturnType<typeof setTimeout> | null;
   lastStderr: string | null;
@@ -68,6 +78,9 @@ export function createActiveTurn(): ActiveTurnState {
     currentMessageTextStart: 0,
     currentMessageThinkingStart: 0,
     lastRequestStartedAt: Date.now(),
+    currentRequestFirstTokenAt: null,
+    lastRequestTtftMs: null,
+    lastRequestSpeedTps: null,
     toolCalls: new Map(),
     toolArgsRaw: new Map(),
     lastUsage: null,

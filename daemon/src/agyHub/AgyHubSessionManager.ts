@@ -4,6 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
+import type { DaemonConfig } from "../config.ts";
+import {
+  APSIS_PROMPT_CONTEXT_END,
+  APSIS_PROMPT_CONTEXT_START,
+  buildApsisHubContextBlock,
+  buildArtifactProcessEnv,
+  extractInlineArtifactsFromMessage,
+} from "../artifacts.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
@@ -56,6 +64,7 @@ import {
 } from "./HubSwarmReader.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
 import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
+import { readLatestAgyStepTelemetry } from "../agy/telemetryReader.ts";
 import {
   HubTrajectoryReducer,
   type ProjectedMessageDraft,
@@ -116,6 +125,8 @@ interface SubscriptionState {
   lastTodosFingerprintByThread: Map<string, string>;
   suppressSettleUntilByThread: Map<string, number>;
   lastProjectedIdsByThread: Map<string, Set<string>>;
+  localTelemetryPendingByThread: Set<string>;
+  lastLocalTelemetryStepByThread: Map<string, number>;
 }
 
 function asObj(v: unknown): Record<string, unknown> | null {
@@ -133,6 +144,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export interface AgyHubSessionManagerOptions {
+  readonly config?: DaemonConfig;
   readonly client?: HubConnectClient;
   readonly hubDescriptorPath?: string;
   readonly hubAutoStart?: boolean;
@@ -145,6 +157,7 @@ export interface AgyHubSessionManagerOptions {
 export class AgyHubSessionManager {
   readonly channelId: string;
 
+  private readonly config?: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
@@ -153,6 +166,7 @@ export class AgyHubSessionManager {
   private readonly battleManager: HubBattleManager;
   private readonly enableSummarySync: boolean;
   private pendingSummaryVerify = new Set<string>();
+  private readonly instructionsInjectedCascades = new Set<string>();
 
   private readonly subscriptions = new Map<string, SubscriptionState>();
   private readonly interactionMeta = new Map<string, PendingInteractionMeta>();
@@ -182,11 +196,15 @@ export class AgyHubSessionManager {
     channels?: ChannelRegistry,
     options: AgyHubSessionManagerOptions = {},
   ) {
+    this.config = options.config;
     this.db = db;
     this.bus = bus;
     this.channels = channels;
     this.channelId = options.channelId ?? AGY_HUB_CHANNEL_ID;
     this.enableSummarySync = options.enableSummarySync !== false;
+    const spawnEnv = options.config
+      ? buildArtifactProcessEnv(options.config, "", "", {})
+      : undefined;
     this.client =
       options.client ??
       new HubConnectClient({
@@ -195,6 +213,7 @@ export class AgyHubSessionManager {
           : {}),
         autoStart: options.hubAutoStart !== false,
         ...(options.agyBin ? { agyBin: options.agyBin } : {}),
+        ...(spawnEnv && Object.keys(spawnEnv).length > 0 ? { spawnEnv } : {}),
         hubPort: 4400,
         startupTimeoutMs: 25_000,
       });
@@ -238,6 +257,7 @@ export class AgyHubSessionManager {
     this.subscriptions.clear();
     this.interactionMeta.clear();
     this.localQueues.clear();
+    this.instructionsInjectedCascades.clear();
   }
 
   disposeSession(threadId: string): void {
@@ -273,7 +293,7 @@ export class AgyHubSessionManager {
       if (sub.threadIds.has(threadId)) {
         const cached = sub.liveStreamByThread.get(threadId);
         if (cached !== undefined) return cached;
-        const proj = this.projectTurnsForThread(sub.reducer, threadId);
+        const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId);
         sub.liveStreamByThread.set(threadId, proj.liveStream);
         return proj.liveStream;
       }
@@ -550,7 +570,7 @@ export class AgyHubSessionManager {
     let promptText = text || "请查看附件";
     const contextSeed = this.db.getContextSeed(threadId);
     if (contextSeed) {
-      promptText = `${contextSeed}\n\n---\n\n用户最新指令：\n${promptText}`;
+      promptText = `${APSIS_PROMPT_CONTEXT_START}\n${contextSeed}\n${APSIS_PROMPT_CONTEXT_END}\n\n${promptText}`;
       this.db.clearContextSeed(threadId);
     }
     const nonImageNotes: string[] = [];
@@ -580,6 +600,7 @@ export class AgyHubSessionManager {
     const leadingSlash = !contextSeed ? /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(promptText.trim()) : null;
     const matchedCmdName = leadingSlash?.[1]?.toLowerCase() ?? null;
     const matchedCmdInfo = matchedCmdName ? this.slashCommandInfoByName.get(matchedCmdName) : null;
+    let injectedApsisContext = false;
     if (matchedCmdInfo) {
       promptItems.push({
         item: {
@@ -594,6 +615,11 @@ export class AgyHubSessionManager {
         promptItems.push({ text: ` ${remainder}` });
       }
     } else {
+      const workspaceCwd = summary.worktreePath || summary.cwd || null;
+      if (!this.instructionsInjectedCascades.has(cascadeId) && !sub.reducer.hasApsisContextInjected()) {
+        promptText = `${buildApsisHubContextBlock(threadId, workspaceCwd)}\n\n${promptText}`;
+        injectedApsisContext = true;
+      }
       // Parse inline `[mcp-resource:<serverName>|<name>|<uri>]` tokens into native Hub
       // `TextOrScopeItem.item.mcpResource` context scope items alongside surrounding text.
       const mcpTokenRe = /\[mcp-resource:([^|\]]+)\|([^|\]]+)\|([^\]]+)\]/g;
@@ -646,6 +672,9 @@ export class AgyHubSessionManager {
         ...(dispatch.customAgentSpec ? { customAgentSpec: dispatch.customAgentSpec } : {}),
         clientMessageId,
       });
+      if (injectedApsisContext) {
+        this.instructionsInjectedCascades.add(cascadeId);
+      }
       void res;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1374,8 +1403,9 @@ export class AgyHubSessionManager {
     const proj = this.projectTurnsForThread(sub.reducer, threadId);
     const knownIds = new Set<string>();
     let count = 0;
+    const workspaceCwd = this.db.getThreadSummary(threadId)?.worktreePath || this.db.getThreadSummary(threadId)?.cwd || null;
     for (const draft of proj.settledMessages) {
-      this.db.appendMessage(this.draftToThreadMessage(threadId, draft, { stripUsage: true }));
+      this.db.appendMessage(this.draftToThreadMessageWithArtifacts(threadId, draft, workspaceCwd, { stripUsage: true }));
       knownIds.add(draft.id);
       count += 1;
     }
@@ -1407,9 +1437,11 @@ export class AgyHubSessionManager {
     };
   }
 
-  private projectTurnsForThread(reducer: HubTrajectoryReducer, threadId: string) {
+  private projectTurnsForThread(reducer: HubTrajectoryReducer, threadId: string, cascadeId?: string) {
+    const resolvedCascadeId = cascadeId ?? this.db.getThreadSummary(threadId)?.agySessionId ?? undefined;
     return reducer.projectTurns(threadId, {
       isForeignMessageId: this.foreignMessageIdPredicate(threadId),
+      cascadeId: resolvedCascadeId,
     });
   }
 
@@ -1523,8 +1555,9 @@ export class AgyHubSessionManager {
       const proj = this.projectTurnsForThread(sub.reducer, created.id);
       const fpMap = new Map<string, string>();
       const knownIds = new Set<string>();
+      const importCwd = created.worktreePath || created.cwd || null;
       for (const draft of proj.settledMessages) {
-        const msg = this.draftToThreadMessage(created.id, draft);
+        const msg = this.draftToThreadMessageWithArtifacts(created.id, draft, importCwd);
         this.db.appendMessage(msg);
         knownIds.add(draft.id);
         importedMessages += 1;
@@ -1806,6 +1839,8 @@ export class AgyHubSessionManager {
         lastTodosFingerprintByThread: new Map(),
         suppressSettleUntilByThread: new Map(),
         lastProjectedIdsByThread: new Map(),
+        localTelemetryPendingByThread: new Set(),
+        lastLocalTelemetryStepByThread: new Map(),
       };
       this.subscriptions.set(cascadeId, sub);
     }
@@ -1830,6 +1865,8 @@ export class AgyHubSessionManager {
     sub.suppressSettleUntilByThread.clear();
     sub.lastProjectedIdsByThread.clear();
     sub.lastTodosFingerprintByThread.clear();
+    sub.localTelemetryPendingByThread.clear();
+    sub.lastLocalTelemetryStepByThread.clear();
   }
 
   private ensureSubscribed(sub: SubscriptionState): void {
@@ -1963,7 +2000,7 @@ export class AgyHubSessionManager {
       const isInitialLoad = !sub.initializedByThread.has(threadId);
       sub.initializedByThread.add(threadId);
 
-      const proj = this.projectTurnsForThread(sub.reducer, threadId);
+      const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId);
       this.pruneRevertedMessages(sub, threadId, proj);
 
       const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
@@ -1974,11 +2011,25 @@ export class AgyHubSessionManager {
         ...(proj.activeAssistantId ? [proj.activeAssistantId] : []),
       ]));
 
+      const workspaceCwd = summary.worktreePath || summary.cwd || null;
+      let latestPreview = proj.latestAssistantPreview;
+      let lastSettledAssistantId: string | null = null;
+      for (let i = proj.settledMessages.length - 1; i >= 0; i -= 1) {
+        if (proj.settledMessages[i]!.role === "assistant") {
+          lastSettledAssistantId = proj.settledMessages[i]!.id;
+          break;
+        }
+      }
       if (isInitialLoad) {
         for (const draft of proj.settledMessages) {
-          this.db.appendMessage(this.draftToThreadMessage(threadId, draft));
+          const msg = this.draftToThreadMessageWithArtifacts(threadId, draft, workspaceCwd);
+          this.db.appendMessage(msg);
           fpMap.set(draft.id, fingerprintDraft(draft));
           knownIds.add(draft.id);
+          if (draft.id === lastSettledAssistantId && msg.text !== draft.text) {
+            const p = formatArtifactPreview(msg.text);
+            if (p) latestPreview = p;
+          }
         }
         this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
         this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
@@ -1988,7 +2039,7 @@ export class AgyHubSessionManager {
         for (const draft of proj.settledMessages) {
           const fp = fingerprintDraft(draft);
           if (fpMap.get(draft.id) === fp) continue;
-          const msg = this.draftToThreadMessage(threadId, draft);
+          const msg = this.draftToThreadMessageWithArtifacts(threadId, draft, workspaceCwd);
           this.db.appendMessage(msg);
           fpMap.set(draft.id, fp);
 
@@ -1999,6 +2050,10 @@ export class AgyHubSessionManager {
             }
           } else {
             knownIds.add(draft.id);
+            if (draft.id === lastSettledAssistantId && msg.text !== draft.text) {
+              const p = formatArtifactPreview(msg.text);
+              if (p) latestPreview = p;
+            }
             if (draft.id === prevLiveId && proj.liveStream === null && !needsFullReset) {
               committedTailMessage = msg;
             } else {
@@ -2050,14 +2105,19 @@ export class AgyHubSessionManager {
           (nextStats.totalThinkingTokens ?? 0) !== (prevStats.totalThinkingTokens ?? 0) ||
           nextStats.turnCacheHitRate !== prevStats.turnCacheHitRate ||
           (nextStats.lastRequestAt ?? null) !== (prevStats.lastRequestAt ?? null) ||
+          (nextStats.lastTurnSpeedTps ?? null) !== (prevStats.lastTurnSpeedTps ?? null) ||
+          (nextStats.lastTurnTtftMs ?? null) !== (prevStats.lastTurnTtftMs ?? null) ||
           JSON.stringify(nextStats.breakdown ?? []) !== JSON.stringify(prevStats.breakdown ?? []))
       ) {
         this.db.setContextStats(threadId, nextStats);
         this.bus.broadcastThread(threadId, { type: "context.updated", payload: { threadId, contextStats: nextStats } });
       }
+      if (isInitialLoad && ((nextStats?.lastTurnTtftMs ?? prevStats.lastTurnTtftMs ?? null) === null)) {
+        void this.enrichHubTelemetryFromLocalDb(sub, threadId, false);
+      }
 
       this.syncPendingInteractions(sub, threadId, summary.agyPermission);
-      this.syncThreadStatus(sub, threadId, summary, proj.latestAssistantPreview, isInitialLoad);
+      this.syncThreadStatus(sub, threadId, summary, latestPreview, isInitialLoad);
     }
   }
 
@@ -2188,6 +2248,7 @@ export class AgyHubSessionManager {
 
     if (prevStatus === "running" && desiredStatus !== "running" && desiredStatus !== "waiting") {
       this.flushStreamNow(sub, threadId);
+      void this.enrichHubTelemetryFromLocalDb(sub, threadId, true);
       if (!suppressSettleNotification || hadAwaitingTurn) {
         this.emitSettled(
           threadId,
@@ -2200,6 +2261,59 @@ export class AgyHubSessionManager {
       }
     } else if (prevStatus === "running" && desiredStatus === "waiting") {
       this.flushStreamNow(sub, threadId);
+      void this.enrichHubTelemetryFromLocalDb(sub, threadId, true);
+    }
+  }
+
+  /**
+   * 异步读取本地 `~/.gemini/antigravity-cli/conversations/<cascadeId>.db` 的最新一步 `gen_metadata` 遥测：
+   * 补齐协议流未直接暴露的真实首字延迟（`lastTurnTtftMs`）与流式速率（`lastTurnSpeedTps`）。
+   */
+  private async enrichHubTelemetryFromLocalDb(
+    sub: SubscriptionState,
+    threadId: string,
+    retryIfMissing: boolean,
+  ): Promise<void> {
+    if (this.disposed || sub.disposed || !sub.cascadeId) return;
+    if (sub.localTelemetryPendingByThread.has(threadId)) return;
+    sub.localTelemetryPendingByThread.add(threadId);
+    try {
+      let telemetry = await readLatestAgyStepTelemetry(os.homedir(), sub.cascadeId);
+      if (retryIfMissing && (!telemetry || telemetry.ttftMs === null) && !this.disposed && !sub.disposed) {
+        await sleep(350);
+        if (this.disposed || sub.disposed) return;
+        telemetry = await readLatestAgyStepTelemetry(os.homedir(), sub.cascadeId);
+      }
+      if (!telemetry || this.disposed || sub.disposed) return;
+      const ttftMs = telemetry.ttftMs !== null && telemetry.ttftMs > 0 ? telemetry.ttftMs : null;
+      const speedTps = telemetry.speedTps !== null && telemetry.speedTps > 0 ? telemetry.speedTps : null;
+      if (ttftMs === null && speedTps === null) return;
+
+      const prevStats = this.db.getContextStats(threadId);
+      const nextTtft = ttftMs ?? prevStats.lastTurnTtftMs ?? null;
+      const nextSpeed = speedTps ?? prevStats.lastTurnSpeedTps ?? null;
+      if (
+        sub.lastLocalTelemetryStepByThread.get(threadId) === telemetry.stepIndex &&
+        nextTtft === (prevStats.lastTurnTtftMs ?? null) &&
+        nextSpeed === (prevStats.lastTurnSpeedTps ?? null)
+      ) {
+        return;
+      }
+      sub.lastLocalTelemetryStepByThread.set(threadId, telemetry.stepIndex);
+      const updated = {
+        ...prevStats,
+        lastTurnTtftMs: nextTtft,
+        lastTurnSpeedTps: nextSpeed,
+      };
+      this.db.setContextStats(threadId, updated);
+      this.bus.broadcastThread(threadId, {
+        type: "context.updated",
+        payload: { threadId, contextStats: updated },
+      });
+    } catch {
+      // 本地 SQLite 遥测为尽力补齐，不可影响主流程。
+    } finally {
+      sub.localTelemetryPendingByThread.delete(threadId);
     }
   }
 
@@ -2273,6 +2387,39 @@ export class AgyHubSessionManager {
     }
     const live = sub.liveStreamByThread.get(threadId) ?? null;
     this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: live } });
+  }
+
+  private getStoredMessageText(threadId: string, messageId: string): string | null {
+    const row = this.db.sqlite
+      .prepare("SELECT text FROM messages WHERE thread_id = ? AND id = ?")
+      .get(threadId, messageId) as { text?: string } | undefined;
+    return typeof row?.text === "string" ? row.text : null;
+  }
+
+  private draftToThreadMessageWithArtifacts(
+    threadId: string,
+    draft: ProjectedMessageDraft,
+    workspaceCwd: string | null,
+    opts?: { readonly stripUsage?: boolean; readonly existingText?: string | null },
+  ): ThreadMessage {
+    const msg = this.draftToThreadMessage(threadId, draft, opts);
+    if (msg.role !== "assistant" || !msg.text.includes("apsis-artifact")) {
+      return msg;
+    }
+    const existingText =
+      opts?.existingText !== undefined
+        ? opts.existingText
+        : this.getStoredMessageText(threadId, draft.id);
+    const extracted = extractInlineArtifactsFromMessage({
+      text: msg.text,
+      db: this.db,
+      bus: this.bus,
+      threadId,
+      workspaceCwd,
+      existingText,
+    });
+    if (extracted.text === msg.text) return msg;
+    return { ...msg, text: extracted.text };
   }
 
   private draftToThreadMessage(
@@ -2920,8 +3067,9 @@ export class AgyHubSessionManager {
       }
     }
 
+    const revertCwd = summary.worktreePath || summary.cwd || null;
     for (const draft of proj.settledMessages) {
-      this.db.appendMessage(this.draftToThreadMessage(threadId, draft));
+      this.db.appendMessage(this.draftToThreadMessageWithArtifacts(threadId, draft, revertCwd));
     }
 
     const separatorMsg: ThreadMessage = {
@@ -3503,6 +3651,16 @@ export class AgyHubSessionManager {
     this.db.setTodos(threadId, todos);
     this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos } });
   }
+}
+
+function formatArtifactPreview(text: string): string | null {
+  const flat = text
+    .replace(/<!--apsis-artifact:\s*art_[a-zA-Z0-9_-]+\s*-->/g, " [页面产物] ")
+    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!flat) return null;
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
 }
 
 function fingerprintDraft(d: ProjectedMessageDraft): string {

@@ -105,6 +105,24 @@ export function ingestUsage(
       : prev.breakdown;
 
   const nowMs = Date.now();
+  const turn = managed.activeTurn;
+  const rawTtft =
+    turn?.lastRequestTtftMs ??
+    (turn?.currentRequestFirstTokenAt != null && turn.lastRequestStartedAt > 0
+      ? Math.round(turn.currentRequestFirstTokenAt - turn.lastRequestStartedAt)
+      : null);
+  const measuredTtftMs = rawTtft !== null && rawTtft > 0 ? rawTtft : null;
+
+  let measuredSpeedTps: number | null = null;
+  if (commitToTotals && output > 0) {
+    const streamStartMs = turn?.currentRequestFirstTokenAt ?? turn?.lastRequestStartedAt ?? null;
+    const streamMs = streamStartMs !== null ? nowMs - streamStartMs : 0;
+    if (streamMs >= 150) {
+      measuredSpeedTps = Math.min(2000, Math.max(0.5, Math.round((output / (streamMs / 1000)) * 10) / 10));
+      if (turn) turn.lastRequestSpeedTps = measuredSpeedTps;
+    }
+  }
+
   const anchorIso = resolvePromptCacheAnchorIso({
     requestStartedAtMs: managed.activeTurn?.lastRequestStartedAt ?? null,
     finishedAtMs: nowMs,
@@ -129,6 +147,8 @@ export function ingestUsage(
     totalCostUsd: Math.round(nextTotalCost * 10_000) / 10_000,
     lastRequestAt: commitToTotals ? anchorIso : (prev.lastRequestAt ?? anchorIso),
     cacheTtlMs: defaultPromptCacheTtlMs("pi", summary?.modelId),
+    lastTurnSpeedTps: measuredSpeedTps ?? prev.lastTurnSpeedTps ?? null,
+    lastTurnTtftMs: measuredTtftMs ?? prev.lastTurnTtftMs ?? null,
     breakdownSource: breakdown && breakdown.length > 0 ? "estimated" : (prev.breakdownSource ?? null),
     breakdown: breakdown ?? prev.breakdown,
   };
@@ -147,6 +167,8 @@ export function ingestUsage(
     thinkingTokens: reasoning,
     responseTokens: Math.max(0, output - reasoning),
     outputTokens: output,
+    speedTps: measuredSpeedTps,
+    ttftMs: measuredTtftMs,
     costUsd,
   };
 }

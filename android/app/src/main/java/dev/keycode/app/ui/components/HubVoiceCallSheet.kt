@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,6 +34,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -191,6 +194,20 @@ fun HubVoiceCallSheet(
                                     ),
                                     color = palette.foreground,
                                 )
+                                uiState.rttMs?.let { rtt ->
+                                    Text(
+                                        text = "· ${rtt}ms",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = when {
+                                            rtt < 120L -> palette.success
+                                            rtt < 300L -> palette.warning
+                                            else -> palette.danger
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -322,7 +339,8 @@ fun HubVoiceCallSheet(
                                     text = if (isUser) "你" else activeVoice.name,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (isUser) palette.mutedText else coreColor,
-                                    modifier = Modifier.width(34.dp),
+                                    maxLines = 1,
+                                    modifier = Modifier.widthIn(min = 34.dp),
                                 )
                                 Text(
                                     text = line.text,
@@ -451,6 +469,15 @@ fun HubVoiceCallSheet(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
                             cursorBrush = SolidColor(palette.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (draftText.isNotBlank()) {
+                                        onSendText(draftText)
+                                        draftText = ""
+                                    }
+                                },
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -536,7 +563,11 @@ fun HubVoiceCallSheet(
                         }
                     }
                     Text(
-                        text = if (isLive) "挂断" else "开始通话",
+                        text = when {
+                            isLive -> "挂断"
+                            uiState.phase == HubVoiceCallPhase.ERROR -> "重新连接"
+                            else -> "开始通话"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
                         color = if (isLive) palette.danger else palette.foreground,
                     )
@@ -581,7 +612,11 @@ private fun HubVoiceAnimatedOrb(
         animationSpec = tween(durationMillis = 85),
         label = "voice-orb-energy",
     )
-    val isLive = phase == HubVoiceCallPhase.LISTENING || phase == HubVoiceCallPhase.SPEAKING || phase == HubVoiceCallPhase.CONNECTING
+    val isLive =
+        phase == HubVoiceCallPhase.LISTENING ||
+            phase == HubVoiceCallPhase.SPEAKING ||
+            phase == HubVoiceCallPhase.CONNECTING ||
+            phase == HubVoiceCallPhase.RETRYING
 
     Canvas(modifier = Modifier.size(144.dp)) {
         val center = Offset(size.width / 2f, size.height / 2f)
@@ -708,6 +743,7 @@ fun HubVoiceCallMiniPill(
         modifier = modifier
             .shadow(10.dp, shape, ambientColor = coreColor.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.55f))
             .clip(shape)
+            .background(palette.canvas)
             .background(palette.card.copy(alpha = 0.96f))
             .border(0.9.dp, coreColor.copy(alpha = 0.52f), shape)
             .clickable(onClick = onExpand)
@@ -715,11 +751,16 @@ fun HubVoiceCallMiniPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val dotColor = when {
+            uiState.muted || uiState.phase == HubVoiceCallPhase.RETRYING -> palette.warning
+            uiState.phase == HubVoiceCallPhase.SPEAKING -> palette.success
+            else -> coreColor
+        }
         Box(
             modifier = Modifier
                 .size(9.dp)
                 .clip(CircleShape)
-                .background(if (uiState.muted) palette.warning else coreColor),
+                .background(dotColor),
         )
         Text(
             text = "${uiState.voiceName} · ${formatCallDuration(uiState.elapsedSeconds)}",

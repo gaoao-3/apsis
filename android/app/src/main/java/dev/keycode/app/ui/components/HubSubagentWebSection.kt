@@ -128,6 +128,41 @@ private fun extractRoleAt(argsJson: String, index: Int): String? {
     }.getOrNull()
 }
 
+private val MESSAGE_FROM_RE = Regex("""^Message from\s+(.+?)(?:\s*\(([^)]+)\))?$""", RegexOption.IGNORE_CASE)
+
+internal fun localizeSubagentTypeLabel(rawType: String): String = when (rawType.trim().lowercase()) {
+    "research" -> "调研"
+    "self" -> "同级"
+    "general" -> "通用"
+    "browser" -> "浏览器"
+    "image-generator" -> "绘图"
+    else -> rawType.trim()
+}
+
+private fun formatFromSenderZh(sender: String, localizedType: String? = null): String {
+    val clean = sender.trim()
+    val hasAscii = clean.any { it.code < 128 && it.isLetterOrDigit() }
+    val left = if (hasAscii) " " else ""
+    return if (!localizedType.isNullOrBlank()) {
+        "来自$left$clean（$localizedType）的消息"
+    } else {
+        val right = if (hasAscii) " " else ""
+        "来自$left$clean${right}的消息"
+    }
+}
+
+internal fun localizeHubAgentReplyTitle(rawTitle: String): String {
+    val trimmed = rawTitle.trim()
+    val m = MESSAGE_FROM_RE.matchEntire(trimmed) ?: return trimmed
+    val rawSender = m.groupValues[1].trim()
+    val sender = if (rawSender.equals("Parent Agent", ignoreCase = true)) "父代理" else rawSender
+    val rawType = m.groupValues[2].trim()
+    return formatFromSenderZh(
+        sender = sender,
+        localizedType = rawType.takeIf { it.isNotEmpty() }?.let(::localizeSubagentTypeLabel),
+    )
+}
+
 internal fun buildHubWebAgentReplies(
     toolCalls: List<ToolCallRecord>,
     summaries: List<AgySubagentSummary>,
@@ -140,11 +175,14 @@ internal fun buildHubWebAgentReplies(
             hubSubJson.parseToJsonElement(tc.argsJson).jsonObject["sender"]?.jsonPrimitive?.content
         }.getOrNull().orEmpty()
         val summary = byId[sender.lowercase()]
-        val officialTitle = tc.argsSummary.trim().takeIf { it.startsWith("Message from") }
-        val label = officialTitle
-            ?: ("Message from " + (summary?.agentName?.takeIf { it.isNotBlank() }
-                ?: summary?.title?.takeIf { it.isNotBlank() }
-                ?: if (sender.isNotBlank() && sender != "unknown") sender.take(8) else "子代理"))
+        val officialTitle = tc.argsSummary.trim().takeIf { it.startsWith("Message from", ignoreCase = true) }
+        val label = officialTitle?.let(::localizeHubAgentReplyTitle)
+            ?: run {
+                val role = summary?.agentName?.takeIf { it.isNotBlank() }
+                    ?: summary?.title?.takeIf { it.isNotBlank() }
+                    ?: if (sender.isNotBlank() && sender != "unknown") sender.take(8) else "子代理"
+                formatFromSenderZh(role)
+            }
         out.add(
             HubWebAgentReply(
                 toolCallId = tc.toolCallId,
@@ -282,7 +320,7 @@ fun HubSubagentWebInlineSection(
                 )
             } else {
                 val anyRunning = refs.any { it.status == "running" } || (isTurnStreaming && refs.any { it.status != "completed" })
-                val groupLabel = "${if (anyRunning) "Starting" else "Started"} ${refs.size} subagents"
+                val groupLabel = "${if (anyRunning) "正在启动" else "已启动"} ${refs.size} 个子代理"
                 var expanded by rememberSaveable("hub-sub-group:${refs.first().childId}") { mutableStateOf(false) }
                 HubWebCollapsibleRow(
                     label = groupLabel,

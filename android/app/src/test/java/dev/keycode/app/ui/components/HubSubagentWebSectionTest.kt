@@ -81,8 +81,10 @@ class HubSubagentWebSectionTest {
         val summaries = listOf(AgySubagentSummary(childId = "c1", agentName = "Math Worker One", title = "Math Worker One"))
         val replies = buildHubWebAgentReplies(tools, summaries)
         assertEquals(1, replies.size)
-        assertEquals("Message from Math Worker One (research)", replies[0].label)
+        assertEquals("来自 Math Worker One（调研）的消息", replies[0].label)
         assertEquals("Sent 42 to parent.", replies[0].body)
         assertTrue(isHubAgentReplyTool(tools[0]))
+        assertEquals("来自父代理的消息", localizeHubAgentReplyTitle("Message from Parent Agent"))
+        assertEquals("来自 Worker X（同级）的消息", localizeHubAgentReplyTitle("Message from Worker X (self)"))
     }
 }

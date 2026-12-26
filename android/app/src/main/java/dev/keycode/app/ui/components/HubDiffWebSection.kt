@@ -616,9 +616,9 @@ internal fun HubWebCodeActionRow(
     val palette = LocalKeyCodePalette.current
     val isRunning = status == "running"
     val verb = when (meta.action) {
-        "create" -> if (isRunning) "Creating" else "Created"
-        "delete" -> if (isRunning) "Deleting" else "Deleted"
-        else -> if (isRunning) "Editing" else "Edited"
+        "create" -> if (isRunning) "正在新建" else "已新建"
+        "delete" -> if (isRunning) "正在删除" else "已删除"
+        else -> if (isRunning) "正在编辑" else "已编辑"
     }
     val canOpen = onOpenDiff != null && !isRunning
     val openAction: (() -> Unit)? = if (canOpen) {

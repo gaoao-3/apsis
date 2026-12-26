@@ -383,9 +383,9 @@ fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
     }
     val total = state.items.size - skipped
     val summaryLabel = listOfNotNull(
-        if (total > 0) "$done/$total steps" else null,
-        if (failed > 0) "$failed failed" else null,
-        if (skipped > 0) "$skipped skipped" else null,
+        if (total > 0) "$done/$total 步" else null,
+        if (failed > 0) "$failed 失败" else null,
+        if (skipped > 0) "$skipped 已跳过" else null,
     ).joinToString(" · ")
 
     var expanded by rememberSaveable(state.anchorTurnId) { mutableStateOf(false) }

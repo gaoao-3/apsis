@@ -50,6 +50,7 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.AgentStateDots
 import dev.keycode.app.ui.components.HubWebCollapsibleRow
 import dev.keycode.app.ui.components.MarkdownView
+import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -314,7 +315,7 @@ internal fun HubSubagentWebTranscriptSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        val typeLabel = transcript?.agentName?.takeIf { it.isNotBlank() } ?: "research"
+                        val typeLabel = transcript?.agentName?.takeIf { it.isNotBlank() } ?: "子代理"
                         Text(text = typeLabel, fontSize = 12.sp, color = palette.secondaryText)
 
                         val canSend = inputText.isNotBlank() && !sending
@@ -373,9 +374,12 @@ private fun HubSubagentTraceStepRow(step: AgySubagentStep) {
             )
         }
         "tool" -> {
+            val headerLabel = remember(step.toolName, step.toolArgs) {
+                formatSubagentToolHeaderZh(step.toolName, step.toolArgs)
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = (step.toolName ?: "工具") + if (!step.toolArgs.isNullOrBlank()) "  ${step.toolArgs!!.take(120)}" else "",
+                    text = headerLabel,
                     fontSize = 13.sp,
                     color = palette.secondaryText,
                     maxLines = 2,
@@ -418,6 +422,28 @@ private fun SendPaperPlaneIcon(color: Color) {
             drawPath(path = path, color = color)
         }
     }
+}
+
+internal fun formatSubagentToolHeaderZh(toolName: String?, toolArgs: String?): String {
+    val rawName = toolName?.trim().orEmpty()
+    val rawArgs = toolArgs?.trim().orEmpty()
+    if (rawName.equals("send_message", ignoreCase = true)) {
+        val localizedTarget = rawArgs
+            .replace(Regex("""^Messaged\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^→\s*"""), "")
+            .replace(Regex("""Parent Agent""", RegexOption.IGNORE_CASE), "父代理")
+            .trim()
+        return when {
+            localizedTarget.isEmpty() || localizedTarget.equals("generic", ignoreCase = true) -> "发送消息"
+            localizedTarget == "父代理" -> "回复父代理"
+            else -> "发送消息 · ${localizedTarget.take(100)}"
+        }
+    }
+    val display = toolDisplayName(rawName)
+    val cleanArgs = rawArgs
+        .replace(Regex("""Parent Agent""", RegexOption.IGNORE_CASE), "父代理")
+        .takeIf { it.isNotBlank() && !it.equals("generic", ignoreCase = true) }
+    return if (cleanArgs != null) "$display · ${cleanArgs.take(120)}" else display
 }
 
 /** Mirrors Web's `GWc` duration formatting (`6s`, `1m 5s`) with Web's `已工作 ...` label. */

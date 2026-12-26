@@ -1394,19 +1394,35 @@ fun ChatScreen(
 
             val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
                 ?.takeIf { !it.isStreaming && !isThreadBusy && !freshSessionArmed }
+            var hubFeedPost by remember(threadId) { mutableStateOf<dev.keycode.app.data.HubFeedPost?>(null) }
+            LaunchedEffect(threadId, thread?.channelId, lastCompletedTurn?.id) {
+                if (thread?.channelId != "agy-hub" || lastCompletedTurn == null) {
+                    hubFeedPost = null
+                    return@LaunchedEffect
+                }
+                val creds = store.currentCreds() ?: return@LaunchedEffect
+                hubFeedPost = runCatching {
+                    store.api.fetchHubFeedPost(creds, threadId)
+                }.getOrNull()
+            }
             val nextStepSuggestions = remember(
                 lastCompletedTurn?.id,
                 lastCompletedTurn?.finalAnswerText,
                 lastCompletedTurn?.totalToolCalls,
                 lastCompletedTurn?.failedToolCount,
+                hubFeedPost,
             ) {
                 if (lastCompletedTurn == null) {
                     emptyList()
                 } else {
-                    NextStepExtractor.extractContextual(
+                    val localFallback = NextStepExtractor.extractContextual(
                         finalAnswerText = lastCompletedTurn.finalAnswerText,
                         toolCalls = lastCompletedTurn.steps.flatMap { it.toolCalls },
                         failedToolCount = lastCompletedTurn.failedToolCount,
+                    )
+                    dev.keycode.app.ui.components.mergeHubFeedNextStepSuggestions(
+                        post = hubFeedPost,
+                        fallback = localFallback,
                     )
                 }
             }

@@ -211,6 +211,26 @@ fun HomeScreen(
     var globalSearchLoading by remember { mutableStateOf(false) }
     var importingHubExternalId by remember { mutableStateOf<String?>(null) }
     var previewArtifactId by remember { mutableStateOf<String?>(null) }
+    var hubFeedByThreadId by remember { mutableStateOf<Map<String, dev.keycode.app.data.HubFeedPost>>(emptyMap()) }
+
+    val hubThreadFingerprint = remember(state.threads) {
+        state.threads
+            .filter { it.channelId == "agy-hub" }
+            .take(12)
+            .joinToString("|") { "${it.id}:${it.updatedAt}:${it.status}" }
+    }
+    LaunchedEffect(hubThreadFingerprint, state.connectionState) {
+        if (hubThreadFingerprint.isEmpty() || state.connectionState != ConnectionState.CONNECTED) {
+            return@LaunchedEffect
+        }
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchHubFeedBatch(creds, limit = 12) }
+            .onSuccess { res ->
+                if (res.hubConnected) {
+                    hubFeedByThreadId = res.posts.associateBy { it.threadId }
+                }
+            }
+    }
 
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
@@ -777,6 +797,7 @@ fun HomeScreen(
                                     shape = cardShape,
                                     showBottomDivider = !isLast,
                                     channelLabel = threadChannelLabel,
+                                    aiFeedHeadline = hubFeedByThreadId[thread.id]?.headline?.takeIf { it.isNotBlank() },
                                     onClick = { onOpenThread(thread.id) },
                                     onRename = { renamingThread = thread },
                                     highlight = searchQuery,
@@ -1079,6 +1100,7 @@ private fun EditorialThreadRow(
     shape: androidx.compose.ui.graphics.Shape,
     showBottomDivider: Boolean,
     channelLabel: String? = null,
+    aiFeedHeadline: String? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1207,6 +1229,12 @@ private fun EditorialThreadRow(
                 }
             }
 
+            if (!aiFeedHeadline.isNullOrBlank() && !isWaiting && !isError && highlight.isBlank()) {
+                dev.keycode.app.ui.components.HubFeedHeadlinePill(
+                    headline = aiFeedHeadline,
+                    modifier = Modifier.padding(start = 24.dp, end = 10.dp),
+                )
+            }
             val preview = when {
                 isWaiting && thread.pendingRequest != null -> "等待处理：${thread.pendingRequest.title}"
                 isError && !thread.lastError.isNullOrBlank() -> thread.lastError

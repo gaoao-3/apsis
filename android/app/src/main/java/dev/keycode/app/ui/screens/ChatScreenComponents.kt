@@ -3242,7 +3242,8 @@ private fun ChatWorkspaceAndAttachmentModals(
         ForkThreadDialog(
             sourceTitle = thread?.title ?: "当前会话",
             upToMessagePreview = preview.takeIf { it.isNotBlank() },
-            onConfirm = { newTitle, createWorktree, branchName ->
+            isHubThread = thread?.channelId == "agy-hub",
+            onConfirm = { newTitle, createWorktree, branchName, hubNewWorktree ->
                 onForkTargetChange(null)
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
@@ -3253,14 +3254,15 @@ private fun ChatWorkspaceAndAttachmentModals(
                             upToMessageId = upToMsgId,
                             title = newTitle,
                             createWorktree = createWorktree,
+                            hubNewWorktree = hubNewWorktree,
                             branchName = branchName,
                             worktreeOptions = state.preferences.toWorktreeCreateOptions(),
                         )
                     }.onSuccess { res ->
-                        val forkToast = if (res.nativeForked) {
-                            "已原生分叉新会话（${res.copiedMessages} 条消息）"
-                        } else {
-                            "已分叉新会话（复制 ${res.copiedMessages} 条消息）"
+                        val forkToast = when {
+                            hubNewWorktree && res.nativeForked -> "已创建 Hub 原生 Worktree 分叉（${res.copiedMessages} 条消息）"
+                            res.nativeForked -> "已原生分叉新会话（${res.copiedMessages} 条消息）"
+                            else -> "已分叉新会话（复制 ${res.copiedMessages} 条消息）"
                         }
                         Toast.makeText(
                             context,

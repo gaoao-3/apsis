@@ -320,6 +320,60 @@ fun AntigravityCapabilitiesSheet(
     var mcpResourcesReloadNonce by remember { mutableIntStateOf(0) }
     var previewingMcpResource by remember { mutableStateOf<dev.keycode.app.data.HubMcpResourceInfo?>(null) }
 
+    // Milestone 4: Control Plane, 20K Token Base, Build-with-Google & Live Diagnostics
+    var controlPlaneState by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubControlPlaneSettingsState?>(null) }
+    var controlPlaneLoading by remember { mutableStateOf(false) }
+    var controlPlaneUpdating by remember { mutableStateOf(false) }
+    var controlPlaneReloadNonce by remember { mutableIntStateOf(0) }
+    var tokenBaseAudit by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubTokenBaseAudit?>(null) }
+    var tokenBaseLoading by remember { mutableStateOf(false) }
+    var tokenBaseReloadNonce by remember { mutableIntStateOf(0) }
+    var buildWithGoogle by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubBuildWithGoogleCatalog?>(null) }
+    var buildWithGoogleLoading by remember { mutableStateOf(false) }
+    var buildWithGoogleReloadNonce by remember { mutableIntStateOf(0) }
+    var hubDiagnostics by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubDiagnosticsSnapshot?>(null) }
+    var diagnosticsLoading by remember { mutableStateOf(false) }
+    var diagnosticsReloadNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(activeTab, cacheKey, controlPlaneReloadNonce) {
+        if (activeTab != AgyCapTab.STORAGE && controlPlaneReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        controlPlaneLoading = true
+        runCatching { store.api.fetchHubControlPlaneSettings(creds) }
+            .onSuccess { controlPlaneState = it }
+        controlPlaneLoading = false
+    }
+
+    LaunchedEffect(activeTab, cacheKey, tokenBaseReloadNonce) {
+        if (activeTab != AgyCapTab.CUSTOMIZATIONS && tokenBaseReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        tokenBaseLoading = true
+        runCatching { store.api.fetchHubTokenBase(creds, cwd = overview?.workspacePath ?: cwd) }
+            .onSuccess { tokenBaseAudit = it }
+        tokenBaseLoading = false
+    }
+
+    LaunchedEffect(activeTab, marketplaceSubTab, cacheKey, buildWithGoogleReloadNonce) {
+        if (activeTab != AgyCapTab.MARKETPLACE || marketplaceSubTab != "plugins") {
+            if (buildWithGoogleReloadNonce == 0) return@LaunchedEffect
+        }
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        if (buildWithGoogle != null && buildWithGoogleReloadNonce == 0) return@LaunchedEffect
+        buildWithGoogleLoading = true
+        runCatching { store.api.fetchHubBuildWithGoogle(creds) }
+            .onSuccess { buildWithGoogle = it }
+        buildWithGoogleLoading = false
+    }
+
+    LaunchedEffect(activeTab, cacheKey, diagnosticsReloadNonce) {
+        if (activeTab != AgyCapTab.STORAGE && diagnosticsReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        diagnosticsLoading = true
+        runCatching { store.api.fetchHubDiagnostics(creds) }
+            .onSuccess { hubDiagnostics = it }
+        diagnosticsLoading = false
+    }
+
     LaunchedEffect(activeTab, cacheKey, mcpResourcesReloadNonce) {
         if (activeTab != AgyCapTab.MCP && mcpResourcesReloadNonce == 0) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
@@ -479,8 +533,13 @@ fun AntigravityCapabilitiesSheet(
                         if (activeTab == AgyCapTab.MARKETPLACE) {
                             forceMarketplaceReload = true
                             marketplaceReloadNonce++
+                            buildWithGoogleReloadNonce++
+                        } else if (activeTab == AgyCapTab.CUSTOMIZATIONS) {
+                            tokenBaseReloadNonce++
                         } else if (activeTab == AgyCapTab.STORAGE) {
                             permissionsReloadNonce++
+                            controlPlaneReloadNonce++
+                            diagnosticsReloadNonce++
                         }
                     },
                     enabled = !refreshing && !marketplaceLoading,
@@ -788,9 +847,34 @@ fun AntigravityCapabilitiesSheet(
                                         loading = marketplaceLoading,
                                         errorMsg = marketplaceError,
                                         mutatingIds = mutatingKeys,
+                                        buildWithGoogleHeader = {
+                                            HubBuildWithGoogleStrip(
+                                                catalog = buildWithGoogle,
+                                                loading = buildWithGoogleLoading,
+                                                mutatingIds = mutatingKeys,
+                                                onInstall = { plugin ->
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        val key = "bwg:${plugin.uid}"
+                                                        mutatingKeys = mutatingKeys + key
+                                                        runCatching {
+                                                            store.api.installHubBuildWithGoogle(creds, plugin.uid)
+                                                        }.onSuccess {
+                                                            Toast.makeText(context, "已安装 Google 官方插件 ${plugin.name}", Toast.LENGTH_LONG).show()
+                                                            triggerReload(force = true)
+                                                            buildWithGoogleReloadNonce++
+                                                        }.onFailure { err ->
+                                                            Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                                                        }
+                                                        mutatingKeys = mutatingKeys - key
+                                                    }
+                                                },
+                                            )
+                                        },
                                         onRetry = {
                                             forceMarketplaceReload = true
                                             marketplaceReloadNonce++
+                                            buildWithGoogleReloadNonce++
                                         },
                                         onInstallOrUpgrade = { item ->
                                             scope.launch {
@@ -866,6 +950,9 @@ fun AntigravityCapabilitiesSheet(
                                 modifier = Modifier.weight(1f),
                                 items = data.customizations,
                                 workspacePath = data.workspacePath,
+                                tokenBaseAudit = tokenBaseAudit,
+                                tokenBaseLoading = tokenBaseLoading,
+                                onRefreshTokenBase = { tokenBaseReloadNonce++ },
                                 selectedKind = selectedCustomKind,
                                 searchQuery = customSearchQuery,
                                 builtinExpanded = builtinExpanded,
@@ -981,18 +1068,87 @@ fun AntigravityCapabilitiesSheet(
                                     }
                                 },
                                 onRefreshOrchestrator = { orchestratorReloadNonce++ },
+                                controlPlaneState = controlPlaneState,
+                                controlPlaneLoading = controlPlaneLoading,
+                                controlPlaneUpdating = controlPlaneUpdating,
+                                onToggleAiCredits = { enabled ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        controlPlaneUpdating = true
+                                        runCatching {
+                                            store.api.updateHubControlPlaneSettings(creds, useAiCredits = enabled)
+                                        }.onSuccess { controlPlaneState = it }
+                                            .onFailure { Toast.makeText(context, it.message ?: "更新 AI Credits 失败", Toast.LENGTH_SHORT).show() }
+                                        controlPlaneUpdating = false
+                                    }
+                                },
+                                onSelectResponseLanguage = { code ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        controlPlaneUpdating = true
+                                        runCatching {
+                                            store.api.updateHubControlPlaneSettings(creds, responseLanguage = code)
+                                        }.onSuccess { controlPlaneState = it }
+                                            .onFailure { Toast.makeText(context, it.message ?: "更新语言偏好失败", Toast.LENGTH_SHORT).show() }
+                                        controlPlaneUpdating = false
+                                    }
+                                },
+                                onSelectQueueStrategy = { strategy ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        controlPlaneUpdating = true
+                                        runCatching {
+                                            store.api.updateHubControlPlaneSettings(creds, queuedMessageDeliveryStrategy = strategy)
+                                        }.onSuccess { controlPlaneState = it }
+                                            .onFailure { Toast.makeText(context, it.message ?: "更新队列策略失败", Toast.LENGTH_SHORT).show() }
+                                        controlPlaneUpdating = false
+                                    }
+                                },
+                                onRefreshControlPlane = { controlPlaneReloadNonce++ },
+                                hubDiagnostics = hubDiagnostics,
+                                diagnosticsLoading = diagnosticsLoading,
+                                onRefreshDiagnostics = { diagnosticsReloadNonce++ },
                                 onSelectPermissionPreset = { presetId ->
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
                                         permissionsUpdating = true
                                         runCatching {
-                                            store.api.updateHubGlobalPermissionPreset(creds, presetId)
+                                            store.api.updateHubPermissions(creds, globalPreset = presetId)
                                         }.onSuccess { updated ->
                                             hubPermissions = updated
                                             Toast.makeText(context, "已更新 Hub 全局权限预设", Toast.LENGTH_SHORT).show()
                                             triggerReload(force = false)
                                         }.onFailure { err ->
                                             Toast.makeText(context, err.message ?: "更新权限预设失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        permissionsUpdating = false
+                                    }
+                                },
+                                onSelectArtifactReviewMode = { mode ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        permissionsUpdating = true
+                                        runCatching {
+                                            store.api.updateHubPermissions(creds, artifactReviewMode = mode)
+                                        }.onSuccess { updated ->
+                                            hubPermissions = updated
+                                            Toast.makeText(context, "已更新产物审阅策略", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新审阅策略失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        permissionsUpdating = false
+                                    }
+                                },
+                                onUpdatePermissionGrants = { nextGrants ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        permissionsUpdating = true
+                                        runCatching {
+                                            store.api.updateHubPermissions(creds, grants = nextGrants)
+                                        }.onSuccess { updated ->
+                                            hubPermissions = updated
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "更新细粒度规则失败", Toast.LENGTH_LONG).show()
                                         }
                                         permissionsUpdating = false
                                     }
@@ -2092,6 +2248,9 @@ private fun AgyCustomizationsTabContent(
     modifier: Modifier,
     items: List<AgyCustomizationItem>,
     workspacePath: String?,
+    tokenBaseAudit: dev.keycode.app.data.HubTokenBaseAudit?,
+    tokenBaseLoading: Boolean,
+    onRefreshTokenBase: () -> Unit,
     selectedKind: String?,
     searchQuery: String,
     builtinExpanded: Boolean,
@@ -2127,6 +2286,14 @@ private fun AgyCustomizationsTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item(key = "custom-token-base-audit") {
+            HubTokenBaseAuditCard(
+                audit = tokenBaseAudit,
+                loading = tokenBaseLoading,
+                onRefresh = onRefreshTokenBase,
+            )
+        }
+
         item(key = "custom-search") {
             OutlinedTextField(
                 value = searchQuery,
@@ -2640,7 +2807,19 @@ private fun AgyStorageTabContent(
     onSelectOrchestratorPlanner: (String) -> Unit,
     onSelectOrchestratorExecutor: (String) -> Unit,
     onRefreshOrchestrator: () -> Unit,
+    controlPlaneState: dev.keycode.app.data.HubControlPlaneSettingsState?,
+    controlPlaneLoading: Boolean,
+    controlPlaneUpdating: Boolean,
+    onToggleAiCredits: (Boolean) -> Unit,
+    onSelectResponseLanguage: (String) -> Unit,
+    onSelectQueueStrategy: (String) -> Unit,
+    onRefreshControlPlane: () -> Unit,
+    hubDiagnostics: dev.keycode.app.data.HubDiagnosticsSnapshot?,
+    diagnosticsLoading: Boolean,
+    onRefreshDiagnostics: () -> Unit,
     onSelectPermissionPreset: (String) -> Unit,
+    onSelectArtifactReviewMode: (String) -> Unit,
+    onUpdatePermissionGrants: (dev.keycode.app.data.HubPermissionGrantsConfig) -> Unit,
     onRevokePluginGrant: (grantId: String, pluginName: String) -> Unit,
     onRefreshPermissions: () -> Unit,
     reclaimPolicy: AgyStorageReclaimPolicy,
@@ -2670,6 +2849,17 @@ private fun AgyStorageTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "hub-control-plane") {
+            HubControlPlaneCard(
+                state = controlPlaneState,
+                loading = controlPlaneLoading,
+                updating = controlPlaneUpdating,
+                onToggleAiCredits = onToggleAiCredits,
+                onSelectLanguage = onSelectResponseLanguage,
+                onSelectQueueStrategy = onSelectQueueStrategy,
+                onRefresh = onRefreshControlPlane,
+            )
+        }
         item(key = "hub-orchestrator-settings") {
             HubOrchestratorSettingsCard(
                 state = hubOrchestrator,
@@ -2687,8 +2877,17 @@ private fun AgyStorageTabContent(
                 loading = permissionsLoading,
                 updating = permissionsUpdating,
                 onSelectPreset = onSelectPermissionPreset,
+                onSelectArtifactReviewMode = onSelectArtifactReviewMode,
+                onUpdateGrants = onUpdatePermissionGrants,
                 onRevokeGrant = onRevokePluginGrant,
                 onRefresh = onRefreshPermissions,
+            )
+        }
+        item(key = "hub-diagnostics") {
+            HubLiveDiagnosticsCard(
+                diagnostics = hubDiagnostics,
+                loading = diagnosticsLoading,
+                onRefresh = onRefreshDiagnostics,
             )
         }
         item(key = "hub-background-tasks") {

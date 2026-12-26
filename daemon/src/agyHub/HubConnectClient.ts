@@ -898,6 +898,62 @@ export class HubConnectClient {
     );
   }
 
+  // ---- Milestone 4: Token Base, AI Feed Post, Commit Message, Diagnostics & Annotations ----
+
+  getTokenBase(workspaceUri?: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetTokenBase",
+      workspaceUri ? { workspaceUri } : {},
+      { idempotent: true, timeoutMs: 10_000 },
+    );
+  }
+
+  getAllCascadeTrajectories(): Promise<Record<string, unknown>> {
+    return this.unary("GetAllCascadeTrajectories", {}, { idempotent: true, timeoutMs: 12_000 });
+  }
+
+  getFeedPost(cascadeId: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetFeedPost",
+      { cascadeId },
+      { idempotent: true, timeoutMs: 10_000 },
+    );
+  }
+
+  generateCommitMessage(repoRoot: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GenerateCommitMessage",
+      { repoRoot },
+      { idempotent: true, timeoutMs: 25_000 },
+    );
+  }
+
+  getDebugDiagnostics(): Promise<Record<string, unknown>> {
+    return this.unary("GetDebugDiagnostics", {}, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  getServerConfiguration(): Promise<Record<string, unknown>> {
+    return this.unary("GetServerConfiguration", {}, { idempotent: true, timeoutMs: 6_000 });
+  }
+
+  updateConversationAnnotations(input: {
+    readonly cascadeId?: string;
+    readonly cascadeIds?: readonly string[];
+    readonly annotations: Record<string, unknown>;
+    readonly mergeAnnotations?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "UpdateConversationAnnotations",
+      {
+        ...(input.cascadeId ? { cascadeId: input.cascadeId } : {}),
+        ...(input.cascadeIds && input.cascadeIds.length > 0 ? { cascadeIds: input.cascadeIds } : {}),
+        annotations: input.annotations,
+        mergeAnnotations: input.mergeAnnotations ?? true,
+      },
+      { idempotent: true, timeoutMs: 10_000 },
+    );
+  }
+
   searchConversations(
     input: { readonly query: string; readonly limit?: number },
     opts: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},

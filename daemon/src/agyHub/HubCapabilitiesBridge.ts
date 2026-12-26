@@ -16,6 +16,14 @@ import type {
   HubBackgroundTaskInfo,
 } from "../agy/AgyCapabilitiesService.ts";
 import type { HubConnectClient } from "./HubConnectClient.ts";
+import {
+  parseBuildWithGooglePlugins,
+  parseHubDiagnostics,
+  parseTokenBaseAudit,
+  type HubBuildWithGoogleCatalog,
+  type HubDiagnosticsSnapshot,
+  type HubTokenBaseAudit,
+} from "./HubControlPlaneSettings.ts";
 
 export interface HubMarketplaceGroup {
   readonly id: string;
@@ -89,10 +97,19 @@ export interface HubPluginPermissionGrant {
   readonly raw: Record<string, unknown>;
 }
 
+export interface HubPermissionGrantsConfig {
+  readonly allow: readonly string[];
+  readonly deny: readonly string[];
+  readonly ask: readonly string[];
+}
+
 export interface HubPermissionsState {
   readonly hubConnected: boolean;
   readonly globalPreset: string | null;
   readonly availablePresets: readonly HubPermissionPresetOption[];
+  readonly artifactReviewMode?: string | null;
+  readonly availableArtifactReviewModes?: readonly HubPermissionPresetOption[];
+  readonly grants?: HubPermissionGrantsConfig;
   readonly pluginGrants: readonly HubPluginPermissionGrant[];
 }
 
@@ -177,6 +194,45 @@ const ALLOWED_PERMISSION_PRESETS = new Set<string>([
   ...HUB_PERMISSION_PRESETS.map((p) => p.id),
   "AGENT_PERMISSION_PRESET_VETTED",
 ]);
+
+export const HUB_ARTIFACT_REVIEW_MODES: readonly HubPermissionPresetOption[] = [
+  {
+    id: "ARTIFACT_REVIEW_MODE_ALWAYS",
+    label: "始终审阅",
+    description: "每次生成规划或产物后暂停等待审阅确认",
+  },
+  {
+    id: "ARTIFACT_REVIEW_MODE_AUTO",
+    label: "智能判断",
+    description: "仅在重大设计变更时请求审阅，小改动自动推进",
+  },
+  {
+    id: "ARTIFACT_REVIEW_MODE_TURBO",
+    label: "免审直通",
+    description: "产物直接落盘并继续执行，不打断流程",
+  },
+];
+
+const ALLOWED_ARTIFACT_REVIEW_MODES = new Set<string>(HUB_ARTIFACT_REVIEW_MODES.map((m) => m.id));
+
+function parsePermissionGrantsConfig(raw: unknown): HubPermissionGrantsConfig {
+  const obj = asObj(raw);
+  const toList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? Array.from(
+          new Set(
+            v
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => x.trim()),
+          ),
+        )
+      : [];
+  return {
+    allow: toList(obj?.allow),
+    deny: toList(obj?.deny),
+    ask: toList(obj?.ask),
+  };
+}
 
 const OAUTH_HEURISTIC_SLUGS = new Set([
   "gmail",
@@ -799,6 +855,9 @@ export class HubCapabilitiesBridge {
         hubConnected: false,
         globalPreset: null,
         availablePresets: HUB_PERMISSION_PRESETS,
+        artifactReviewMode: null,
+        availableArtifactReviewModes: HUB_ARTIFACT_REVIEW_MODES,
+        grants: { allow: [], deny: [], ask: [] },
         pluginGrants: [],
       };
     }
@@ -810,22 +869,119 @@ export class HubCapabilitiesBridge {
       hubConnected: true,
       globalPreset: asStr(permRes.globalPreset),
       availablePresets: HUB_PERMISSION_PRESETS,
+      artifactReviewMode: asStr(permRes.globalArtifactReviewMode),
+      availableArtifactReviewModes: HUB_ARTIFACT_REVIEW_MODES,
+      grants: parsePermissionGrantsConfig(permRes.globalGrants),
       pluginGrants: parsePluginPermissionGrants(grantsRes),
     };
+  }
+
+  async updatePermissions(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly preset?: string | null;
+      readonly artifactReviewMode?: string | null;
+      readonly grants?: {
+        readonly allow?: readonly string[];
+        readonly deny?: readonly string[];
+        readonly ask?: readonly string[];
+      } | null;
+    },
+  ): Promise<HubPermissionsState> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const payload: Record<string, unknown> = {};
+    if (input.preset !== undefined && input.preset !== null && input.preset.trim().length > 0) {
+      const clean = input.preset.trim();
+      if (!ALLOWED_PERMISSION_PRESETS.has(clean)) {
+        throw new Error(`不支持的权限预设: ${clean}`);
+      }
+      payload.preset = clean;
+    }
+    if (
+      input.artifactReviewMode !== undefined &&
+      input.artifactReviewMode !== null &&
+      input.artifactReviewMode.trim().length > 0
+    ) {
+      const cleanMode = input.artifactReviewMode.trim();
+      if (!ALLOWED_ARTIFACT_REVIEW_MODES.has(cleanMode)) {
+        throw new Error(`不支持的产物审批模式: ${cleanMode}`);
+      }
+      payload.artifactReviewMode = cleanMode;
+    }
+    if (input.grants !== undefined && input.grants !== null) {
+      payload.grants = parsePermissionGrantsConfig(input.grants);
+    }
+    if (Object.keys(payload).length === 0) {
+      throw new Error("请至少指定一项需要更新的权限设置");
+    }
+    await hubClient.updatePermissionSettings(payload);
+    return this.getPermissions(hubClient);
   }
 
   async updateGlobalPermissionPreset(
     hubClient: HubConnectClient | null,
     preset: string,
   ): Promise<HubPermissionsState> {
-    const clean = preset.trim();
-    if (!ALLOWED_PERMISSION_PRESETS.has(clean)) {
-      throw new Error(`不支持的权限预设: ${clean}`);
+    return this.updatePermissions(hubClient, { preset });
+  }
+
+  // ---- Milestone 4: 20K Token Budget Auditor, Build-with-Google & Live Diagnostics ----
+
+  async getTokenBaseAudit(
+    hubClient: HubConnectClient | null,
+    workspacePath?: string | null,
+  ): Promise<HubTokenBaseAudit> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return parseTokenBaseAudit(null, false);
     }
+    const wsUri = workspacePath?.trim() ? pathToFileURL(workspacePath.trim()).href : undefined;
+    const raw = await hubClient.getTokenBase(wsUri).catch((): Record<string, unknown> => ({}));
+    return parseTokenBaseAudit(raw, true);
+  }
+
+  async getBuildWithGoogleCatalog(
+    hubClient: HubConnectClient | null,
+  ): Promise<HubBuildWithGoogleCatalog> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return parseBuildWithGooglePlugins(null, new Set(), false);
+    }
+    const [bwgRes, installedRes] = await Promise.all([
+      hubClient.getBuildWithGooglePlugins().catch((): Record<string, unknown> => ({})),
+      hubClient.getAllPlugins().catch((): Record<string, unknown> => ({})),
+    ]);
+    const installedNames = new Set<string>();
+    const pluginsList = Array.isArray(installedRes.plugins) ? installedRes.plugins : [];
+    for (const raw of pluginsList) {
+      const po = asObj(raw);
+      const n = asStr(po?.name);
+      if (n) installedNames.add(n.toLowerCase());
+    }
+    return parseBuildWithGooglePlugins(bwgRes, installedNames, true);
+  }
+
+  async installBuildWithGooglePlugin(
+    hubClient: HubConnectClient | null,
+    uid: string,
+  ): Promise<{ readonly ok: true; readonly uid: string }> {
+    const cleanUid = uid.trim();
+    if (!cleanUid) throw new Error("缺少 Google 官方插件 ID");
     if (!hubClient) throw new Error("Antigravity Hub 未启用");
-    // 官方 main.js UpdatePermissionSettingsRequest 字段名为 `preset`
-    await hubClient.updatePermissionSettings({ preset: clean });
-    return this.getPermissions(hubClient);
+    await hubClient.downloadBuildWithGooglePlugin(cleanUid);
+    this.invalidateCache();
+    return { ok: true, uid: cleanUid };
+  }
+
+  async getHubDiagnostics(
+    hubClient: HubConnectClient | null,
+  ): Promise<HubDiagnosticsSnapshot> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return parseHubDiagnostics(null, null, false);
+    }
+    const [diagRes, cfgRes] = await Promise.all([
+      hubClient.getDebugDiagnostics().catch((): Record<string, unknown> => ({})),
+      hubClient.getServerConfiguration().catch((): Record<string, unknown> => ({})),
+    ]);
+    return parseHubDiagnostics(diagRes, cfgRes, true);
   }
 
   async revokePluginGrant(

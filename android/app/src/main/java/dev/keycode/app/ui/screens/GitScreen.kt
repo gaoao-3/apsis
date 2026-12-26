@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Commit
@@ -1096,12 +1097,13 @@ fun GitScreen(
         )
     }
 
-    // Compact Commit Dialog (P4-1: 支持「仅提交已暂存」或「全部提交」)
+    // Compact Commit Dialog (P4-1 + M4 AI Commit Message Generator)
     if (showCommitDialog) {
         val stagedCount = status?.files?.count { it.staged } ?: 0
         var commitStagedOnly by remember(showCommitDialog, stagedCount) { mutableStateOf(stagedCount > 0) }
+        var generatingCommitMsg by remember(showCommitDialog) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { if (!committing) showCommitDialog = false },
+            onDismissRequest = { if (!committing && !generatingCommitMsg) showCommitDialog = false },
             title = {
                 Text(
                     if (commitStagedOnly && stagedCount > 0) "提交已暂存 ($stagedCount 个文件)" else "暂存全部并提交 (${diffFiles.size} 个文件)",
@@ -1109,11 +1111,62 @@ fun GitScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "当前变动：+$totalInsertions / -$totalDeletions" + if (stagedCount > 0) " · 已暂存 $stagedCount 项" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "当前变动：+$totalInsertions / -$totalDeletions" + if (stagedCount > 0) " · 已暂存 $stagedCount 项" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.accentSoft)
+                                .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .clickable(enabled = !generatingCommitMsg && !committing) {
+                                    val creds = store.currentCreds() ?: return@clickable
+                                    generatingCommitMsg = true
+                                    scope.launch {
+                                        runCatching {
+                                            store.api.generateGitCommitMessage(creds, threadId)
+                                        }.onSuccess { gen ->
+                                            commitMessage = gen.fullMessage
+                                            Toast.makeText(context, "已生成 AI 提交说明", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "AI 生成提交说明失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        generatingCommitMsg = false
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (generatingCommitMsg) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.6.dp,
+                                    color = palette.accent,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = if (generatingCommitMsg) "生成中…" else "AI 生成",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                            )
+                        }
+                    }
                     if (stagedCount > 0) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(true to "仅提交已暂存 ($stagedCount)", false to "全部提交 (${diffFiles.size})").forEach { (isStagedMode, label) ->
@@ -1141,7 +1194,8 @@ fun GitScreen(
                         value = commitMessage,
                         onValueChange = { commitMessage = it },
                         label = { Text("提交说明（留空将自动生成）") },
-                        singleLine = true,
+                        minLines = 1,
+                        maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

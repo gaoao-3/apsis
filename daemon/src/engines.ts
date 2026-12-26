@@ -612,10 +612,11 @@ export class EngineRouter {
     targetCwd: string,
     forkAcpMessageId?: string | null,
     upToMessageId?: string | null,
+    opts?: { readonly useHubNewWorktree?: boolean },
   ): Promise<string | null> {
     if (this.isHubThread(sourceThreadId)) {
       if (!this.agyHub) return null;
-      return this.agyHub.forkHubSession(sourceThreadId, targetCwd, upToMessageId);
+      return this.agyHub.forkHubSession(sourceThreadId, targetCwd, upToMessageId, opts);
     }
     if (upToMessageId && !forkAcpMessageId) return null;
     const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd, forkAcpMessageId);
@@ -850,6 +851,82 @@ export class EngineRouter {
   }) {
     if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
     return this.agyHub.updateOrchestratorSettings(patch);
+  }
+
+  /** Milestone 4: 读取/更新 Hub 控制面偏好（AI Credits / 回复语言 / 排队策略）。 */
+  async getHubControlPlaneSettings() {
+    if (!this.agyHub) {
+      return {
+        hubConnected: false,
+        settings: {
+          useAiCredits: false,
+          responseLanguage: "",
+          queuedMessageDeliveryStrategy: "queue" as const,
+        },
+        availableCreditsCount: 0,
+        availablePromptCredits: null,
+        availableFlowCredits: null,
+        planName: null,
+        userTierName: null,
+        sandboxAvailable: null,
+        supportedLanguages: [
+          { code: "", label: "自动（跟随输入语言）" },
+          { code: "zh-CN", label: "简体中文" },
+          { code: "zh-TW", label: "繁體中文" },
+          { code: "en", label: "English" },
+          { code: "ja", label: "日本語" },
+        ],
+      };
+    }
+    return this.agyHub.getControlPlaneSettingsState();
+  }
+
+  async updateHubControlPlaneSettings(patch: {
+    readonly useAiCredits?: boolean;
+    readonly responseLanguage?: string | null;
+    readonly queuedMessageDeliveryStrategy?: string | null;
+  }) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.updateControlPlaneSettings(patch);
+  }
+
+  /** Milestone 4: 双向同步置顶/归档/标题到 Hub 会话注解（best-effort）。 */
+  async syncHubThreadAnnotations(
+    threadId: string,
+    patch: {
+      readonly title?: string;
+      readonly pinned?: boolean;
+      readonly archived?: boolean;
+      readonly starred?: boolean;
+      readonly tags?: readonly string[];
+    },
+  ): Promise<boolean> {
+    if (!this.agyHub || !this.isHubThread(threadId)) return false;
+    return this.agyHub.syncThreadAnnotationsToHub(threadId, patch);
+  }
+
+  /** Milestone 4: 读取单会话 AI 动态摘要与一步追问动作 (`GetFeedPost`)。 */
+  async getHubFeedPost(threadId: string, force = false) {
+    if (!this.agyHub || !this.isHubThread(threadId)) return null;
+    return this.agyHub.getHubFeedPost(threadId, force);
+  }
+
+  async markHubFeedDone(threadId: string) {
+    if (!this.agyHub || !this.isHubThread(threadId)) {
+      throw new Error("仅 Antigravity Hub 会话支持标记收件箱完成");
+    }
+    return this.agyHub.markHubFeedDone(threadId);
+  }
+
+  async getHubFeedBatch(limit = 8) {
+    if (!this.agyHub) return { hubConnected: false, posts: [] };
+    return this.agyHub.getHubFeedBatch(limit);
+  }
+
+  /** Milestone 4: 调用 Hub `GenerateCommitMessage` 生成 Git 提交说明。 */
+  async generateHubCommitMessage(repoRoot: string) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.generateHubCommitMessage(repoRoot);
   }
 
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {

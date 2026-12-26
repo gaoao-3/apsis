@@ -2012,10 +2012,21 @@ data class HubPluginPermissionGrant(
 
 @Immutable
 @Serializable
+data class HubPermissionGrantsConfig(
+    val allow: List<String> = emptyList(),
+    val deny: List<String> = emptyList(),
+    val ask: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
 data class HubPermissionsState(
     val hubConnected: Boolean = false,
     val globalPreset: String? = null,
     val availablePresets: List<HubPermissionPresetOption> = emptyList(),
+    val artifactReviewMode: String? = null,
+    val availableArtifactReviewModes: List<HubPermissionPresetOption> = emptyList(),
+    val grants: HubPermissionGrantsConfig = HubPermissionGrantsConfig(),
     val pluginGrants: List<HubPluginPermissionGrant> = emptyList(),
 )
 
@@ -2461,4 +2472,149 @@ data class HubOrchestratorSettingsState(
     val plannerCandidates: List<HubOrchestratorModelCandidate> = emptyList(),
     val executorCandidates: List<HubOrchestratorModelCandidate> = emptyList(),
     val orchestratorModels: List<HubOrchestratorModelOption> = emptyList(),
+)
+
+// --- Milestone 4: Hub Control Plane, 20K Token Base, Build-with-Google, Diagnostics, AI Feed & Commit ---
+
+@Immutable
+@Serializable
+data class HubControlPlaneSettings(
+    val useAiCredits: Boolean = false,
+    val responseLanguage: String = "",
+    val queuedMessageDeliveryStrategy: String = "queue", // "queue" | "steer"
+)
+
+@Immutable
+@Serializable
+data class HubControlPlaneLanguageOption(
+    val code: String = "",
+    val label: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubControlPlaneSettingsState(
+    val hubConnected: Boolean = false,
+    val settings: HubControlPlaneSettings = HubControlPlaneSettings(),
+    val availableCreditsCount: Int = 0,
+    val availablePromptCredits: Int? = null,
+    val availableFlowCredits: Int? = null,
+    val planName: String? = null,
+    val userTierName: String? = null,
+    val sandboxAvailable: Boolean? = null,
+    val supportedLanguages: List<HubControlPlaneLanguageOption> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubTokenBaseChildItem(
+    val name: String = "",
+    val numTokens: Int = 0,
+    val scope: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubTokenBaseGroup(
+    val name: String = "",
+    val type: String = "",
+    val source: String? = null,
+    val numTokens: Int = 0,
+    val items: List<HubTokenBaseChildItem> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubDuplicateSkillWarning(
+    val name: String = "",
+    val count: Int = 0,
+    val totalTokens: Int = 0,
+    val wastedTokens: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class HubTokenBaseAudit(
+    val hubConnected: Boolean = false,
+    val customizationBudget: Int = 20_000,
+    val remainingBudget: Int = 20_000,
+    val usedBudget: Int = 0,
+    val rulesBudget: Int = 20_000,
+    val remainingRulesBudget: Int = 20_000,
+    val groups: List<HubTokenBaseGroup> = emptyList(),
+    val truncatedGroups: List<HubTokenBaseGroup> = emptyList(),
+    val duplicateSkills: List<HubDuplicateSkillWarning> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubBuildWithGooglePlugin(
+    val uid: String = "",
+    val name: String = "",
+    val description: String = "",
+    val trustLevel: String? = null,
+    val link: String? = null,
+    val installed: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubBuildWithGoogleCatalog(
+    val hubConnected: Boolean = false,
+    val plugins: List<HubBuildWithGooglePlugin> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubFeedPostAction(
+    val id: String = "",
+    val label: String = "",
+    val prompt: String = "",
+    val kind: String = "send", // "send" | "done" | "other"
+)
+
+@Immutable
+@Serializable
+data class HubFeedPost(
+    val threadId: String = "",
+    val cascadeId: String = "",
+    val headline: String = "",
+    val actions: List<HubFeedPostAction> = emptyList(),
+    val stepCount: Int = 0,
+    val generated: Boolean = false,
+    val fetchedAt: String = "",
+)
+
+@Serializable
+data class HubFeedPostResponse(
+    val post: HubFeedPost? = null,
+)
+
+@Serializable
+data class HubFeedBatchResponse(
+    val hubConnected: Boolean = false,
+    val posts: List<HubFeedPost> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubDiagnosticsSnapshot(
+    val hubConnected: Boolean = false,
+    val sandboxAvailable: Boolean? = null,
+    val antigravityHub: Boolean? = null,
+    val appDataDir: String? = null,
+    val subclientType: String? = null,
+    val logs: List<String> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubGeneratedCommitMessage(
+    val summary: String = "",
+    val description: String? = null,
+    val fullMessage: String = "",
+    val repoRoot: String? = null,
 )

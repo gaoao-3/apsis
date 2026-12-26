@@ -36,6 +36,18 @@ import {
   type HubOrchestratorRoles,
   type HubOrchestratorSettingsState,
 } from "./HubOrchestratorSettings.ts";
+import {
+  HUB_SUPPORTED_RESPONSE_LANGUAGES,
+  applyControlPlaneToPlannerConfig,
+  extractControlPlaneAccountInfo,
+  loadHubControlPlaneSettings,
+  parseFeedPost,
+  parseGeneratedCommitMessage,
+  saveHubControlPlaneSettings,
+  type HubControlPlaneSettingsState,
+  type HubFeedPost,
+  type HubGeneratedCommitMessage,
+} from "./HubControlPlaneSettings.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
 import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
 import {
@@ -316,6 +328,44 @@ export class AgyHubSessionManager {
     return this.getOrchestratorSettingsState(false);
   }
 
+  async getControlPlaneSettingsState(): Promise<HubControlPlaneSettingsState> {
+    const settings = loadHubControlPlaneSettings(this.db);
+    const alive = await this.client.checkHealth().catch(() => false);
+    if (!alive) {
+      return {
+        hubConnected: false,
+        settings,
+        availableCreditsCount: 0,
+        availablePromptCredits: null,
+        availableFlowCredits: null,
+        planName: null,
+        userTierName: null,
+        sandboxAvailable: null,
+        supportedLanguages: HUB_SUPPORTED_RESPONSE_LANGUAGES,
+      };
+    }
+    const [userStatus, serverCfg] = await Promise.all([
+      this.client.getUserStatus().catch(() => null),
+      this.client.getServerConfiguration().catch(() => null),
+    ]);
+    const info = extractControlPlaneAccountInfo(userStatus, serverCfg);
+    return {
+      hubConnected: true,
+      settings,
+      ...info,
+      supportedLanguages: HUB_SUPPORTED_RESPONSE_LANGUAGES,
+    };
+  }
+
+  async updateControlPlaneSettings(patch: {
+    readonly useAiCredits?: boolean;
+    readonly responseLanguage?: string | null;
+    readonly queuedMessageDeliveryStrategy?: string | null;
+  }): Promise<HubControlPlaneSettingsState> {
+    saveHubControlPlaneSettings(this.db, patch);
+    return this.getControlPlaneSettingsState();
+  }
+
   getModes(): readonly { id: string; name?: string; description?: string }[] {
     return [
       { id: "default", name: "监督询问", description: "遇到权限请求时弹窗确认，提问交由你回答" },
@@ -415,11 +465,15 @@ export class AgyHubSessionManager {
     }
 
     if (isBusy && input.mode === "auto") {
-      // Queue follow-up locally so turns never collide in hub; flushed when idle.
-      const q = this.localQueues.get(threadId) ?? [];
-      q.push({ text: input.text, attachments });
-      this.localQueues.set(threadId, q);
-      return { disposition: "queued", message: userMsg };
+      const cpSettings = loadHubControlPlaneSettings(this.db);
+      if (cpSettings.queuedMessageDeliveryStrategy !== "steer") {
+        // Queue follow-up locally so turns never collide in hub; flushed when idle.
+        const q = this.localQueues.get(threadId) ?? [];
+        q.push({ text: input.text, attachments });
+        this.localQueues.set(threadId, q);
+        return { disposition: "queued", message: userMsg };
+      }
+      // Strategy === "steer": fall through and dispatch directly to Hub as steering turn.
     }
 
     // For mode === "steer" while busy (or idle "started"), dispatch directly to hub.
@@ -534,12 +588,16 @@ export class AgyHubSessionManager {
     this.broadcastShellSnapshot();
 
     try {
-      const plannerConfig: Record<string, unknown> = {
-        planModel,
-        ...(dispatch.executionModel
-          ? { planExecuteConfig: { executionModel: dispatch.executionModel } }
-          : {}),
-      };
+      const cpSettings = loadHubControlPlaneSettings(this.db);
+      const plannerConfig = applyControlPlaneToPlannerConfig(
+        {
+          planModel,
+          ...(dispatch.executionModel
+            ? { planExecuteConfig: { executionModel: dispatch.executionModel } }
+            : {}),
+        },
+        cpSettings,
+      );
       const res = await this.client.sendUserCascadeMessage({
         cascadeId,
         items: promptItems,
@@ -1153,13 +1211,15 @@ export class AgyHubSessionManager {
     sourceThreadId: string,
     targetCwd: string,
     upToMessageId?: string | null,
+    opts?: { readonly useHubNewWorktree?: boolean },
   ): Promise<string | null> {
     const source = this.db.getThreadSummary(sourceThreadId);
     if (!source || !source.agySessionId || !this.isHubChannelId(source.channelId)) return null;
 
-    // Worktree forks change cwd; Hub ForkConversation(targetForkWorkspace=1) stays bound to source cwd.
+    const useHubNewWorktree = opts?.useHubNewWorktree === true;
+    // Worktree forks created by Apsis change cwd; Hub ForkConversation(targetForkWorkspace=1) stays bound to source cwd.
     const sourceRoot = path.resolve(source.worktreePath || source.cwd);
-    if (path.resolve(targetCwd) !== sourceRoot) return null;
+    if (!useHubNewWorktree && path.resolve(targetCwd) !== sourceRoot) return null;
 
     const cascadeId = source.agySessionId;
     const sub = this.getOrCreateSubscription(cascadeId, sourceThreadId);
@@ -1201,7 +1261,7 @@ export class AgyHubSessionManager {
     const res = await this.client.forkConversation({
       sourceCascadeId: cascadeId,
       forkAtStepIndex,
-      targetForkWorkspace: 1,
+      targetForkWorkspace: useHubNewWorktree ? 2 : 1,
     });
     const newCascadeId = asStr(res.newCascadeId);
     return newCascadeId;
@@ -1216,6 +1276,34 @@ export class AgyHubSessionManager {
     const sub = this.getOrCreateSubscription(cascadeId, threadId);
     sub.threadIds.add(threadId);
     await this.ensureHubReducerLoaded(sub, cascadeId);
+    // If Hub forked into a new worktree (targetForkWorkspace=2), bind thread cwd/worktreePath from Hub metadata.
+    try {
+      const all = await this.client.getAllCascadeTrajectories();
+      const summaries = asObj(all.trajectorySummaries);
+      const sumObj = summaries ? asObj(summaries[cascadeId]) : null;
+      const wss = Array.isArray(sumObj?.workspaces) ? sumObj.workspaces : [];
+      const ws0 = wss.length > 0 ? asObj(wss[0]) : null;
+      const uri = ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null;
+      if (uri) {
+        const resolvedCwd = uri.startsWith("file://") ? decodeURIComponent(uri.slice(7)) : uri;
+        const cur = this.db.getThreadSummary(threadId);
+        if (
+          cur &&
+          resolvedCwd &&
+          fs.existsSync(resolvedCwd) &&
+          path.resolve(resolvedCwd) !== path.resolve(cur.worktreePath || cur.cwd)
+        ) {
+          const branch = asStr(ws0?.branchName) ?? cur.branch;
+          this.db.updateThread(threadId, {
+            cwd: resolvedCwd,
+            worktreePath: resolvedCwd,
+            branch,
+          });
+        }
+      }
+    } catch {
+      // Best-effort worktree binding; falls back to existing thread cwd.
+    }
     const proj = this.projectTurnsForThread(sub.reducer, threadId);
     const knownIds = new Set<string>();
     let count = 0;
@@ -1514,7 +1602,22 @@ export class AgyHubSessionManager {
           this.lastSyncedHubTitles.set(thread.id, title);
         }
       }
-      if (thread.archivedAt && thread.status !== "error") {
+      // Bidirectional Hub annotations sync: mirror pinned / archived states from Hub Web/CLI.
+      if (typeof annotations.pinned === "boolean") {
+        const isPinned = thread.pinnedAt !== null;
+        if (annotations.pinned && !isPinned) {
+          this.db.updateThread(thread.id, { pinnedAt: new Date().toISOString() });
+        } else if (!annotations.pinned && isPinned) {
+          this.db.updateThread(thread.id, { pinnedAt: null });
+        }
+      }
+      if (typeof annotations.archived === "boolean") {
+        if (annotations.archived && !thread.archivedAt) {
+          this.db.updateThread(thread.id, { archivedAt: new Date().toISOString() });
+        } else if (!annotations.archived && thread.archivedAt && thread.status !== "error") {
+          this.db.updateThread(thread.id, { archivedAt: null });
+        }
+      } else if (thread.archivedAt && thread.status !== "error") {
         // Hub re-activated this summary -> unarchive in sidebar.
         this.db.updateThread(thread.id, { archivedAt: null });
       }
@@ -2520,6 +2623,122 @@ export class AgyHubSessionManager {
     }));
     this.broadcastShellSnapshot();
     return { ...res, state };
+  }
+
+  // ---- Milestone 4: Bidirectional Annotations, AI Feed Posts (`GetFeedPost`) & AI Commit Message ----
+
+  private readonly feedPostCache = new Map<
+    string,
+    { readonly stepCount: number; readonly atMs: number; readonly post: HubFeedPost | null }
+  >();
+
+  async syncThreadAnnotationsToHub(
+    threadId: string,
+    patch: {
+      readonly title?: string;
+      readonly pinned?: boolean;
+      readonly archived?: boolean;
+      readonly starred?: boolean;
+      readonly tags?: readonly string[];
+    },
+  ): Promise<boolean> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || !summary.agySessionId || !this.isHubChannelId(summary.channelId)) return false;
+    const annotations: Record<string, unknown> = {};
+    if (patch.title !== undefined && patch.title.trim().length > 0) annotations.title = patch.title.trim();
+    if (patch.pinned !== undefined) annotations.pinned = patch.pinned;
+    if (patch.archived !== undefined) annotations.archived = patch.archived;
+    if (patch.starred !== undefined) annotations.starred = patch.starred;
+    if (patch.tags !== undefined) annotations.tags = [...patch.tags];
+    if (Object.keys(annotations).length === 0) return false;
+    try {
+      await this.client.updateConversationAnnotations({
+        cascadeId: summary.agySessionId,
+        cascadeIds: [summary.agySessionId],
+        annotations,
+        mergeAnnotations: true,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async getHubFeedPost(threadId: string, force = false): Promise<HubFeedPost | null> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || !summary.agySessionId || !this.isHubChannelId(summary.channelId)) return null;
+    const cascadeId = summary.agySessionId;
+    const sub = this.subscriptions.get(cascadeId);
+    const knownSteps = sub?.reducer.totalSteps ?? 0;
+    const cached = this.feedPostCache.get(cascadeId);
+    const now = Date.now();
+    if (
+      !force &&
+      cached &&
+      now - cached.atMs < 30_000 &&
+      (knownSteps === 0 || cached.stepCount >= knownSteps)
+    ) {
+      return cached.post;
+    }
+    const alive = await this.client.checkHealth().catch(() => false);
+    if (!alive) return cached?.post ?? null;
+    try {
+      const raw = await this.client.getFeedPost(cascadeId);
+      const parsed = parseFeedPost(raw, threadId, cascadeId, new Date(now).toISOString());
+      this.feedPostCache.set(cascadeId, {
+        stepCount: parsed?.stepCount ?? knownSteps,
+        atMs: now,
+        post: parsed,
+      });
+      return parsed;
+    } catch {
+      return cached?.post ?? null;
+    }
+  }
+
+  async markHubFeedDone(threadId: string): Promise<{ readonly ok: true }> {
+    const summary = this.requireHubSummary(threadId);
+    const nowSec = Math.floor(Date.now() / 1000);
+    await this.client.updateConversationAnnotations({
+      cascadeId: summary.agySessionId,
+      cascadeIds: [summary.agySessionId],
+      annotations: {
+        inboxResolvedAt: { seconds: String(nowSec), nanos: 0 },
+      },
+      mergeAnnotations: true,
+    });
+    this.feedPostCache.delete(summary.agySessionId);
+    return { ok: true };
+  }
+
+  async getHubFeedBatch(limit = 8): Promise<{ readonly hubConnected: boolean; readonly posts: readonly HubFeedPost[] }> {
+    const alive = await this.client.checkHealth().catch(() => false);
+    if (!alive) return { hubConnected: false, posts: [] };
+    const safeLimit = Math.max(1, Math.min(20, Math.round(limit)));
+    const hubThreads = this.db
+      .listThreadSummaries(false)
+      .filter((t) => this.isHubChannelId(t.channelId) && Boolean(t.agySessionId))
+      .slice(0, safeLimit);
+    const results = await Promise.all(
+      hubThreads.map((t) => this.getHubFeedPost(t.id, false).catch(() => null)),
+    );
+    return {
+      hubConnected: true,
+      posts: results.filter((p): p is HubFeedPost => p !== null),
+    };
+  }
+
+  async generateHubCommitMessage(repoRoot: string): Promise<HubGeneratedCommitMessage> {
+    const cleanRoot = repoRoot.trim();
+    if (!cleanRoot) throw new Error("缺少 Git 仓库目录");
+    const alive = await this.client.checkHealth().catch(() => false);
+    if (!alive) throw new Error("Antigravity Hub 未运行，无法生成 AI 提交说明");
+    const raw = await this.client.generateCommitMessage(cleanRoot);
+    const parsed = parseGeneratedCommitMessage(raw);
+    if (!parsed) {
+      throw new Error("当前工作区暂无可用于生成提交说明的变更");
+    }
+    return parsed;
   }
 
   async previewRevertToMessage(

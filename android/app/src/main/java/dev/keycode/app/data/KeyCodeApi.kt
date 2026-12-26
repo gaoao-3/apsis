@@ -1918,6 +1918,7 @@ class KeyCodeApi {
         upToMessageId: String? = null,
         title: String? = null,
         createWorktree: Boolean = false,
+        hubNewWorktree: Boolean = false,
         branchName: String? = null,
         worktreeOptions: WorktreeCreateOptions? = null,
     ): ForkThreadResponse {
@@ -1925,8 +1926,9 @@ class KeyCodeApi {
             if (!upToMessageId.isNullOrBlank()) put("upToMessageId", JsonPrimitive(upToMessageId))
             if (!title.isNullOrBlank()) put("title", JsonPrimitive(title.trim()))
             if (createWorktree) put("createWorktree", JsonPrimitive(true))
+            if (hubNewWorktree) put("hubNewWorktree", JsonPrimitive(true))
             if (!branchName.isNullOrBlank()) put("branchName", JsonPrimitive(branchName.trim()))
-            if (createWorktree && worktreeOptions != null) {
+            if (createWorktree && !hubNewWorktree && worktreeOptions != null) {
                 if (!worktreeOptions.baseRef.isNullOrBlank()) {
                     put("baseRef", JsonPrimitive(worktreeOptions.baseRef.trim()))
                 }
@@ -1943,7 +1945,7 @@ class KeyCodeApi {
             "POST",
             "/api/threads/$threadId/fork",
             body.toString(),
-            longOp = createWorktree,
+            longOp = createWorktree || hubNewWorktree,
         )
     }
 
@@ -2483,9 +2485,27 @@ class KeyCodeApi {
     suspend fun updateHubGlobalPermissionPreset(
         creds: ConnectionCredentials,
         globalPreset: String,
+    ): HubPermissionsState = updateHubPermissions(creds = creds, globalPreset = globalPreset)
+
+    suspend fun updateHubPermissions(
+        creds: ConnectionCredentials,
+        globalPreset: String? = null,
+        artifactReviewMode: String? = null,
+        grants: HubPermissionGrantsConfig? = null,
     ): HubPermissionsState {
         val payload = buildJsonObject {
-            put("globalPreset", JsonPrimitive(globalPreset))
+            if (!globalPreset.isNullOrBlank()) put("globalPreset", JsonPrimitive(globalPreset))
+            if (!artifactReviewMode.isNullOrBlank()) put("artifactReviewMode", JsonPrimitive(artifactReviewMode))
+            if (grants != null) {
+                put(
+                    "grants",
+                    buildJsonObject {
+                        put("allow", buildJsonArray { grants.allow.forEach { add(JsonPrimitive(it)) } })
+                        put("deny", buildJsonArray { grants.deny.forEach { add(JsonPrimitive(it)) } })
+                        put("ask", buildJsonArray { grants.ask.forEach { add(JsonPrimitive(it)) } })
+                    },
+                )
+            }
         }
         return request(
             creds.baseUrl,
@@ -3028,6 +3048,146 @@ class KeyCodeApi {
             payload.toString(),
         )
     }
+
+    // --- Milestone 4: Hub Control Plane, 20K Token Base, Build-with-Google, Diagnostics, AI Feed & Commit ---
+
+    suspend fun fetchHubControlPlaneSettings(
+        creds: ConnectionCredentials,
+    ): HubControlPlaneSettingsState =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/hub/control-plane",
+            fastRead = true,
+        )
+
+    suspend fun updateHubControlPlaneSettings(
+        creds: ConnectionCredentials,
+        useAiCredits: Boolean? = null,
+        responseLanguage: String? = null,
+        queuedMessageDeliveryStrategy: String? = null,
+    ): HubControlPlaneSettingsState {
+        val payload = buildJsonObject {
+            if (useAiCredits != null) put("useAiCredits", JsonPrimitive(useAiCredits))
+            if (responseLanguage != null) put("responseLanguage", JsonPrimitive(responseLanguage))
+            if (queuedMessageDeliveryStrategy != null) {
+                put("queuedMessageDeliveryStrategy", JsonPrimitive(queuedMessageDeliveryStrategy))
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/antigravity/hub/control-plane",
+            payload.toString(),
+        )
+    }
+
+    suspend fun fetchHubTokenBase(
+        creds: ConnectionCredentials,
+        cwd: String? = null,
+    ): HubTokenBaseAudit {
+        val suffix = if (!cwd.isNullOrBlank()) "?cwd=${enc(cwd)}" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/token-base$suffix",
+            fastRead = true,
+        )
+    }
+
+    suspend fun fetchHubBuildWithGoogle(
+        creds: ConnectionCredentials,
+    ): HubBuildWithGoogleCatalog =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/build-with-google",
+            fastRead = true,
+        )
+
+    suspend fun installHubBuildWithGoogle(
+        creds: ConnectionCredentials,
+        uid: String,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("uid", JsonPrimitive(uid))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/build-with-google/install",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubDiagnostics(
+        creds: ConnectionCredentials,
+    ): HubDiagnosticsSnapshot =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/hub/diagnostics",
+            fastRead = true,
+        )
+
+    suspend fun fetchHubFeedPost(
+        creds: ConnectionCredentials,
+        threadId: String,
+        force: Boolean = false,
+    ): HubFeedPost? {
+        val suffix = if (force) "?force=1" else ""
+        return request<HubFeedPostResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/feed-post$suffix",
+            fastRead = !force,
+        ).post
+    }
+
+    suspend fun markHubFeedDone(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/feed-done",
+            "{}",
+        )
+
+    suspend fun fetchHubFeedBatch(
+        creds: ConnectionCredentials,
+        limit: Int = 8,
+    ): HubFeedBatchResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/hub/feed?limit=$limit",
+            fastRead = true,
+        )
+
+    suspend fun generateGitCommitMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubGeneratedCommitMessage =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/git/generate-commit-message",
+            "{}",
+            longOp = true,
+        )
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

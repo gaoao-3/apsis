@@ -169,6 +169,7 @@ internal fun HubMarketplaceTabContent(
     loading: Boolean,
     errorMsg: String?,
     mutatingIds: Set<String>,
+    buildWithGoogleHeader: (@Composable () -> Unit)? = null,
     onRetry: () -> Unit,
     onInstallOrUpgrade: (HubMarketplaceItem) -> Unit,
     onOpenDetail: (HubMarketplaceItem) -> Unit,
@@ -284,6 +285,12 @@ internal fun HubMarketplaceTabContent(
                         onOpenCustomMarketplaces()
                     },
                 )
+            }
+        }
+
+        if (buildWithGoogleHeader != null) {
+            item(key = "mp-build-with-google") {
+                buildWithGoogleHeader()
             }
         }
 

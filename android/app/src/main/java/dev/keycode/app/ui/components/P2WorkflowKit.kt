@@ -719,7 +719,8 @@ fun QueuedMessagesStrip(
 fun ForkThreadDialog(
     sourceTitle: String,
     upToMessagePreview: String?,
-    onConfirm: (title: String, createWorktree: Boolean, branchName: String?) -> Unit,
+    isHubThread: Boolean = false,
+    onConfirm: (title: String, createWorktree: Boolean, branchName: String?, hubNewWorktree: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var title by remember(sourceTitle) {
@@ -727,6 +728,7 @@ fun ForkThreadDialog(
         mutableStateOf("$clean (分叉)")
     }
     var createWorktree by remember { mutableStateOf(false) }
+    var useHubNativeWorktree by remember(isHubThread) { mutableStateOf(isHubThread) }
     var branchName by remember(sourceTitle) { mutableStateOf(suggestForkBranchName(sourceTitle)) }
     val palette = LocalKeyCodePalette.current
 
@@ -776,28 +778,63 @@ fun ForkThreadDialog(
                     enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
                     exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
                 ) {
-                    OutlinedTextField(
-                        value = branchName,
-                        onValueChange = { branchName = it },
-                        label = { Text("新分支名") },
-                        singleLine = true,
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Ascii,
-                                autoCorrectEnabled = false,
-                            ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isHubThread) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.well)
+                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Hub 原生 Worktree 分叉",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                    )
+                                    Text(
+                                        text = "由 agy --hub 托管创建工作树并完整保留缓存与轨迹",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                                Switch(
+                                    checked = useHubNativeWorktree,
+                                    onCheckedChange = { useHubNativeWorktree = it },
+                                )
+                            }
+                        }
+                        if (!isHubThread || !useHubNativeWorktree) {
+                            OutlinedTextField(
+                                value = branchName,
+                                onValueChange = { branchName = it },
+                                label = { Text("新分支名") },
+                                singleLine = true,
+                                keyboardOptions =
+                                    KeyboardOptions(
+                                        keyboardType = KeyboardType.Ascii,
+                                        autoCorrectEnabled = false,
+                                    ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
+                    val hubNative = createWorktree && isHubThread && useHubNativeWorktree
                     onConfirm(
                         title.trim().ifBlank { "$sourceTitle (分叉)" },
                         createWorktree,
-                        if (createWorktree) branchName.trim().ifBlank { null } else null,
+                        if (createWorktree && !hubNative) branchName.trim().ifBlank { null } else null,
+                        hubNative,
                     )
                 },
             ) {

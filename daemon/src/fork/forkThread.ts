@@ -14,6 +14,8 @@ export interface ForkThreadInput {
   readonly upToMessageId?: string | null;
   readonly title?: string | null;
   readonly createWorktree?: boolean;
+  /** 优先调用 Antigravity Hub 原生 ForkConversation(targetForkWorkspace=2) 创建隔离 Worktree。 */
+  readonly hubNewWorktree?: boolean;
   readonly worktreesBaseDir?: string;
   readonly branchName?: string | null;
   readonly baseRef?: string | null;
@@ -32,6 +34,7 @@ export interface ForkThreadInput {
         targetCwd: string,
         forkAcpMessageId?: string | null,
         upToMessageId?: string | null,
+        opts?: { readonly useHubNewWorktree?: boolean },
       ) => Promise<string | null>)
     | null;
   /** 允许无 acpMessageId 的截断分叉继续调用 nativeFork（用于 Hub 渠道通过 stepIndex 原生分叉）。 */
@@ -74,7 +77,8 @@ export async function forkThread(
   let worktreeMeta: WorktreeOperationMeta | undefined;
 
   const newThreadId = crypto.randomUUID();
-  if (input.createWorktree) {
+  const deferWorktreeToHub = input.hubNewWorktree === true && source.engine === "agy" && Boolean(input.nativeFork);
+  if (input.createWorktree && !deferWorktreeToHub) {
     if (!input.worktreesBaseDir) {
       throw new Error("未配置 worktrees 目录");
     }
@@ -133,9 +137,10 @@ export async function forkThread(
     const cleanUpToId = input.upToMessageId?.trim() || null;
     let nativeSessionId: string | null = null;
     if (source.engine === "agy" && input.nativeFork) {
+      const forkOpts = deferWorktreeToHub ? { useHubNewWorktree: true } : undefined;
       if (!cleanUpToId) {
         try {
-          nativeSessionId = await input.nativeFork(source.id, targetCwd, null, null);
+          nativeSessionId = await input.nativeFork(source.id, targetCwd, null, null, forkOpts);
         } catch {
           nativeSessionId = null;
         }
@@ -144,7 +149,7 @@ export async function forkThread(
         const acpMsgId = targetMsg?.acpMessageId?.trim() || null;
         if (acpMsgId || input.allowStepForkWithoutAcpId) {
           try {
-            nativeSessionId = await input.nativeFork(source.id, targetCwd, acpMsgId, cleanUpToId);
+            nativeSessionId = await input.nativeFork(source.id, targetCwd, acpMsgId, cleanUpToId, forkOpts);
           } catch {
             nativeSessionId = null;
           }

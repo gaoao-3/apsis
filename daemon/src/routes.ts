@@ -1068,17 +1068,120 @@ export function createApiRouter(ctx: AppContext): Hono {
     const body = (await c.req.json().catch(() => ({}))) as {
       globalPreset?: string;
       preset?: string;
+      artifactReviewMode?: string | null;
+      grants?: { allow?: string[]; deny?: string[]; ask?: string[] } | null;
     };
     try {
-      const permissions = await hubCapsBridge.updateGlobalPermissionPreset(
-        ctx.engines.getHubClient(),
-        body.globalPreset ?? body.preset ?? "",
-      );
+      const permissions = await hubCapsBridge.updatePermissions(ctx.engines.getHubClient(), {
+        preset: body.globalPreset ?? body.preset,
+        artifactReviewMode: body.artifactReviewMode,
+        grants: body.grants,
+      });
       return c.json(permissions);
     } catch (err) {
       return c.json(
-        { error: err instanceof Error ? err.message : "更新 Hub 权限预设失败" },
+        { error: err instanceof Error ? err.message : "更新 Hub 权限设置失败" },
         400,
+      );
+    }
+  });
+
+  // ---- Milestone 4: Hub Control Plane, 20K Token Base, Build-with-Google, Diagnostics & AI Feed ----
+
+  app.get("/api/antigravity/hub/control-plane", async (c) => {
+    try {
+      const state = await ctx.engines.getHubControlPlaneSettings();
+      return c.json(state);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub 控制面配置失败" },
+        502,
+      );
+    }
+  });
+
+  app.put("/api/antigravity/hub/control-plane", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      useAiCredits?: boolean;
+      responseLanguage?: string | null;
+      queuedMessageDeliveryStrategy?: string | null;
+    };
+    try {
+      const state = await ctx.engines.updateHubControlPlaneSettings(body);
+      return c.json(state);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "更新 Hub 控制面配置失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/token-base", async (c) => {
+    const cwd = c.req.query("cwd") ?? c.req.query("workspacePath") ?? null;
+    try {
+      const audit = await hubCapsBridge.getTokenBaseAudit(ctx.engines.getHubClient(), cwd);
+      return c.json(audit);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 20K Token 预算审计失败" },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/build-with-google", async (c) => {
+    try {
+      const catalog = await hubCapsBridge.getBuildWithGoogleCatalog(ctx.engines.getHubClient());
+      return c.json(catalog);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Google 官方插件列表失败" },
+        502,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/build-with-google/install", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { uid?: string; pluginId?: string };
+    try {
+      const res = await hubCapsBridge.installBuildWithGooglePlugin(
+        ctx.engines.getHubClient(),
+        body.uid ?? body.pluginId ?? "",
+      );
+      agyCapabilities.invalidatePluginsCache();
+      ctx.engines.invalidateHubSlashCommands();
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "安装 Google 官方插件失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/hub/diagnostics", async (c) => {
+    try {
+      const diag = await hubCapsBridge.getHubDiagnostics(ctx.engines.getHubClient());
+      return c.json(diag);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub 实时诊断日志失败" },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/hub/feed", async (c) => {
+    const rawLimit = Number(c.req.query("limit") ?? "8");
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 8;
+    try {
+      const feed = await ctx.engines.getHubFeedBatch(limit);
+      return c.json(feed);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Hub AI 动态失败" },
+        502,
       );
     }
   });
@@ -2602,6 +2705,13 @@ export function createApiRouter(ctx: AppContext): Hono {
       }
       ctx.engines.disposeSession(id);
     }
+    if (body.title !== undefined || body.pinned !== undefined || body.archived !== undefined) {
+      void ctx.engines.syncHubThreadAnnotations(id, {
+        ...(body.title?.trim() ? { title: body.title.trim() } : {}),
+        ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
+        ...(body.archived !== undefined ? { archived: body.archived } : {}),
+      });
+    }
     const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
@@ -2990,6 +3100,49 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "结束模型对比失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/feed-post", async (c) => {
+    const id = c.req.param("id");
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    try {
+      const post = await ctx.engines.getHubFeedPost(id, force);
+      return c.json({ post });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 AI 动态建议失败" },
+        502,
+      );
+    }
+  });
+
+  app.post("/api/threads/:id/hub/feed-done", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const res = await ctx.engines.markHubFeedDone(id);
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "标记完成失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/threads/:id/git/generate-commit-message", async (c) => {
+    const id = c.req.param("id");
+    const summary = ctx.db.getThreadSummary(id);
+    if (!summary) return c.json({ error: "会话不存在" }, 404);
+    const repoRoot = summary.worktreePath || summary.cwd;
+    try {
+      const generated = await ctx.engines.generateHubCommitMessage(repoRoot);
+      return c.json(generated);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "生成 AI 提交说明失败" },
+        400,
+      );
     }
   });
 
@@ -4151,6 +4304,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       upToMessageId?: string | null;
       title?: string | null;
       createWorktree?: boolean;
+      hubNewWorktree?: boolean;
       branchName?: string | null;
       baseRef?: string | null;
       startFromOrigin?: boolean;
@@ -4165,6 +4319,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         upToMessageId: body.upToMessageId ?? null,
         title: body.title ?? null,
         createWorktree: body.createWorktree === true,
+        hubNewWorktree: body.hubNewWorktree === true,
         worktreesBaseDir: ctx.config.worktreesDir,
         branchName: body.branchName ?? null,
         baseRef: body.baseRef ?? null,
@@ -4176,8 +4331,8 @@ export function createApiRouter(ctx: AppContext): Hono {
         branchPrefix: body.branchPrefix ?? null,
         runSetupScript: body.runSetupScript,
         allowStepForkWithoutAcpId: ctx.engines.isHubThread(id),
-        nativeFork: async (sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId) =>
-          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId),
+        nativeFork: async (sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId, opts) =>
+          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId, opts),
         hydrateNativeFork: ctx.engines.isHubThread(id)
           ? async (forkedThreadId, nativeSessionId) =>
               ctx.engines.hydrateForkedHubThread(forkedThreadId, nativeSessionId)

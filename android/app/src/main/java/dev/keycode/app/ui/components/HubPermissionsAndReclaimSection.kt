@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AgyStorageReclaimPolicy
 import dev.keycode.app.data.AgyStorageReclaimRunResult
+import dev.keycode.app.data.HubPermissionGrantsConfig
 import dev.keycode.app.data.HubPermissionsState
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.util.Locale
@@ -49,6 +50,8 @@ internal fun HubPermissionsSectionCard(
     loading: Boolean,
     updating: Boolean,
     onSelectPreset: (String) -> Unit,
+    onSelectArtifactReviewMode: ((String) -> Unit)? = null,
+    onUpdateGrants: ((HubPermissionGrantsConfig) -> Unit)? = null,
     onRevokeGrant: (grantId: String, pluginName: String) -> Unit,
     onRefresh: () -> Unit,
 ) {
@@ -168,6 +171,15 @@ internal fun HubPermissionsSectionCard(
                     }
                 }
             }
+        }
+
+        if (onSelectArtifactReviewMode != null && onUpdateGrants != null) {
+            HubGranularPermissionsExtension(
+                permissions = permissions,
+                updating = updating,
+                onSelectArtifactReviewMode = onSelectArtifactReviewMode,
+                onUpdateGrants = onUpdateGrants,
+            )
         }
 
         HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)

@@ -334,6 +334,7 @@ fun AntigravityCapabilitiesSheet(
     var hubDiagnostics by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubDiagnosticsSnapshot?>(null) }
     var diagnosticsLoading by remember { mutableStateOf(false) }
     var diagnosticsReloadNonce by remember { mutableIntStateOf(0) }
+    var showNativeMemorySheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab, cacheKey, controlPlaneReloadNonce) {
         if (activeTab != AgyCapTab.STORAGE && controlPlaneReloadNonce == 0) return@LaunchedEffect
@@ -953,6 +954,7 @@ fun AntigravityCapabilitiesSheet(
                                 tokenBaseAudit = tokenBaseAudit,
                                 tokenBaseLoading = tokenBaseLoading,
                                 onRefreshTokenBase = { tokenBaseReloadNonce++ },
+                                onOpenNativeMemory = if (data.hubConnected) ({ showNativeMemorySheet = true }) else null,
                                 selectedKind = selectedCustomKind,
                                 searchQuery = customSearchQuery,
                                 builtinExpanded = builtinExpanded,
@@ -1634,6 +1636,13 @@ fun AntigravityCapabilitiesSheet(
             onDismiss = { previewingMcpResource = null },
         )
     }
+
+    if (showNativeMemorySheet) {
+        dev.keycode.app.ui.screens.HubNativeMemorySheet(
+            store = store,
+            onDismiss = { showNativeMemorySheet = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2251,6 +2260,7 @@ private fun AgyCustomizationsTabContent(
     tokenBaseAudit: dev.keycode.app.data.HubTokenBaseAudit?,
     tokenBaseLoading: Boolean,
     onRefreshTokenBase: () -> Unit,
+    onOpenNativeMemory: (() -> Unit)? = null,
     selectedKind: String?,
     searchQuery: String,
     builtinExpanded: Boolean,
@@ -2292,6 +2302,41 @@ private fun AgyCustomizationsTabContent(
                 loading = tokenBaseLoading,
                 onRefresh = onRefreshTokenBase,
             )
+        }
+
+        if (onOpenNativeMemory != null) {
+            item(key = "custom-native-memory-entry") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenNativeMemory)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Hub 原生长期记忆库",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "查看、编辑或清理宿主机 Antigravity 跨会话原生记忆",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "打开长期记忆库",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
 
         item(key = "custom-search") {

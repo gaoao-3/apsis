@@ -935,6 +935,75 @@ export class EngineRouter {
     return this.agyHub.ensureHubCascadeForVoice(threadId);
   }
 
+  /** Milestone 6.1: 零 Sidecar 读取当前会话所属 Swarm 蜂群看板快照。 */
+  getHubSwarmSnapshot(threadId: string) {
+    if (!this.agyHub) {
+      return {
+        found: false,
+        coordinatorConvId: null,
+        title: "",
+        headSeq: 0,
+        workingCount: 0,
+        waitingCount: 0,
+        killedCount: 0,
+        narratorState: "absent" as const,
+        overview: null,
+        systemAttention: [],
+        members: [],
+        posts: [],
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    return this.agyHub.getHubSwarmSnapshot(threadId);
+  }
+
+  listHubRecentSwarms(limit = 10) {
+    if (!this.agyHub) return [];
+    return this.agyHub.listHubRecentSwarms(limit);
+  }
+
+  /** Milestone 6.2: Side Question 侧边追问（零缓存污染旁支对话）。 */
+  async listHubSideQuestions(threadId: string) {
+    if (!this.agyHub) return { hubConnected: false, items: [] };
+    return this.agyHub.listHubSideQuestions(threadId);
+  }
+
+  async createHubSideQuestion(threadId: string, question: string, title?: string | null) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.createHubSideQuestion(threadId, question, title);
+  }
+
+  async sendHubSideQuestionMessage(threadId: string, sideId: string, text: string) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.sendHubSideQuestionMessage(threadId, sideId, text);
+  }
+
+  async getHubSideQuestionDetail(threadId: string, sideId: string) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.getHubSideQuestionDetail(threadId, sideId);
+  }
+
+  async deleteHubSideQuestion(threadId: string, sideId: string) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.deleteHubSideQuestion(threadId, sideId);
+  }
+
+  /** Milestone 6.4: 长对话章节导航、产物快照与单文件放弃修改。 */
+  async getHubChapterTitles(threadId: string) {
+    if (!this.agyHub) return { hubConnected: false, chapters: [] };
+    return this.agyHub.getHubChapterTitles(threadId);
+  }
+
+  async getHubArtifactSnapshots(threadId: string) {
+    if (!this.agyHub) return { hubConnected: false, snapshots: [] };
+    return this.agyHub.getHubArtifactSnapshots(threadId);
+  }
+
+  async discardHubFileChanges(threadId: string, filePaths: readonly string[]) {
+    if (!this.agyHub) throw new Error("Antigravity Hub 驱动未启用");
+    return this.agyHub.discardHubFileChanges(threadId, filePaths);
+  }
+
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
     if (!this.isHubThread(threadId) || !this.agyHub) {
       throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");

@@ -679,6 +679,7 @@ internal fun HubMcpResourcePreviewDialog(
     var loading by remember(resource.uri) { mutableStateOf(true) }
     var preview by remember(resource.uri) { mutableStateOf<HubMcpResourcePreview?>(null) }
     var errorMsg by remember(resource.uri) { mutableStateOf<String?>(null) }
+    var openInteractiveApp by remember(resource.uri) { mutableStateOf(false) }
 
     LaunchedEffect(resource.uri, resource.serverName) {
         loading = true
@@ -817,6 +818,18 @@ internal fun HubMcpResourcePreviewDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (resource.isAppUi) {
+                    TextButton(
+                        onClick = { openInteractiveApp = true },
+                    ) {
+                        Text(
+                            "交互打开",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                }
                 TextButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -860,4 +873,12 @@ internal fun HubMcpResourcePreviewDialog(
             }
         },
     )
+
+    if (openInteractiveApp) {
+        dev.keycode.app.ui.screens.HubMcpAppWebViewSheet(
+            store = store,
+            resource = resource,
+            onDismiss = { openInteractiveApp = false },
+        )
+    }
 }

@@ -614,6 +614,14 @@ fun ChatScreen(
     val voiceCallUiState by voiceController.state.collectAsState()
     var showVoiceCallSheet by remember(threadId) { mutableStateOf(false) }
     var voiceHealth by remember(threadId) { mutableStateOf<dev.keycode.app.data.HubVoiceHealthResponse?>(null) }
+
+    // Milestone 6: Engineering Workbench sheets (Swarm / Side Questions / Hub PTY / Chapters / Artifact Snapshots)
+    var showSwarmBoardSheet by remember(threadId) { mutableStateOf(false) }
+    var showSideQuestionSheet by remember(threadId) { mutableStateOf(false) }
+    var sideQuestionDraft by remember(threadId) { mutableStateOf("") }
+    var showHubTerminalSheet by remember(threadId) { mutableStateOf(false) }
+    var showChapterNavigatorSheet by remember(threadId) { mutableStateOf(false) }
+    var showArtifactSnapshotsSheet by remember(threadId) { mutableStateOf(false) }
     LaunchedEffect(showVoiceCallSheet, threadId) {
         if (!showVoiceCallSheet || thread?.channelId != "agy-hub") return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
@@ -1601,6 +1609,22 @@ fun ChatScreen(
                     showVoiceCallSheet = true
                 }) else null,
                 voiceCallActive = voiceCallUiState.isLive,
+                onOpenSwarmBoard = if (thread?.channelId == "agy-hub") ({
+                    showSwarmBoardSheet = true
+                }) else null,
+                onOpenSideQuestions = if (thread?.channelId == "agy-hub") ({
+                    sideQuestionDraft = ""
+                    showSideQuestionSheet = true
+                }) else null,
+                onOpenHubTerminal = if (thread?.channelId == "agy-hub") ({
+                    showHubTerminalSheet = true
+                }) else null,
+                onOpenChapters = if (thread?.channelId == "agy-hub") ({
+                    showChapterNavigatorSheet = true
+                }) else null,
+                onOpenArtifactSnapshots = if (thread?.channelId == "agy-hub") ({
+                    showArtifactSnapshotsSheet = true
+                }) else null,
                 onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
@@ -1636,6 +1660,79 @@ fun ChatScreen(
             onSendText = { voiceController.sendTextTranscript(it) },
             onMinimize = { showVoiceCallSheet = false },
             onDismiss = { showVoiceCallSheet = false },
+        )
+    }
+
+    if (showSwarmBoardSheet && thread?.channelId == "agy-hub") {
+        HubSwarmBoardSheet(
+            store = store,
+            threadId = threadId,
+            onOpenMemberTranscript = { member ->
+                showSwarmBoardSheet = false
+                if (member.conversationId.isNotBlank()) {
+                    openSubagentSheet(member.conversationId)
+                }
+            },
+            onDismiss = { showSwarmBoardSheet = false },
+        )
+    }
+
+    if (showSideQuestionSheet && thread?.channelId == "agy-hub") {
+        HubSideQuestionSheet(
+            store = store,
+            threadId = threadId,
+            initialDraft = sideQuestionDraft,
+            onInsertToMainComposer = { snippet ->
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n\n$snippet"
+            },
+            onDismiss = { showSideQuestionSheet = false },
+        )
+    }
+
+    if (showHubTerminalSheet && thread?.channelId == "agy-hub") {
+        HubTerminalSheet(
+            store = store,
+            threadId = threadId,
+            onQuoteToChat = { snippet ->
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
+            },
+            onAskSideQuestion = { prompt ->
+                sideQuestionDraft = prompt
+                showSideQuestionSheet = true
+            },
+            onDismiss = { showHubTerminalSheet = false },
+        )
+    }
+
+    if (showChapterNavigatorSheet && thread?.channelId == "agy-hub") {
+        HubChapterNavigatorSheet(
+            store = store,
+            threadId = threadId,
+            onJumpToMessageId = { targetMsgId ->
+                val idx = timelineItems.indexOfFirst { item ->
+                    when (item) {
+                        is ChatTimelineItem.UserMessage -> item.message.id == targetMsgId
+                        is ChatTimelineItem.AssistantTurn -> item.id == targetMsgId || item.steps.any { it.id == targetMsgId }
+                        else -> false
+                    }
+                }
+                if (idx >= 0) {
+                    val headerOffset = if (hasMoreHistory) 1 else 0
+                    stickToBottom = false
+                    scope.launch {
+                        listState.animateScrollToItem(idx + headerOffset)
+                    }
+                }
+            },
+            onDismiss = { showChapterNavigatorSheet = false },
+        )
+    }
+
+    if (showArtifactSnapshotsSheet && thread?.channelId == "agy-hub") {
+        HubArtifactSnapshotsSheet(
+            store = store,
+            threadId = threadId,
+            onDismiss = { showArtifactSnapshotsSheet = false },
         )
     }
 

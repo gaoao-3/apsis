@@ -30,12 +30,16 @@ import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -203,6 +207,11 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenBattleMode: (() -> Unit)? = null,
     onOpenVoiceCall: (() -> Unit)? = null,
     voiceCallActive: Boolean = false,
+    onOpenSwarmBoard: (() -> Unit)? = null,
+    onOpenSideQuestions: (() -> Unit)? = null,
+    onOpenHubTerminal: (() -> Unit)? = null,
+    onOpenChapters: (() -> Unit)? = null,
+    onOpenArtifactSnapshots: (() -> Unit)? = null,
     onOpenAgyCapabilities: () -> Unit,
     onReturnHome: () -> Unit,
 ) {
@@ -362,6 +371,66 @@ fun ChatWorkspaceExtensionOverlay(
                             onClick = {
                                 onDismiss()
                                 onOpenVoiceCall()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenSwarmBoard != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "蜂群看板",
+                            iconVector = Icons.Rounded.Groups,
+                            onClick = {
+                                onDismiss()
+                                onOpenSwarmBoard()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenSideQuestions != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "侧边追问",
+                            iconVector = Icons.Rounded.Forum,
+                            onClick = {
+                                onDismiss()
+                                onOpenSideQuestions()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenHubTerminal != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "Hub PTY",
+                            iconVector = Icons.Rounded.Terminal,
+                            onClick = {
+                                onDismiss()
+                                onOpenHubTerminal()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenChapters != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "章节目录",
+                            iconVector = Icons.Rounded.MenuBook,
+                            onClick = {
+                                onDismiss()
+                                onOpenChapters()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenArtifactSnapshots != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "产物快照",
+                            iconVector = Icons.Rounded.History,
+                            onClick = {
+                                onDismiss()
+                                onOpenArtifactSnapshots()
                             },
                         ),
                     )

@@ -2640,3 +2640,255 @@ data class HubVoiceHealthResponse(
     val voices: List<HubVoicePresetDto> = emptyList(),
     val defaultVoice: String = "Fola",
 )
+
+// --- Milestone 6: Engineering Workbench (Swarm, Side Question, PTY Terminal, MCP Apps, Native Memory, Chapters, Snapshots) ---
+
+@Immutable
+@Serializable
+data class SwarmMemberInfo(
+    val name: String = "",
+    val conversationId: String = "",
+    val model: String? = null,
+    val role: String = "worker",
+    val status: String = "waiting", // working | waiting | killed | stuck | error | quota
+    val wakeMode: String? = null,
+    val unreadCount: Int = 0,
+    val lastReadSeq: Int = 0,
+    val stepCount: Int = 0,
+    val activity: String? = null,
+    val lastError: String? = null,
+    val killed: Boolean = false,
+    val updatedAtMs: Long? = null,
+)
+
+@Immutable
+@Serializable
+data class SwarmBoardPost(
+    val seq: Int = 0,
+    val agent: String = "",
+    val text: String = "",
+    val time: String? = null,
+    val mentions: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class SwarmAttentionItem(
+    val id: String = "",
+    val kind: String = "fyi",
+    val severity: String = "med",
+    val title: String = "",
+    val why: String = "",
+    val targetMember: String? = null,
+    val targetSeq: Int? = null,
+)
+
+@Immutable
+@Serializable
+data class SwarmWorkstreamItem(
+    val id: String = "",
+    val title: String = "",
+    val owners: List<String> = emptyList(),
+    val state: String = "active",
+    val note: String = "",
+)
+
+@Immutable
+@Serializable
+data class SwarmOverviewData(
+    val headline: String = "",
+    val phaseLabel: String? = null,
+    val phaseIndex: Int? = null,
+    val phaseTotal: Int? = null,
+    val asOfSeq: Int = 0,
+    val updatedAt: String? = null,
+    val attention: List<SwarmAttentionItem> = emptyList(),
+    val workstreams: List<SwarmWorkstreamItem> = emptyList(),
+    val milestones: List<String> = emptyList(),
+    val risks: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class SwarmSnapshot(
+    val found: Boolean = false,
+    val coordinatorConvId: String? = null,
+    val title: String = "",
+    val headSeq: Int = 0,
+    val workingCount: Int = 0,
+    val waitingCount: Int = 0,
+    val killedCount: Int = 0,
+    val narratorState: String = "absent",
+    val overview: SwarmOverviewData? = null,
+    val systemAttention: List<SwarmAttentionItem> = emptyList(),
+    val members: List<SwarmMemberInfo> = emptyList(),
+    val posts: List<SwarmBoardPost> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class SwarmSummaryBrief(
+    val coordinatorConvId: String = "",
+    val title: String = "",
+    val headSeq: Int = 0,
+    val memberCount: Int = 0,
+    val workingCount: Int = 0,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class SwarmsListResponse(
+    val swarms: List<SwarmSummaryBrief> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubSideQuestionMessage(
+    val id: String = "",
+    val role: String = "user",
+    val text: String = "",
+    val thinking: String? = null,
+    val createdAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubSideQuestionItem(
+    val sideId: String = "",
+    val title: String = "",
+    val status: String = "idle",
+    val messageCount: Int = 0,
+    val lastAssistantPreview: String = "",
+    val messages: List<HubSideQuestionMessage> = emptyList(),
+)
+
+@Serializable
+data class HubSideQuestionsListResponse(
+    val hubConnected: Boolean = false,
+    val items: List<HubSideQuestionItem> = emptyList(),
+)
+
+@Serializable
+data class HubSideQuestionDetailResponse(
+    val sideId: String = "",
+    val title: String = "",
+    val status: String = "idle",
+    val messages: List<HubSideQuestionMessage> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubTerminalInfo(
+    val terminalId: String = "",
+    val pid: Int? = null,
+    val title: String = "Hub PTY",
+    val cwd: String? = null,
+    val conversationId: String? = null,
+    val workspaceUri: String? = null,
+    val running: Boolean = true,
+    val exitCode: Int? = null,
+)
+
+@Serializable
+data class HubTerminalsListResponse(
+    val hubConnected: Boolean = false,
+    val terminals: List<HubTerminalInfo> = emptyList(),
+)
+
+@Serializable
+data class HubTerminalCreateResponse(
+    val terminal: HubTerminalInfo,
+)
+
+@Immutable
+@Serializable
+data class HubMcpAppToolResult(
+    val callToolResultJson: String = "{}",
+)
+
+@Immutable
+@Serializable
+data class HubMcpAppResourceHtml(
+    val serverName: String = "",
+    val uri: String = "",
+    val html: String = "",
+    val mimeType: String = "text/html",
+    val metaJson: String? = null,
+    val serverOrigin: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubNativeMemoryItem(
+    val scope: String = "global",
+    val path: String = "",
+    val title: String = "",
+    val sizeBytes: Int = 0,
+    val etag: String? = null,
+    val updatedAt: String? = null,
+    val content: String? = null,
+)
+
+@Serializable
+data class HubNativeMemoriesListResponse(
+    val hubConnected: Boolean = false,
+    val memoryRoot: String? = null,
+    val items: List<HubNativeMemoryItem> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubNativeMemoryDetail(
+    val scope: String = "global",
+    val path: String = "",
+    val content: String = "",
+    val etag: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class HubNativeMemoryPutResponse(
+    val ok: Boolean = true,
+    val etag: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubChapterTitleItem(
+    val index: Int = 1,
+    val title: String = "",
+    val startStepIndex: Int = 0,
+    val endStepIndex: Int = 0,
+    val messageId: String? = null,
+    val preview: String = "",
+)
+
+@Serializable
+data class HubChaptersResponse(
+    val hubConnected: Boolean = false,
+    val chapters: List<HubChapterTitleItem> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubArtifactSnapshotItem(
+    val id: String = "",
+    val uri: String = "",
+    val name: String = "",
+    val stepIndex: Int? = null,
+    val updatedAt: String? = null,
+    val contentPreview: String? = null,
+)
+
+@Serializable
+data class HubArtifactSnapshotsResponse(
+    val hubConnected: Boolean = false,
+    val snapshots: List<HubArtifactSnapshotItem> = emptyList(),
+)
+
+@Serializable
+data class HubDiscardFilesResponse(
+    val ok: Boolean = true,
+    val discardedCount: Int = 0,
+)

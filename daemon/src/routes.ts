@@ -55,6 +55,12 @@ import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import { HubCapabilitiesBridge } from "./agyHub/HubCapabilitiesBridge.ts";
 import { fetchHubVoiceHealth } from "./agyHub/HubVoiceBridge.ts";
+import {
+  closeHubTerminal,
+  createHubTerminal,
+  listHubTerminals,
+  sendHubTerminalInput,
+} from "./agyHub/HubTerminalBridge.ts";
 import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgyAccountLoginService } from "./agy/accountLogin.ts";
@@ -1198,6 +1204,177 @@ export function createApiRouter(ctx: AppContext): Hono {
         { error: err instanceof Error ? err.message : "读取 Hub 语音服务状态失败" },
         502,
       );
+    }
+  });
+
+  // ---- Milestone 6: Swarm Board, PTY Terminals, Interactive MCP Apps & Native Memory CRUD ----
+
+  app.get("/api/antigravity/hub/swarms", (c) => {
+    const rawLimit = Number(c.req.query("limit") ?? "10");
+    const swarms = ctx.engines.listHubRecentSwarms(Number.isFinite(rawLimit) ? rawLimit : 10);
+    return c.json({ swarms });
+  });
+
+  app.post("/api/hub/terminals/:tid/input", async (c) => {
+    const tid = c.req.param("tid");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      data?: string;
+      cols?: number;
+      rows?: number;
+    };
+    try {
+      const res = await sendHubTerminalInput(ctx.engines.getHubClient(), {
+        terminalId: tid,
+        data: body.data,
+        cols: body.cols,
+        rows: body.rows,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "写入终端失败" }, 400);
+    }
+  });
+
+  app.delete("/api/hub/terminals/:tid", async (c) => {
+    const tid = c.req.param("tid");
+    try {
+      const res = await closeHubTerminal(ctx.engines.getHubClient(), tid, true);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "关闭终端失败" }, 400);
+    }
+  });
+
+  app.post("/api/hub/mcp-apps/launch", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      serverName?: string;
+      toolName?: string;
+      argumentsJson?: string;
+      cascadeId?: string;
+    };
+    try {
+      const res = await hubCapsBridge.launchMcpApp(ctx.engines.getHubClient(), {
+        serverName: body.serverName ?? "",
+        toolName: body.toolName ?? "",
+        argumentsJson: body.argumentsJson,
+        cascadeId: body.cascadeId,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "启动 MCP App 失败" }, 400);
+    }
+  });
+
+  app.post("/api/hub/mcp-apps/call-tool", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      serverName?: string;
+      toolName?: string;
+      argumentsJson?: string;
+      cascadeId?: string;
+      appResourceUri?: string;
+    };
+    try {
+      const res = await hubCapsBridge.callMcpAppTool(ctx.engines.getHubClient(), {
+        serverName: body.serverName ?? "",
+        toolName: body.toolName ?? "",
+        argumentsJson: body.argumentsJson,
+        cascadeId: body.cascadeId,
+        appResourceUri: body.appResourceUri,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "调用 MCP App 工具失败" }, 400);
+    }
+  });
+
+  app.get("/api/hub/mcp-apps/resource", async (c) => {
+    const serverName = c.req.query("serverName") ?? "";
+    const uri = c.req.query("uri") ?? "";
+    if (!serverName.trim() || !uri.trim()) {
+      return c.json({ error: "缺少 serverName 或 uri" }, 400);
+    }
+    try {
+      const res = await hubCapsBridge.getMcpAppResourceHtml(ctx.engines.getHubClient(), {
+        serverName: serverName.trim(),
+        uri: uri.trim(),
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取 MCP App HTML 失败" }, 502);
+    }
+  });
+
+  app.get("/api/hub/native-memories", async (c) => {
+    const scope = c.req.query("scope")?.trim() || undefined;
+    try {
+      const res = await hubCapsBridge.listNativeMemories(ctx.engines.getHubClient(), scope);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取原生记忆列表失败" }, 502);
+    }
+  });
+
+  app.get("/api/hub/native-memories/item", async (c) => {
+    const scope = c.req.query("scope")?.trim() ?? "global";
+    const memPath = c.req.query("path")?.trim() ?? "";
+    if (!memPath) return c.json({ error: "缺少 path 参数" }, 400);
+    try {
+      const res = await hubCapsBridge.getNativeMemoryItem(ctx.engines.getHubClient(), scope, memPath);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取记忆内容失败" }, 502);
+    }
+  });
+
+  app.put("/api/hub/native-memories/item", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      scope?: string;
+      path?: string;
+      content?: string;
+      expectedEtag?: string;
+    };
+    if (!body.path?.trim()) return c.json({ error: "缺少记忆路径" }, 400);
+    try {
+      const res = await hubCapsBridge.putNativeMemoryItem(ctx.engines.getHubClient(), {
+        scope: body.scope?.trim() || "global",
+        path: body.path.trim(),
+        content: body.content ?? "",
+        expectedEtag: body.expectedEtag,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "保存记忆失败" }, 400);
+    }
+  });
+
+  app.delete("/api/hub/native-memories/item", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      scope?: string;
+      path?: string;
+      expectedEtag?: string;
+    };
+    const scope = body.scope?.trim() || c.req.query("scope")?.trim() || "global";
+    const memPath = body.path?.trim() || c.req.query("path")?.trim() || "";
+    if (!memPath) return c.json({ error: "缺少记忆路径" }, 400);
+    try {
+      const res = await hubCapsBridge.deleteNativeMemoryItem(ctx.engines.getHubClient(), {
+        scope,
+        path: memPath,
+        expectedEtag: body.expectedEtag,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "删除记忆失败" }, 400);
+    }
+  });
+
+  app.delete("/api/hub/native-memories", async (c) => {
+    const scope = c.req.query("scope")?.trim() || undefined;
+    try {
+      const res = await hubCapsBridge.clearNativeMemories(ctx.engines.getHubClient(), scope);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "清空记忆失败" }, 400);
     }
   });
 
@@ -3158,6 +3335,121 @@ export function createApiRouter(ctx: AppContext): Hono {
         { error: err instanceof Error ? err.message : "生成 AI 提交说明失败" },
         400,
       );
+    }
+  });
+
+  // ---- Milestone 6 Thread-Scoped Workbench Routes (Swarm / Side Questions / PTY / Chapters / Snapshots / Discard) ----
+
+  app.get("/api/threads/:id/hub/swarm", (c) => {
+    const id = c.req.param("id");
+    return c.json(ctx.engines.getHubSwarmSnapshot(id));
+  });
+
+  app.get("/api/threads/:id/hub/side-questions", async (c) => {
+    const id = c.req.param("id");
+    try {
+      return c.json(await ctx.engines.listHubSideQuestions(id));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取侧边追问失败" }, 502);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/side-questions", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { question?: string; title?: string };
+    try {
+      const created = await ctx.engines.createHubSideQuestion(id, body.question ?? "", body.title);
+      return c.json(created, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "发起侧边追问失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/side-questions/:sideId", async (c) => {
+    const id = c.req.param("id");
+    const sideId = c.req.param("sideId");
+    try {
+      return c.json(await ctx.engines.getHubSideQuestionDetail(id, sideId));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取追问详情失败" }, 502);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/side-questions/:sideId/messages", async (c) => {
+    const id = c.req.param("id");
+    const sideId = c.req.param("sideId");
+    const body = (await c.req.json().catch(() => ({}))) as { text?: string };
+    try {
+      return c.json(await ctx.engines.sendHubSideQuestionMessage(id, sideId, body.text ?? ""));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "发送追问消息失败" }, 400);
+    }
+  });
+
+  app.delete("/api/threads/:id/hub/side-questions/:sideId", async (c) => {
+    const id = c.req.param("id");
+    const sideId = c.req.param("sideId");
+    try {
+      return c.json(await ctx.engines.deleteHubSideQuestion(id, sideId));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "删除侧边追问失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/terminals", async (c) => {
+    const id = c.req.param("id");
+    const summary = ctx.db.getThreadSummary(id);
+    try {
+      const list = await listHubTerminals(ctx.engines.getHubClient(), summary?.agySessionId ?? null);
+      return c.json(list);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "获取 Hub 终端列表失败" }, 502);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/terminals", async (c) => {
+    const id = c.req.param("id");
+    const summary = ctx.db.getThreadSummary(id);
+    if (!summary) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { splitFromTerminalId?: string };
+    try {
+      const created = await createHubTerminal(ctx.engines.getHubClient(), {
+        cwd: summary.worktreePath || summary.cwd,
+        conversationId: summary.agySessionId,
+        splitFromTerminalId: body.splitFromTerminalId,
+      });
+      return c.json({ terminal: created }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建 Hub 交互式终端失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/chapters", async (c) => {
+    const id = c.req.param("id");
+    try {
+      return c.json(await ctx.engines.getHubChapterTitles(id));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取对话章节失败" }, 502);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/artifact-snapshots", async (c) => {
+    const id = c.req.param("id");
+    try {
+      return c.json(await ctx.engines.getHubArtifactSnapshots(id));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取产物快照失败" }, 502);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/discard-files", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { paths?: string[]; path?: string };
+    const paths = Array.isArray(body.paths) ? body.paths : body.path ? [body.path] : [];
+    try {
+      return c.json(await ctx.engines.discardHubFileChanges(id, paths));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "放弃文件修改失败" }, 400);
     }
   });
 

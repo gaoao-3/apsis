@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -27,12 +28,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +45,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +115,10 @@ internal fun HubDiffWebSheet(
     var totalDel by remember(request) { mutableStateOf(0) }
 
     val accordionState = remember(request) { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var pendingDiscardPath by remember { mutableStateOf<String?>(null) }
+    var discarding by remember { mutableStateOf(false) }
 
     LaunchedEffect(threadId, request) {
         loading = true
@@ -459,6 +471,30 @@ internal fun HubDiffWebSheet(
                                         deletions = file.deletions,
                                         fontSize = 12.sp,
                                     )
+                                    if (request !is HubDiffRequest.BattleArmDiff) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(palette.dangerSoft)
+                                                .clickable(enabled = !discarding) {
+                                                    pendingDiscardPath = file.path
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                                    contentDescription = "放弃修改",
+                                                    tint = palette.danger,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text("放弃", fontSize = 11.sp, color = palette.danger)
+                                            }
+                                        }
+                                    }
                                     MaterialSymbolPath(
                                         pathData = PATH_CHEVRON_RIGHT,
                                         iconSize = 14.dp,
@@ -489,6 +525,40 @@ internal fun HubDiffWebSheet(
                 }
             }
         }
+    }
+
+    pendingDiscardPath?.let { targetPath ->
+        AlertDialog(
+            onDismissRequest = { if (!discarding) pendingDiscardPath = null },
+            title = { Text("放弃此文件修改？") },
+            text = {
+                Text("将通过 Hub 原生接口撤销工作区中「${targetPath.substringAfterLast('/')}」的未提交改动，无法恢复。")
+            },
+            confirmButton = {
+                Button(
+                    enabled = !discarding,
+                    onClick = {
+                        val creds = store.currentCreds() ?: return@Button
+                        discarding = true
+                        scope.launch {
+                            runCatching {
+                                store.api.discardHubFileChanges(creds, threadId, listOf(targetPath))
+                            }.onSuccess {
+                                loadedFiles = loadedFiles.filterNot { it.path == targetPath }
+                                Toast.makeText(context, "已放弃修改 ${targetPath.substringAfterLast('/')}", Toast.LENGTH_SHORT).show()
+                                pendingDiscardPath = null
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "放弃修改失败", Toast.LENGTH_LONG).show()
+                            }
+                            discarding = false
+                        }
+                    },
+                ) { Text(if (discarding) "撤销中…" else "确认放弃") }
+            },
+            dismissButton = {
+                TextButton(enabled = !discarding, onClick = { pendingDiscardPath = null }) { Text("取消") }
+            },
+        )
     }
 }
 

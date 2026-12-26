@@ -984,6 +984,169 @@ export class HubCapabilitiesBridge {
     return parseHubDiagnostics(diagRes, cfgRes, true);
   }
 
+  // ---- Milestone 6.4: Interactive MCP Apps (`ui://`) & Native Memory CRUD ----
+
+  async launchMcpApp(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly serverName: string;
+      readonly toolName: string;
+      readonly argumentsJson?: string;
+      readonly cascadeId?: string;
+    },
+  ): Promise<{ readonly callToolResultJson: string }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    if (!input.serverName.trim() || !input.toolName.trim()) {
+      throw new Error("缺少 serverName 或 toolName");
+    }
+    const raw = await hubClient.launchMcpApp(input);
+    return { callToolResultJson: asStr(raw.callToolResultJson) ?? "{}" };
+  }
+
+  async callMcpAppTool(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly serverName: string;
+      readonly toolName: string;
+      readonly argumentsJson?: string;
+      readonly cascadeId?: string;
+      readonly appResourceUri?: string;
+    },
+  ): Promise<{ readonly callToolResultJson: string }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    if (!input.serverName.trim() || !input.toolName.trim()) {
+      throw new Error("缺少 serverName 或 toolName");
+    }
+    const raw = await hubClient.callMcpAppTool(input);
+    return { callToolResultJson: asStr(raw.callToolResultJson) ?? "{}" };
+  }
+
+  async getMcpAppResourceHtml(
+    hubClient: HubConnectClient | null,
+    input: { readonly serverName: string; readonly uri: string },
+  ): Promise<{
+    readonly serverName: string;
+    readonly uri: string;
+    readonly html: string;
+    readonly mimeType: string;
+    readonly metaJson: string | null;
+    readonly serverOrigin: string | null;
+  }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const raw = await hubClient.getMcpAppResource(input);
+    return {
+      serverName: input.serverName,
+      uri: input.uri,
+      html: typeof raw.html === "string" ? raw.html : "",
+      mimeType: asStr(raw.mimeType) ?? "text/html",
+      metaJson: asStr(raw.metaJson),
+      serverOrigin: asStr(raw.serverOrigin),
+    };
+  }
+
+  async listNativeMemories(
+    hubClient: HubConnectClient | null,
+    scope?: string,
+  ): Promise<{
+    readonly hubConnected: boolean;
+    readonly memoryRoot: string | null;
+    readonly items: ReadonlyArray<{
+      readonly scope: string;
+      readonly path: string;
+      readonly title: string;
+      readonly sizeBytes: number;
+      readonly etag: string | null;
+      readonly updatedAt: string | null;
+      readonly content: string | null;
+    }>;
+  }> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return { hubConnected: false, memoryRoot: null, items: [] };
+    }
+    const raw = await hubClient.listNativeMemories(scope ? { scope, includeContent: true } : {});
+    const rawItems = Array.isArray(raw.memories)
+      ? raw.memories
+      : Array.isArray(raw.files)
+        ? raw.files
+        : Array.isArray(raw.items)
+          ? raw.items
+          : [];
+    const items = rawItems
+      .map((entry) => {
+        const o = asObj(entry);
+        if (!o) return null;
+        const p = asStr(o.path) ?? asStr(o.relativePath) ?? asStr(o.name);
+        if (!p) return null;
+        const itemScope = asStr(o.scope) ?? scope ?? "global";
+        const content = typeof o.content === "string" ? o.content : null;
+        return {
+          scope: itemScope,
+          path: p,
+          title: p.split("/").pop() ?? p,
+          sizeBytes: typeof o.sizeBytes === "number" ? o.sizeBytes : content ? Buffer.byteLength(content, "utf8") : 0,
+          etag: asStr(o.etag),
+          updatedAt: asStr(o.updatedAt) ?? asStr(o.modifiedAt),
+          content,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    return {
+      hubConnected: true,
+      memoryRoot: asStr(raw.memoryRoot),
+      items,
+    };
+  }
+
+  async getNativeMemoryItem(
+    hubClient: HubConnectClient | null,
+    scope: string,
+    memPath: string,
+  ): Promise<{
+    readonly scope: string;
+    readonly path: string;
+    readonly content: string;
+    readonly etag: string | null;
+    readonly updatedAt: string | null;
+  }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const raw = await hubClient.getNativeMemory({ scope, path: memPath });
+    const obj = asObj(raw.memory) ?? raw;
+    return {
+      scope: asStr(obj.scope) ?? scope,
+      path: asStr(obj.path) ?? memPath,
+      content: typeof obj.content === "string" ? obj.content : "",
+      etag: asStr(obj.etag),
+      updatedAt: asStr(obj.updatedAt),
+    };
+  }
+
+  async putNativeMemoryItem(
+    hubClient: HubConnectClient | null,
+    input: { readonly scope: string; readonly path: string; readonly content: string; readonly expectedEtag?: string },
+  ): Promise<{ readonly ok: true; readonly etag: string | null }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const raw = await hubClient.putNativeMemory(input);
+    return { ok: true, etag: asStr(raw.etag) ?? asStr(asObj(raw.memory)?.etag) };
+  }
+
+  async deleteNativeMemoryItem(
+    hubClient: HubConnectClient | null,
+    input: { readonly scope: string; readonly path: string; readonly expectedEtag?: string },
+  ): Promise<{ readonly ok: true }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.deleteNativeMemory(input);
+    return { ok: true };
+  }
+
+  async clearNativeMemories(
+    hubClient: HubConnectClient | null,
+    scope?: string,
+  ): Promise<{ readonly ok: true }> {
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    await hubClient.clearNativeMemories(scope ? { scope } : {});
+    return { ok: true };
+  }
+
   async revokePluginGrant(
     hubClient: HubConnectClient | null,
     input: Record<string, unknown>,

@@ -48,6 +48,12 @@ import {
   type HubFeedPost,
   type HubGeneratedCommitMessage,
 } from "./HubControlPlaneSettings.ts";
+import {
+  listRecentSwarms,
+  readSwarmSnapshotForConversation,
+  type SwarmSnapshot,
+  type SwarmSummaryBrief,
+} from "./HubSwarmReader.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
 import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
 import {
@@ -3018,6 +3024,408 @@ export class AgyHubSessionManager {
     this.ensureSubscribed(sub);
     const hubBaseUrl = await this.client.getEndpointBaseUrl();
     return { cascadeId, hubBaseUrl };
+  }
+
+  // ---- Milestone 6: Swarm Board, Side Questions, Chapters, Artifact Snapshots & Discard ----
+
+  getHubSwarmSnapshot(threadId: string): SwarmSnapshot {
+    const summary = this.db.getThreadSummary(threadId);
+    const cascadeId = summary?.agySessionId ?? "";
+    return readSwarmSnapshotForConversation(cascadeId);
+  }
+
+  listHubRecentSwarms(limit = 10): SwarmSummaryBrief[] {
+    return listRecentSwarms({ limit });
+  }
+
+  private extractSideQuestionTurns(rawTrajectory: Record<string, unknown>): {
+    readonly status: "running" | "idle" | "error";
+    readonly messages: ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly thinking: string | null;
+      readonly createdAt: string | null;
+    }>;
+  } {
+    const traj = asObj(rawTrajectory.trajectory) ?? rawTrajectory;
+    const rawStatus = (asStr(rawTrajectory.status) ?? asStr(traj.status) ?? "").toUpperCase();
+    const status: "running" | "idle" | "error" =
+      rawStatus.includes("RUNNING")
+        ? "running"
+        : rawStatus.includes("ERROR") || rawStatus.includes("FAIL")
+          ? "error"
+          : "idle";
+    const steps = Array.isArray(traj.steps) ? traj.steps : [];
+    const messages: Array<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly thinking: string | null;
+      readonly createdAt: string | null;
+    }> = [];
+
+    for (let i = 0; i < steps.length; i++) {
+      const st = asObj(steps[i]);
+      if (!st) continue;
+      const meta = asObj(st.metadata);
+      const createdAt = asStr(meta?.createdAt);
+      const userInput = asObj(st.userInput);
+      if (userInput) {
+        const items = Array.isArray(userInput.items) ? userInput.items : [];
+        const text =
+          asStr(userInput.userResponse) ??
+          items
+            .map((it) => asStr(asObj(it)?.text) ?? "")
+            .filter(Boolean)
+            .join("\n");
+        if (text.trim()) {
+          messages.push({ id: `sq-u-${i}`, role: "user", text: text.trim(), thinking: null, createdAt });
+        }
+        continue;
+      }
+      const planner = asObj(st.plannerResponse);
+      if (planner) {
+        const text = asStr(planner.modifiedResponse) ?? asStr(planner.response) ?? "";
+        const thinking = asStr(planner.thinking);
+        if (text.trim() || thinking) {
+          messages.push({
+            id: `sq-a-${i}`,
+            role: "assistant",
+            text: text.trim(),
+            thinking,
+            createdAt,
+          });
+        }
+      }
+    }
+    return { status, messages };
+  }
+
+  async listHubSideQuestions(threadId: string): Promise<{
+    readonly hubConnected: boolean;
+    readonly items: ReadonlyArray<{
+      readonly sideId: string;
+      readonly title: string;
+      readonly status: "running" | "idle" | "error";
+      readonly messageCount: number;
+      readonly lastAssistantPreview: string;
+      readonly messages: ReadonlyArray<{
+        readonly id: string;
+        readonly role: "user" | "assistant";
+        readonly text: string;
+        readonly thinking: string | null;
+        readonly createdAt: string | null;
+      }>;
+    }>;
+  }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId || !this.isHubChannelId(summary.channelId)) {
+      return { hubConnected: false, items: [] };
+    }
+    if (!(await this.client.checkHealth().catch(() => false))) {
+      return { hubConnected: false, items: [] };
+    }
+    const all = await this.client.getAllCascadeTrajectories().catch((): Record<string, unknown> => ({}));
+    const summariesMap = asObj(all.trajectorySummaries) ?? {};
+    const parentMeta = asObj(summariesMap[summary.agySessionId]);
+    const ann = asObj(parentMeta?.annotations);
+    const rawIds = Array.isArray(ann?.sideQuestionCascadeIds) ? ann.sideQuestionCascadeIds : [];
+    const titlesMap = asObj(ann?.sideQuestionTitles) ?? {};
+    const ids = rawIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+
+    const items = await Promise.all(
+      ids.map(async (sideId) => {
+        const raw = await this.client
+          .getCascadeTrajectory(sideId)
+          .catch((): Record<string, unknown> => ({}));
+        const parsed = this.extractSideQuestionTurns(raw);
+        const title =
+          asStr(titlesMap[sideId]) ??
+          parsed.messages.find((m) => m.role === "user")?.text.slice(0, 48) ??
+          "侧边追问";
+        const lastAssistant = [...parsed.messages].reverse().find((m) => m.role === "assistant");
+        return {
+          sideId,
+          title,
+          status: parsed.status,
+          messageCount: parsed.messages.length,
+          lastAssistantPreview: lastAssistant?.text.slice(0, 140) ?? "",
+          messages: parsed.messages,
+        };
+      }),
+    );
+    return { hubConnected: true, items };
+  }
+
+  async createHubSideQuestion(
+    threadId: string,
+    question: string,
+    customTitle?: string | null,
+  ): Promise<{
+    readonly sideId: string;
+    readonly title: string;
+    readonly status: "running" | "idle" | "error";
+    readonly messages: ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly thinking: string | null;
+      readonly createdAt: string | null;
+    }>;
+  }> {
+    const summary = this.requireHubSummary(threadId);
+    const trimmed = question.trim();
+    if (!trimmed) throw new Error("请输入追问内容");
+    await this.client.ensureHubRunning();
+
+    const sideId = crypto.randomUUID();
+    const title = (customTitle?.trim() || trimmed.replace(/\s+/g, " ").slice(0, 42)).trim();
+    const cwd = summary.worktreePath ?? summary.cwd;
+    const workspaceUri = pathToFileURL(cwd).href;
+
+    await this.client.startCascade({
+      cascadeId: sideId,
+      source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+      workspaceUris: [workspaceUri],
+      baseTrajectoryIdentifier: { cascadeId: summary.agySessionId },
+    });
+
+    await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
+
+    await this.client
+      .updateConversationAnnotations({
+        cascadeId: summary.agySessionId,
+        cascadeIds: [summary.agySessionId],
+        annotations: {
+          addSideQuestionCascadeId: sideId,
+          sideQuestionTitles: { [sideId]: title },
+        },
+        mergeAnnotations: true,
+      })
+      .catch(() => {});
+
+    return {
+      sideId,
+      title,
+      status: "running",
+      messages: [
+        {
+          id: "sq-u-0",
+          role: "user",
+          text: trimmed,
+          thinking: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    };
+  }
+
+  private async dispatchSideQuestionMessage(
+    summary: ThreadSummary,
+    sideId: string,
+    text: string,
+  ): Promise<void> {
+    const planModel = this.translator.resolvePlanModel(
+      summary.modelId ?? this.defaultModelIdHint,
+      summary.thinkingLevel,
+    );
+    const cpSettings = loadHubControlPlaneSettings(this.db);
+    const plannerConfig = applyControlPlaneToPlannerConfig(
+      {
+        ...(planModel ? { requestedModel: { model: planModel } } : {}),
+        conversational: { plannerMode: "CONVERSATIONAL_PLANNER_MODE_DEFAULT", agenticMode: false },
+      },
+      cpSettings,
+    );
+    await this.client.sendUserCascadeMessage({
+      cascadeId: sideId,
+      items: [{ text }],
+      clientMessageId: crypto.randomUUID(),
+      cascadeConfig: { plannerConfig },
+    });
+  }
+
+  async sendHubSideQuestionMessage(
+    threadId: string,
+    sideId: string,
+    text: string,
+  ): Promise<{
+    readonly sideId: string;
+    readonly status: "running" | "idle" | "error";
+    readonly messages: ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly thinking: string | null;
+      readonly createdAt: string | null;
+    }>;
+  }> {
+    const summary = this.requireHubSummary(threadId);
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("请输入追问内容");
+    await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
+    const raw = await this.client.getCascadeTrajectory(sideId).catch((): Record<string, unknown> => ({}));
+    const parsed = this.extractSideQuestionTurns(raw);
+    return { sideId, status: "running", messages: parsed.messages };
+  }
+
+  async getHubSideQuestionDetail(
+    threadId: string,
+    sideId: string,
+  ): Promise<{
+    readonly sideId: string;
+    readonly status: "running" | "idle" | "error";
+    readonly messages: ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly thinking: string | null;
+      readonly createdAt: string | null;
+    }>;
+  }> {
+    this.requireHubSummary(threadId);
+    const raw = await this.client.getCascadeTrajectory(sideId);
+    const parsed = this.extractSideQuestionTurns(raw);
+    return { sideId, status: parsed.status, messages: parsed.messages };
+  }
+
+  async deleteHubSideQuestion(threadId: string, sideId: string): Promise<{ readonly ok: true }> {
+    const summary = this.requireHubSummary(threadId);
+    await this.client
+      .updateConversationAnnotations({
+        cascadeId: summary.agySessionId,
+        cascadeIds: [summary.agySessionId],
+        annotations: { removeSideQuestionCascadeId: sideId },
+        mergeAnnotations: true,
+      })
+      .catch(() => {});
+    await this.client.deleteCascadeTrajectory(sideId).catch(() => {});
+    return { ok: true };
+  }
+
+  async getHubChapterTitles(threadId: string): Promise<{
+    readonly hubConnected: boolean;
+    readonly chapters: ReadonlyArray<{
+      readonly index: number;
+      readonly title: string;
+      readonly startStepIndex: number;
+      readonly endStepIndex: number;
+      readonly messageId: string | null;
+      readonly preview: string;
+    }>;
+  }> {
+    const summary = this.db.getThreadSummary(threadId);
+    const messages = this.db.listMessages(threadId);
+    const userMsgs = messages
+      .map((m, idx) => ({ m, idx }))
+      .filter(({ m }) => m.role === "user" && m.text.trim().length > 0);
+    if (userMsgs.length === 0) {
+      return { hubConnected: Boolean(summary?.agySessionId), chapters: [] };
+    }
+
+    // Build natural turn ranges for Hub `GetChapterTitles`
+    const ranges = userMsgs.map((entry, i) => {
+      const nextIdx = i + 1 < userMsgs.length ? userMsgs[i + 1]!.idx : messages.length;
+      return { startStepIndex: entry.idx, endStepIndex: Math.max(entry.idx + 1, nextIdx) };
+    });
+
+    let hubTitles: string[] = [];
+    let hubConnected = false;
+    if (summary?.agySessionId && this.isHubChannelId(summary.channelId)) {
+      hubConnected = await this.client.checkHealth().catch(() => false);
+      if (hubConnected) {
+        const res = await this.client
+          .getChapterTitles({ cascadeId: summary.agySessionId, ranges })
+          .catch((): Record<string, unknown> => ({}));
+        const rawTitles = Array.isArray(res.titles)
+          ? res.titles
+          : Array.isArray(res.chapterTitles)
+            ? res.chapterTitles
+            : [];
+        hubTitles = rawTitles.map((t) =>
+          typeof t === "string" ? t.trim() : asStr(asObj(t)?.title) ?? "",
+        );
+      }
+    }
+
+    const chapters = userMsgs.map((entry, i) => {
+      const fallback = entry.m.text.replace(/\s+/g, " ").trim().slice(0, 46);
+      return {
+        index: i + 1,
+        title: hubTitles[i] && hubTitles[i]!.length > 0 ? hubTitles[i]! : fallback,
+        startStepIndex: ranges[i]!.startStepIndex,
+        endStepIndex: ranges[i]!.endStepIndex,
+        messageId: entry.m.id,
+        preview: fallback,
+      };
+    });
+    return { hubConnected, chapters };
+  }
+
+  async getHubArtifactSnapshots(threadId: string): Promise<{
+    readonly hubConnected: boolean;
+    readonly snapshots: ReadonlyArray<{
+      readonly id: string;
+      readonly uri: string;
+      readonly name: string;
+      readonly stepIndex: number | null;
+      readonly updatedAt: string | null;
+      readonly contentPreview: string | null;
+    }>;
+  }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId || !this.isHubChannelId(summary.channelId)) {
+      return { hubConnected: false, snapshots: [] };
+    }
+    if (!(await this.client.checkHealth().catch(() => false))) {
+      return { hubConnected: false, snapshots: [] };
+    }
+    const raw = await this.client
+      .getArtifactSnapshots({ cascadeId: summary.agySessionId })
+      .catch((): Record<string, unknown> => ({}));
+    const list = Array.isArray(raw.snapshots)
+      ? raw.snapshots
+      : Array.isArray(raw.artifactSnapshots)
+        ? raw.artifactSnapshots
+        : [];
+    const snapshots = list
+      .map((entry, idx) => {
+        const o = asObj(entry);
+        if (!o) return null;
+        const uri = asStr(o.uri) ?? asStr(o.fileUri) ?? asStr(o.path) ?? "";
+        const name = asStr(o.name) ?? asStr(o.title) ?? (uri ? uri.split("/").pop() ?? uri : `快照 #${idx + 1}`);
+        const stepIdx = typeof o.stepIndex === "number" ? o.stepIndex : null;
+        const content = asStr(o.content) ?? asStr(o.text);
+        return {
+          id: asStr(o.id) ?? `${uri || name}-${stepIdx ?? idx}`,
+          uri,
+          name,
+          stepIndex: stepIdx,
+          updatedAt: asStr(o.updatedAt) ?? asStr(o.timestamp),
+          contentPreview: content ? content.slice(0, 600) : null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    return { hubConnected: true, snapshots };
+  }
+
+  async discardHubFileChanges(
+    threadId: string,
+    filePaths: readonly string[],
+  ): Promise<{ readonly ok: true; readonly discardedCount: number }> {
+    const summary = this.requireHubSummary(threadId);
+    const cleanPaths = filePaths.map((p) => p.trim()).filter(Boolean);
+    if (cleanPaths.length === 0) throw new Error("请指定要放弃修改的文件");
+    const root = summary.worktreePath ?? summary.cwd;
+    const workspaceUri = pathToFileURL(root).href;
+    const uris = cleanPaths.map((p) =>
+      p.startsWith("file://")
+        ? p
+        : pathToFileURL(path.isAbsolute(p) ? p : path.resolve(root, p)).href,
+    );
+    await this.client.discardFileChanges({ workspaceUri, uris });
+    return { ok: true, discardedCount: uris.length };
   }
 
   setTodos(threadId: string, todos: readonly TodoItem[]): void {

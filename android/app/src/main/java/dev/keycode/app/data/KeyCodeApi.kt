@@ -3202,5 +3202,306 @@ class KeyCodeApi {
             fastRead = true,
         )
 
+    // --- Milestone 6: Swarm, Side Questions, PTY Terminals, MCP Apps, Native Memory, Chapters, Snapshots & Discard ---
+
+    suspend fun fetchHubSwarmSnapshot(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): SwarmSnapshot =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/swarm",
+            fastRead = true,
+        )
+
+    suspend fun fetchHubRecentSwarms(
+        creds: ConnectionCredentials,
+        limit: Int = 10,
+    ): List<SwarmSummaryBrief> =
+        request<SwarmsListResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/hub/swarms?limit=$limit",
+            fastRead = true,
+        ).swarms
+
+    suspend fun fetchHubSideQuestions(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubSideQuestionsListResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/side-questions",
+            fastRead = true,
+        )
+
+    suspend fun createHubSideQuestion(
+        creds: ConnectionCredentials,
+        threadId: String,
+        question: String,
+        title: String? = null,
+    ): HubSideQuestionDetailResponse {
+        val payload = buildJsonObject {
+            put("question", JsonPrimitive(question))
+            if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/side-questions",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubSideQuestionDetail(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sideId: String,
+    ): HubSideQuestionDetailResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/side-questions/${enc(sideId)}",
+            fastRead = true,
+        )
+
+    suspend fun sendHubSideQuestionMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sideId: String,
+        text: String,
+    ): HubSideQuestionDetailResponse {
+        val payload = buildJsonObject { put("text", JsonPrimitive(text)) }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/side-questions/${enc(sideId)}/messages",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun deleteHubSideQuestion(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sideId: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/threads/${enc(threadId)}/hub/side-questions/${enc(sideId)}",
+        )
+
+    suspend fun fetchHubTerminals(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubTerminalsListResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/terminals",
+            fastRead = true,
+        )
+
+    suspend fun createHubTerminal(
+        creds: ConnectionCredentials,
+        threadId: String,
+        splitFromTerminalId: String? = null,
+    ): HubTerminalInfo {
+        val payload = buildJsonObject {
+            if (!splitFromTerminalId.isNullOrBlank()) {
+                put("splitFromTerminalId", JsonPrimitive(splitFromTerminalId))
+            }
+        }
+        return request<HubTerminalCreateResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/terminals",
+            payload.toString(),
+        ).terminal
+    }
+
+    suspend fun closeHubTerminal(
+        creds: ConnectionCredentials,
+        terminalId: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/hub/terminals/${enc(terminalId)}",
+        )
+
+    suspend fun fetchHubMcpAppResourceHtml(
+        creds: ConnectionCredentials,
+        serverName: String,
+        uri: String,
+    ): HubMcpAppResourceHtml =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/hub/mcp-apps/resource?serverName=${enc(serverName)}&uri=${enc(uri)}",
+        )
+
+    suspend fun callHubMcpAppTool(
+        creds: ConnectionCredentials,
+        serverName: String,
+        toolName: String,
+        argumentsJson: String = "{}",
+        cascadeId: String? = null,
+        appResourceUri: String? = null,
+    ): HubMcpAppToolResult {
+        val payload = buildJsonObject {
+            put("serverName", JsonPrimitive(serverName))
+            put("toolName", JsonPrimitive(toolName))
+            put("argumentsJson", JsonPrimitive(argumentsJson))
+            if (!cascadeId.isNullOrBlank()) put("cascadeId", JsonPrimitive(cascadeId))
+            if (!appResourceUri.isNullOrBlank()) put("appResourceUri", JsonPrimitive(appResourceUri))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/mcp-apps/call-tool",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubNativeMemories(
+        creds: ConnectionCredentials,
+        scope: String? = null,
+    ): HubNativeMemoriesListResponse {
+        val suffix = if (!scope.isNullOrBlank()) "?scope=${enc(scope)}" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/hub/native-memories$suffix",
+            fastRead = true,
+        )
+    }
+
+    suspend fun fetchHubNativeMemoryDetail(
+        creds: ConnectionCredentials,
+        scope: String,
+        path: String,
+    ): HubNativeMemoryDetail =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/hub/native-memories/item?scope=${enc(scope)}&path=${enc(path)}",
+        )
+
+    suspend fun putHubNativeMemory(
+        creds: ConnectionCredentials,
+        scope: String,
+        path: String,
+        content: String,
+        expectedEtag: String? = null,
+    ): HubNativeMemoryPutResponse {
+        val payload = buildJsonObject {
+            put("scope", JsonPrimitive(scope))
+            put("path", JsonPrimitive(path))
+            put("content", JsonPrimitive(content))
+            if (!expectedEtag.isNullOrBlank()) put("expectedEtag", JsonPrimitive(expectedEtag))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/hub/native-memories/item",
+            payload.toString(),
+        )
+    }
+
+    suspend fun deleteHubNativeMemory(
+        creds: ConnectionCredentials,
+        scope: String,
+        path: String,
+        expectedEtag: String? = null,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("scope", JsonPrimitive(scope))
+            put("path", JsonPrimitive(path))
+            if (!expectedEtag.isNullOrBlank()) put("expectedEtag", JsonPrimitive(expectedEtag))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/hub/native-memories/item",
+            payload.toString(),
+        )
+    }
+
+    suspend fun clearHubNativeMemories(
+        creds: ConnectionCredentials,
+        scope: String? = null,
+    ): AgyActionOkResponse {
+        val suffix = if (!scope.isNullOrBlank()) "?scope=${enc(scope)}" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/hub/native-memories$suffix",
+        )
+    }
+
+    suspend fun fetchHubChapters(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubChaptersResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/chapters",
+            longOp = true,
+        )
+
+    suspend fun fetchHubArtifactSnapshots(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubArtifactSnapshotsResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/artifact-snapshots",
+            fastRead = true,
+        )
+
+    suspend fun discardHubFileChanges(
+        creds: ConnectionCredentials,
+        threadId: String,
+        paths: List<String>,
+    ): HubDiscardFilesResponse {
+        val payload = buildJsonObject {
+            put("paths", buildJsonArray { paths.forEach { add(JsonPrimitive(it)) } })
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/discard-files",
+            payload.toString(),
+        )
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

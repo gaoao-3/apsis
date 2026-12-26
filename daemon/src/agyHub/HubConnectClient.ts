@@ -976,6 +976,167 @@ export class HubConnectClient {
     );
   }
 
+  // ---- Milestone 6: Persistent PTY Terminals, MCP Apps, Native Memory, Chapters, Snapshots, Discard ----
+
+  createTerminal(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.unary("CreateTerminal", input, { timeoutMs: 15_000 });
+  }
+
+  listTerminals(input: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.unary("ListTerminals", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  sendTerminalInput(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.unary("SendTerminalInput", input, { timeoutMs: 10_000 });
+  }
+
+  closeTerminal(input: { readonly terminalId: string; readonly force?: boolean }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "CloseTerminal",
+      { terminalId: input.terminalId, ...(input.force !== undefined ? { force: input.force } : {}) },
+      { timeoutMs: 10_000 },
+    );
+  }
+
+  streamTerminalOutput(
+    input: { readonly terminalId: string },
+    opts: { readonly signal?: AbortSignal } = {},
+  ): AsyncGenerator<Record<string, unknown>, void, unknown> {
+    return this.stream("StreamTerminalOutput", { terminalId: input.terminalId }, opts);
+  }
+
+  launchMcpApp(input: {
+    readonly serverName: string;
+    readonly toolName: string;
+    readonly argumentsJson?: string;
+    readonly cascadeId?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "LaunchMcpApp",
+      {
+        serverName: input.serverName,
+        toolName: input.toolName,
+        argumentsJson: input.argumentsJson ?? "{}",
+        cascadeId: input.cascadeId ?? "",
+      },
+      { timeoutMs: 25_000 },
+    );
+  }
+
+  callMcpAppTool(input: {
+    readonly serverName: string;
+    readonly toolName: string;
+    readonly argumentsJson?: string;
+    readonly cascadeId?: string;
+    readonly appResourceUri?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "CallMcpAppTool",
+      {
+        serverName: input.serverName,
+        toolName: input.toolName,
+        argumentsJson: input.argumentsJson ?? "{}",
+        cascadeId: input.cascadeId ?? "",
+        ...(input.appResourceUri ? { appResourceUri: input.appResourceUri } : {}),
+      },
+      { timeoutMs: 25_000 },
+    );
+  }
+
+  listNativeMemories(input: {
+    readonly scope?: string;
+    readonly includeContent?: boolean;
+  } = {}): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ListNativeMemories",
+      {
+        ...(input.scope ? { scope: input.scope } : {}),
+        ...(input.includeContent && input.scope ? { includeContent: true } : {}),
+      },
+      { idempotent: true, timeoutMs: 10_000 },
+    );
+  }
+
+  getNativeMemory(input: { readonly scope: string; readonly path: string }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetNativeMemory",
+      { scope: input.scope, path: input.path },
+      { idempotent: true, timeoutMs: 10_000 },
+    );
+  }
+
+  putNativeMemory(input: {
+    readonly scope: string;
+    readonly path: string;
+    readonly content: string;
+    readonly expectedEtag?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "PutNativeMemory",
+      {
+        scope: input.scope,
+        path: input.path,
+        content: input.content,
+        ...(input.expectedEtag ? { expectedEtag: input.expectedEtag } : {}),
+      },
+      { timeoutMs: 12_000 },
+    );
+  }
+
+  deleteNativeMemory(input: {
+    readonly scope: string;
+    readonly path: string;
+    readonly expectedEtag?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "DeleteNativeMemory",
+      {
+        scope: input.scope,
+        path: input.path,
+        ...(input.expectedEtag ? { expectedEtag: input.expectedEtag } : {}),
+      },
+      { timeoutMs: 12_000 },
+    );
+  }
+
+  clearNativeMemories(input: { readonly scope?: string } = {}): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ClearNativeMemories",
+      input.scope ? { scope: input.scope } : {},
+      { timeoutMs: 12_000 },
+    );
+  }
+
+  getChapterTitles(input: {
+    readonly cascadeId: string;
+    readonly ranges: ReadonlyArray<{ readonly startStepIndex: number; readonly endStepIndex: number }>;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetChapterTitles",
+      { cascadeId: input.cascadeId, ranges: input.ranges },
+      { idempotent: true, timeoutMs: 18_000 },
+    );
+  }
+
+  getArtifactSnapshots(input: { readonly cascadeId: string }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetArtifactSnapshots",
+      { cascadeId: input.cascadeId },
+      { idempotent: true, timeoutMs: 12_000 },
+    );
+  }
+
+  discardFileChanges(input: {
+    readonly workspaceUri: string;
+    readonly uris: readonly string[];
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "DiscardFileChanges",
+      { workspaceUri: input.workspaceUri, uris: input.uris },
+      { timeoutMs: 15_000 },
+    );
+  }
+
   searchConversations(
     input: { readonly query: string; readonly limit?: number },
     opts: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},

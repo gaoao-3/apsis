@@ -13,6 +13,7 @@ import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
+import { createHubTerminalWsSession, type HubTerminalWsSession } from "./agyHub/HubTerminalBridge.ts";
 import { createHubVoiceProxySession, type HubVoiceProxySession } from "./agyHub/HubVoiceBridge.ts";
 import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { buildAgyToolHandlers } from "./agy/toolHandlers.ts";
@@ -354,6 +355,43 @@ function main(): void {
           pendingMessages.length = 0;
           voiceSession?.close(1000, "Client disconnected");
           voiceSession = null;
+        },
+      };
+    }),
+  );
+
+  // Milestone 6.3: Persistent Hub Interactive PTY Terminal WebSocket Stream
+  app.get(
+    "/api/hub/terminals/:tid/ws",
+    upgradeWebSocket((c) => {
+      const token =
+        extractBearerToken(c.req.header("authorization")) ??
+        c.req.query("token")?.trim() ??
+        null;
+      const device = token ? db.findDeviceByTokenHash(sha256(token)) : null;
+      const terminalId = c.req.param("tid")?.trim() ?? "";
+
+      let termSession: HubTerminalWsSession | null = null;
+      return {
+        onOpen(_evt, ws) {
+          if (!device) {
+            ws.close(4401, "Unauthorized");
+            return;
+          }
+          const hubClient = engines.getHubClient();
+          if (!hubClient || !terminalId) {
+            ws.send(JSON.stringify({ type: "error", message: "Hub 终端未就绪" }));
+            ws.close(1011, "Hub unavailable");
+            return;
+          }
+          termSession = createHubTerminalWsSession(ws, hubClient, terminalId);
+        },
+        onMessage(evt) {
+          termSession?.handleClientMessage(evt.data);
+        },
+        onClose() {
+          termSession?.close();
+          termSession = null;
         },
       };
     }),

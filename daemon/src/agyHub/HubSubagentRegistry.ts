@@ -421,9 +421,8 @@ export class HubSubagentRegistry {
 
     const sorted = tracker.reducer.getSortedSteps();
     const steps: AgySubagentStep[] = [];
-    if (tracker.initialPrompt) {
-      steps.push({ kind: "user", text: tracker.initialPrompt });
-    }
+    const normalizedInitPrompt = tracker.initialPrompt?.trim() ?? "";
+    let sawInitialPromptInSteps = false;
 
     let inputTokens = 0;
     let outputTokens = 0;
@@ -471,12 +470,16 @@ export class HubSubagentRegistry {
 
       if (step.type === "CORTEX_STEP_TYPE_USER_INPUT") {
         const t = extractUserInputText(step);
-        if (t.trim()) steps.push({ kind: "user", text: t });
+        if (t.trim()) {
+          if (normalizedInitPrompt && t.trim() === normalizedInitPrompt) sawInitialPromptInSteps = true;
+          steps.push({ kind: "user", text: t });
+        }
         continue;
       }
 
       const reply = extractAgentReply(step);
       if (reply) {
+        if (normalizedInitPrompt && reply.text.trim() === normalizedInitPrompt) sawInitialPromptInSteps = true;
         steps.push({ kind: "user", sender: reply.sender, text: reply.text });
         continue;
       }
@@ -489,9 +492,13 @@ export class HubSubagentRegistry {
       const tc = mapStepToToolCall(index, step);
       if (tc) {
         const tcMeta = meta ? asObj(meta.toolCall) : null;
+        const genericInfo = extractGenericRenderSummary(step);
         const realToolName = tc.toolName === "generic" && tcMeta ? (asStr(tcMeta.name) ?? tc.toolName) : tc.toolName;
-        const displayArgs = prettyToolArgs(tcMeta, tc.argsSummary);
-        let resText = tc.resultText && !tc.resultText.includes("fullOutputUri") ? tc.resultText : displayArgs;
+        const displayArgs = genericInfo?.title || prettyToolArgs(tcMeta, tc.argsSummary === "generic" ? "" : tc.argsSummary);
+        let resText =
+          genericInfo?.body ||
+          (tc.resultText && !tc.resultText.includes("fullOutputUri") ? tc.resultText : "") ||
+          displayArgs;
         if (!resText || resText === "generic") resText = displayArgs;
         let truncated = false;
         if (!full && resText.length > 3000) {
@@ -508,6 +515,10 @@ export class HubSubagentRegistry {
           ...(truncated ? { truncated } : {}),
         });
       }
+    }
+
+    if (normalizedInitPrompt && !sawInitialPromptInSteps) {
+      steps.unshift({ kind: "user", text: normalizedInitPrompt });
     }
 
     const { status, replyText } = this.computeStatus(tracker);
@@ -539,6 +550,45 @@ export class HubSubagentRegistry {
       steps: steps.length > 0 && replyText && steps[steps.length - 1]?.kind !== "agent" ? [...steps, { kind: "agent", text: replyText }] : steps,
     };
   }
+}
+
+function extractGenericRenderSummary(
+  step: HubStep,
+): { readonly title: string; readonly body: string } | null {
+  const generic = asObj(step.generic);
+  const result = generic ? asObj(generic.result) : null;
+  if (!result) return null;
+  const sri = asObj(result.stepRenderInfo);
+  const payload = asObj(result.payload);
+  let title = "";
+  if (sri) {
+    const prefix = asStr(sri.titlePrefix) ?? "";
+    const parts = Array.isArray(sri.titleParts)
+      ? sri.titleParts
+          .map((p) => asStr(asObj(p)?.text) ?? "")
+          .filter(Boolean)
+          .join(" ")
+      : "";
+    title = [prefix, parts].filter(Boolean).join(" ").trim();
+  }
+  if (!title && payload) {
+    const recipient = asStr(payload.recipientName) ?? asStr(payload.recipient);
+    if (recipient) title = `→ ${recipient}`;
+  }
+  let body = "";
+  if (payload) {
+    body = asStr(payload.message) ?? asStr(payload.content) ?? asStr(payload.text) ?? "";
+  }
+  if (!body && sri && Array.isArray(sri.contentBlocks)) {
+    body = sri.contentBlocks
+      .map((b) => asStr(asObj(b)?.markdown) ?? "")
+      .filter(Boolean)
+      .join("\n")
+      .replace(/^>\s?/gm, "")
+      .trim();
+  }
+  if (!title && !body) return null;
+  return { title, body };
 }
 
 function prettyToolArgs(tcMeta: Record<string, unknown> | null, fallback: string): string {

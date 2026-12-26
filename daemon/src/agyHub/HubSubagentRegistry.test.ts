@@ -109,13 +109,33 @@ test("HubSubagentRegistry builds nested depth=1/2 tree and completes child on ag
   const allTools = proj.settledMessages.flatMap((m) => m.toolCalls);
   assert.ok(allTools.some((t) => t.toolName === "send_message" && (t.resultText ?? "").includes("579")), "agent reply surfaced as tool card");
 
-  // readTranscript from in-memory child steps:
+  // readTranscript deduplicates initialPrompt against incoming agent_message and extracts generic send_message render info:
   reg._testInjectChild({
     childId: CHILD_A,
     role: "Worker A",
     initialPrompt: "do task A",
     status: "CASCADE_RUN_STATUS_IDLE",
     steps: [
+      {
+        type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+        status: "CORTEX_STEP_STATUS_DONE",
+        systemMessage: {
+          eventType: "agent_message",
+          message: "[Message] content=do task A",
+          renderInfo: { title: "Message from Parent Agent", contentBlocks: [{ markdown: "do task A" }] },
+        },
+      },
+      {
+        type: "CORTEX_STEP_TYPE_GENERIC",
+        status: "CORTEX_STEP_STATUS_DONE",
+        metadata: { toolCall: { id: "call_1", name: "send_message" } },
+        generic: {
+          result: {
+            payload: { recipientName: "Parent Agent", message: "579" },
+            stepRenderInfo: { titlePrefix: "Messaged", titleParts: [{ text: "Parent Agent" }], contentBlocks: [{ markdown: "> 579" }] },
+          },
+        },
+      },
       { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE", plannerResponse: { response: "579", thinking: "11*53..." }, metadata: { createdAt: "2026-12-25T11:00:02Z", completedAt: "2026-12-25T11:00:08Z", modelUsage: { model: "MODEL_PLACEHOLDER_M533", inputTokens: "1000", outputTokens: "20", cacheReadTokens: "500" } } },
     ],
   });
@@ -123,8 +143,10 @@ test("HubSubagentRegistry builds nested depth=1/2 tree and completes child on ag
   const tr = await reg.readTranscript(CHILD_A, false);
   assert.equal(tr.status, "completed");
   assert.equal(tr.agentName, "Worker A");
-  assert.equal(tr.steps[0]?.kind, "user");
-  assert.equal(tr.steps[0]?.text, "do task A");
+  assert.equal(tr.steps.filter((s) => s.kind === "user" && s.text === "do task A").length, 1, "initialPrompt must not be duplicated");
+  const sendTool = tr.steps.find((s) => s.kind === "tool" && s.toolName === "send_message");
+  assert.equal(sendTool?.toolArgs, "Messaged Parent Agent");
+  assert.equal(sendTool?.text, "579");
   assert.ok(tr.steps.some((s) => s.kind === "thinking"));
   assert.ok(tr.steps.some((s) => s.kind === "agent" && s.text === "579"));
   assert.equal(tr.telemetry?.inputTokens, 1000);

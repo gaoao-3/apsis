@@ -1130,6 +1130,7 @@ export class AgyHubSessionManager {
     this.hydrateFingerprintCache(sub, threadId);
     sub.initializedByThread.add(threadId);
     sub.lastProjectedIdsByThread.set(threadId, new Set(proj.settledMessages.map((d) => d.id)));
+    sub.subagentRegistry.observeRoot(sub.reducer);
     const todos = sub.reducer.extractTodos() ?? [];
     if (todos.length > 0) {
       this.db.setTodos(threadId, todos);
@@ -1279,6 +1280,7 @@ export class AgyHubSessionManager {
       sub.persistedFingerprintByThread.set(created.id, fpMap);
       this.hydrateFingerprintCache(sub, created.id);
       sub.initializedByThread.add(created.id);
+      sub.subagentRegistry.observeRoot(sub.reducer);
       const todos = sub.reducer.extractTodos() ?? [];
       if (todos.length > 0) {
         this.db.setTodos(created.id, todos);

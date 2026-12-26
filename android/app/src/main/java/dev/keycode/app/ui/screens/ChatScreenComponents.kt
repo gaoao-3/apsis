@@ -2428,6 +2428,7 @@ internal fun ChatScreenModalsHost(
         onShowContextSheetChange = onShowContextSheetChange,
         showAgyCapabilitiesSheet = showAgyCapabilitiesSheet,
         onShowAgyCapabilitiesSheetChange = onShowAgyCapabilitiesSheetChange,
+        inputText = inputText,
         showEngineSheet = showEngineSheet,
         onShowEngineSheetChange = onShowEngineSheetChange,
         showAgyQuotaSheet = showAgyQuotaSheet,
@@ -2527,6 +2528,7 @@ private fun ChatEngineAndModelModals(
     onShowContextSheetChange: (Boolean) -> Unit,
     showAgyCapabilitiesSheet: Boolean,
     onShowAgyCapabilitiesSheetChange: (Boolean) -> Unit,
+    inputText: MutableState<String>,
     showEngineSheet: Boolean,
     onShowEngineSheetChange: (Boolean) -> Unit,
     showAgyQuotaSheet: Boolean,
@@ -2696,6 +2698,15 @@ private fun ChatEngineAndModelModals(
         AntigravityCapabilitiesSheet(
             store = store,
             threadId = threadId,
+            onAttachMcpResource = { res ->
+                val token = res.promptToken.ifBlank { "[mcp-resource:${res.serverName}|${res.name}|${res.uri}]" }
+                inputText.value = if (inputText.value.isBlank()) {
+                    "$token "
+                } else {
+                    "${inputText.value.trimEnd()}\n$token "
+                }
+                Toast.makeText(context, "已引用 MCP 资源：${res.name}", Toast.LENGTH_SHORT).show()
+            },
             onDismiss = { onShowAgyCapabilitiesSheetChange(false) },
         )
     }

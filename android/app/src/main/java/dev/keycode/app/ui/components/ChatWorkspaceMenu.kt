@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -198,6 +199,7 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenCheckpoints: () -> Unit,
     onForkThread: () -> Unit,
     onExportMarkdown: (() -> Unit)? = null,
+    onOpenBattleMode: (() -> Unit)? = null,
     onOpenAgyCapabilities: () -> Unit,
     onReturnHome: () -> Unit,
 ) {
@@ -331,6 +333,18 @@ fun ChatWorkspaceExtensionOverlay(
                             onClick = {
                                 onDismiss()
                                 onExportMarkdown()
+                            },
+                        ),
+                    )
+                }
+                if (onOpenBattleMode != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "对比",
+                            iconVector = Icons.AutoMirrored.Rounded.CompareArrows,
+                            onClick = {
+                                onDismiss()
+                                onOpenBattleMode()
                             },
                         ),
                     )

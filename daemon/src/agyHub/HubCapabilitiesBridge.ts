@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AgyCapabilitiesOverview,
+  AgyCapabilitiesService,
   AgyCustomizationItem,
   AgyCustomizationKind,
   AgyCustomizationScope,
@@ -90,6 +94,60 @@ export interface HubPermissionsState {
   readonly globalPreset: string | null;
   readonly availablePresets: readonly HubPermissionPresetOption[];
   readonly pluginGrants: readonly HubPluginPermissionGrant[];
+}
+
+export interface HubCloudMcpVariable {
+  readonly key: string;
+  readonly title: string;
+  readonly description: string;
+  readonly secret: boolean;
+}
+
+export interface HubCloudMcpItem {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly link: string | null;
+  readonly readmeUrl: string | null;
+  readonly trustLevel: string | null;
+  readonly kind: "remote" | "local";
+  readonly serverUrl: string | null;
+  readonly authProviderType: string | null;
+  readonly runner: string | null;
+  readonly commandPreview: string | null;
+  readonly variables: readonly HubCloudMcpVariable[];
+  readonly installed: boolean;
+  readonly requiresOAuth: boolean;
+}
+
+export interface HubCloudMcpCatalog {
+  readonly hubConnected: boolean;
+  readonly totalCount: number;
+  readonly remoteCount: number;
+  readonly localCount: number;
+  readonly items: readonly HubCloudMcpItem[];
+  readonly fetchedAt: string;
+}
+
+export interface HubMcpResourceInfo {
+  readonly uri: string;
+  readonly name: string;
+  readonly title: string | null;
+  readonly description: string;
+  readonly mimeType: string | null;
+  readonly serverName: string;
+  readonly isAppUi: boolean;
+  readonly promptToken: string;
+}
+
+export interface HubMcpResourcePreview {
+  readonly uri: string;
+  readonly serverName: string;
+  readonly name: string;
+  readonly mimeType: string | null;
+  readonly source: "app_html" | "local_skill" | "metadata";
+  readonly content: string | null;
+  readonly promptToken: string;
 }
 
 export const HUB_PERMISSION_PRESETS: readonly HubPermissionPresetOption[] = [
@@ -945,6 +1003,257 @@ export class HubCapabilitiesBridge {
     const raw = await hubClient.listBackgroundTasks().catch((): Record<string, unknown> => ({}));
     return { hubConnected: true, tasks: parseBackgroundTasks(raw) };
   }
+
+  // ---- Milestone 3: Cloud MCP Catalog (99 templates) & Live MCP Resources ----
+
+  private cloudMcpRawCache: { readonly plugins: readonly Record<string, unknown>[]; readonly at: number } | null = null;
+
+  private async loadRawCloudMcpTemplates(
+    hubClient: HubConnectClient,
+    force = false,
+  ): Promise<readonly Record<string, unknown>[]> {
+    const now = Date.now();
+    if (!force && this.cloudMcpRawCache && now - this.cloudMcpRawCache.at < 60_000) {
+      return this.cloudMcpRawCache.plugins;
+    }
+    const raw = await hubClient.getAvailableCascadePlugins({ searchQuery: "" });
+    const plugins = Array.isArray(raw.plugins)
+      ? (raw.plugins as unknown[]).map(asObj).filter((x): x is Record<string, unknown> => Boolean(x))
+      : [];
+    this.cloudMcpRawCache = { plugins, at: now };
+    return plugins;
+  }
+
+  async getCloudMcpCatalog(
+    hubClient: HubConnectClient | null,
+    opts?: { readonly query?: string; readonly force?: boolean; readonly mcpConfigPath?: string },
+  ): Promise<HubCloudMcpCatalog> {
+    const fetchedAt = new Date().toISOString();
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return {
+        hubConnected: false,
+        totalCount: 0,
+        remoteCount: 0,
+        localCount: 0,
+        items: [],
+        fetchedAt,
+      };
+    }
+
+    const [rawPlugins, statesRes] = await Promise.all([
+      this.loadRawCloudMcpTemplates(hubClient, opts?.force === true),
+      hubClient.getMcpServerStates().catch((): Record<string, unknown> => ({})),
+    ]);
+
+    const installedNames = new Set<string>();
+    const states = Array.isArray(statesRes.states) ? statesRes.states : [];
+    for (const st of states) {
+      const spec = asObj(asObj(st)?.spec);
+      const sn = asStr(spec?.serverName);
+      const orig = asStr(spec?.originalServerName);
+      if (sn) installedNames.add(sn.toLowerCase());
+      if (orig) installedNames.add(orig.toLowerCase());
+    }
+    const cfgPath = opts?.mcpConfigPath ?? path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as { mcpServers?: Record<string, unknown> };
+        if (parsed.mcpServers && typeof parsed.mcpServers === "object") {
+          for (const k of Object.keys(parsed.mcpServers)) installedNames.add(k.toLowerCase());
+        }
+      }
+    } catch {
+      // Ignore malformed local mcp_config.json when inferring installed badges.
+    }
+
+    const allItems = parseCloudMcpTemplates(rawPlugins, installedNames);
+    const q = (opts?.query ?? "").trim().toLowerCase();
+    const filtered = q
+      ? allItems.filter(
+          (item) =>
+            item.id.toLowerCase().includes(q) ||
+            item.title.toLowerCase().includes(q) ||
+            item.description.toLowerCase().includes(q) ||
+            (item.serverUrl ?? "").toLowerCase().includes(q),
+        )
+      : allItems;
+
+    return {
+      hubConnected: true,
+      totalCount: filtered.length,
+      remoteCount: filtered.filter((x) => x.kind === "remote").length,
+      localCount: filtered.filter((x) => x.kind === "local").length,
+      items: filtered,
+      fetchedAt,
+    };
+  }
+
+  async installCloudMcpTemplate(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly id: string;
+      readonly variables?: Readonly<Record<string, string>>;
+      readonly mcpConfigPath?: string;
+      readonly profileDir?: string | null;
+    },
+  ): Promise<{
+    readonly ok: true;
+    readonly id: string;
+    readonly kind: "remote" | "local";
+    readonly requiresOAuth: boolean;
+  }> {
+    const id = input.id.trim();
+    if (!id || !/^[a-zA-Z0-9._-]{1,96}$/.test(id)) {
+      throw new Error("无效的云端 MCP 模板 ID");
+    }
+    if (!hubClient) throw new Error("Antigravity Hub 未启用");
+    const rawPlugins = await this.loadRawCloudMcpTemplates(hubClient, false);
+    const target = rawPlugins.find((p) => asStr(p.id) === id);
+    if (!target) {
+      throw new Error(`未在 Hub 云端目录中找到 MCP 模板：${id}`);
+    }
+
+    const rendered = renderCloudMcpServerConfig(target, input.variables ?? {});
+    const cfgPath = input.mcpConfigPath ?? path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    let doc: { mcpServers?: Record<string, unknown>; [key: string]: unknown } = {};
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          doc = parsed as { mcpServers?: Record<string, unknown>; [key: string]: unknown };
+        }
+      } catch {
+        throw new Error("宿主机 mcp_config.json 格式损坏，无法自动写入");
+      }
+    }
+    if (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers)) {
+      doc.mcpServers = {};
+    }
+    doc.mcpServers[id] = rendered.config;
+    const serialized = `${JSON.stringify(doc, null, 2)}\n`;
+    fs.writeFileSync(cfgPath, serialized, "utf8");
+
+    if (input.profileDir?.trim()) {
+      const profileCfg = path.join(input.profileDir.trim(), "config", "mcp_config.json");
+      try {
+        const st = fs.lstatSync(profileCfg);
+        if (st.isFile() && !st.isSymbolicLink()) {
+          fs.writeFileSync(profileCfg, serialized, "utf8");
+        }
+      } catch {
+        // Ignore if profile mirror does not exist.
+      }
+    }
+
+    await hubClient.refreshMcpServers({}).catch(() => null);
+    this.invalidateCache();
+    return {
+      ok: true,
+      id,
+      kind: rendered.kind,
+      requiresOAuth: rendered.requiresOAuth,
+    };
+  }
+
+  async listMcpResources(
+    hubClient: HubConnectClient | null,
+    serverName?: string | null,
+  ): Promise<{ readonly hubConnected: boolean; readonly resources: readonly HubMcpResourceInfo[] }> {
+    if (!hubClient || !(await hubClient.checkHealth().catch(() => false))) {
+      return { hubConnected: false, resources: [] };
+    }
+    const raw = await hubClient.listMcpResources({}).catch((): Record<string, unknown> => ({}));
+    let list = parseMcpResources(raw);
+    const filterServer = serverName?.trim().toLowerCase() ?? "";
+    if (filterServer) {
+      list = list.filter(
+        (r) =>
+          r.serverName.toLowerCase() === filterServer ||
+          r.serverName.toLowerCase().startsWith(`${filterServer}_`) ||
+          r.serverName.toLowerCase().endsWith(`_${filterServer}`),
+      );
+    }
+    return { hubConnected: true, resources: list };
+  }
+
+  async readMcpResourcePreview(
+    hubClient: HubConnectClient | null,
+    input: {
+      readonly serverName: string;
+      readonly uri: string;
+      readonly name?: string | null;
+      readonly agyCapabilities?: AgyCapabilitiesService | null;
+      readonly workspacePath?: string | null;
+    },
+  ): Promise<HubMcpResourcePreview> {
+    const serverName = input.serverName.trim();
+    const uri = input.uri.trim();
+    const name = (input.name?.trim() || uri.split("/").filter(Boolean).pop() || uri);
+    const promptToken = `[mcp-resource:${serverName}|${name}|${uri}]`;
+    if (!serverName || !uri) throw new Error("缺少 serverName 或 uri");
+
+    if (uri.startsWith("ui://") && hubClient) {
+      try {
+        const appRes = await hubClient.getMcpAppResource({ serverName, uri });
+        const html = asStr(appRes.html);
+        if (html) {
+          return {
+            uri,
+            serverName,
+            name,
+            mimeType: asStr(appRes.mimeType) ?? "text/html",
+            source: "app_html",
+            content: html,
+            promptToken,
+          };
+        }
+      } catch {
+        // Fall through to metadata preview.
+      }
+    }
+
+    if (uri.startsWith("skill://") && input.agyCapabilities) {
+      const slug = uri.slice("skill://".length).split("/")[0]?.trim().toLowerCase() ?? "";
+      if (slug) {
+        try {
+          const ov = await input.agyCapabilities.getOverview({ workspacePath: input.workspacePath });
+          const matched = ov.customizations.find(
+            (c) =>
+              c.kind === "skill" &&
+              (c.name.toLowerCase() === slug || c.path.toLowerCase().includes(`/${slug}/skill.md`)),
+          );
+          if (matched && matched.path) {
+            const file = input.agyCapabilities.readCustomizationFile({
+              filePath: matched.path,
+              workspacePath: input.workspacePath,
+            });
+            return {
+              uri,
+              serverName,
+              name,
+              mimeType: "text/markdown",
+              source: "local_skill",
+              content: file.content,
+              promptToken,
+            };
+          }
+        } catch {
+          // Fall through to metadata preview.
+        }
+      }
+    }
+
+    return {
+      uri,
+      serverName,
+      name,
+      mimeType: null,
+      source: "metadata",
+      content: null,
+      promptToken,
+    };
+  }
 }
 
 export function parsePluginAuthProviders(
@@ -1272,5 +1581,201 @@ function parsePluginPermissionGrants(raw: Record<string, unknown>): HubPluginPer
     const id = asStr(o.grantId) ?? asStr(o.id) ?? `${pluginName}:${scope}:${i}`;
     out.push({ id, pluginName, scope, description: desc, raw: o });
   }
+  return out;
+}
+
+const PREFERRED_LOCAL_RUNNERS = ["npx", "uvx", "docker"] as const;
+
+function pickPreferredLocalRunner(commands: Record<string, unknown>): {
+  readonly runner: string;
+  readonly entry: Record<string, unknown>;
+} | null {
+  for (const r of PREFERRED_LOCAL_RUNNERS) {
+    const candidate = asObj(commands[r]);
+    if (candidate) return { runner: r, entry: candidate };
+  }
+  for (const [k, v] of Object.entries(commands)) {
+    const candidate = asObj(v);
+    if (candidate) return { runner: k, entry: candidate };
+  }
+  return null;
+}
+
+function replaceTemplateVars(text: string, vars: Readonly<Record<string, string>>): string {
+  let out = text;
+  for (const [k, v] of Object.entries(vars)) {
+    if (!k) continue;
+    out = out.split(k).join(v);
+  }
+  return out;
+}
+
+export function renderCloudMcpServerConfig(
+  rawPlugin: Record<string, unknown>,
+  variables: Readonly<Record<string, string>> = {},
+): {
+  readonly kind: "remote" | "local";
+  readonly config: Record<string, unknown>;
+  readonly requiresOAuth: boolean;
+} {
+  const remoteObj = asObj(rawPlugin.remote);
+  const remoteTpl = asObj(remoteObj?.template);
+  if (remoteTpl && asStr(remoteTpl.serverUrl)) {
+    const config: Record<string, unknown> = {
+      serverUrl: asStr(remoteTpl.serverUrl),
+    };
+    const headers = asObj(remoteTpl.headers);
+    if (headers && Object.keys(headers).length > 0) {
+      const renderedHeaders: Record<string, string> = {};
+      for (const [hk, hv] of Object.entries(headers)) {
+        if (typeof hv === "string") renderedHeaders[hk] = replaceTemplateVars(hv, variables);
+      }
+      config.headers = renderedHeaders;
+    }
+    const authProviderType = asStr(remoteTpl.authProviderType);
+    if (authProviderType) config.authProviderType = authProviderType;
+    const hasAuthHeader = Object.keys(headers ?? {}).some((k) => k.toLowerCase() === "authorization");
+    const requiresOAuth =
+      authProviderType !== "google_credentials" &&
+      authProviderType !== "MCP_AUTH_PROVIDER_TYPE_GOOGLE_CREDENTIALS" &&
+      !hasAuthHeader;
+    return { kind: "remote", config, requiresOAuth };
+  }
+
+  const localObj = asObj(rawPlugin.local);
+  const commands = asObj(localObj?.commands);
+  const picked = commands ? pickPreferredLocalRunner(commands) : null;
+  const localTpl = asObj(picked?.entry.template);
+  if (!localTpl || !asStr(localTpl.command)) {
+    throw new Error("该 MCP 模板缺少可用的远程地址或本地启动命令");
+  }
+
+  const config: Record<string, unknown> = {
+    command: replaceTemplateVars(asStr(localTpl.command)!, variables),
+  };
+  if (Array.isArray(localTpl.args) && localTpl.args.length > 0) {
+    config.args = localTpl.args.map((a) =>
+      typeof a === "string" ? replaceTemplateVars(a, variables) : a,
+    );
+  }
+  const envObj = asObj(localTpl.env);
+  if (envObj && Object.keys(envObj).length > 0) {
+    const renderedEnv: Record<string, string> = {};
+    for (const [ek, ev] of Object.entries(envObj)) {
+      if (typeof ev === "string") renderedEnv[ek] = replaceTemplateVars(ev, variables);
+    }
+    config.env = renderedEnv;
+  }
+  return { kind: "local", config, requiresOAuth: false };
+}
+
+export function parseCloudMcpTemplates(
+  rawPlugins: readonly Record<string, unknown>[],
+  installedNames: ReadonlySet<string> = new Set(),
+): HubCloudMcpItem[] {
+  const out: HubCloudMcpItem[] = [];
+  const seen = new Set<string>();
+  for (const p of rawPlugins) {
+    const id = asStr(p.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const remoteTpl = asObj(asObj(p.remote)?.template);
+    const localCmds = asObj(asObj(p.local)?.commands);
+    let kind: "remote" | "local" = "remote";
+    let serverUrl: string | null = null;
+    let authProviderType: string | null = null;
+    let runner: string | null = null;
+    let commandPreview: string | null = null;
+    const variables: HubCloudMcpVariable[] = [];
+    let requiresOAuth = false;
+
+    if (remoteTpl && asStr(remoteTpl.serverUrl)) {
+      kind = "remote";
+      serverUrl = asStr(remoteTpl.serverUrl);
+      authProviderType = asStr(remoteTpl.authProviderType);
+      const headers = asObj(remoteTpl.headers);
+      const hasAuthHeader = Object.keys(headers ?? {}).some((k) => k.toLowerCase() === "authorization");
+      requiresOAuth =
+        authProviderType !== "google_credentials" &&
+        authProviderType !== "MCP_AUTH_PROVIDER_TYPE_GOOGLE_CREDENTIALS" &&
+        !hasAuthHeader;
+    } else if (localCmds) {
+      kind = "local";
+      const picked = pickPreferredLocalRunner(localCmds);
+      if (picked) {
+        runner = picked.runner;
+        const tpl = asObj(picked.entry.template);
+        const cmd = asStr(tpl?.command) ?? "";
+        const args = Array.isArray(tpl?.args)
+          ? (tpl!.args as unknown[]).filter((x): x is string => typeof x === "string")
+          : [];
+        commandPreview = [cmd, ...args].filter(Boolean).join(" ").trim() || null;
+        const rawVars = Array.isArray(picked.entry.variables) ? picked.entry.variables : [];
+        for (const rv of rawVars) {
+          const vo = asObj(rv);
+          const key = asStr(vo?.name) ?? asStr(vo?.key);
+          if (!key) continue;
+          const title = asStr(vo?.title) ?? key.replace(/^<|>$/g, "");
+          const desc = asStr(vo?.description) ?? "";
+          const secret = /secret|token|key|password|credential/i.test(`${key} ${title}`);
+          variables.push({ key, title, description: desc, secret });
+        }
+      }
+    } else {
+      continue;
+    }
+
+    out.push({
+      id,
+      title: asStr(p.title) ?? id,
+      description: asStr(p.description) ?? "",
+      link: asStr(p.link),
+      readmeUrl: asStr(p.readme),
+      trustLevel: asStr(p.trustLevel),
+      kind,
+      serverUrl,
+      authProviderType,
+      runner,
+      commandPreview,
+      variables,
+      installed: installedNames.has(id.toLowerCase()),
+      requiresOAuth,
+    });
+  }
+
+  out.sort((a, b) => {
+    if (a.installed !== b.installed) return a.installed ? -1 : 1;
+    if (a.kind !== b.kind) return a.kind === "remote" ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+  return out;
+}
+
+export function parseMcpResources(raw: Record<string, unknown> | null): HubMcpResourceInfo[] {
+  const list = Array.isArray(raw?.resources) ? raw.resources : [];
+  const out: HubMcpResourceInfo[] = [];
+  for (const item of list) {
+    const o = asObj(item);
+    if (!o) continue;
+    const uri = asStr(o.uri);
+    const serverName = asStr(o.serverName);
+    if (!uri || !serverName) continue;
+    const name = asStr(o.name) ?? uri.split("/").filter(Boolean).pop() ?? uri;
+    out.push({
+      uri,
+      name,
+      title: asStr(o.title),
+      description: asStr(o.description) ?? "",
+      mimeType: asStr(o.mimeType),
+      serverName,
+      isAppUi: uri.startsWith("ui://"),
+      promptToken: `[mcp-resource:${serverName}|${name}|${uri}]`,
+    });
+  }
+  out.sort((a, b) => {
+    const s = a.serverName.localeCompare(b.serverName);
+    return s !== 0 ? s : a.name.localeCompare(b.name);
+  });
   return out;
 }

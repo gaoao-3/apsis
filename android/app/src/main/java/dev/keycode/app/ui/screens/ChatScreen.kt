@@ -317,6 +317,8 @@ fun ChatScreen(
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
     var showExportMarkdownDialog by remember(threadId) { mutableStateOf(false) }
+    var showBattleArenaSheet by remember(threadId) { mutableStateOf(false) }
+    var battleInitialPrompt by remember(threadId) { mutableStateOf("") }
     var revertTarget by remember(threadId) { mutableStateOf<Pair<String, String>?>(null) }
     var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
@@ -1526,6 +1528,10 @@ fun ChatScreen(
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
                 onExportMarkdown = { showExportMarkdownDialog = true },
+                onOpenBattleMode = if (thread?.channelId == "agy-hub") ({
+                    battleInitialPrompt = inputText.value
+                    showBattleArenaSheet = true
+                }) else null,
                 onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
@@ -1625,6 +1631,15 @@ fun ChatScreen(
             store = store,
             threadId = threadId,
             onDismiss = { showExportMarkdownDialog = false },
+        )
+    }
+    if (showBattleArenaSheet) {
+        HubBattleArenaSheet(
+            store = store,
+            threadId = threadId,
+            availableModels = agyModels,
+            initialPrompt = battleInitialPrompt,
+            onDismiss = { showBattleArenaSheet = false },
         )
     }
     }

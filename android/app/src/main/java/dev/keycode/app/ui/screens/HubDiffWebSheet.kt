@@ -170,6 +170,33 @@ internal fun HubDiffWebSheet(
                         loading = false
                     }
             }
+
+            is HubDiffRequest.BattleArmDiff -> {
+                runCatching { store.api.fetchHubBattleArmDiff(creds, threadId, request.armId) }
+                    .onSuccess { resp ->
+                        val built = resp.files.map { f ->
+                            val rows = computeUnifiedRowsFromTexts(
+                                original = f.originalContents.orEmpty(),
+                                modified = f.modifiedContents.orEmpty(),
+                            )
+                            HubSheetDiffFile(
+                                path = f.path,
+                                additions = f.additions,
+                                deletions = f.deletions,
+                                rows = rows,
+                            )
+                        }
+                        loadedFiles = built
+                        totalAdd = resp.totalAdditions
+                        totalDel = resp.totalDeletions
+                        built.forEach { file -> accordionState[file.path] = true }
+                        loading = false
+                    }
+                    .onFailure { e ->
+                        error = e.message ?: "读取对比分支 Worktree diff 失败"
+                        loading = false
+                    }
+            }
         }
     }
 
@@ -260,6 +287,39 @@ internal fun HubDiffWebSheet(
                             )
                         }
                         Spacer(Modifier.weight(1f))
+                    }
+
+                    is HubDiffRequest.BattleArmDiff -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(HubDiffColors.reviewButtonBg(isDark))
+                                .border(1.dp, borderColor, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "对比",
+                                fontSize = 12.sp,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = "${request.modelLabel} · ${loadedFiles.size} 个文件",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (totalAdd > 0 || totalDel > 0) {
+                            HubDiffLineCountPill(
+                                additions = totalAdd,
+                                deletions = totalDel,
+                                fontSize = 12.5.sp,
+                            )
+                        }
                     }
                 }
                 Box(

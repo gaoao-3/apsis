@@ -765,6 +765,62 @@ export class EngineRouter {
     return this.agyHub.getHubTurnDiff(threadId, stepIndex, statsOnly);
   }
 
+  /** 启动 Hub 原生 Battle Mode（Best of N 多模型隔离 Worktree 并行对比）。 */
+  async startHubBattle(
+    threadId: string,
+    input: {
+      readonly prompt: string;
+      readonly models: readonly string[];
+      readonly cloneStrategy?: "overlay" | "clone";
+      readonly forkAtStepIndex?: number;
+    },
+  ) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    return this.agyHub.startHubBattle(threadId, input);
+  }
+
+  /** 读取当前会话的 Battle Mode 实时对比状态与各路模型输出。 */
+  async getHubBattleState(threadId: string) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    return this.agyHub.getHubBattleState(threadId);
+  }
+
+  /** 读取 Battle Mode 某一路隔离 Worktree 相对主工作区的完整 Diff。 */
+  async getHubBattleArmDiff(threadId: string, armId: string) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    return this.agyHub.getHubBattleArmDiff(threadId, armId);
+  }
+
+  /** 淘汰 Battle Mode 的某一路模型分支。 */
+  async eliminateHubBattleArm(threadId: string, armId: string) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    return this.agyHub.eliminateHubBattleArm(threadId, armId);
+  }
+
+  /** 结束 Battle Mode（选定胜者并按 mergeStrategy 合回主工作区，或终止/跳过）。 */
+  async endHubBattle(
+    threadId: string,
+    input: {
+      readonly winnerConversationId?: string | null;
+      readonly endType: "winner" | "tie" | "kill" | "skip";
+      readonly mergeStrategy?: "safe_merge" | "overwrite" | "merge_with_conflicts" | "discard";
+      readonly forceStopRunning?: boolean;
+    },
+  ) {
+    if (!this.isHubThread(threadId) || !this.agyHub) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    return this.agyHub.endHubBattle(threadId, input);
+  }
+
   async previewThreadRevert(threadId: string, input: { messageId: string; conversationOnly: boolean }) {
     if (!this.isHubThread(threadId) || !this.agyHub) {
       throw new Error("当前会话不支持步骤回退（请切换到 Antigravity Hub 渠道会话）");

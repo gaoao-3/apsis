@@ -140,6 +140,11 @@ sealed interface HubDiffRequest {
         val fallbackFiles: List<HubChangedFileEntry>,
         val focusPath: String? = null,
     ) : HubDiffRequest
+
+    data class BattleArmDiff(
+        val armId: String,
+        val modelLabel: String,
+    ) : HubDiffRequest
 }
 
 val LocalOpenHubDiff = compositionLocalOf<((HubDiffRequest) -> Unit)?> { null }

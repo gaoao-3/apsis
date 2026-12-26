@@ -2284,3 +2284,136 @@ data class SummarizeThreadTitleResponse(
     val modelUsed: String? = null,
     val fallbackReason: String? = null,
 )
+
+// --- Milestone 3: Hub Battle Mode (Best of N), Cloud MCP Catalog & Live MCP Resources ---
+
+@Immutable
+@Serializable
+data class HubBattleArmToolItem(
+    val toolName: String = "",
+    val summary: String = "",
+    val status: String = "done", // "running" | "done" | "error"
+)
+
+@Immutable
+@Serializable
+data class HubBattleArmState(
+    val conversationId: String = "",
+    val index: Int = 0,
+    val model: String = "",
+    val modelLabel: String = "",
+    val status: String = "idle", // "running" | "completed" | "idle" | "error" | "eliminated"
+    val eliminated: Boolean = false,
+    val armWorkspaceUri: String? = null,
+    val assistantText: String = "",
+    val thinkingText: String? = null,
+    val recentTools: List<HubBattleArmToolItem> = emptyList(),
+    val toolCount: Int = 0,
+    val stepCount: Int = 0,
+    val durationMs: Long = 0L,
+    val filesChanged: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class HubBattleState(
+    val active: Boolean = false,
+    val battleId: String? = null,
+    val sourceConversationId: String = "",
+    val parentWorkspaceUri: String = "",
+    val startStepIndex: Int = 0,
+    val endType: String = "NONE",
+    val winningConversationId: String? = null,
+    val prompt: String? = null,
+    val arms: List<HubBattleArmState> = emptyList(),
+)
+
+@Serializable
+data class HubBattleEndResponse(
+    val ok: Boolean = true,
+    val mainConversationId: String = "",
+    val winningModel: String? = null,
+    val winningModelLabel: String? = null,
+    val state: HubBattleState? = null,
+)
+
+@Immutable
+@Serializable
+data class HubCloudMcpVariable(
+    val key: String = "",
+    val title: String = "",
+    val description: String = "",
+    val secret: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubCloudMcpItem(
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    val link: String? = null,
+    val readmeUrl: String? = null,
+    val trustLevel: String? = null,
+    val kind: String = "remote", // "remote" | "local"
+    val serverUrl: String? = null,
+    val authProviderType: String? = null,
+    val runner: String? = null,
+    val commandPreview: String? = null,
+    val variables: List<HubCloudMcpVariable> = emptyList(),
+    val installed: Boolean = false,
+    val requiresOAuth: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubCloudMcpCatalog(
+    val hubConnected: Boolean = false,
+    val totalCount: Int = 0,
+    val remoteCount: Int = 0,
+    val localCount: Int = 0,
+    val items: List<HubCloudMcpItem> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Serializable
+data class HubCloudMcpInstallResponse(
+    val ok: Boolean = true,
+    val id: String = "",
+    val kind: String = "remote",
+    val requiresOAuth: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HubMcpResourceInfo(
+    val uri: String = "",
+    val name: String = "",
+    val title: String? = null,
+    val description: String = "",
+    val mimeType: String? = null,
+    val serverName: String = "",
+    val isAppUi: Boolean = false,
+    val promptToken: String = "",
+)
+
+@Serializable
+data class HubMcpResourcesResponse(
+    val hubConnected: Boolean = false,
+    val resources: List<HubMcpResourceInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HubMcpResourcePreview(
+    val uri: String = "",
+    val serverName: String = "",
+    val name: String = "",
+    val mimeType: String? = null,
+    val source: String = "metadata", // "app_html" | "local_skill" | "metadata"
+    val content: String? = null,
+    val promptToken: String = "",
+)

@@ -226,6 +226,7 @@ fun AntigravityCapabilitiesSheet(
     threadId: String? = null,
     cwd: String? = null,
     accountId: String? = null,
+    onAttachMcpResource: ((dev.keycode.app.data.HubMcpResourceInfo) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val state by store.state.collectAsState()
@@ -300,6 +301,48 @@ fun AntigravityCapabilitiesSheet(
     var oauthTarget by remember { mutableStateOf<HubOAuthTarget?>(null) }
     var liveBackgroundTasks by remember(cacheKey) { mutableStateOf<List<dev.keycode.app.data.HubBackgroundTaskInfo>?>(null) }
     var bgTasksLoading by remember { mutableStateOf(false) }
+
+    // Milestone 3: Cloud MCP Catalog (99 templates) & Live MCP Resources
+    var marketplaceSubTab by remember(cacheKey) { mutableStateOf("plugins") } // "plugins" | "cloud_mcp"
+    var cloudMcpCatalog by remember(cacheKey) { mutableStateOf<dev.keycode.app.data.HubCloudMcpCatalog?>(null) }
+    var cloudMcpLoading by remember { mutableStateOf(false) }
+    var cloudMcpError by remember { mutableStateOf<String?>(null) }
+    var cloudMcpReloadNonce by remember { mutableIntStateOf(0) }
+    var forceCloudMcpReload by remember { mutableStateOf(false) }
+    var pendingInstallCloudMcp by remember { mutableStateOf<dev.keycode.app.data.HubCloudMcpItem?>(null) }
+    var mcpResources by remember(cacheKey) { mutableStateOf<List<dev.keycode.app.data.HubMcpResourceInfo>>(emptyList()) }
+    var mcpResourcesHubConnected by remember(cacheKey) { mutableStateOf(false) }
+    var mcpResourcesLoading by remember { mutableStateOf(false) }
+    var mcpResourcesReloadNonce by remember { mutableIntStateOf(0) }
+    var previewingMcpResource by remember { mutableStateOf<dev.keycode.app.data.HubMcpResourceInfo?>(null) }
+
+    LaunchedEffect(activeTab, cacheKey, mcpResourcesReloadNonce) {
+        if (activeTab != AgyCapTab.MCP && mcpResourcesReloadNonce == 0) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        mcpResourcesLoading = true
+        runCatching { store.api.fetchHubMcpResources(creds) }
+            .onSuccess { res ->
+                mcpResources = res.resources
+                mcpResourcesHubConnected = res.hubConnected
+            }
+        mcpResourcesLoading = false
+    }
+
+    LaunchedEffect(activeTab, marketplaceSubTab, cacheKey, cloudMcpReloadNonce) {
+        if (activeTab != AgyCapTab.MARKETPLACE || marketplaceSubTab != "cloud_mcp") {
+            if (cloudMcpReloadNonce == 0) return@LaunchedEffect
+        }
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        val force = forceCloudMcpReload
+        forceCloudMcpReload = false
+        if (!force && cloudMcpCatalog != null && cloudMcpReloadNonce == 0) return@LaunchedEffect
+        cloudMcpLoading = true
+        cloudMcpError = null
+        runCatching { store.api.fetchHubCloudMcpCatalog(creds, force = force) }
+            .onSuccess { cloudMcpCatalog = it }
+            .onFailure { cloudMcpError = it.message ?: "加载云端 MCP 市场失败" }
+        cloudMcpLoading = false
+    }
 
     LaunchedEffect(activeTab, cacheKey, marketplaceReloadNonce) {
         if (activeTab != AgyCapTab.MARKETPLACE && marketplaceReloadNonce == 0) return@LaunchedEffect
@@ -616,6 +659,11 @@ fun AntigravityCapabilitiesSheet(
                                     )
                                 },
                                 onRequestDelete = { server -> pendingDeleteMcp = server },
+                                mcpResources = mcpResources,
+                                mcpResourcesLoading = mcpResourcesLoading,
+                                hubConnected = data.hubConnected || mcpResourcesHubConnected,
+                                onRefreshResources = { mcpResourcesReloadNonce++ },
+                                onSelectResource = { res -> previewingMcpResource = res },
                             )
                         }
 
@@ -678,45 +726,125 @@ fun AntigravityCapabilitiesSheet(
                         }
 
                         AgyCapTab.MARKETPLACE -> {
-                            HubMarketplaceTabContent(
-                                modifier = Modifier.weight(1f),
-                                catalog = marketplaceCatalog,
-                                loading = marketplaceLoading,
-                                errorMsg = marketplaceError,
-                                mutatingIds = mutatingKeys,
-                                onRetry = {
-                                    forceMarketplaceReload = true
-                                    marketplaceReloadNonce++
-                                },
-                                onInstallOrUpgrade = { item ->
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        mutatingKeys = mutatingKeys + item.id
-                                        runCatching {
-                                            store.api.installHubMarketplacePlugin(
-                                                creds = creds,
-                                                id = item.id,
-                                                isUpgrade = item.updateAvailable,
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        "plugins" to "插件市场 (${marketplaceCatalog?.totalCount ?: 111})",
+                                        "cloud_mcp" to "云端 MCP (${cloudMcpCatalog?.totalCount ?: 99})",
+                                    ).forEach { (id, label) ->
+                                        val active = marketplaceSubTab == id
+                                        val shape = RoundedCornerShape(10.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(shape)
+                                                .background(if (active) palette.selected else palette.well)
+                                                .border(
+                                                    width = if (active) 1.dp else 0.75.dp,
+                                                    color = if (active) palette.foreground else palette.hairline,
+                                                    shape = shape,
+                                                )
+                                                .clickable { marketplaceSubTab = id }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = if (active) palette.foreground else palette.secondaryText,
                                             )
-                                        }.onSuccess { res ->
-                                            val msg = buildString {
-                                                append(if (res.isUpgrade) "已升级 " else "已安装 ")
-                                                append(item.displayName)
-                                                if (res.requiresOAuthHint) append("（如需 OAuth 授权请在详情中查看指引）")
-                                            }
-                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                            triggerReload(force = true)
+                                        }
+                                    }
+                                }
+
+                                if (marketplaceSubTab == "plugins") {
+                                    HubMarketplaceTabContent(
+                                        modifier = Modifier.weight(1f),
+                                        catalog = marketplaceCatalog,
+                                        loading = marketplaceLoading,
+                                        errorMsg = marketplaceError,
+                                        mutatingIds = mutatingKeys,
+                                        onRetry = {
                                             forceMarketplaceReload = true
                                             marketplaceReloadNonce++
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
-                                        }
-                                        mutatingKeys = mutatingKeys - item.id
-                                    }
-                                },
-                                onOpenDetail = { item -> viewingMarketplaceItem = item },
-                                onOpenCustomMarketplaces = { showCustomMarketplacesDialog = true },
-                            )
+                                        },
+                                        onInstallOrUpgrade = { item ->
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                mutatingKeys = mutatingKeys + item.id
+                                                runCatching {
+                                                    store.api.installHubMarketplacePlugin(
+                                                        creds = creds,
+                                                        id = item.id,
+                                                        isUpgrade = item.updateAvailable,
+                                                    )
+                                                }.onSuccess { res ->
+                                                    val msg = buildString {
+                                                        append(if (res.isUpgrade) "已升级 " else "已安装 ")
+                                                        append(item.displayName)
+                                                        if (res.requiresOAuthHint) append("（如需 OAuth 授权请在详情中查看指引）")
+                                                    }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                    triggerReload(force = true)
+                                                    forceMarketplaceReload = true
+                                                    marketplaceReloadNonce++
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                                                }
+                                                mutatingKeys = mutatingKeys - item.id
+                                            }
+                                        },
+                                        onOpenDetail = { item -> viewingMarketplaceItem = item },
+                                        onOpenCustomMarketplaces = { showCustomMarketplacesDialog = true },
+                                    )
+                                } else {
+                                    HubCloudMcpStoreContent(
+                                        modifier = Modifier.weight(1f),
+                                        catalog = cloudMcpCatalog,
+                                        loading = cloudMcpLoading,
+                                        errorMsg = cloudMcpError,
+                                        mutatingIds = mutatingKeys,
+                                        onRetry = {
+                                            forceCloudMcpReload = true
+                                            cloudMcpReloadNonce++
+                                        },
+                                        onInstallItem = { item ->
+                                            if (item.variables.isNotEmpty()) {
+                                                pendingInstallCloudMcp = item
+                                            } else {
+                                                scope.launch {
+                                                    val creds = store.currentCreds() ?: return@launch
+                                                    val key = "cloud-mcp:${item.id}"
+                                                    mutatingKeys = mutatingKeys + key
+                                                    runCatching {
+                                                        store.api.installHubCloudMcpTemplate(creds, item.id)
+                                                    }.onSuccess { res ->
+                                                        val hint = if (res.requiresOAuth) "（请到 MCP 页点击去登录完成 OAuth）" else ""
+                                                        Toast.makeText(context, "已安装 ${item.title}$hint", Toast.LENGTH_LONG).show()
+                                                        triggerReload(force = true)
+                                                        forceCloudMcpReload = true
+                                                        cloudMcpReloadNonce++
+                                                        mcpResourcesReloadNonce++
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(context, err.message ?: "安装云端 MCP 失败", Toast.LENGTH_LONG).show()
+                                                    }
+                                                    mutatingKeys = mutatingKeys - key
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
 
                         AgyCapTab.CUSTOMIZATIONS -> {
@@ -1228,6 +1356,51 @@ fun AntigravityCapabilitiesSheet(
             onDismiss = { showCustomMarketplacesDialog = false },
         )
     }
+
+    pendingInstallCloudMcp?.let { target ->
+        val key = "cloud-mcp:${target.id}"
+        HubCloudMcpInstallDialog(
+            item = target,
+            busy = key in mutatingKeys,
+            onConfirm = { vars ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    mutatingKeys = mutatingKeys + key
+                    runCatching {
+                        store.api.installHubCloudMcpTemplate(creds, target.id, vars)
+                    }.onSuccess { res ->
+                        pendingInstallCloudMcp = null
+                        val hint = if (res.requiresOAuth) "（请到 MCP 页点击去登录完成 OAuth）" else ""
+                        Toast.makeText(context, "已安装 ${target.title}$hint", Toast.LENGTH_LONG).show()
+                        triggerReload(force = true)
+                        forceCloudMcpReload = true
+                        cloudMcpReloadNonce++
+                        mcpResourcesReloadNonce++
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                    }
+                    mutatingKeys = mutatingKeys - key
+                }
+            },
+            onDismiss = { pendingInstallCloudMcp = null },
+        )
+    }
+
+    previewingMcpResource?.let { res ->
+        HubMcpResourcePreviewDialog(
+            store = store,
+            resource = res,
+            workspacePath = overview?.workspacePath ?: cwd,
+            onAttachToChat = onAttachMcpResource?.let { attach ->
+                { chosen ->
+                    previewingMcpResource = null
+                    attach(chosen)
+                    onDismiss()
+                }
+            },
+            onDismiss = { previewingMcpResource = null },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1244,6 +1417,11 @@ private fun AgyMcpTabContent(
     onToggleServer: (AgyMcpServerInfo, Boolean) -> Unit,
     onOpenOAuth: (AgyMcpServerInfo) -> Unit,
     onRequestDelete: (AgyMcpServerInfo) -> Unit,
+    mcpResources: List<dev.keycode.app.data.HubMcpResourceInfo>,
+    mcpResourcesLoading: Boolean,
+    hubConnected: Boolean,
+    onRefreshResources: () -> Unit,
+    onSelectResource: (dev.keycode.app.data.HubMcpResourceInfo) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     var nameDraft by remember(formResetNonce) { mutableStateOf("") }
@@ -1607,6 +1785,16 @@ private fun AgyMcpTabContent(
                     }
                 }
             }
+        }
+
+        item(key = "hub-mcp-resources-card") {
+            HubMcpResourcesCard(
+                resources = mcpResources,
+                loading = mcpResourcesLoading,
+                hubConnected = hubConnected,
+                onRefresh = onRefreshResources,
+                onSelectResource = onSelectResource,
+            )
         }
     }
 }

@@ -2815,5 +2815,179 @@ class KeyCodeApi {
         )
     }
 
+    // --- Milestone 3: Hub Battle Mode (Best of N), Cloud MCP Catalog & Live MCP Resources ---
+
+    suspend fun startHubBattle(
+        creds: ConnectionCredentials,
+        threadId: String,
+        prompt: String,
+        models: List<String>,
+        cloneStrategy: String = "overlay",
+    ): HubBattleState {
+        val payload = buildJsonObject {
+            put("prompt", JsonPrimitive(prompt))
+            put(
+                "models",
+                buildJsonArray {
+                    models.forEach { add(JsonPrimitive(it)) }
+                },
+            )
+            put("cloneStrategy", JsonPrimitive(cloneStrategy))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/battle/start",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubBattleState(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): HubBattleState =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/battle",
+            fastRead = true,
+        )
+
+    suspend fun fetchHubBattleArmDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        armId: String,
+    ): dev.keycode.app.ui.components.HubTurnDiffResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/${enc(threadId)}/hub/battle/${enc(armId)}/diff",
+            longOp = true,
+        )
+
+    suspend fun eliminateHubBattleArm(
+        creds: ConnectionCredentials,
+        threadId: String,
+        armId: String,
+    ): HubBattleState =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/battle/${enc(armId)}/eliminate",
+            "{}",
+        )
+
+    suspend fun endHubBattle(
+        creds: ConnectionCredentials,
+        threadId: String,
+        winnerConversationId: String? = null,
+        endType: String = "winner",
+        mergeStrategy: String = "safe_merge",
+        forceStopRunning: Boolean = true,
+    ): HubBattleEndResponse {
+        val payload = buildJsonObject {
+            if (!winnerConversationId.isNullOrBlank()) {
+                put("winnerConversationId", JsonPrimitive(winnerConversationId))
+            }
+            put("endType", JsonPrimitive(endType))
+            put("mergeStrategy", JsonPrimitive(mergeStrategy))
+            put("forceStopRunning", JsonPrimitive(forceStopRunning))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/battle/end",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubCloudMcpCatalog(
+        creds: ConnectionCredentials,
+        query: String = "",
+        force: Boolean = false,
+    ): HubCloudMcpCatalog {
+        val params = buildList {
+            if (query.isNotBlank()) add("q=${enc(query)}")
+            if (force) add("force=1")
+        }
+        val suffix = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/cloud-mcp$suffix",
+            longOp = force,
+        )
+    }
+
+    suspend fun installHubCloudMcpTemplate(
+        creds: ConnectionCredentials,
+        id: String,
+        variables: Map<String, String> = emptyMap(),
+    ): HubCloudMcpInstallResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(id))
+            if (variables.isNotEmpty()) {
+                put(
+                    "variables",
+                    buildJsonObject {
+                        variables.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                    },
+                )
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/cloud-mcp/install",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun fetchHubMcpResources(
+        creds: ConnectionCredentials,
+        serverName: String? = null,
+    ): HubMcpResourcesResponse {
+        val suffix = if (!serverName.isNullOrBlank()) "?serverName=${enc(serverName)}" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/mcp/resources$suffix",
+            fastRead = true,
+        )
+    }
+
+    suspend fun previewHubMcpResource(
+        creds: ConnectionCredentials,
+        serverName: String,
+        uri: String,
+        name: String? = null,
+        cwd: String? = null,
+    ): HubMcpResourcePreview {
+        val params = buildList {
+            add("serverName=${enc(serverName)}")
+            add("uri=${enc(uri)}")
+            if (!name.isNullOrBlank()) add("name=${enc(name)}")
+            if (!cwd.isNullOrBlank()) add("cwd=${enc(cwd)}")
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/mcp/resource-preview?${params.joinToString("&")}",
+            fastRead = true,
+        )
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

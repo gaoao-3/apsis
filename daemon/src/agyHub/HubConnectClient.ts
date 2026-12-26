@@ -729,6 +729,129 @@ export class HubConnectClient {
     return this.unary("ListBackgroundTasks", {}, { idempotent: true, timeoutMs: 8_000 });
   }
 
+  // ---- Milestone 3: Battle Mode (Best of N), Cloud MCP Catalog & MCP Resources ----
+
+  startBattleMode(input: {
+    readonly request: Record<string, unknown>;
+    readonly requests: readonly Record<string, unknown>[];
+    readonly numForks: number;
+    readonly models: readonly string[];
+    readonly childrenConversationIds: readonly string[];
+    readonly forkAtStepIndex?: number;
+    readonly cloneStrategy?: { readonly git?: number; readonly citc?: number };
+    readonly autoTriggered?: boolean;
+    readonly triggerTag?: string;
+    readonly contribVariants?: readonly string[];
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "StartBattleMode",
+      {
+        request: input.request,
+        requests: input.requests,
+        numForks: input.numForks,
+        models: input.models,
+        childrenConversationIds: input.childrenConversationIds,
+        ...(input.forkAtStepIndex !== undefined ? { forkAtStepIndex: input.forkAtStepIndex } : {}),
+        ...(input.cloneStrategy ? { cloneStrategy: input.cloneStrategy } : {}),
+        ...(input.autoTriggered !== undefined ? { autoTriggered: input.autoTriggered } : {}),
+        ...(input.triggerTag ? { triggerTag: input.triggerTag } : {}),
+        ...(input.contribVariants ? { contribVariants: input.contribVariants } : {}),
+      },
+      { idempotent: false, timeoutMs: 45_000 },
+    );
+  }
+
+  getBattleWorktreeDiff(input: {
+    readonly armWorkspaceUri: string;
+    readonly parentWorkspaceUri: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetBattleWorktreeDiff",
+      {
+        armWorkspaceUri: input.armWorkspaceUri,
+        parentWorkspaceUri: input.parentWorkspaceUri,
+      },
+      { idempotent: true, timeoutMs: 20_000 },
+    );
+  }
+
+  eliminateBattleModeArm(input: {
+    readonly sourceConversationId: string;
+    readonly eliminatedConversationId: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "EliminateBattleModeArm",
+      {
+        sourceConversationId: input.sourceConversationId,
+        eliminatedConversationId: input.eliminatedConversationId,
+      },
+      { idempotent: false, timeoutMs: 20_000 },
+    );
+  }
+
+  endBattleMode(input: {
+    readonly sourceConversationId: string;
+    readonly winnerConversationId?: string;
+    readonly endType: number;
+    readonly mergeStrategy: number;
+    readonly forceStopRunning?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "EndBattleMode",
+      {
+        sourceConversationId: input.sourceConversationId,
+        ...(input.winnerConversationId ? { winnerConversationId: input.winnerConversationId } : {}),
+        endType: input.endType,
+        mergeStrategy: input.mergeStrategy,
+        forceStopRunning: input.forceStopRunning ?? true,
+      },
+      { idempotent: false, timeoutMs: 45_000 },
+    );
+  }
+
+  getAvailableCascadePlugins(input: {
+    readonly os?: string;
+    readonly searchQuery?: string;
+  } = {}): Promise<Record<string, unknown>> {
+    const defaultOs =
+      process.platform === "win32" ? "windows" : process.platform === "darwin" ? "darwin" : "linux";
+    return this.unary(
+      "GetAvailableCascadePlugins",
+      {
+        os: input.os ?? defaultOs,
+        searchQuery: input.searchQuery ?? "",
+      },
+      { idempotent: true, timeoutMs: 15_000 },
+    );
+  }
+
+  getBuildWithGooglePlugins(): Promise<Record<string, unknown>> {
+    return this.unary("GetBuildWithGooglePlugins", {}, { idempotent: true, timeoutMs: 12_000 });
+  }
+
+  downloadBuildWithGooglePlugin(pluginId: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "DownloadBuildWithGooglePlugin",
+      { pluginId },
+      { idempotent: false, timeoutMs: 45_000 },
+    );
+  }
+
+  listMcpResources(input: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.unary("ListMcpResources", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  getMcpAppResource(input: {
+    readonly serverName: string;
+    readonly uri: string;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetMcpAppResource",
+      { serverName: input.serverName, uri: input.uri },
+      { idempotent: true, timeoutMs: 12_000 },
+    );
+  }
+
   getSlashCommands(input: {
     readonly cascadeConfig?: Record<string, unknown>;
     readonly cascadeId?: string;

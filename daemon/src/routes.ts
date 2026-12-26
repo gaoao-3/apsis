@@ -1238,6 +1238,83 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // ---- Milestone 3: Cloud MCP Catalog (99 templates) & Live MCP Resources ----
+
+  app.get("/api/antigravity/cloud-mcp", async (c) => {
+    const query = c.req.query("q") ?? "";
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    try {
+      const catalog = await hubCapsBridge.getCloudMcpCatalog(ctx.engines.getHubClient(), {
+        query,
+        force,
+      });
+      return c.json(catalog);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取云端 MCP 市场失败" },
+        502,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/cloud-mcp/install", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      variables?: Record<string, string>;
+    };
+    const managedRt = ctx.engines.getAntigravityManagedRuntime();
+    const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+    try {
+      const res = await hubCapsBridge.installCloudMcpTemplate(ctx.engines.getHubClient(), {
+        id: body.id ?? "",
+        variables: body.variables,
+        profileDir,
+      });
+      ctx.engines.invalidateHubSlashCommands();
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "安装云端 MCP 失败" },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/mcp/resources", async (c) => {
+    const serverName = c.req.query("serverName") ?? null;
+    try {
+      const res = await hubCapsBridge.listMcpResources(ctx.engines.getHubClient(), serverName);
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 MCP 资源列表失败" },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/mcp/resource-preview", async (c) => {
+    const serverName = c.req.query("serverName") ?? "";
+    const uri = c.req.query("uri") ?? "";
+    const name = c.req.query("name") ?? null;
+    const cwd = c.req.query("cwd") ?? null;
+    try {
+      const res = await hubCapsBridge.readMcpResourcePreview(ctx.engines.getHubClient(), {
+        serverName,
+        uri,
+        name,
+        agyCapabilities,
+        workspacePath: cwd,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "预览 MCP 资源失败" },
+        400,
+      );
+    }
+  });
+
   app.get("/api/antigravity/background-tasks", async (c) => {
     try {
       const res = await hubCapsBridge.listBackgroundTasks(ctx.engines.getHubClient());
@@ -2793,6 +2870,90 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "读取轮次 diff 失败" }, 400);
+    }
+  });
+
+  // ---- Milestone 3: Hub Battle Mode (Best of N 多模型隔离 Worktree 对比) ----
+
+  app.post("/api/threads/:id/hub/battle/start", async (c) => {
+    const threadId = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      models?: string[];
+      cloneStrategy?: string;
+      forkAtStepIndex?: number;
+    };
+    try {
+      const state = await ctx.engines.startHubBattle(threadId, {
+        prompt: body.prompt ?? "",
+        models: Array.isArray(body.models) ? body.models.filter((x): x is string => typeof x === "string") : [],
+        cloneStrategy: body.cloneStrategy === "clone" ? "clone" : "overlay",
+        ...(typeof body.forkAtStepIndex === "number" ? { forkAtStepIndex: body.forkAtStepIndex } : {}),
+      });
+      return c.json(state);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "启动模型对比失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/battle", async (c) => {
+    const threadId = c.req.param("id");
+    try {
+      const state = await ctx.engines.getHubBattleState(threadId);
+      return c.json(state);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取模型对比状态失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/battle/:armId/diff", async (c) => {
+    const threadId = c.req.param("id");
+    const armId = c.req.param("armId");
+    try {
+      const diff = await ctx.engines.getHubBattleArmDiff(threadId, armId);
+      return c.json(diff);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取对比分支 diff 失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/battle/:armId/eliminate", async (c) => {
+    const threadId = c.req.param("id");
+    const armId = c.req.param("armId");
+    try {
+      const state = await ctx.engines.eliminateHubBattleArm(threadId, armId);
+      return c.json(state);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "淘汰该路模型失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/battle/end", async (c) => {
+    const threadId = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      winnerConversationId?: string | null;
+      endType?: string;
+      mergeStrategy?: string;
+      forceStopRunning?: boolean;
+    };
+    const rawEnd = (body.endType ?? "winner").toLowerCase();
+    const endType: "winner" | "tie" | "kill" | "skip" =
+      rawEnd === "kill" || rawEnd === "tie" || rawEnd === "skip" ? rawEnd : "winner";
+    const rawMerge = (body.mergeStrategy ?? "safe_merge").toLowerCase();
+    const mergeStrategy: "safe_merge" | "overwrite" | "merge_with_conflicts" | "discard" =
+      rawMerge === "overwrite" || rawMerge === "merge_with_conflicts" || rawMerge === "discard"
+        ? rawMerge
+        : "safe_merge";
+    try {
+      const res = await ctx.engines.endHubBattle(threadId, {
+        winnerConversationId: body.winnerConversationId ?? null,
+        endType,
+        mergeStrategy,
+        forceStopRunning: body.forceStopRunning !== false,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "结束模型对比失败" }, 400);
     }
   });
 

@@ -20,6 +20,13 @@ import type {
 import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
 import { HubModelTranslator } from "./HubModelTranslator.ts";
 import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
+import {
+  HubBattleManager,
+  type EndHubBattleInput,
+  type HubBattleState,
+  type HubBattleWorktreeDiffResult,
+  type StartHubBattleInput,
+} from "./HubBattleManager.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
 import { AgySubagentError, type AgySubagentTranscript } from "../agy/subagentTranscript.ts";
 import {
@@ -116,6 +123,7 @@ export class AgyHubSessionManager {
   private readonly channels?: ChannelRegistry;
   private readonly client: HubConnectClient;
   private readonly translator = new HubModelTranslator();
+  private readonly battleManager: HubBattleManager;
   private readonly enableSummarySync: boolean;
   private pendingSummaryVerify = new Set<string>();
 
@@ -161,6 +169,7 @@ export class AgyHubSessionManager {
         hubPort: 4400,
         startupTimeoutMs: 25_000,
       });
+    this.battleManager = new HubBattleManager(this.client, this.translator);
   }
 
   getClient(): HubConnectClient {
@@ -431,7 +440,29 @@ export class AgyHubSessionManager {
         promptItems.push({ text: ` ${remainder}` });
       }
     } else {
-      promptItems.push({ text: promptText });
+      // Parse inline `[mcp-resource:<serverName>|<name>|<uri>]` tokens into native Hub
+      // `TextOrScopeItem.item.mcpResource` context scope items alongside surrounding text.
+      const mcpTokenRe = /\[mcp-resource:([^|\]]+)\|([^|\]]+)\|([^\]]+)\]/g;
+      let cursor = 0;
+      let m: RegExpExecArray | null;
+      while ((m = mcpTokenRe.exec(promptText)) !== null) {
+        const before = promptText.slice(cursor, m.index);
+        if (before) promptItems.push({ text: before });
+        promptItems.push({
+          item: {
+            mcpResource: {
+              serverName: m[1]!.trim(),
+              name: m[2]!.trim(),
+              uri: m[3]!.trim(),
+            },
+          },
+        });
+        cursor = m.index + m[0].length;
+      }
+      const tail = promptText.slice(cursor);
+      if (tail || promptItems.length === 0) {
+        promptItems.push({ text: tail || promptText });
+      }
     }
 
     sub.reducer.lastError = null;
@@ -2288,6 +2319,140 @@ export class AgyHubSessionManager {
       totalDeletions: typeof rec.totalDeletions === "number" ? rec.totalDeletions : files.reduce((s, f) => s + f.deletions, 0),
       files,
     };
+  }
+
+  // ---- Battle Mode (Best of N multi-model isolated worktree comparison) ----
+
+  async startHubBattle(
+    threadId: string,
+    input: {
+      readonly prompt: string;
+      readonly models: readonly string[];
+      readonly cloneStrategy?: "overlay" | "clone";
+      readonly forkAtStepIndex?: number;
+    },
+  ): Promise<HubBattleState> {
+    let summary = this.db.getThreadSummary(threadId);
+    if (!summary || summary.engine !== "agy") throw new Error("当前会话不是 Antigravity 会话");
+    if (!this.isHubChannelId(summary.channelId)) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+
+    let cascadeId = summary.agySessionId;
+    if (!cascadeId) {
+      cascadeId = crypto.randomUUID();
+      this.db.updateThread(threadId, { agySessionId: cascadeId });
+      summary = this.db.getThreadSummary(threadId) ?? summary;
+    }
+
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    sub.threadIds.add(threadId);
+    await this.ensureCascadeStarted(cascadeId, summary, input.prompt);
+    this.ensureSubscribed(sub);
+    await this.refreshModelCatalog(false);
+
+    const cwd = summary.worktreePath || summary.cwd || os.homedir();
+    const battleInput: StartHubBattleInput = {
+      sourceConversationId: cascadeId,
+      prompt: input.prompt,
+      models: input.models,
+      thinkingLevel: summary.thinkingLevel,
+      cloneStrategy: input.cloneStrategy,
+      forkAtStepIndex: input.forkAtStepIndex,
+    };
+    const state = await this.battleManager.startBattle(battleInput, cwd);
+    this.broadcastShellSnapshot();
+    return state;
+  }
+
+  async getHubBattleState(threadId: string): Promise<HubBattleState> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || summary.engine !== "agy") throw new Error("当前会话不是 Antigravity 会话");
+    if (!this.isHubChannelId(summary.channelId)) {
+      throw new Error("仅 Antigravity Hub 渠道会话支持双模型 Worktree 对比");
+    }
+    const cwd = summary.worktreePath || summary.cwd || os.homedir();
+    if (!summary.agySessionId) {
+      return {
+        active: false,
+        battleId: null,
+        sourceConversationId: "",
+        parentWorkspaceUri: pathToFileURL(cwd).href,
+        startStepIndex: 0,
+        endType: "NONE",
+        winningConversationId: null,
+        prompt: null,
+        arms: [],
+      };
+    }
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    return this.battleManager.getBattleState(summary.agySessionId, cwd);
+  }
+
+  async getHubBattleArmDiff(threadId: string, armId: string): Promise<HubBattleWorktreeDiffResult> {
+    const summary = this.requireHubSummary(threadId);
+    const cwd = summary.worktreePath || summary.cwd || os.homedir();
+    return this.battleManager.getArmWorktreeDiff(summary.agySessionId, armId, cwd);
+  }
+
+  async eliminateHubBattleArm(threadId: string, armId: string): Promise<HubBattleState> {
+    const summary = this.requireHubSummary(threadId);
+    const cwd = summary.worktreePath || summary.cwd || os.homedir();
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    return this.battleManager.eliminateArm(summary.agySessionId, armId, cwd);
+  }
+
+  async endHubBattle(
+    threadId: string,
+    input: Omit<EndHubBattleInput, "sourceConversationId">,
+  ): Promise<{
+    readonly ok: true;
+    readonly mainConversationId: string;
+    readonly winningModel: string | null;
+    readonly winningModelLabel: string | null;
+    readonly state: HubBattleState;
+  }> {
+    const summary = this.requireHubSummary(threadId);
+    const cwd = summary.worktreePath || summary.cwd || os.homedir();
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    const res = await this.battleManager.endBattle({
+      sourceConversationId: summary.agySessionId,
+      ...input,
+    });
+
+    // Re-sync parent trajectory after winner merge so winning steps appear in main chat immediately.
+    try {
+      const sub = this.getOrCreateSubscription(summary.agySessionId, threadId);
+      sub.threadIds.add(threadId);
+      const full = await this.client.getCascadeTrajectory(summary.agySessionId);
+      const tr = asObj(full.trajectory) ?? full;
+      sub.reducer.loadTrajectory({
+        ...(tr as Record<string, unknown>),
+        status: asStr((tr as Record<string, unknown>).status) ?? "CASCADE_RUN_STATUS_IDLE",
+      });
+      this.reconcileSubscription(sub);
+      if (sub.disposed) {
+        sub.disposed = false;
+        sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+        this.ensureSubscribed(sub);
+      }
+    } catch {
+      // Best-effort sync; active stream will converge.
+    }
+
+    const state = await this.battleManager.getBattleState(summary.agySessionId, cwd).catch(() => ({
+      active: false,
+      battleId: null,
+      sourceConversationId: summary.agySessionId,
+      parentWorkspaceUri: pathToFileURL(cwd).href,
+      startStepIndex: 0,
+      endType: input.endType.toUpperCase(),
+      winningConversationId: input.winnerConversationId ?? null,
+      prompt: null,
+      arms: [],
+    }));
+    this.broadcastShellSnapshot();
+    return { ...res, state };
   }
 
   async previewRevertToMessage(

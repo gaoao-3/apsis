@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -43,7 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -228,7 +231,10 @@ fun HubTerminalSheet(
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Header
+            // Header with live status dot, cwd subtitle, and always-visible Quote / Side-Question actions
+            val activeTerminal = terminals.firstOrNull { it.terminalId == activeTermId }
+            val termCwdShort = activeTerminal?.cwd?.trimEnd('/')?.substringAfterLast('/')
+            val isDark = palette.canvas.luminance() < 0.35f
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -236,22 +242,91 @@ fun HubTerminalSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Terminal, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = "Hub 持久 PTY 终端",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.foreground,
-                    )
-                    Text(
-                        text = if (connected) "已连接" else "离线",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) palette.success else palette.mutedText,
-                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Hub PTY 终端",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (connected) palette.success.copy(alpha = 0.14f) else palette.well)
+                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (connected) palette.success else palette.mutedText),
+                                )
+                                Text(
+                                    text = if (connected) "实时" else "离线",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (connected) palette.success else palette.mutedText,
+                                )
+                            }
+                        }
+                        if (!termCwdShort.isNullOrBlank()) {
+                            Text(
+                                text = termCwdShort,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = palette.secondaryText, modifier = Modifier.size(18.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.well)
+                            .border(0.6.dp, palette.hairline, RoundedCornerShape(8.dp))
+                            .clickable(enabled = outputBuffer.isNotBlank()) {
+                                val tail = stripAnsiCodes(normalizePtyLines(outputBuffer).joinToString("\n")).takeLast(1200).trim()
+                                onQuoteToChat("```\n$tail\n```")
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "引用",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (outputBuffer.isNotBlank()) palette.foreground else palette.mutedText,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft)
+                            .border(0.6.dp, palette.accent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .clickable(enabled = outputBuffer.isNotBlank()) {
+                                val tail = stripAnsiCodes(normalizePtyLines(outputBuffer).joinToString("\n")).takeLast(1000).trim()
+                                onAskSideQuestion("请帮我分析这段终端输出：\n```\n$tail\n```")
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("追问", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = palette.accent)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = palette.secondaryText, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
@@ -328,22 +403,22 @@ fun HubTerminalSheet(
                 }
             }
 
-            // Terminal Output Viewport
+            // Terminal Output Viewport (deep OLED terminal canvas for crisp ANSI contrast)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.well)
-                    .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (isDark) Color(0xFF0A0B0E) else palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(13.dp))
+                    .padding(horizontal = 11.dp, vertical = 10.dp),
             ) {
                 if (loading) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp).align(Alignment.Center))
                 } else {
                     val rendered = remember(outputBuffer, palette.foreground) {
                         val cleaned = normalizePtyLines(outputBuffer.ifEmpty { "等待 Hub PTY 输出…" }).joinToString("\n")
-                        parseAnsiToAnnotatedString(cleaned, defaultForeground = palette.foreground)
+                        parseAnsiToAnnotatedString(cleaned, dark = isDark, defaultForeground = palette.foreground)
                     }
                     Text(
                         text = rendered,
@@ -359,7 +434,7 @@ fun HubTerminalSheet(
                 }
             }
 
-            // Mobile Touch Accessory Keys + Quote Actions
+            // Dedicated Mobile Touch Keycap Bar (pure terminal control keys, crisp spacing)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -367,11 +442,13 @@ fun HubTerminalSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 listOf(
-                    "Ctrl+C" to "\u0003",
-                    "Tab" to "\t",
                     "Esc" to "\u001b",
+                    "Tab" to "\t",
+                    "Ctrl+C" to "\u0003",
                     "↑" to "\u001b[A",
                     "↓" to "\u001b[B",
+                    "←" to "\u001b[D",
+                    "→" to "\u001b[C",
                     "Ctrl+D" to "\u0004",
                     "清屏" to "\u000c",
                 ).forEach { (label, seq) ->
@@ -379,42 +456,20 @@ fun HubTerminalSheet(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.card)
-                            .border(0.75.dp, palette.hairline, RoundedCornerShape(8.dp))
+                            .border(0.75.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                             .clickable(enabled = connected) { sendPtyData(seq) }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
-                            color = palette.foreground,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = codeFont,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (connected) palette.foreground else palette.mutedText,
                         )
                     }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accentSoft)
-                        .clickable(enabled = outputBuffer.isNotBlank()) {
-                            val tail = stripAnsiCodes(normalizePtyLines(outputBuffer).joinToString("\n")).takeLast(1200).trim()
-                            onQuoteToChat("```\n$tail\n```")
-                            onDismiss()
-                        }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                ) {
-                    Text("引用到对话", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accentSoft)
-                        .clickable(enabled = outputBuffer.isNotBlank()) {
-                            val tail = stripAnsiCodes(normalizePtyLines(outputBuffer).joinToString("\n")).takeLast(1000).trim()
-                            onAskSideQuestion("请帮我分析这段终端输出：\n```\n$tail\n```")
-                            onDismiss()
-                        }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                ) {
-                    Text("侧边追问", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                 }
             }
 

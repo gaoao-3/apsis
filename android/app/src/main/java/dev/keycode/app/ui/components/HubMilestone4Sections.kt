@@ -368,12 +368,16 @@ internal fun HubControlPlaneCard(
                     dev.keycode.app.data.HubControlPlaneLanguageOption("en", "English"),
                 )
             }
-            FlowRow(
+            // Single-row balanced language chips (compact "自动" avoids awkward 5th-pill orphan wrap)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 languages.forEach { lang ->
                     val selected = settings.responseLanguage == lang.code
+                    val shortLabel = if (lang.code.isEmpty()) "自动" else lang.label
                     val pillShape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
@@ -388,10 +392,10 @@ internal fun HubControlPlaneCard(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectLanguage(lang.code)
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            text = lang.label,
+                            text = shortLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             ),
@@ -482,12 +486,13 @@ internal fun HubGranularPermissionsExtension(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = palette.mutedText,
             )
+            val effectiveReviewMode = permissions.artifactReviewMode ?: "ARTIFACT_REVIEW_MODE_AUTO"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 permissions.availableArtifactReviewModes.forEach { mode ->
-                    val selected = permissions.artifactReviewMode == mode.id
+                    val selected = effectiveReviewMode == mode.id
                     val shape = RoundedCornerShape(10.dp)
                     Column(
                         modifier = Modifier
@@ -499,7 +504,7 @@ internal fun HubGranularPermissionsExtension(
                                 if (selected) palette.foreground.copy(alpha = 0.28f) else palette.hairline,
                                 shape,
                             )
-                            .clickable(enabled = !updating && !selected) {
+                            .clickable(enabled = !updating && (!selected || permissions.artifactReviewMode == null)) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectArtifactReviewMode(mode.id)
                             }
@@ -857,6 +862,7 @@ internal fun HubTokenBaseAuditCard(
     audit: HubTokenBaseAudit?,
     loading: Boolean,
     onRefresh: () -> Unit,
+    onInspectDuplicateSkill: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     var expanded by remember { mutableStateOf(false) }
@@ -1007,15 +1013,18 @@ internal fun HubTokenBaseAuditCard(
                 )
             }
 
-            // Duplicate skill alert
+            // Duplicate skill alert (tappable to immediately filter the duplicate skill in the list below!)
             if (audit != null && audit.duplicateSkills.isNotEmpty()) {
                 val topDup = audit.duplicateSkills.first()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.warning.copy(alpha = 0.12f))
-                        .border(0.75.dp, palette.warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .background(palette.warning.copy(alpha = 0.10f))
+                        .border(0.75.dp, palette.warning.copy(alpha = 0.32f), RoundedCornerShape(10.dp))
+                        .clickable(enabled = onInspectDuplicateSkill != null) {
+                            onInspectDuplicateSkill?.invoke(topDup.name)
+                        }
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1033,7 +1042,15 @@ internal fun HubTokenBaseAuditCard(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.warning,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (onInspectDuplicateSkill != null) {
+                        Text(
+                            text = "定位",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                            color = palette.warning,
+                        )
+                    }
                 }
             }
 
@@ -1169,11 +1186,11 @@ internal fun HubBuildWithGoogleStrip(
                     val itemShape = RoundedCornerShape(12.dp)
                     Column(
                         modifier = Modifier
-                            .width(172.dp)
+                            .width(186.dp)
                             .clip(itemShape)
                             .background(palette.well)
                             .border(0.75.dp, palette.hairline, itemShape)
-                            .padding(10.dp),
+                            .padding(11.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
@@ -1185,7 +1202,7 @@ internal fun HubBuildWithGoogleStrip(
                         )
                         Text(
                             text = plugin.description.ifBlank { "Google 官方构建套件" },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
                             color = palette.mutedText,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -1197,9 +1214,9 @@ internal fun HubBuildWithGoogleStrip(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Google",
+                                text = "官方认证",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = palette.mutedText,
+                                color = palette.accent.copy(alpha = 0.85f),
                             )
                             if (plugin.installed) {
                                 Row(

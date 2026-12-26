@@ -474,24 +474,30 @@ internal fun HubDiffWebSheet(
                                     if (request !is HubDiffRequest.BattleArmDiff) {
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(palette.dangerSoft)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(palette.well)
+                                                .border(0.65.dp, palette.danger.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
                                                 .clickable(enabled = !discarding) {
                                                     pendingDiscardPath = file.path
                                                 }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
                                         ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.Undo,
                                                     contentDescription = "放弃修改",
-                                                    tint = palette.danger,
-                                                    modifier = Modifier.size(12.dp),
+                                                    tint = palette.danger.copy(alpha = 0.88f),
+                                                    modifier = Modifier.size(11.5.dp),
                                                 )
-                                                Text("放弃", fontSize = 11.sp, color = palette.danger)
+                                                Text(
+                                                    "放弃",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.danger.copy(alpha = 0.88f),
+                                                )
                                             }
                                         }
                                     }

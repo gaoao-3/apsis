@@ -26,12 +26,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
@@ -391,11 +393,61 @@ fun HubNativeMemorySheet(
                 }
             } else if (items.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (hubConnected) "当前暂无已保存的原生记忆条目，可点右上角「+」新建。" else "Hub 离线，无法读取原生记忆库。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
+                            .padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                        }
+                        Text(
+                            text = if (hubConnected) "原生长期记忆库为空" else "Hub 离线",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = if (hubConnected) {
+                                "记录项目约定、编码偏好或架构约束，Antigravity Hub 将在所有会话中自动检索生效。"
+                            } else {
+                                "宿主机 agy --hub 未运行时无法读取或写入原生记忆。"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                        if (hubConnected) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.selected)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        editingScope = "global"
+                                        editingPath = "notes/preference.md"
+                                        editingContent = "# 偏好记录\n\n"
+                                        editingEtag = null
+                                        editingIsNew = true
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(15.dp))
+                                Text("新建第一条记忆", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium), color = palette.foreground)
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -426,8 +478,9 @@ fun HubNativeMemorySheet(
                                 }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = palette.secondaryText, modifier = Modifier.size(17.dp))
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(item.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
                                 Text(
@@ -583,7 +636,7 @@ fun HubChapterNavigatorSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                     Text("对话章节目录 (${chapters.size})", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
                 }
                 IconButton(onClick = onDismiss) {
@@ -620,20 +673,34 @@ fun HubChapterNavigatorSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "#${ch.index}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = LocalCodeFontFamily.current,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = palette.accent,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "#${ch.index}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = LocalCodeFontFamily.current,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = palette.accent,
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(ch.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val displayTitle = if (ch.title.length >= 45 && !ch.title.endsWith("…")) "${ch.title.trimEnd()}…" else ch.title
+                                Text(displayTitle, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (ch.preview.isNotBlank() && ch.preview != ch.title) {
                                     Text(ch.preview, style = MaterialTheme.typography.labelSmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "跳转",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }

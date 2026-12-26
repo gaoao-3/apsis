@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -260,92 +260,67 @@ fun ChatWorkspaceExtensionOverlay(
             )
 
             val hasArtifacts = artifactCount > 0
-            val tiles = buildList {
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "产物",
-                        badge = if (hasArtifacts) "$artifactCount" else null,
-                        highlighted = hasArtifacts,
-                        highlightColor = palette.accent,
-                        iconVector = Icons.Rounded.Layers,
-                        onClick = {
-                            onDismiss()
-                            onOpenArtifacts()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "文件",
-                        iconRes = R.drawable.ic_kc_folder,
-                        onClick = {
-                            onDismiss()
-                            onOpenFiles()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "Git",
-                        badge = shortBranch,
-                        iconRes = R.drawable.ic_kc_git_branch,
-                        onClick = {
-                            onDismiss()
-                            onOpenGit()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "终端",
-                        iconRes = R.drawable.ic_kc_terminal,
-                        onClick = {
-                            onDismiss()
-                            onOpenTerminal()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "浏览器",
-                        highlighted = false,
-                        highlightColor = palette.success,
-                        iconRes = R.drawable.ic_kc_globe,
-                        onClick = {
-                            onDismiss()
-                            onOpenBrowser()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "快照",
-                        iconVector = Icons.Rounded.History,
-                        onClick = {
-                            onDismiss()
-                            onOpenCheckpoints()
-                        },
-                    ),
-                )
-                add(
-                    WorkspaceMenuTileSpec(
-                        title = "分叉",
-                        iconVector = Icons.AutoMirrored.Rounded.CallSplit,
-                        onClick = {
-                            onDismiss()
-                            onForkThread()
-                        },
-                    ),
-                )
-                if (onExportMarkdown != null) {
+            val isHubMenu = onOpenVoiceCall != null || onOpenSideQuestions != null || onOpenHubTerminal != null
+
+            // Tier 1: Core Workspace (exact 6 tiles = 2 balanced 3-col rows)
+            val workspaceTiles = listOf(
+                WorkspaceMenuTileSpec(
+                    title = "文件",
+                    iconRes = R.drawable.ic_kc_folder,
+                    onClick = { onDismiss(); onOpenFiles() },
+                ),
+                WorkspaceMenuTileSpec(
+                    title = "Git",
+                    badge = shortBranch?.take(8),
+                    iconRes = R.drawable.ic_kc_git_branch,
+                    onClick = { onDismiss(); onOpenGit() },
+                ),
+                WorkspaceMenuTileSpec(
+                    title = if (onOpenHubTerminal != null) "PTY 终端" else "终端",
+                    iconRes = if (onOpenHubTerminal != null) null else R.drawable.ic_kc_terminal,
+                    iconVector = if (onOpenHubTerminal != null) Icons.Rounded.Terminal else null,
+                    onClick = {
+                        onDismiss()
+                        if (onOpenHubTerminal != null) onOpenHubTerminal() else onOpenTerminal()
+                    },
+                ),
+                WorkspaceMenuTileSpec(
+                    title = "产物",
+                    badge = if (hasArtifacts) "$artifactCount" else null,
+                    highlighted = hasArtifacts,
+                    highlightColor = palette.accent,
+                    iconVector = Icons.Rounded.Layers,
+                    onClick = { onDismiss(); onOpenArtifacts() },
+                ),
+                WorkspaceMenuTileSpec(
+                    title = "浏览器",
+                    iconRes = R.drawable.ic_kc_globe,
+                    onClick = { onDismiss(); onOpenBrowser() },
+                ),
+                WorkspaceMenuTileSpec(
+                    title = "检查点",
+                    iconVector = Icons.Rounded.History,
+                    onClick = { onDismiss(); onOpenCheckpoints() },
+                ),
+            )
+
+            // Tier 2: Session & Hub Collaboration (exact 6 tiles on Hub = 2 balanced 3-col rows)
+            val sessionTiles = buildList {
+                if (onOpenSwarmBoard != null) {
                     add(
                         WorkspaceMenuTileSpec(
-                            title = "导出",
-                            iconVector = Icons.Rounded.IosShare,
-                            onClick = {
-                                onDismiss()
-                                onExportMarkdown()
-                            },
+                            title = "蜂群",
+                            iconVector = Icons.Rounded.Groups,
+                            onClick = { onDismiss(); onOpenSwarmBoard() },
+                        ),
+                    )
+                }
+                if (onOpenChapters != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "目录",
+                            iconVector = Icons.AutoMirrored.Rounded.MenuBook,
+                            onClick = { onDismiss(); onOpenChapters() },
                         ),
                     )
                 }
@@ -354,99 +329,25 @@ fun ChatWorkspaceExtensionOverlay(
                         WorkspaceMenuTileSpec(
                             title = "对比",
                             iconVector = Icons.AutoMirrored.Rounded.CompareArrows,
-                            onClick = {
-                                onDismiss()
-                                onOpenBattleMode()
-                            },
+                            onClick = { onDismiss(); onOpenBattleMode() },
                         ),
                     )
                 }
-                if (onOpenVoiceCall != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = if (voiceCallActive) "通话中" else "语音通话",
-                            highlighted = voiceCallActive,
-                            highlightColor = palette.success,
-                            iconVector = Icons.Rounded.GraphicEq,
-                            onClick = {
-                                onDismiss()
-                                onOpenVoiceCall()
-                            },
-                        ),
-                    )
-                }
-                if (onOpenSwarmBoard != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = "蜂群看板",
-                            iconVector = Icons.Rounded.Groups,
-                            onClick = {
-                                onDismiss()
-                                onOpenSwarmBoard()
-                            },
-                        ),
-                    )
-                }
-                if (onOpenSideQuestions != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = "侧边追问",
-                            iconVector = Icons.Rounded.Forum,
-                            onClick = {
-                                onDismiss()
-                                onOpenSideQuestions()
-                            },
-                        ),
-                    )
-                }
-                if (onOpenHubTerminal != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = "Hub PTY",
-                            iconVector = Icons.Rounded.Terminal,
-                            onClick = {
-                                onDismiss()
-                                onOpenHubTerminal()
-                            },
-                        ),
-                    )
-                }
-                if (onOpenChapters != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = "章节目录",
-                            iconVector = Icons.Rounded.MenuBook,
-                            onClick = {
-                                onDismiss()
-                                onOpenChapters()
-                            },
-                        ),
-                    )
-                }
-                if (onOpenArtifactSnapshots != null) {
-                    add(
-                        WorkspaceMenuTileSpec(
-                            title = "产物快照",
-                            iconVector = Icons.Rounded.History,
-                            onClick = {
-                                onDismiss()
-                                onOpenArtifactSnapshots()
-                            },
-                        ),
-                    )
-                }
+                add(
+                    WorkspaceMenuTileSpec(
+                        title = "分叉",
+                        iconVector = Icons.AutoMirrored.Rounded.CallSplit,
+                        onClick = { onDismiss(); onForkThread() },
+                    ),
+                )
                 if (onWorktreeAction != null) {
                     add(
                         WorkspaceMenuTileSpec(
-                            title = if (isWorktreeThread) "Worktree" else "转 Worktree",
-                            badge = null,
+                            title = if (isWorktreeThread) "Worktree" else "工作树",
                             highlighted = isWorktreeThread,
                             highlightColor = palette.accent,
                             iconVector = Icons.Rounded.AccountTree,
-                            onClick = {
-                                onDismiss()
-                                onWorktreeAction()
-                            },
+                            onClick = { onDismiss(); onWorktreeAction() },
                         ),
                     )
                 }
@@ -457,10 +358,15 @@ fun ChatWorkspaceExtensionOverlay(
                             highlighted = true,
                             highlightColor = palette.accent,
                             iconVector = Icons.Rounded.AutoAwesome,
-                            onClick = {
-                                onDismiss()
-                                onOpenAgyCapabilities()
-                            },
+                            onClick = { onDismiss(); onOpenAgyCapabilities() },
+                        ),
+                    )
+                } else if (onExportMarkdown != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "导出",
+                            iconVector = Icons.Rounded.IosShare,
+                            onClick = { onDismiss(); onExportMarkdown() },
                         ),
                     )
                 }
@@ -468,10 +374,10 @@ fun ChatWorkspaceExtensionOverlay(
 
             Column(
                 modifier = Modifier
-                    .width(256.dp)
+                    .width(288.dp)
                     .then(panelModifier)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -481,9 +387,10 @@ fun ChatWorkspaceExtensionOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "工作区拓展",
+                        text = if (isHubMenu) "Hub 工作台" else "工作区拓展",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp,
                         ),
                         color = palette.mutedText,
                     )
@@ -501,27 +408,140 @@ fun ChatWorkspaceExtensionOverlay(
                     }
                 }
 
-                // 2 列紧凑功能网格
-                tiles.chunked(2).forEach { pair ->
+                // Hero Interactive Strip (Hub Live Voice + Side Question)
+                if (onOpenVoiceCall != null || onOpenSideQuestions != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        pair.forEach { spec ->
-                            WorkspaceMenuTile(
-                                spec = spec,
+                        if (onOpenVoiceCall != null) {
+                            WorkspaceHeroPill(
+                                title = if (voiceCallActive) "通话中" else "语音通话",
+                                subtitle = if (voiceCallActive) "点击展开" else "全双工直连",
+                                icon = Icons.Rounded.GraphicEq,
+                                accent = if (voiceCallActive) palette.success else palette.accent,
+                                emphasized = voiceCallActive,
                                 dark = dark,
+                                onClick = { onDismiss(); onOpenVoiceCall() },
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+                        if (onOpenSideQuestions != null) {
+                            WorkspaceHeroPill(
+                                title = "侧边追问",
+                                subtitle = "零缓存旁支",
+                                icon = Icons.Rounded.Forum,
+                                accent = palette.accent,
+                                emphasized = false,
+                                dark = dark,
+                                onClick = { onDismiss(); onOpenSideQuestions() },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // Section 1: Workspace (3-column compact vertical icon tiles)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "工作区",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = palette.mutedText.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                    workspaceTiles.chunked(3).forEach { rowSpecs ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            rowSpecs.forEach { spec ->
+                                WorkspaceCompactTile(
+                                    spec = spec,
+                                    dark = dark,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(3 - rowSpecs.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+
+                // Section 2: Session & Hub Collaboration
+                if (sessionTiles.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isHubMenu) "会话与协作" else "会话工具",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = palette.mutedText.copy(alpha = 0.72f),
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        sessionTiles.chunked(3).forEach { rowSpecs ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                rowSpecs.forEach { spec ->
+                                    WorkspaceCompactTile(
+                                        spec = spec,
+                                        dark = dark,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(3 - rowSpecs.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+
+                // Secondary Utility Strip (Artifact Snapshots + Export + QuickBash fallback when on Hub)
+                val utilityActions = buildList<Triple<String, ImageVector, () -> Unit>> {
+                    if (onOpenArtifactSnapshots != null) {
+                        add(Triple("产物快照", Icons.Rounded.History) { onDismiss(); onOpenArtifactSnapshots() })
+                    }
+                    if (isAgyThread && onExportMarkdown != null) {
+                        add(Triple("导出", Icons.Rounded.IosShare) { onDismiss(); onExportMarkdown() })
+                    }
+                    if (onOpenHubTerminal != null) {
+                        add(Triple("快捷命令", Icons.Rounded.Terminal) { onDismiss(); onOpenTerminal() })
+                    }
+                }
+                if (utilityActions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        utilityActions.forEach { (label, icon, action) ->
+                            val chipShape = RoundedCornerShape(10.dp)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(chipShape)
+                                    .background(palette.well.copy(alpha = if (dark) 0.72f else 0.85f))
+                                    .border(0.5.dp, palette.hairline, chipShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        action()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(icon, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = palette.secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
 
                 HorizontalDivider(
-                    color = palette.separator.copy(alpha = 0.65f),
+                    color = palette.separator.copy(alpha = 0.55f),
                     thickness = 0.5.dp,
                 )
 
@@ -546,7 +566,7 @@ fun ChatWorkspaceExtensionOverlay(
                         imageVector = Icons.Rounded.Home,
                         contentDescription = "返回主页",
                         tint = palette.foreground,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
@@ -563,7 +583,70 @@ fun ChatWorkspaceExtensionOverlay(
 }
 
 @Composable
-private fun WorkspaceMenuTile(
+private fun WorkspaceHeroPill(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    emphasized: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .springPress(0.95f)
+            .clip(shape)
+            .background(
+                if (emphasized) accent.copy(alpha = if (dark) 0.22f else 0.14f)
+                else palette.cardAlt.copy(alpha = if (dark) 0.78f else 0.90f),
+            )
+            .border(
+                width = if (emphasized) 0.9.dp else 0.6.dp,
+                color = if (emphasized) accent.copy(alpha = 0.48f) else palette.border.copy(alpha = 0.5f),
+                shape = shape,
+            )
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(accent.copy(alpha = if (dark) 0.18f else 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.sp),
+                color = if (emphasized) accent else palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceCompactTile(
     spec: WorkspaceMenuTileSpec,
     dark: Boolean,
     modifier: Modifier = Modifier,
@@ -571,91 +654,73 @@ private fun WorkspaceMenuTile(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val accent = spec.highlightColor ?: palette.accent
-    val tileShape = RoundedCornerShape(12.dp)
-
-    val containerModifier = Modifier
-        .clip(tileShape)
-        .background(
-            if (spec.highlighted) {
-                accent.copy(alpha = if (dark) 0.16f else 0.12f)
-            } else {
-                palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.78f)
-            },
-        )
-        .border(
-            width = 0.6.dp,
-            color = if (spec.highlighted) accent.copy(alpha = 0.32f) else palette.border.copy(alpha = 0.45f),
-            shape = tileShape,
-        )
-
+    val tileShape = RoundedCornerShape(13.dp)
     val iconTint = if (spec.highlighted) accent else palette.secondaryText
     val textColor = if (spec.highlighted) accent else palette.foreground
 
-    Row(
+    Box(
         modifier = modifier
-            .height(38.dp)
-            .springPress(0.95f)
-            .then(containerModifier)
+            .height(54.dp)
+            .springPress(0.94f)
+            .clip(tileShape)
+            .background(
+                if (spec.highlighted) {
+                    accent.copy(alpha = if (dark) 0.15f else 0.11f)
+                } else {
+                    palette.cardAlt.copy(alpha = if (dark) 0.62f else 0.78f)
+                },
+            )
+            .border(
+                width = 0.6.dp,
+                color = if (spec.highlighted) accent.copy(alpha = 0.34f) else palette.border.copy(alpha = 0.42f),
+                shape = tileShape,
+            )
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 spec.onClick()
             }
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+            .padding(horizontal = 6.dp, vertical = 7.dp),
     ) {
-        if (spec.iconRes != null) {
-            KcIcon(
-                resId = spec.iconRes,
-                contentDescription = spec.title,
-                tint = iconTint,
-                size = 15.dp,
-            )
-        } else if (spec.iconVector != null) {
-            Icon(
-                imageVector = spec.iconVector,
-                contentDescription = spec.title,
-                tint = iconTint,
-                modifier = Modifier.size(15.dp),
-            )
-        }
-        Text(
-            text = spec.title,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (spec.highlighted) FontWeight.Bold else FontWeight.Medium,
-                fontSize = 12.sp,
-            ),
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
         if (!spec.badge.isNullOrBlank()) {
-            val badgeShape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
-                    .clip(badgeShape)
-                    .background(
-                        if (spec.highlighted) {
-                            accent.copy(alpha = if (dark) 0.24f else 0.16f)
-                        } else {
-                            palette.chrome
-                        },
-                    )
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                    .align(Alignment.TopEnd)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (spec.highlighted) accent.copy(alpha = 0.22f) else palette.chrome)
+                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
             ) {
                 Text(
                     text = spec.badge,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = LocalCodeFontFamily.current,
                     ),
                     color = if (spec.highlighted) accent else palette.mutedText,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (spec.iconRes != null) {
+                KcIcon(resId = spec.iconRes, contentDescription = spec.title, tint = iconTint, size = 16.dp)
+            } else if (spec.iconVector != null) {
+                Icon(imageVector = spec.iconVector, contentDescription = spec.title, tint = iconTint, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = spec.title,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (spec.highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 11.sp,
+                ),
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

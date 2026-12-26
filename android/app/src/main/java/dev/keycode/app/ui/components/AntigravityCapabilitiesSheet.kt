@@ -2301,6 +2301,10 @@ private fun AgyCustomizationsTabContent(
                 audit = tokenBaseAudit,
                 loading = tokenBaseLoading,
                 onRefresh = onRefreshTokenBase,
+                onInspectDuplicateSkill = { dupName ->
+                    onSelectKind("skill")
+                    onSearchQueryChange(dupName)
+                },
             )
         }
 

@@ -1,5 +1,9 @@
 package dev.keycode.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,9 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -172,25 +178,82 @@ fun HubSwarmBoardSheet(
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     item(key = "swarm-empty") {
+                        val ctx = LocalContext.current
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(palette.card)
-                                .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
                                 .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "当前会话尚未启动 Swarm 蜂群",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.foreground,
-                            )
-                            Text(
-                                text = "在聊天输入框发送 `/swarm` 启动多智能体协作后，此面板将实时展示总览阶段、告警、成员花名册与共享公告板，无需 Sidecar 服务。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedText,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(palette.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Groups, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
+                                Column {
+                                    Text(
+                                        text = "当前会话尚未启动 Swarm 蜂群",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                    )
+                                    Text(
+                                        text = "零 Sidecar 实时监控，支持总览 / 花名册 / 公告板",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("协调者", "并行子代理", "共享公告板").forEach { step ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.well)
+                                            .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(step, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), color = palette.secondaryText)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.selected)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Swarm Command", "/swarm "))
+                                        Toast.makeText(ctx, "已复制 /swarm 指令，粘贴发送即可启动蜂群", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "  复制 /swarm 启动指令",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.foreground,
+                                )
+                            }
                         }
                     }
                     if (recentSwarms.isNotEmpty()) {

@@ -60,10 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
@@ -172,18 +174,24 @@ fun HubVoiceCallSheet(
                             color = palette.foreground,
                         )
                         if (uiState.isLive) {
-                            Text(
-                                text = formatCallDuration(uiState.elapsedSeconds),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFeatureSettings = "tnum",
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = palette.secondaryText,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(palette.well)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                            ) {
+                                Text(
+                                    text = formatCallDuration(uiState.elapsedSeconds),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum",
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.foreground,
+                                )
+                            }
                         }
                     }
                     Text(
@@ -214,12 +222,13 @@ fun HubVoiceCallSheet(
                 }
             }
 
-            // Animated Voice Orb
-            Box(
+            // Animated Voice Orb (pure luminous 3-stop orb + crisp caption underneath for high contrast)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 HubVoiceAnimatedOrb(
                     deepColor = deepColor,
@@ -227,9 +236,29 @@ fun HubVoiceCallSheet(
                     glintColor = glintColor,
                     phase = uiState.phase,
                     energy = maxOf(uiState.micLevel, uiState.agentLevel),
-                    voiceName = activeVoice.name,
-                    toneLabel = activeVoice.toneLabel,
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = activeVoice.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    if (activeVoice.toneLabel.isNotBlank()) {
+                        Text(
+                            text = activeVoice.toneLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = coreColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(coreColor.copy(alpha = 0.14f))
+                                .border(0.6.dp, coreColor.copy(alpha = 0.32f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
 
             // AskQuestion voice progress banner
@@ -475,34 +504,40 @@ fun HubVoiceCallSheet(
                     },
                 )
 
-                // Primary Call / Hangup Button
+                // Primary Call / Hangup Button (fixed 60dp icon slot aligns all 4 labels on one crisp baseline)
                 val isLive = uiState.isLive
                 val primaryBg = if (isLive) palette.danger else coreColor
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(primaryBg)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                if (isLive) onHangup() else onStartCall()
-                            },
+                        modifier = Modifier.size(60.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = if (isLive) Icons.Rounded.CallEnd else Icons.Rounded.Call,
-                            contentDescription = if (isLive) "挂断" else "开始通话",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .shadow(if (isLive) 8.dp else 6.dp, CircleShape, ambientColor = primaryBg, spotColor = primaryBg)
+                                .clip(CircleShape)
+                                .background(primaryBg)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (isLive) onHangup() else onStartCall()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isLive) Icons.Rounded.CallEnd else Icons.Rounded.Call,
+                                contentDescription = if (isLive) "挂断" else "开始通话",
+                                tint = Color.White,
+                                modifier = Modifier.size(25.dp),
+                            )
+                        }
                     }
                     Text(
                         text = if (isLive) "挂断" else "开始通话",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
                         color = if (isLive) palette.danger else palette.foreground,
                     )
                 }
@@ -530,79 +565,74 @@ private fun HubVoiceAnimatedOrb(
     glintColor: Color,
     phase: HubVoiceCallPhase,
     energy: Float,
-    voiceName: String,
-    toneLabel: String,
 ) {
-    val palette = LocalKeyCodePalette.current
     val infinite = rememberInfiniteTransition(label = "voice-orb-idle")
     val breath by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "voice-orb-breath",
     )
     val smoothEnergy by animateFloatAsState(
         targetValue = energy.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 90),
+        animationSpec = tween(durationMillis = 85),
         label = "voice-orb-energy",
     )
+    val isLive = phase == HubVoiceCallPhase.LISTENING || phase == HubVoiceCallPhase.SPEAKING || phase == HubVoiceCallPhase.CONNECTING
 
-    Box(contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(144.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val baseRadius = size.minDimension * 0.28f
-            val pulseBoost = if (phase == HubVoiceCallPhase.IDLE || phase == HubVoiceCallPhase.ENDED) {
-                breath * 3.dp.toPx()
-            } else {
-                (breath * 4.dp.toPx()) + (smoothEnergy * 18.dp.toPx())
-            }
-            val outerR = baseRadius + pulseBoost + 18.dp.toPx()
-            val midR = baseRadius + pulseBoost * 0.6f + 6.dp.toPx()
+    Canvas(modifier = Modifier.size(144.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseRadius = size.minDimension * 0.27f
+        val pulseBoost = if (!isLive) {
+            breath * 3.dp.toPx()
+        } else {
+            (breath * 4.5.dp.toPx()) + (smoothEnergy * 18.dp.toPx())
+        }
+        val outerR = baseRadius + pulseBoost + 22.dp.toPx()
+        val ringR = baseRadius + pulseBoost * 0.7f + 10.dp.toPx()
 
-            // Outer ambient halo
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(coreColor.copy(alpha = 0.26f + smoothEnergy * 0.22f), Color.Transparent),
-                    center = center,
-                    radius = outerR,
-                ),
+        // Outer soft radial glow
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(coreColor.copy(alpha = 0.28f + smoothEnergy * 0.24f), Color.Transparent),
+                center = center,
                 radius = outerR,
-                center = center,
-            )
-            // Mid ring
+            ),
+            radius = outerR,
+            center = center,
+        )
+        // Crisp acoustic wave ring when live
+        if (isLive) {
             drawCircle(
-                color = coreColor.copy(alpha = 0.22f + smoothEnergy * 0.18f),
-                radius = midR,
+                color = glintColor.copy(alpha = 0.22f + smoothEnergy * 0.35f),
+                radius = ringR,
                 center = center,
+                style = Stroke(width = (1.1f + smoothEnergy * 1.4f).dp.toPx()),
             )
-            // Main voice orb with official 3-stop palette
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glintColor, coreColor, deepColor),
-                    center = Offset(center.x - baseRadius * 0.28f, center.y - baseRadius * 0.28f),
-                    radius = baseRadius * 1.45f,
+        }
+        // Main pure 3-stop luminous voice orb
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(glintColor, coreColor, deepColor),
+                center = Offset(
+                    center.x - baseRadius * (0.28f + breath * 0.06f),
+                    center.y - baseRadius * (0.28f - breath * 0.04f),
                 ),
-                radius = baseRadius + smoothEnergy * 6.dp.toPx(),
-                center = center,
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = voiceName,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-            )
-            if (toneLabel.isNotBlank()) {
-                Text(
-                    text = toneLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Color.White.copy(alpha = 0.82f),
-                )
-            }
-        }
+                radius = baseRadius * 1.45f,
+            ),
+            radius = baseRadius + smoothEnergy * 5.dp.toPx(),
+            center = center,
+        )
+        // Subtle specular glass rim
+        drawCircle(
+            color = glintColor.copy(alpha = 0.38f),
+            radius = baseRadius + smoothEnergy * 5.dp.toPx(),
+            center = center,
+            style = Stroke(width = 0.9.dp.toPx()),
+        )
     }
 }
 
@@ -630,18 +660,23 @@ private fun VoiceRoundControlButton(
     }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(bg)
-                .border(0.75.dp, if (active) palette.border else palette.hairline, CircleShape)
-                .clickable(enabled = enabled, onClick = onClick),
+            modifier = Modifier.size(60.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(imageVector = icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(bg)
+                    .border(0.75.dp, if (active) palette.border else palette.hairline, CircleShape)
+                    .clickable(enabled = enabled, onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(imageVector = icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
+            }
         }
         Text(
             text = label,
@@ -663,22 +698,28 @@ fun HubVoiceCallMiniPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val voicePreset = remember(uiState.voiceName) {
+        DEFAULT_HUB_VOICE_PRESETS.firstOrNull { it.name.equals(uiState.voiceName, ignoreCase = true) }
+            ?: DEFAULT_HUB_VOICE_PRESETS.first()
+    }
+    val coreColor = remember(voicePreset) { rgbColor(voicePreset.coreRgb, palette.accent) }
     val shape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
+            .shadow(10.dp, shape, ambientColor = coreColor.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.55f))
             .clip(shape)
-            .background(palette.card)
-            .border(0.85.dp, palette.success.copy(alpha = 0.45f), shape)
+            .background(palette.card.copy(alpha = 0.96f))
+            .border(0.9.dp, coreColor.copy(alpha = 0.52f), shape)
             .clickable(onClick = onExpand)
-            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(9.dp)
                 .clip(CircleShape)
-                .background(if (uiState.muted) palette.warning else palette.success),
+                .background(if (uiState.muted) palette.warning else coreColor),
         )
         Text(
             text = "${uiState.voiceName} · ${formatCallDuration(uiState.elapsedSeconds)}",
@@ -703,6 +744,7 @@ fun HubVoiceCallMiniPill(
                 .size(28.dp)
                 .clip(CircleShape)
                 .background(if (uiState.muted) palette.dangerSoft else palette.well)
+                .border(0.6.dp, palette.hairline, CircleShape)
                 .clickable(onClick = onToggleMute),
             contentAlignment = Alignment.Center,
         ) {

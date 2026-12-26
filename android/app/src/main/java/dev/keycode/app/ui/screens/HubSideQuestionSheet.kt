@@ -252,12 +252,79 @@ fun HubSideQuestionSheet(
                 if (loading) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp).align(Alignment.Center))
                 } else if (activeMessages.isEmpty()) {
-                    Text(
-                        text = "在下方直接输入想确认的旁支问题（如「解释上面那段代码的并发边界」），结果可一键插回主对话输入框。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Forum, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = "无侵入式旁支提问",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                            )
+                            Text(
+                                text = "直接共享当前会话上下文，不污染主对话记录与前缀缓存；满意的结论可一键插回主输入框。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                "解释上一轮改动的核心逻辑与影响面",
+                                "检查当前改动是否存在潜在边界问题",
+                                "用 3 句话总结当前进度与下一步建议",
+                            ).forEach { starter ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.well)
+                                        .border(0.6.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                        .clickable { draft = starter }
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = starter,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "填入问题",
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -381,7 +381,7 @@ export class EngineRouter {
       const agyHit = this.agy.getKnownModels().find((m) => m.modelId === id);
       if (agyHit?.name) return agyHit.name;
     } else if (isCliHarness(engine)) {
-      const hit = this.harness.listModels(engine).find((m) => m.id === id);
+      const hit = this.harness.listModels(engine).find((m) => m.modelId === id);
       if (hit?.name) return hit.name;
     } else {
       const piModels = this.pi.getCachedCatalog().models;

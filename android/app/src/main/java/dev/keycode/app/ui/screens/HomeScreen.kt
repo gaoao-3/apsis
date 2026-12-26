@@ -114,12 +114,20 @@ import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.KeyCodeSearchField
 import dev.keycode.app.ui.components.MetaLabel
+import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.components.ThreadRowStatusSlot
+import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
+import dev.keycode.app.ui.components.resolveThreadRowStatus
+import dev.keycode.app.ui.components.resolveThreadTimerStartIso
+import dev.keycode.app.ui.components.threadRowStatusColor
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.GradientVectorIcon
 import androidx.compose.material.icons.rounded.Analytics
@@ -798,6 +806,8 @@ fun HomeScreen(
                                     showBottomDivider = !isLast,
                                     channelLabel = threadChannelLabel,
                                     aiFeedHeadline = hubFeedByThreadId[thread.id]?.headline?.takeIf { it.isNotBlank() },
+                                    hasUnseenCompletion = thread.id in state.unseenCompletedThreadIds,
+                                    hasUnsentDraft = thread.id in state.unsentDraftThreadIds,
                                     onClick = { onOpenThread(thread.id) },
                                     onRename = { renamingThread = thread },
                                     highlight = searchQuery,
@@ -1030,8 +1040,26 @@ private fun FocusThreadRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
+    val statusSpec = remember(
+        thread.status,
+        thread.isCompacting,
+        thread.pendingRequest?.id,
+        thread.pendingRequest?.method,
+    ) {
+        resolveThreadRowStatus(
+            thread = thread,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            isArchived = false,
+        )
+    }
+    val subColor = when {
+        statusSpec != null && statusSpec.kind != dev.keycode.app.ui.components.ThreadRowStatusKind.RUNNING ->
+            threadRowStatusColor(statusSpec.kind, palette, isDark)
+        else -> palette.secondaryText
+    }
     val isWaiting = thread.status == "waiting"
-    val accent = if (isWaiting) palette.warning else palette.accent
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1040,7 +1068,12 @@ private fun FocusThreadRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RunningPulse(color = accent, size = 12.dp)
+        ProviderBrandIcon(
+            provider = thread.provider,
+            modelId = thread.modelId,
+            engine = thread.engine,
+            size = 16.dp,
+        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1075,20 +1108,18 @@ private fun FocusThreadRow(
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isWaiting) palette.warning else palette.secondaryText,
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Text(
-            text = if (isWaiting) "待处理" else "运行中",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = accent,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(accent.copy(alpha = 0.14f))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ThreadRowStatusSlot(
+            statusSpec = statusSpec,
+            fallbackTime = "",
+            isSelected = false,
+            asPill = true,
+            startedAtIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
         )
     }
 }
@@ -1101,6 +1132,8 @@ private fun EditorialThreadRow(
     showBottomDivider: Boolean,
     channelLabel: String? = null,
     aiFeedHeadline: String? = null,
+    hasUnseenCompletion: Boolean = false,
+    hasUnsentDraft: Boolean = false,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1124,9 +1157,32 @@ private fun EditorialThreadRow(
         }
     }
     val palette = LocalKeyCodePalette.current
-    val isRunning = thread.status == "running"
     val isWaiting = thread.status == "waiting"
     val isError = thread.status == "error"
+    val isArchived = !thread.archivedAt.isNullOrBlank()
+    val statusSpec = remember(
+        thread.status,
+        thread.isCompacting,
+        thread.pendingRequest?.id,
+        thread.pendingRequest?.method,
+        hasUnseenCompletion,
+        isArchived,
+    ) {
+        resolveThreadRowStatus(
+            thread = thread,
+            hasUnseenCompletion = hasUnseenCompletion,
+            isSelected = false,
+            isArchived = isArchived,
+        )
+    }
+    val brandAlpha = remember(statusSpec, isArchived) {
+        resolveThreadRowBrandAlpha(
+            statusSpec = statusSpec,
+            isSelected = false,
+            isArchived = isArchived,
+        )
+    }
+    val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
 
     Column(
         modifier = modifier
@@ -1152,32 +1208,59 @@ private fun EditorialThreadRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier.width(18.dp),
+                    modifier = Modifier
+                        .width(18.dp)
+                        .graphicsLayer { alpha = brandAlpha },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    when {
-                        isRunning -> RunningPulse(color = palette.accent, size = 12.dp)
-                        isWaiting -> RunningPulse(color = palette.warning, size = 12.dp)
-                        thread.pinnedAt != null -> Icon(
+                    ProviderBrandIcon(
+                        provider = thread.provider,
+                        modelId = thread.modelId,
+                        engine = thread.engine,
+                        size = 15.dp,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (hasUnsentDraft && !isArchived) {
+                        KcIcon(
+                            resId = R.drawable.ic_t3_draft_pen,
+                            contentDescription = "有未发送草稿",
+                            tint = palette.mutedText.copy(alpha = 0.85f),
+                            size = 12.dp,
+                        )
+                    }
+                    Text(
+                        text = remember(thread.title, highlight) {
+                            highlightMatches(thread.title, highlight, palette.accent, palette.accentSoft)
+                        },
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (statusSpec?.emphasizeTitle == true && !isArchived) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isArchived) palette.mutedText else palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (thread.pinnedAt != null) {
+                        Icon(
                             Icons.Rounded.PushPin,
                             contentDescription = "已置顶",
                             tint = palette.accent,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(12.dp),
                         )
-                        isError -> StatusDot(palette.danger)
-                        else -> StatusDot(palette.mutedText.copy(alpha = 0.55f))
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = remember(thread.title, highlight) {
-                        highlightMatches(thread.title, highlight, palette.accent, palette.accentSoft)
-                    },
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                ThreadRowStatusSlot(
+                    statusSpec = statusSpec,
+                    fallbackTime = relTime,
+                    isSelected = false,
+                    startedAtIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
                 )
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {

@@ -276,7 +276,7 @@ internal fun ChatMessageStage(
                 .layout { measurable, constraints ->
                     val topPx = (topBarHeightDp + 2.dp).roundToPx().coerceAtLeast(0)
                     val sidePx = chatDslStage.insetHorizontalDp.dp.roundToPx()
-                    val bottomPx = (if (chatDslStage.wrapComposer) 8.dp else bottomBarHeightDp + 4.dp).roundToPx().coerceAtLeast(0)
+                    val bottomPx = (if (chatDslStage.wrapComposer) 8.dp else bottomBarHeightDp + 10.dp).roundToPx().coerceAtLeast(0)
                     val innerMaxW = (constraints.maxWidth - sidePx * 2).coerceAtLeast(0)
                     val innerMaxH = (constraints.maxHeight - topPx - bottomPx).coerceAtLeast(0)
                     val placeable = measurable.measure(
@@ -779,7 +779,7 @@ private fun ChatTimelineList(
                     (if (isInsetChatStage) 12 else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14)) +
                         if (isRightThumbRail && !rightRailCollapsed && !isFolioStage && !isInsetChatStage) 52 else 0
                     ).dp,
-                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 14.dp else bottomBarHeightDp + 10.dp,
+                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 24.dp else bottomBarHeightDp + 28.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(
                 (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,

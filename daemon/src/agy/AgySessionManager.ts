@@ -110,6 +110,7 @@ import {
 import {
   APSIS_CLIENT_RENDER_INSTRUCTIONS,
   buildArtifactProcessEnv,
+  extractBrainArtifactsFromMessage,
   extractInlineArtifactsFromMessage,
 } from "../artifacts.ts";
 import {
@@ -5259,7 +5260,14 @@ export class AgySessionManager {
       threadId: managed.threadId,
       workspaceCwd: managed.cwd,
     });
-    const text = extractedArtifacts.text;
+    const extractedBrain = extractBrainArtifactsFromMessage({
+      text: extractedArtifacts.text,
+      db: this.db,
+      bus: this.bus,
+      threadId: managed.threadId,
+      workspaceCwd: managed.cwd,
+    });
+    const text = extractedBrain.text;
     const thinking = turn.thinking.trim();
     const toolCalls = [...turn.toolCalls.values()];
     const cachedWriteTokens = usage ? Number(usage.cachedWriteTokens ?? 0) : 0;

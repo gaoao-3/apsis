@@ -7,7 +7,7 @@ const execFileAsync = promisify(execFile);
 export type ExecCommandFn = (
   file: string,
   args: readonly string[],
-  options: { cwd: string; timeout?: number; maxBuffer?: number },
+  options: { cwd: string; timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv },
 ) => Promise<{ stdout: string; stderr: string }>;
 
 const defaultExec: ExecCommandFn = async (file, args, options) => {
@@ -18,6 +18,7 @@ const defaultExec: ExecCommandFn = async (file, args, options) => {
     maxBuffer: options.maxBuffer ?? 2 * 1024 * 1024,
     encoding: "utf8",
     windowsHide: prepared.windowsHide,
+    ...(options.env ? { env: options.env } : {}),
     ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
   return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
@@ -211,8 +212,22 @@ function friendlyGhError(err: unknown): string {
 export class GitHubService {
   private readonly exec: ExecCommandFn;
 
-  constructor(exec: ExecCommandFn = defaultExec) {
-    this.exec = exec;
+  constructor(
+    exec: ExecCommandFn = defaultExec,
+    options?: { readonly resolveToken?: () => string | null },
+  ) {
+    this.exec = (file, args, opts) => {
+      if (file === "gh") {
+        const token = options?.resolveToken?.()?.trim();
+        if (token) {
+          return exec(file, args, {
+            ...opts,
+            env: { ...process.env, ...(opts.env ?? {}), GH_TOKEN: token },
+          });
+        }
+      }
+      return exec(file, args, opts);
+    };
   }
 
   async getOverview(cwd: string): Promise<GitHubOverviewResponse> {

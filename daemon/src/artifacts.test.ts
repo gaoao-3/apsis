@@ -8,6 +8,7 @@ import {
   buildApsisHubContextBlock,
   buildArtifactProcessEnv,
   ensureArtifactCliDir,
+  extractBrainArtifactsFromMessage,
   extractInlineArtifactsFromMessage,
   hasApsisContextBlock,
   stripApsisContextBlock,
@@ -249,4 +250,81 @@ test("buildApsisHubContextBlock 与 stripApsisContextBlock 往返保留纯用户
   assert.equal(hasApsisContextBlock(combined), true);
   assert.equal(stripApsisContextBlock(combined), "帮我做一个交互式看板");
   assert.equal(stripApsisContextBlock("普通消息不变"), "普通消息不变");
+});
+
+test("extractBrainArtifactsFromMessage 自动将 write_file 脑目录产物入库、内联本地图片并支持重放去重与升版", () => {
+  const { db, dir } = createTempDb();
+  try {
+    const convId = "conv-1234";
+    const brainDir = path.join(dir, ".gemini", "antigravity-cli", "brain", convId);
+    const scratchDir = path.join(brainDir, "scratch");
+    const sysDir = path.join(brainDir, ".system_generated", "logs");
+    fs.mkdirSync(scratchDir, { recursive: true });
+    fs.mkdirSync(sysDir, { recursive: true });
+
+    // 1x1 PNG
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const imgPath = path.join(scratchDir, "cmp.png");
+    fs.writeFileSync(imgPath, tinyPng);
+
+    const previewMdPath = path.join(brainDir, "preview.md");
+    fs.writeFileSync(previewMdPath, `# 对比预览\n\n![前后对比](${imgPath})\n\n完成。`, "utf8");
+
+    const plainMdPath = path.join(brainDir, "notes.md");
+    fs.writeFileSync(plainMdPath, "# 纯文本说明\n\n无图片。", "utf8");
+
+    const sysLogPath = path.join(sysDir, "ignored.md");
+    fs.writeFileSync(sysLogPath, "# Internal log", "utf8");
+
+    const msgText = [
+      `预览：[preview.md](file://${previewMdPath})`,
+      `说明：[notes.md](file://${plainMdPath})`,
+      `日志：[ignored.md](file://${sysLogPath})`,
+    ].join("\n");
+
+    const res1 = extractBrainArtifactsFromMessage({
+      text: msgText,
+      db,
+      threadId: "thr_b",
+      workspaceCwd: dir,
+    });
+    assert.equal(res1.artifacts.length, 2);
+    const previewArt = res1.artifacts[0]!;
+    const plainArt = res1.artifacts[1]!;
+    assert.equal(previewArt.kind, "html");
+    assert.equal(plainArt.kind, "markdown");
+    assert.ok(db.getArtifact(previewArt.id)!.content.includes("data:image/png;base64,"));
+    assert.ok(res1.text.includes(`[preview.md](apsis://artifact/${previewArt.id})`));
+    assert.ok(res1.text.includes(`[notes.md](apsis://artifact/${plainArt.id})`));
+    assert.ok(res1.text.includes(`[ignored.md](file://${sysLogPath})`), ".system_generated must remain ignored");
+
+    // 重放不重复创建
+    const resReplay = extractBrainArtifactsFromMessage({
+      text: msgText,
+      db,
+      threadId: "thr_b",
+      workspaceCwd: dir,
+    });
+    assert.equal(resReplay.artifacts.length, 0);
+    assert.equal(db.listArtifacts({ threadId: "thr_b" }).length, 2);
+    assert.equal(resReplay.text, res1.text);
+
+    // 内容更新自动升版 v2
+    fs.writeFileSync(plainMdPath, "# 纯文本说明\n\n已更新内容。", "utf8");
+    const resUpdate = extractBrainArtifactsFromMessage({
+      text: msgText,
+      db,
+      threadId: "thr_b",
+      workspaceCwd: dir,
+    });
+    assert.equal(resUpdate.artifacts.length, 1);
+    assert.equal(resUpdate.artifacts[0]!.id, plainArt.id);
+    assert.equal(resUpdate.artifacts[0]!.currentVersion, 2);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

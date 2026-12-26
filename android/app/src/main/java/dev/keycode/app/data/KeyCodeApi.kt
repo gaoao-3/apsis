@@ -3036,6 +3036,43 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchVcsProviders(
+        creds: ConnectionCredentials,
+        force: Boolean = false,
+    ): VcsProvidersResponse {
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/vcs/providers",
+            fastRead = !force,
+        )
+    }
+
+    suspend fun updateVcsProvider(
+        creds: ConnectionCredentials,
+        providerId: String,
+        enabled: Boolean? = null,
+        host: String? = null,
+        includeHost: Boolean = false,
+        token: String? = null,
+        clearToken: Boolean = false,
+    ): VcsProvidersResponse {
+        val payload = buildJsonObject {
+            if (enabled != null) put("enabled", JsonPrimitive(enabled))
+            if (includeHost) put("host", host?.let { JsonPrimitive(it) } ?: JsonNull)
+            if (token != null) put("token", JsonPrimitive(token))
+            if (clearToken) put("clearToken", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/vcs/providers/${URLEncoder.encode(providerId, "UTF-8")}",
+            payload.toString(),
+        )
+    }
+
     suspend fun updateHubOrchestratorSettings(
         creds: ConnectionCredentials,
         mode: String? = null,

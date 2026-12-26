@@ -77,6 +77,7 @@ import {
 } from "./agents/AgentUpdateService.ts";
 import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { GitHubService } from "./github/GitHubService.ts";
+import { VcsProvidersService, isVcsProviderId } from "./vcs/VcsProvidersService.ts";
 import type { FcmPushService } from "./fcm.ts";
 import { forkThread } from "./fork/forkThread.ts";
 import type { CheckpointService } from "./git/CheckpointService.ts";
@@ -133,6 +134,7 @@ export interface AppContext {
   readonly messageQueue?: MessageQueueService;
   readonly doctor?: DoctorService;
   readonly github?: GitHubService;
+  readonly vcsProviders?: VcsProvidersService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
   readonly agyReclaim?: AgyStorageReclaimService;
@@ -4710,6 +4712,34 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json({ recycledSessions: 1, threadId });
     }
     return c.json(ctx.engines.recycleAllIdleSessions());
+  });
+
+  // --- VCS & Issue Providers (Settings → 版本控制与 issue) ---
+
+  app.get("/api/vcs/providers", async (c) => {
+    if (!ctx.vcsProviders) return c.json({ error: "版本控制提供方模块未启用" }, 503);
+    const res = await ctx.vcsProviders.listProviders();
+    return c.json(res);
+  });
+
+  app.put("/api/vcs/providers/:id", async (c) => {
+    if (!ctx.vcsProviders) return c.json({ error: "版本控制提供方模块未启用" }, 503);
+    const id = c.req.param("id");
+    if (!isVcsProviderId(id)) {
+      return c.json({ error: `不支持的版本控制提供方：${id}` }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      host?: string | null;
+      token?: string | null;
+      clearToken?: boolean;
+    };
+    try {
+      const res = await ctx.vcsProviders.updateProvider(id, body);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "保存提供方设置失败" }, 400);
+    }
   });
 
   // --- P3-1: GitHub PR & CI Loop (reusing host gh CLI) ---

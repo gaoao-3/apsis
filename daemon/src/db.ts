@@ -242,6 +242,7 @@ interface ThreadRow {
   latest_assistant_preview: string | null;
   pinned_at: string | null;
   archived_at: string | null;
+  running_started_at: string | null;
   created_at: string;
   updated_at: string;
   context_json: string | null;
@@ -317,6 +318,7 @@ export class KeyCodeDatabase {
         latest_assistant_preview TEXT,
         pinned_at TEXT,
         archived_at TEXT,
+        running_started_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -555,6 +557,9 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("title_locked")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!threadColumns.has("running_started_at")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN running_started_at TEXT");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
 
@@ -985,10 +990,12 @@ export class KeyCodeDatabase {
       latestAssistantPreview: string | null;
       pinnedAt: string | null;
       archivedAt: string | null;
+      runningStartedAt: string | null;
     }>,
   ): void {
     const sets: string[] = [];
     const values: Array<string | number | null> = [];
+    const nowIso = new Date().toISOString();
     const mapField = (col: string, val: string | number | null | undefined) => {
       if (val !== undefined) {
         sets.push(`${col} = ?`);
@@ -1000,6 +1007,20 @@ export class KeyCodeDatabase {
     mapField("worktree_path", patch.worktreePath);
     mapField("branch", patch.branch);
     mapField("status", patch.status);
+    if (patch.runningStartedAt !== undefined) {
+      mapField("running_started_at", patch.runningStartedAt);
+    } else if (patch.status !== undefined) {
+      if (patch.status === "running") {
+        const cur = this.sqlite
+          .prepare("SELECT status, running_started_at FROM threads WHERE id = ?")
+          .get(id) as { status: string; running_started_at: string | null } | undefined;
+        if (!cur || cur.status !== "running" || !cur.running_started_at) {
+          mapField("running_started_at", nowIso);
+        }
+      } else {
+        mapField("running_started_at", null);
+      }
+    }
     if (patch.isCompacting !== undefined) {
       mapField("is_compacting", patch.isCompacting ? 1 : 0);
     }
@@ -1027,7 +1048,7 @@ export class KeyCodeDatabase {
 
     if (sets.length === 0) return;
     sets.push("updated_at = ?");
-    values.push(new Date().toISOString());
+    values.push(nowIso);
     values.push(id);
 
     this.sqlite.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values);
@@ -1130,6 +1151,7 @@ export class KeyCodeDatabase {
       cacheHitRate,
       pinnedAt: row.pinned_at,
       archivedAt: row.archived_at,
+      runningStartedAt: row.running_started_at ?? null,
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     };
@@ -2264,7 +2286,7 @@ export class KeyCodeDatabase {
     const now = new Date().toISOString();
     this.sqlite
       .prepare(
-        "UPDATE threads SET status = 'interrupted', is_compacting = 0, updated_at = ? WHERE status IN ('running', 'waiting') OR is_compacting = 1",
+        "UPDATE threads SET status = 'interrupted', is_compacting = 0, running_started_at = NULL, updated_at = ? WHERE status IN ('running', 'waiting') OR is_compacting = 1",
       )
       .run(now);
     this.sqlite.prepare("DELETE FROM pending_requests").run();

@@ -888,14 +888,17 @@ class KeyCodeStore(private val appContext: Context) {
     suspend fun refreshWidgetsFromBackground(): Result<Unit> = runCatching {
         val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
         awaitTsnetIfNeeded(creds)
-        val boot = api.bootstrap(creds, archived = false)
+        val boot = api.bootstrap(creds, archived = true)
+        val active = boot.threads.filter { it.archivedAt == null }
+        val archived = boot.threads.filter { it.archivedAt != null }
         _state.update { st ->
             st.copy(
                 hostname = boot.hostname,
                 connectionState = ConnectionState.CONNECTED,
                 connectionError = null,
                 projects = boot.projects,
-                threads = boot.threads,
+                threads = active,
+                archivedThreads = archived,
                 agyAccounts = boot.agyAccounts,
             )
         }
@@ -950,7 +953,7 @@ class KeyCodeStore(private val appContext: Context) {
         refreshActivity()
     }
 
-    suspend fun refreshBootstrap(includeArchived: Boolean = _state.value.showArchived) {
+    suspend fun refreshBootstrap(includeArchived: Boolean = true) {
         val creds = activeCredentials ?: return
         val start = SystemClock.elapsedRealtime()
         _state.update { it.copy(connectionState = ConnectionState.CONNECTING, connectionError = null) }

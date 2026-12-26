@@ -10,6 +10,7 @@ import {
   APSIS_PROMPT_CONTEXT_START,
   buildApsisHubContextBlock,
   buildArtifactProcessEnv,
+  extractBrainArtifactsFromMessage,
   extractInlineArtifactsFromMessage,
 } from "../artifacts.ts";
 import type { KeyCodeDatabase } from "../db.ts";
@@ -2403,14 +2404,17 @@ export class AgyHubSessionManager {
     opts?: { readonly stripUsage?: boolean; readonly existingText?: string | null },
   ): ThreadMessage {
     const msg = this.draftToThreadMessage(threadId, draft, opts);
-    if (msg.role !== "assistant" || !msg.text.includes("apsis-artifact")) {
+    if (
+      msg.role !== "assistant" ||
+      (!msg.text.includes("apsis-artifact") && !msg.text.includes("/.gemini/antigravity-cli/brain/"))
+    ) {
       return msg;
     }
     const existingText =
       opts?.existingText !== undefined
         ? opts.existingText
         : this.getStoredMessageText(threadId, draft.id);
-    const extracted = extractInlineArtifactsFromMessage({
+    const extractedInline = extractInlineArtifactsFromMessage({
       text: msg.text,
       db: this.db,
       bus: this.bus,
@@ -2418,8 +2422,15 @@ export class AgyHubSessionManager {
       workspaceCwd,
       existingText,
     });
-    if (extracted.text === msg.text) return msg;
-    return { ...msg, text: extracted.text };
+    const extractedBrain = extractBrainArtifactsFromMessage({
+      text: extractedInline.text,
+      db: this.db,
+      bus: this.bus,
+      threadId,
+      workspaceCwd,
+    });
+    if (extractedBrain.text === msg.text) return msg;
+    return { ...msg, text: extractedBrain.text };
   }
 
   private draftToThreadMessage(

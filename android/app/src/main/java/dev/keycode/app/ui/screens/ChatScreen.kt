@@ -1494,7 +1494,7 @@ fun ChatScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(bottomBarHeightDp + bottomInsetDp + 44.dp),
+                    .height(bottomBarHeightDp + bottomInsetDp + 26.dp),
             )
 
             ChatBottomDockContainer(

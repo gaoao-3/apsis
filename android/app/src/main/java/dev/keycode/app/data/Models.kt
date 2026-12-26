@@ -244,6 +244,8 @@ data class ThreadSummary(
     val cacheHitRate: Double = 0.0,
     val pinnedAt: String? = null,
     val archivedAt: String? = null,
+    /** 最近一次进入 running 状态的时间戳（ISO-8601），旧版 Daemon 未下发时为 null。 */
+    val runningStartedAt: String? = null,
     val updatedAt: String = "",
     val createdAt: String = "",
 )
@@ -2891,4 +2893,31 @@ data class HubArtifactSnapshotsResponse(
 data class HubDiscardFilesResponse(
     val ok: Boolean = true,
     val discardedCount: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class VcsProviderStatus(
+    val id: String = "",
+    val name: String = "",
+    val cliName: String = "",
+    val enabled: Boolean = false,
+    val installed: Boolean = false,
+    val version: String? = null,
+    val authenticated: Boolean = false,
+    val account: String? = null,
+    val statusMessage: String = "",
+    val installHint: String = "",
+    val host: String? = null,
+    val defaultHost: String = "",
+    val supportsHost: Boolean = false,
+    val hasToken: Boolean = false,
+    val tokenPreview: String? = null,
+    val authSource: String = "none",
+)
+
+@Serializable
+data class VcsProvidersResponse(
+    val providers: List<VcsProviderStatus> = emptyList(),
+    val fetchedAt: String = "",
 )

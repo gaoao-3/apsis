@@ -97,6 +97,7 @@ fun SettingsRootScreen(
     onOpenVoice: () -> Unit = onOpenChat,
     onOpenChannels: () -> Unit,
     onOpenHost: () -> Unit = {},
+    onOpenVcs: () -> Unit = {},
     onOpenNotifications: () -> Unit,
     onOpenUpdates: () -> Unit = {},
     onNavigateToWorktrees: () -> Unit,
@@ -371,6 +372,16 @@ fun SettingsRootScreen(
                         iconContainer = Color.Transparent,
                         onClick = onOpenHost,
                     )
+                    EditorialHairline(startIndent = 52.dp)
+                    EditorialNavigationRow(
+                        icon = Icons.Rounded.AccountTree,
+                        title = "版本控制与 Issue",
+                        subtitle = "GitHub、GitLab、Forgejo CLI 检测与令牌管理",
+                        trailingValue = "提供方",
+                        iconTint = monoIconTint,
+                        iconContainer = Color.Transparent,
+                        onClick = onOpenVcs,
+                    )
                 }
 
                 // 组 4: 系统
@@ -431,6 +442,7 @@ internal fun resolveSettingsSectionTitle(section: String): String = when (sectio
     "voice" -> "语音输入与转写"
     "channels" -> "Agent 管理"
     "host" -> "主机与隧道"
+    "vcs" -> "版本控制与 Issue"
     "notifications" -> "通知与流体云实况"
     "updates" -> "更新中心"
     else -> "设置"
@@ -510,6 +522,7 @@ fun SettingsSubPageScreen(
                         onOpenUsage = onOpenUsage,
                         onOpenUpdates = onNavigateToSection?.let { nav -> { nav("updates") } },
                     )
+                    "vcs" -> VcsSettingsTab(store = store)
                     "notifications" -> NotificationsTab(
                         store = store,
                         prefs = prefs,
@@ -643,6 +656,7 @@ fun SettingsScreen(
                     onOpenVoice = { activeSection = "voice" },
                     onOpenChannels = { activeSection = "channels" },
                     onOpenHost = { activeSection = "host" },
+                    onOpenVcs = { activeSection = "vcs" },
                     onOpenNotifications = { activeSection = "notifications" },
                     onOpenUpdates = { activeSection = "updates" },
                     onNavigateToWorktrees = onNavigateToWorktrees,

@@ -39,7 +39,7 @@ export function buildApsisHubContextBlock(threadId: string, workspaceCwd: string
     ? `若通过命令行调用 \`apsis-artifact create\`，请附带 \`--thread "${threadId}" --cwd "${workspaceCwd}"\`；`
     : `若通过命令行调用 \`apsis-artifact create\`，请附带 \`--thread "${threadId}"\`；`;
   const hubNote = [
-    `注：当前为 Antigravity Hub 会话。${cliHint}`,
+    `注：当前为 Antigravity Hub 会话。在 Apsis 移动端会话中请勿使用 \`write_file\` 写本地 \`brain/*.md\` 充当预览报告（即使写了服务端也会尽量转入产物库）；请优先直接产出 Apsis 交互卡片：${cliHint}`,
     "若当前 shell 中 `apsis-artifact` 不可用或返回 401（例如 Hub 为外部启动或跨 daemon 重启存活），请直接使用上述第 2 种方式输出 ```apsis-artifact title=\"标题\" kind=\"html\" note=\"说明\"``` 代码块，服务端会自动入库并转为交互卡片。",
   ].join("");
   return `${APSIS_PROMPT_CONTEXT_START}\n${APSIS_CLIENT_RENDER_INSTRUCTIONS}\n${hubNote}\n${APSIS_PROMPT_CONTEXT_END}`;
@@ -199,6 +199,295 @@ export function extractInlineArtifactsFromMessage(input: {
   });
 
   return { text: replaced, artifacts: createdOrUpdated };
+}
+
+const BRAIN_LINK_PATTERN =
+  /\[([^\]]{1,160})\]\(file:\/\/(\/[^\s)#?]*?\.gemini\/antigravity-cli\/brain\/([A-Za-z0-9_-]{4,80})\/([^)\s#?]+\.(?:md|markdown|html|htm|svg)))(?:[#?][^)]*)?\)/gi;
+
+const BRAIN_IMAGE_PATTERN = /!\[([^\]]*)\]\((\/[^)\s]+?\.(?:png|jpe?g|webp|gif))\)/gi;
+const MAX_BRAIN_IMAGE_BYTES = 1.5 * 1024 * 1024;
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function imageMimeForExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    default:
+      return "image/png";
+  }
+}
+
+function isSafePathInside(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function inlineBrainImagesInMarkdown(markdown: string, brainConvDir: string): {
+  readonly markdown: string;
+  readonly embeddedCount: number;
+} {
+  let embeddedCount = 0;
+  let totalBytes = 0;
+  const replaced = markdown.replace(BRAIN_IMAGE_PATTERN, (full, alt: string, imgPathRaw: string) => {
+    let imgPath = imgPathRaw;
+    try {
+      imgPath = decodeURIComponent(imgPathRaw);
+    } catch {
+      // Keep original path if percent decoding fails
+    }
+    if (!isSafePathInside(brainConvDir, imgPath)) return full;
+    try {
+      const stat = fs.statSync(imgPath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BRAIN_IMAGE_BYTES) return full;
+      if (totalBytes + stat.size > MAX_ARTIFACT_BYTES * 0.7) return full;
+      const b64 = fs.readFileSync(imgPath).toString("base64");
+      totalBytes += stat.size;
+      embeddedCount += 1;
+      const mime = imageMimeForExt(path.extname(imgPath));
+      return `![${alt}](data:${mime};base64,${b64})`;
+    } catch {
+      return full;
+    }
+  });
+  return { markdown: replaced, embeddedCount };
+}
+
+function renderInlineMdToHtml(line: string): string {
+  const escaped = escapeHtml(line);
+  return escaped
+    .replace(/!\[([^\]]*)\]\((data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+)\)/g, '<figure><img src="$2" alt="$1" loading="lazy" onclick="openLb(this.src)" /><figcaption>$1</figcaption></figure>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+
+function renderBrainMarkdownAsHtml(title: string, markdown: string): string {
+  const lines = markdown.replace(/<!--\s*slide\s*-->/g, "").replace(/`{4}carousel/g, "").replace(/`{4}/g, "").split(/\r?\n/);
+  const bodyParts: string[] = [];
+  let inList = false;
+  let inCode = false;
+  let codeBuf: string[] = [];
+  const flushList = () => {
+    if (inList) {
+      bodyParts.push("</ul>");
+      inList = false;
+    }
+  };
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("```")) {
+      flushList();
+      if (inCode) {
+        bodyParts.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+        codeBuf = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(rawLine);
+      continue;
+    }
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+    const h = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (h) {
+      flushList();
+      const lvl = h[1]!.length;
+      bodyParts.push(`<h${lvl}>${renderInlineMdToHtml(h[2]!)}</h${lvl}>`);
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flushList();
+      bodyParts.push(`<blockquote>${renderInlineMdToHtml(trimmed.replace(/^>\s?/, ""))}</blockquote>`);
+      continue;
+    }
+    const li = /^[-*]\s+(.+)$/.exec(trimmed);
+    if (li) {
+      if (!inList) {
+        bodyParts.push("<ul>");
+        inList = true;
+      }
+      bodyParts.push(`<li>${renderInlineMdToHtml(li[1]!)}</li>`);
+      continue;
+    }
+    flushList();
+    bodyParts.push(`<p>${renderInlineMdToHtml(trimmed)}</p>`);
+  }
+  flushList();
+  if (inCode && codeBuf.length > 0) {
+    bodyParts.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+  }
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>${escapeHtml(title)}</title>
+<style>
+  :root { --bg:#0f1014; --card:#171921; --text:#eef0f6; --muted:#949cb0; --border:rgba(255,255,255,.10); --accent:#7aa2ff; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f4f6fa; --card:#ffffff; --text:#16181f; --muted:#646b7d; --border:rgba(15,23,42,.10); --accent:#2f6bff; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
+  main { max-width:680px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
+  h1 { font-size:20px; margin:4px 0 6px; }
+  h2 { font-size:16px; margin:12px 0 4px; }
+  h3 { font-size:14.5px; margin:10px 0 2px; }
+  p, li, blockquote { font-size:13.5px; margin:2px 0; }
+  ul { margin:4px 0; padding-left:20px; }
+  blockquote { border-left:3px solid var(--accent); background:var(--card); padding:8px 12px; border-radius:0 10px 10px 0; color:var(--muted); }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:var(--card); border:1px solid var(--border); padding:1px 5px; border-radius:5px; }
+  pre { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:10px; overflow:auto; }
+  pre code { border:none; padding:0; background:transparent; }
+  figure { margin:8px 0; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:8px; }
+  figure img { width:100%; height:auto; display:block; border-radius:10px; cursor:zoom-in; }
+  figcaption { font-size:11.5px; color:var(--muted); margin-top:6px; text-align:center; }
+  a { color:var(--accent); }
+  #lb { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; align-items:center; justify-content:center; padding:12px; z-index:99; }
+  #lb img { max-width:100%; max-height:100%; border-radius:8px; }
+</style>
+</head>
+<body>
+<main>${bodyParts.join("\n")}</main>
+<div id="lb" onclick="this.style.display='none'"><img id="lbi" alt="" /></div>
+<script>function openLb(src){document.getElementById('lbi').src=src;document.getElementById('lb').style.display='flex';}</script>
+</body>
+</html>`;
+}
+
+/**
+ * 扫描助手回复中引用的 Antigravity `write_file` 本地脑目录产物链接（`file:///.../.gemini/antigravity-cli/brain/<id>/*.md|html|svg`），
+ * 自动读取并入库为 Apsis 版本化产物（含内联本地截图 Base64 + HTML 渲染），
+ * 并将链接改写为 `apsis://artifact/art_xxx`，同时通过 `[brain:<id>/<rel>]` 标记实现重放去重与内容变更升版。
+ */
+export function extractBrainArtifactsFromMessage(input: {
+  readonly text: string;
+  readonly db: KeyCodeDatabase;
+  readonly bus?: DaemonEventBus;
+  readonly threadId: string;
+  readonly workspaceCwd: string | null;
+}): ExtractInlineArtifactsResult {
+  const { text, db, bus, threadId, workspaceCwd } = input;
+  if (!text || !text.includes("/.gemini/antigravity-cli/brain/")) {
+    return { text, artifacts: [] };
+  }
+
+  const savedArtifacts: ArtifactSummary[] = [];
+  const existingForThread = db.listArtifacts({ threadId, limit: 100 });
+  const existingBySourceTag = new Map<string, ArtifactSummary>();
+  for (const item of existingForThread) {
+    const tagMatch = /\[brain:([^\]]+)\]/.exec(item.latestNote ?? "");
+    if (tagMatch?.[1]) {
+      existingBySourceTag.set(tagMatch[1], item);
+    }
+  }
+
+  const re = new RegExp(BRAIN_LINK_PATTERN.source, "gi");
+  const replaced = text.replace(re, (fullMatch, label: string, absPathRaw: string, convId: string, relPathRaw: string) => {
+    let absPath = absPathRaw;
+    let relPath = relPathRaw;
+    try {
+      absPath = decodeURIComponent(absPathRaw);
+      relPath = decodeURIComponent(relPathRaw);
+    } catch {
+      // keep raw
+    }
+    if (relPath.includes(".system_generated/") || relPath.includes("..")) {
+      return fullMatch;
+    }
+    const brainRootIdx = absPath.indexOf(`/.gemini/antigravity-cli/brain/${convId}/`);
+    if (brainRootIdx < 0) return fullMatch;
+    const brainConvDir = absPath.slice(0, brainRootIdx + `/.gemini/antigravity-cli/brain/${convId}`.length);
+    if (!isSafePathInside(brainConvDir, absPath)) return fullMatch;
+
+    let rawContent: string;
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_ARTIFACT_BYTES) return fullMatch;
+      rawContent = fs.readFileSync(absPath, "utf8");
+    } catch {
+      return fullMatch;
+    }
+
+    const ext = path.extname(absPath).toLowerCase();
+    let kind: ArtifactKind = ext === ".html" || ext === ".htm" ? "html" : ext === ".svg" ? "svg" : "markdown";
+    const baseTitle = label.trim() || inferTitleFromContent(kind, rawContent) || path.basename(absPath);
+    const title = baseTitle.slice(0, 120);
+    let content = rawContent;
+
+    if (kind === "markdown") {
+      const inlined = inlineBrainImagesInMarkdown(rawContent, brainConvDir);
+      if (inlined.embeddedCount > 0) {
+        const html = renderBrainMarkdownAsHtml(title, inlined.markdown);
+        if (Buffer.byteLength(html, "utf8") <= MAX_ARTIFACT_BYTES) {
+          kind = "html";
+          content = html;
+        }
+      }
+    }
+
+    if (!content.trim() || Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {
+      return fullMatch;
+    }
+
+    const sourceKey = `${convId}/${relPath}`.slice(0, 160);
+    const note = `来自 write_file [brain:${sourceKey}]`.slice(0, 200);
+    const existing = existingBySourceTag.get(sourceKey);
+
+    try {
+      let saved: ArtifactSummary;
+      if (existing) {
+        const detail = db.getArtifact(existing.id);
+        if (detail && detail.content === content) {
+          return `[${label}](apsis://artifact/${existing.id})`;
+        }
+        saved = db.updateArtifact(existing.id, {
+          title,
+          content,
+          note,
+        });
+      } else {
+        saved = db.createArtifact({
+          title,
+          kind,
+          content,
+          note,
+          threadId,
+          workspaceCwd,
+        });
+        existingBySourceTag.set(sourceKey, saved);
+      }
+      savedArtifacts.push(saved);
+      bus?.broadcastAll({
+        type: "artifact.updated",
+        payload: { artifact: saved, action: existing ? "updated" : "created" },
+      });
+      return `[${label}](apsis://artifact/${saved.id})`;
+    } catch {
+      return fullMatch;
+    }
+  });
+
+  return { text: replaced, artifacts: savedArtifacts };
 }
 
 const ARTIFACT_CLI_SCRIPT = `#!/usr/bin/env node

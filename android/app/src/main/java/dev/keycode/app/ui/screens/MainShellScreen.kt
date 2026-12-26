@@ -69,12 +69,14 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dehaze
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -131,6 +133,14 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -170,6 +180,16 @@ import dev.keycode.app.ui.components.DslHomeRenderActions
 import dev.keycode.app.ui.components.DslHomeRenderData
 import dev.keycode.app.ui.components.DslHomeTreeRenderer
 import dev.keycode.app.ui.components.DslRecentThreadItem
+import dev.keycode.app.ui.components.DrawerRowDensity
+import dev.keycode.app.ui.components.DrawerSwipeAction
+import dev.keycode.app.ui.components.ThreadRowMetaLine
+import dev.keycode.app.ui.components.ThreadRowStatusSlot
+import dev.keycode.app.ui.components.clampDrawerSwipeOffset
+import dev.keycode.app.ui.components.highlightMatches
+import dev.keycode.app.ui.components.resolveDrawerSwipeAction
+import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
+import dev.keycode.app.ui.components.resolveThreadRowStatus
+import dev.keycode.app.ui.components.resolveThreadTimerStartIso
 import dev.keycode.app.ui.components.bentoDoubleBezelSurface
 import dev.keycode.app.ui.components.bentoHardSurface
 import dev.keycode.app.ui.components.bentoMicroDotCanvas
@@ -230,6 +250,7 @@ private data class MainShellUiSlice(
     val pendingOpenNewSession: Boolean,
     val unseenCompletedThreadIds: Set<String>,
     val unsentDraftThreadIds: Set<String>,
+    val drawerRowDensity: String = "compact",
 )
 
 @Composable
@@ -264,6 +285,7 @@ fun MainShellScreen(
                     pendingOpenNewSession = s.pendingOpenNewSession,
                     unseenCompletedThreadIds = s.unseenCompletedThreadIds,
                     unsentDraftThreadIds = s.unsentDraftThreadIds,
+                    drawerRowDensity = s.preferences.drawerRowDensity,
                 )
             }
             .distinctUntilChanged()
@@ -284,6 +306,7 @@ fun MainShellScreen(
             pendingOpenNewSession = s.pendingOpenNewSession,
             unseenCompletedThreadIds = s.unseenCompletedThreadIds,
             unsentDraftThreadIds = s.unsentDraftThreadIds,
+            drawerRowDensity = s.preferences.drawerRowDensity,
         )
     }
     val state by shellSliceFlow.collectAsState(initial = initialShellSlice)
@@ -471,6 +494,7 @@ fun MainShellScreen(
                 collapsedProjects = state.collapsedProjects,
                 unseenCompletedThreadIds = state.unseenCompletedThreadIds,
                 unsentDraftThreadIds = state.unsentDraftThreadIds,
+                drawerRowDensity = state.drawerRowDensity,
                 activeThreadId = activeThreadId,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
@@ -840,6 +864,7 @@ private fun GeminiFloatingDrawerContent(
     collapsedProjects: Set<String>,
     unseenCompletedThreadIds: Set<String>,
     unsentDraftThreadIds: Set<String>,
+    drawerRowDensity: String = "compact",
     activeThreadId: String?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -930,9 +955,11 @@ private fun GeminiFloatingDrawerContent(
         if (q.isEmpty()) archivedThreads else archivedThreads.filter {
             it.title.lowercase().contains(q) ||
                 it.projectName.orEmpty().lowercase().contains(q) ||
-                it.modelId.orEmpty().lowercase().contains(q)
+                it.modelId.orEmpty().lowercase().contains(q) ||
+                it.branch.orEmpty().lowercase().contains(q)
         }
     }
+    val trimmedSearchQuery = searchQuery.trim()
 
     val threadsByProject = remember(filteredThreads) {
         filteredThreads.groupBy { it.projectId ?: "__no_project__" }
@@ -964,6 +991,7 @@ private fun GeminiFloatingDrawerContent(
     val isBentoDrawer = drawerTokens?.useBentoStudio == true
     val drawerDsl = activeDrawerPack?.layoutDsl?.drawer
     val drawerDslBackdrop = activeDrawerPack?.effectiveBackdropFor("drawer")
+    val isDetailedDrawerRows = DrawerRowDensity.fromKey(drawerRowDensity) == DrawerRowDensity.DETAILED
     val useCardedDrawerThreads = isBentoDrawer || drawerDsl?.threadsStyle == dev.keycode.app.ui.theme.DslDrawerThreadsStyle.CARDED
     val useGridDrawerDock = isBentoDrawer || drawerDsl?.dockStyle == dev.keycode.app.ui.theme.DslDrawerDockStyle.GRID_3X2
     val showDrawerWallpaper = hasDrawerPackWallpaper && when {
@@ -1103,6 +1131,11 @@ private fun GeminiFloatingDrawerContent(
                     drawerIslandAlpha = drawerIslandAlpha,
                     dark = dark,
                     searchVisible = searchExpanded || searchQuery.isNotEmpty(),
+                    detailedRows = isDetailedDrawerRows,
+                    onToggleRowDensity = {
+                        val next = if (isDetailedDrawerRows) "compact" else "detailed"
+                        scope.launch { store.prefs.setDrawerRowDensity(next) }
+                    },
                     onToggleSearch = {
                         if (searchExpanded || searchQuery.isNotEmpty()) {
                             searchExpanded = false
@@ -1158,55 +1191,12 @@ private fun GeminiFloatingDrawerContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
-                    if (searchQuery.trim().length >= 2) {
-                        item(key = "drawer_global_search_results") {
-                            dev.keycode.app.ui.components.GlobalSearchResultsCard(
-                                query = searchQuery.trim(),
-                                loading = drawerGlobalLoading,
-                                hits = drawerGlobalHits,
-                                onOpenThread = { tid -> onSelectThread(tid) },
-                                importingExternalId = importingDrawerHubId,
-                                onImportHubSession = { hit ->
-                                    val extId = hit.externalId ?: hit.id.removePrefix("hub:")
-                                    if (extId.isBlank() || importingDrawerHubId != null) return@GlobalSearchResultsCard
-                                    importingDrawerHubId = extId
-                                    scope.launch {
-                                        val creds = store.currentCreds()
-                                        if (creds == null) {
-                                            importingDrawerHubId = null
-                                            return@launch
-                                        }
-                                        runCatching {
-                                            store.api.importExternalSession(
-                                                creds = creds,
-                                                source = "agy",
-                                                externalId = extId,
-                                                preferHub = true,
-                                                title = hit.threadTitle,
-                                                workspaceName = hit.projectName,
-                                            )
-                                        }.onSuccess { res ->
-                                            importingDrawerHubId = null
-                                            store.refreshBootstrap()
-                                            onSelectThread(res.thread.id)
-                                        }.onFailure { e ->
-                                            importingDrawerHubId = null
-                                            Toast.makeText(
-                                                context,
-                                                e.message ?: "导入 Hub 会话失败",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                    }
-
                     orderedProjects.forEach { proj ->
                         val projThreads = threadsByProject[proj.id].orEmpty()
                         val hasThreads = projThreads.isNotEmpty()
+                        if (trimmedSearchQuery.isNotEmpty() && !hasThreads && !proj.name.contains(trimmedSearchQuery, ignoreCase = true)) {
+                            return@forEach
+                        }
                         val hasRunningOrWaiting = projThreads.any { it.status == "running" || it.status == "waiting" }
                         val isCollapsed = (proj.id in collapsedProjects && searchQuery.isBlank()) || !hasThreads
 
@@ -1338,6 +1328,8 @@ private fun GeminiFloatingDrawerContent(
                                                 hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
                                                 hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                                 isBentoStyle = useCardedDrawerThreads,
+                                                detailed = isDetailedDrawerRows,
+                                                highlight = trimmedSearchQuery,
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onSelectThread(thread.id)
@@ -1393,6 +1385,8 @@ private fun GeminiFloatingDrawerContent(
                                     hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
                                     hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                     isBentoStyle = useCardedDrawerThreads,
+                                    detailed = isDetailedDrawerRows,
+                                    highlight = trimmedSearchQuery,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectThread(thread.id)
@@ -1423,11 +1417,12 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
 
-                    // 可折叠「已归档」入口（仅存在归档会话时出现，不污染空列表）
+                    // 可折叠「已归档」入口（仅存在归档会话时出现，搜索命中时自动展开并降权）
                     if (filteredArchived.isNotEmpty()) {
+                        val showArchivedList = archivedExpanded || trimmedSearchQuery.isNotEmpty()
                         item(key = "archived_section", contentType = "archived_section") {
                             val archRotState = animateFloatAsState(
-                                targetValue = if (archivedExpanded) 90f else 0f,
+                                targetValue = if (showArchivedList) 90f else 0f,
                                 animationSpec = MotionTokens.MicroSpring,
                                 label = "archived-chevron",
                             )
@@ -1465,7 +1460,7 @@ private fun GeminiFloatingDrawerContent(
                                     )
                                 }
                                 AnimatedVisibility(
-                                    visible = archivedExpanded,
+                                    visible = showArchivedList,
                                     enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(tween(180)),
                                     exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(tween(140)),
                                 ) {
@@ -1479,6 +1474,8 @@ private fun GeminiFloatingDrawerContent(
                                                 selected = thread.id == activeThreadId,
                                                 isArchived = true,
                                                 isBentoStyle = useCardedDrawerThreads,
+                                                detailed = isDetailedDrawerRows,
+                                                highlight = trimmedSearchQuery,
                                                 onClick = { onSelectThread(thread.id) },
                                                 onPinToggle = {},
                                                 onRename = { onRenameThread(thread) },
@@ -1509,7 +1506,53 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
 
-                    if (filteredThreads.isEmpty() && projects.isEmpty()) {
+                    if (trimmedSearchQuery.length >= 2) {
+                        item(key = "drawer_global_search_results") {
+                            dev.keycode.app.ui.components.GlobalSearchResultsCard(
+                                query = trimmedSearchQuery,
+                                loading = drawerGlobalLoading,
+                                hits = drawerGlobalHits,
+                                onOpenThread = { tid -> onSelectThread(tid) },
+                                importingExternalId = importingDrawerHubId,
+                                onImportHubSession = { hit ->
+                                    val extId = hit.externalId ?: hit.id.removePrefix("hub:")
+                                    if (extId.isBlank() || importingDrawerHubId != null) return@GlobalSearchResultsCard
+                                    importingDrawerHubId = extId
+                                    scope.launch {
+                                        val creds = store.currentCreds()
+                                        if (creds == null) {
+                                            importingDrawerHubId = null
+                                            return@launch
+                                        }
+                                        runCatching {
+                                            store.api.importExternalSession(
+                                                creds = creds,
+                                                source = "agy",
+                                                externalId = extId,
+                                                preferHub = true,
+                                                title = hit.threadTitle,
+                                                workspaceName = hit.projectName,
+                                            )
+                                        }.onSuccess { res ->
+                                            importingDrawerHubId = null
+                                            store.refreshBootstrap()
+                                            onSelectThread(res.thread.id)
+                                        }.onFailure { e ->
+                                            importingDrawerHubId = null
+                                            Toast.makeText(
+                                                context,
+                                                e.message ?: "导入 Hub 会话失败",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                    }
+
+                    if (filteredThreads.isEmpty() && filteredArchived.isEmpty() && projects.isEmpty()) {
                         item(key = "empty_drawer") {
                             Text(
                                 text = if (searchQuery.isNotBlank()) "未找到匹配的会话或项目" else "暂无会话，点击右上角「新对话」直接开始。",
@@ -1611,6 +1654,8 @@ private fun DrawerHeaderBar(
     drawerIslandAlpha: Float,
     dark: Boolean,
     searchVisible: Boolean,
+    detailedRows: Boolean,
+    onToggleRowDensity: () -> Unit,
     onToggleSearch: () -> Unit,
     onAddProject: () -> Unit,
     onStartNewChat: () -> Unit,
@@ -1679,6 +1724,25 @@ private fun DrawerHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .springPress(0.90f)
+                    .clip(CircleShape)
+                    .background(if (detailedRows) palette.selected else Color.Transparent)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleRowDensity()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (detailedRows) Icons.Outlined.ViewAgenda else Icons.Rounded.Dehaze,
+                    contentDescription = if (detailedRows) "切换单行紧凑" else "切换双行详情",
+                    tint = if (detailedRows) palette.foreground else palette.secondaryText,
+                    modifier = Modifier.size(16.5.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -2456,6 +2520,8 @@ private fun DrawerThreadRow(
     hasUnseenCompletion: Boolean = false,
     hasUnsentDraft: Boolean = false,
     isBentoStyle: Boolean = false,
+    detailed: Boolean = false,
+    highlight: String = "",
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
@@ -2465,7 +2531,21 @@ private fun DrawerThreadRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeScope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
+
+    val thresholdPx = with(density) { 74.dp.toPx() }
+    val maxSwipePx = with(density) { 104.dp.toPx() }
+    val swipeOffset = remember(thread.id, isArchived) { Animatable(0f) }
+    var lastDetentAction by remember(thread.id, isArchived) { mutableStateOf(DrawerSwipeAction.NONE) }
+    val currentAction = resolveDrawerSwipeAction(
+        offsetPx = swipeOffset.value,
+        thresholdPx = thresholdPx,
+        isArchived = isArchived,
+    )
+    val swipeProgress = (abs(swipeOffset.value) / thresholdPx).coerceIn(0f, 1f)
+    val isSwiping = abs(swipeOffset.value) > 1f
 
     val rowBgState = animateColorAsState(
         targetValue = when {
@@ -2487,164 +2567,340 @@ private fun DrawerThreadRow(
     )
 
     val timeText = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+    val statusSpec = remember(
+        thread.status,
+        thread.isCompacting,
+        thread.pendingRequest?.id,
+        thread.pendingRequest?.method,
+        hasUnseenCompletion,
+        selected,
+        isArchived,
+    ) {
+        resolveThreadRowStatus(
+            thread = thread,
+            hasUnseenCompletion = hasUnseenCompletion,
+            isSelected = selected,
+            isArchived = isArchived,
+        )
+    }
+    val brandAlpha = remember(statusSpec, selected, isArchived) {
+        resolveThreadRowBrandAlpha(
+            statusSpec = statusSpec,
+            isSelected = selected,
+            isArchived = isArchived,
+        )
+    }
+    val emphasizeTitle = selected || statusSpec?.emphasizeTitle == true
+    val titleColor = when {
+        isArchived -> palette.mutedText.copy(alpha = if (highlight.isNotBlank()) 0.62f else 0.72f)
+        emphasizeTitle -> palette.foreground
+        else -> palette.foreground.copy(alpha = 0.84f)
+    }
     val rowCornerDp = if (isBentoStyle) 11.dp else 10.dp
+    val rowShape = RoundedCornerShape(rowCornerDp)
     val rowStrokeDp = 0.75.dp
-    Row(
+    val rawTitle = thread.title.ifBlank { "未命名会话" }
+    val renderedTitle = remember(rawTitle, highlight, palette.accent, palette.accentSoft) {
+        highlightMatches(rawTitle, highlight, palette.accent, palette.accentSoft)
+    }
+    val dragState = rememberDraggableState { delta ->
+        if (menuOpen) return@rememberDraggableState
+        val resistance = if (abs(swipeOffset.value) > thresholdPx &&
+            ((delta > 0f && swipeOffset.value > 0f) || (delta < 0f && swipeOffset.value < 0f))
+        ) {
+            0.35f
+        } else {
+            1f
+        }
+        val next = clampDrawerSwipeOffset(
+            rawOffsetPx = swipeOffset.value + delta * resistance,
+            maxOffsetPx = maxSwipePx,
+            isArchived = isArchived,
+        )
+        val detent = resolveDrawerSwipeAction(next, thresholdPx, isArchived)
+        if (detent != DrawerSwipeAction.NONE && detent != lastDetentAction) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        lastDetentAction = detent
+        swipeScope.launch { swipeOffset.snapTo(next) }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .springPress(0.985f)
-            .clip(RoundedCornerShape(rowCornerDp))
-            .drawBehind {
-                val radiusPx = rowCornerDp.toPx()
-                val cr = CornerRadius(radiusPx, radiusPx)
-                val bg = rowBgState.value
-                if (bg.alpha > 0.005f) {
-                    drawRoundRect(color = bg, cornerRadius = cr)
-                }
-                val bd = rowBorderState.value
-                if (bd.alpha > 0.005f) {
-                    drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = rowStrokeDp.toPx()))
-                }
-            }
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuOpen = true
-                },
-            )
-            .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .clip(rowShape),
     ) {
-        when {
-            thread.status == "running" -> RunningPulse(color = palette.accent, size = 7.dp)
-            thread.status == "waiting" -> StatusDot(palette.warning)
-            hasUnseenCompletion && !selected -> Box(
-                modifier = Modifier
-                    .size(6.5.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
-            )
-            else -> ProviderBrandIcon(
-                provider = thread.provider,
-                modelId = thread.modelId,
-                engine = thread.engine,
-                size = 15.dp,
-            )
-        }
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = thread.title.ifBlank { "未命名会话" },
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected || (hasUnseenCompletion && thread.status == "idle")) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = if (selected || (hasUnseenCompletion && thread.status == "idle")) palette.foreground else palette.foreground.copy(alpha = 0.88f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (!thread.worktreePath.isNullOrBlank()) {
-                Text(
-                    text = "WT",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = palette.secondaryText,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(palette.well)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                )
+        if (isSwiping) {
+            val isStartSwipe = swipeOffset.value > 0f
+            val revealColor = when {
+                isStartSwipe && isArchived -> palette.success
+                isStartSwipe -> palette.accent
+                else -> palette.warning
             }
-            if (thread.pinnedAt != null) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = null,
-                    tint = palette.mutedText,
-                    modifier = Modifier.size(11.dp),
-                )
+            val revealLabel = when {
+                isStartSwipe && isArchived -> "恢复"
+                isStartSwipe && thread.pinnedAt != null -> "取消置顶"
+                isStartSwipe -> "置顶"
+                else -> "归档"
             }
-            if (hasUnsentDraft && !selected) {
-                KcIcon(
-                    resId = R.drawable.ic_t3_draft_pen,
-                    contentDescription = "有未发送草稿",
-                    tint = palette.mutedText.copy(alpha = 0.85f),
-                    size = 11.5.dp,
-                )
+            val revealIcon = when {
+                isStartSwipe && isArchived -> Icons.Rounded.Unarchive
+                isStartSwipe -> Icons.Rounded.PushPin
+                else -> Icons.Rounded.Archive
             }
-        }
-        if (timeText.isNotBlank()) {
-            Text(
-                text = timeText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = if (selected) palette.secondaryText else palette.mutedText.copy(alpha = 0.78f),
-                maxLines = 1,
-            )
-        }
-        Box {
+            val reached = currentAction != DrawerSwipeAction.NONE
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .clickable { menuOpen = true },
-                contentAlignment = Alignment.Center,
+                    .matchParentSize()
+                    .background(revealColor.copy(alpha = if (reached) 0.24f else 0.12f * swipeProgress))
+                    .padding(horizontal = 12.dp),
+                contentAlignment = if (isStartSwipe) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "更多操作",
-                    tint = if (selected) palette.secondaryText else palette.mutedText.copy(alpha = 0.42f),
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                if (!isArchived) {
-                    DropdownMenuItem(
-                        text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
-                        leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
-                        onClick = { menuOpen = false; onPinToggle() },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("重命名") },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp)) },
-                    onClick = { menuOpen = false; onRename() },
-                )
-                if (onAiSummarize != null) {
-                    DropdownMenuItem(
-                        text = { Text("AI 总结标题") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(17.dp)) },
-                        onClick = { menuOpen = false; onAiSummarize() },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(if (isArchived) "取消归档" else "归档") },
-                    leadingIcon = {
-                        Icon(
-                            if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                            null,
-                            modifier = Modifier.size(17.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.graphicsLayer { alpha = (0.35f + 0.65f * swipeProgress).coerceIn(0f, 1f) },
+                ) {
+                    if (!isStartSwipe) {
+                        Text(
+                            text = revealLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = revealColor,
                         )
+                    }
+                    Icon(
+                        imageVector = revealIcon,
+                        contentDescription = revealLabel,
+                        tint = revealColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    if (isStartSwipe) {
+                        Text(
+                            text = revealLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = revealColor,
+                        )
+                    }
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = dragState,
+                    enabled = !menuOpen,
+                    onDragStopped = {
+                        val action = resolveDrawerSwipeAction(
+                            offsetPx = swipeOffset.value,
+                            thresholdPx = thresholdPx,
+                            isArchived = isArchived,
+                        )
+                        lastDetentAction = DrawerSwipeAction.NONE
+                        swipeScope.launch {
+                            swipeOffset.animateTo(
+                                targetValue = 0f,
+                                animationSpec = MotionTokens.MicroSpring,
+                            )
+                        }
+                        when (action) {
+                            DrawerSwipeAction.PIN_TOGGLE -> onPinToggle()
+                            DrawerSwipeAction.ARCHIVE -> onArchive()
+                            DrawerSwipeAction.UNARCHIVE -> onArchive()
+                            DrawerSwipeAction.NONE -> Unit
+                        }
                     },
-                    onClick = { menuOpen = false; onArchive() },
                 )
-                DropdownMenuItem(
-                    text = { Text("删除", color = palette.danger) },
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.danger, modifier = Modifier.size(17.dp)) },
-                    onClick = { menuOpen = false; onDelete() },
+                .springPress(0.985f)
+                .clip(rowShape)
+                .drawBehind {
+                    val radiusPx = rowCornerDp.toPx()
+                    val cr = CornerRadius(radiusPx, radiusPx)
+                    val bg = rowBgState.value
+                    if (isSwiping && bg.alpha < 0.95f) {
+                        drawRoundRect(color = palette.shell, cornerRadius = cr)
+                    }
+                    if (bg.alpha > 0.005f) {
+                        drawRoundRect(color = bg, cornerRadius = cr)
+                    }
+                    val bd = rowBorderState.value
+                    if (bd.alpha > 0.005f) {
+                        drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = rowStrokeDp.toPx()))
+                    }
+                }
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuOpen = true
+                    },
+                )
+                .padding(start = 8.dp, end = 2.dp, top = if (detailed) 7.5.dp else 8.dp, bottom = if (detailed) 7.5.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                // 左侧固定保留引擎图标（不再被状态点顶掉），按 T3 策略对空闲/归档行降权
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { alpha = brandAlpha },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ProviderBrandIcon(
+                        provider = thread.provider,
+                        modelId = thread.modelId,
+                        engine = thread.engine,
+                        size = 15.dp,
+                    )
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                ) {
+                    if (hasUnsentDraft && !selected && !isArchived) {
+                        KcIcon(
+                            resId = R.drawable.ic_t3_draft_pen,
+                            contentDescription = "有未发送草稿",
+                            tint = palette.mutedText.copy(alpha = 0.85f),
+                            size = 11.5.dp,
+                        )
+                    }
+                    Text(
+                        text = renderedTitle,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = if (emphasizeTitle && !isArchived) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isArchived && highlight.isNotBlank()) {
+                        Text(
+                            text = "归档",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = palette.mutedText.copy(alpha = 0.8f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.well)
+                                .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
+                        )
+                    }
+                    if (!detailed && !thread.worktreePath.isNullOrBlank()) {
+                        Text(
+                            text = "WT",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = palette.secondaryText,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.well)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (thread.pinnedAt != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = palette.mutedText.copy(alpha = 0.72f),
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+                ThreadRowStatusSlot(
+                    statusSpec = statusSpec,
+                    fallbackTime = timeText,
+                    isSelected = selected,
+                    startedAtIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
+                )
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .clickable { menuOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "更多操作",
+                            tint = if (selected) palette.secondaryText else palette.mutedText.copy(alpha = 0.36f),
+                            modifier = Modifier.size(13.5.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        if (!isArchived) {
+                            DropdownMenuItem(
+                                text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
+                                onClick = { menuOpen = false; onPinToggle() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { menuOpen = false; onRename() },
+                        )
+                        if (onAiSummarize != null) {
+                            DropdownMenuItem(
+                                text = { Text("AI 总结标题") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(17.dp)) },
+                                onClick = { menuOpen = false; onAiSummarize() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (isArchived) "取消归档" else "归档") },
+                            leadingIcon = {
+                                Icon(
+                                    if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                    null,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = { menuOpen = false; onArchive() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除", color = palette.danger) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.danger, modifier = Modifier.size(17.dp)) },
+                            onClick = { menuOpen = false; onDelete() },
+                        )
+                    }
+                }
+            }
+            if (detailed) {
+                ThreadRowMetaLine(
+                    branch = thread.branch,
+                    worktreePath = thread.worktreePath,
+                    todoCompleted = thread.todoSummary.completed,
+                    todoTotal = thread.todoSummary.total,
+                    contextPercent = thread.contextPercent,
+                    isArchived = isArchived,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 23.dp, end = 22.dp),
                 )
             }
         }
@@ -3121,6 +3377,8 @@ private fun GeminiWelcomeCanvas(
                     onSwitchHost = { showHostFleetSheet = true },
                     onOpenExistingThread = onOpenExistingThread,
                     onLaunchPrompt = { launchWithPrompt(it) },
+                    unseenCompletedThreadIds = state.unseenCompletedThreadIds,
+                    unsentDraftThreadIds = state.unsentDraftThreadIds,
                 )
             }
         }

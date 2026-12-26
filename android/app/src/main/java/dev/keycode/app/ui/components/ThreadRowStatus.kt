@@ -1,0 +1,463 @@
+package dev.keycode.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Shield
+import dev.keycode.app.R
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.util.Locale
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.ui.theme.KeyCodePalette
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+
+/** 抽屉线程行密度偏好：`COMPACT` 单行紧凑 / `DETAILED` 双行元信息折叠。 */
+enum class DrawerRowDensity(val key: String) {
+    COMPACT("compact"),
+    DETAILED("detailed"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?, default: DrawerRowDensity = COMPACT): DrawerRowDensity =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: default
+    }
+}
+
+/** 抽屉线程行左右滑动动作判定结果。 */
+enum class DrawerSwipeAction {
+    NONE,
+    PIN_TOGGLE,
+    ARCHIVE,
+    UNARCHIVE,
+}
+
+/**
+ * 纯函数判定松手后触发的滑动动作（归档行仅允许右滑恢复，避免与侧栏左滑关闭冲突）。
+ */
+fun resolveDrawerSwipeAction(
+    offsetPx: Float,
+    thresholdPx: Float,
+    isArchived: Boolean,
+): DrawerSwipeAction {
+    if (thresholdPx <= 0f) return DrawerSwipeAction.NONE
+    return when {
+        offsetPx >= thresholdPx -> if (isArchived) DrawerSwipeAction.UNARCHIVE else DrawerSwipeAction.PIN_TOGGLE
+        !isArchived && offsetPx <= -thresholdPx -> DrawerSwipeAction.ARCHIVE
+        else -> DrawerSwipeAction.NONE
+    }
+}
+
+/** 阻尼限位抽屉行水平拖拽偏移量（归档行禁止左滑）。 */
+fun clampDrawerSwipeOffset(
+    rawOffsetPx: Float,
+    maxOffsetPx: Float,
+    isArchived: Boolean,
+): Float {
+    val limit = maxOffsetPx.coerceAtLeast(0f)
+    val minAllowed = if (isArchived) 0f else -limit
+    return rawOffsetPx.coerceIn(minAllowed, limit)
+}
+
+/** 将运行毫秒数格式化为紧凑等宽耗时（如 `0:08`、`1:24`、`1:04:12`）。 */
+fun formatElapsedDuration(elapsedMs: Long): String {
+    val totalSeconds = (elapsedMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+}
+
+/** 安全解析 ISO-8601 时间戳为毫秒值。 */
+fun parseIsoTimestampMs(iso: String?): Long? {
+    val clean = iso?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    return runCatching { Instant.parse(clean).toEpochMilli() }.getOrNull()
+}
+
+/** 优先使用 Daemon 下发的精准 runningStartedAt；旧版 Daemon 回退到 updatedAt。 */
+fun resolveThreadTimerStartIso(
+    runningStartedAt: String?,
+    updatedAt: String?,
+): String? = runningStartedAt?.takeIf { it.isNotBlank() } ?: updatedAt?.takeIf { it.isNotBlank() }
+
+/** 线程行右侧统一状态槽（参考 T3 Code Status Slot 优先级阶梯）。 */
+enum class ThreadRowStatusKind {
+    APPROVAL,
+    INPUT,
+    FAILED,
+    COMPACTING,
+    RUNNING,
+    INTERRUPTED,
+    DONE,
+}
+
+data class ThreadRowStatusSpec(
+    val kind: ThreadRowStatusKind,
+    val label: String,
+    val emphasizeTitle: Boolean,
+    val pulse: Boolean = false,
+)
+
+/**
+ * 纯函数解析线程行状态槽（高优先级直接抢占相对时间位，不堆叠角标）。
+ * 优先级：审批 -> 输入/待处理 -> 失败 -> 压缩中 -> 运行中 -> 已中断 -> 已完成未读 -> null（回退时间）。
+ */
+fun resolveThreadRowStatus(
+    status: String,
+    isCompacting: Boolean,
+    pendingRequestMethod: String?,
+    hasUnseenCompletion: Boolean,
+    isSelected: Boolean,
+    isArchived: Boolean = false,
+): ThreadRowStatusSpec? {
+    if (isArchived) return null
+    val normalizedStatus = status.trim().lowercase()
+    return when {
+        normalizedStatus == "waiting" -> {
+            val method = pendingRequestMethod?.trim()?.lowercase()
+            if (method == "confirm") {
+                ThreadRowStatusSpec(
+                    kind = ThreadRowStatusKind.APPROVAL,
+                    label = "审批",
+                    emphasizeTitle = true,
+                )
+            } else {
+                ThreadRowStatusSpec(
+                    kind = ThreadRowStatusKind.INPUT,
+                    label = if (method.isNullOrEmpty()) "待处理" else "输入",
+                    emphasizeTitle = true,
+                )
+            }
+        }
+        normalizedStatus == "error" -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.FAILED,
+            label = "失败",
+            emphasizeTitle = true,
+        )
+        isCompacting -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.COMPACTING,
+            label = "压缩中",
+            emphasizeTitle = true,
+            pulse = true,
+        )
+        normalizedStatus == "running" -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.RUNNING,
+            label = "运行中",
+            emphasizeTitle = true,
+            pulse = true,
+        )
+        normalizedStatus == "interrupted" -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.INTERRUPTED,
+            label = "已中断",
+            emphasizeTitle = false,
+        )
+        hasUnseenCompletion && !isSelected -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.DONE,
+            label = "已完成",
+            emphasizeTitle = true,
+        )
+        else -> null
+    }
+}
+
+fun resolveThreadRowStatus(
+    thread: ThreadSummary,
+    hasUnseenCompletion: Boolean,
+    isSelected: Boolean,
+    isArchived: Boolean = false,
+): ThreadRowStatusSpec? = resolveThreadRowStatus(
+    status = thread.status,
+    isCompacting = thread.isCompacting,
+    pendingRequestMethod = thread.pendingRequest?.method,
+    hasUnseenCompletion = hasUnseenCompletion,
+    isSelected = isSelected,
+    isArchived = isArchived,
+)
+
+/** 左侧引擎品牌图标透明度（对齐 T3 Code 克制降权策略）。 */
+fun resolveThreadRowBrandAlpha(
+    statusSpec: ThreadRowStatusSpec?,
+    isSelected: Boolean,
+    isArchived: Boolean,
+): Float = when {
+    isArchived -> 0.42f
+    isSelected || statusSpec?.emphasizeTitle == true -> 1f
+    statusSpec?.kind == ThreadRowStatusKind.INTERRUPTED -> 0.56f
+    else -> 0.68f
+}
+
+/** 分支名中间截断，保留前缀与末尾差异片段。 */
+fun formatMiddleTruncatedBranch(branch: String, maxChars: Int = 20): String {
+    val clean = branch.trim()
+    if (clean.length <= maxChars || maxChars < 7) return clean
+    val head = (maxChars * 0.55f).toInt().coerceAtLeast(3)
+    val tail = (maxChars - head - 1).coerceAtLeast(2)
+    return "${clean.take(head)}…${clean.takeLast(tail)}"
+}
+
+/** 判断双行详情模式下的第二行是否有内容；全空时整行折叠不留空白。 */
+fun hasThreadRowMeta(
+    branch: String?,
+    worktreePath: String?,
+    todoTotal: Int,
+    contextPercent: Double,
+    channelLabel: String? = null,
+): Boolean = !channelLabel.isNullOrBlank() ||
+    !branch.isNullOrBlank() ||
+    !worktreePath.isNullOrBlank() ||
+    todoTotal > 0 ||
+    contextPercent > 0.0
+
+fun threadRowStatusColor(
+    kind: ThreadRowStatusKind,
+    palette: KeyCodePalette,
+    isDark: Boolean,
+): Color = when (kind) {
+    ThreadRowStatusKind.APPROVAL -> palette.warning
+    ThreadRowStatusKind.INPUT -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+    ThreadRowStatusKind.FAILED -> palette.danger
+    ThreadRowStatusKind.COMPACTING,
+    ThreadRowStatusKind.RUNNING -> palette.accent
+    ThreadRowStatusKind.INTERRUPTED -> palette.mutedText
+    ThreadRowStatusKind.DONE -> palette.success
+}
+
+/** 统一右侧 Status Slot：存在高优先级状态时抢占相对时间位，空闲时以 tnum 展示相对时间。 */
+@Composable
+fun ThreadRowStatusSlot(
+    statusSpec: ThreadRowStatusSpec?,
+    fallbackTime: String,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    asPill: Boolean = false,
+    startedAtIso: String? = null,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
+
+    if (statusSpec == null) {
+        if (fallbackTime.isNotBlank()) {
+            Text(
+                text = fallbackTime,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (isSelected) palette.secondaryText else palette.mutedText.copy(alpha = 0.78f),
+                maxLines = 1,
+                softWrap = false,
+                modifier = modifier,
+            )
+        }
+        return
+    }
+
+    val startMs = remember(statusSpec.pulse, startedAtIso) {
+        if (statusSpec.pulse) parseIsoTimestampMs(startedAtIso) else null
+    }
+    var nowMs by remember(startMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startMs) {
+        if (startMs == null) return@LaunchedEffect
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val elapsedSuffix = if (startMs != null && nowMs >= startMs) {
+        val elapsed = nowMs - startMs
+        // 超过 24 小时的异常陈旧时间戳自动隐藏，避免误导
+        if (elapsed < 24L * 3600L * 1000L) " ${formatElapsedDuration(elapsed)}" else ""
+    } else {
+        ""
+    }
+
+    val tone = threadRowStatusColor(statusSpec.kind, palette, isDark)
+    val contentModifier = if (asPill) {
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(tone.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    } else {
+        modifier
+    }
+
+    Row(
+        modifier = contentModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+    ) {
+        when {
+            statusSpec.pulse -> RunningPulse(color = tone, size = 7.dp)
+            statusSpec.kind == ThreadRowStatusKind.APPROVAL -> Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(11.5.dp),
+            )
+            statusSpec.kind == ThreadRowStatusKind.INPUT -> Icon(
+                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(12.dp),
+            )
+            statusSpec.kind == ThreadRowStatusKind.FAILED -> Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(12.dp),
+            )
+            statusSpec.kind == ThreadRowStatusKind.INTERRUPTED -> Icon(
+                imageVector = Icons.Rounded.PauseCircleOutline,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(11.5.dp),
+            )
+            statusSpec.kind == ThreadRowStatusKind.DONE -> Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier.size(11.5.dp),
+            )
+        }
+        Text(
+            text = "${statusSpec.label}$elapsedSuffix",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = if (statusSpec.emphasizeTitle || asPill) FontWeight.SemiBold else FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            color = tone,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** 折叠式第二行元信息（无内容自动折叠不占高）。 */
+@Composable
+fun ThreadRowMetaLine(
+    branch: String?,
+    worktreePath: String?,
+    todoCompleted: Int,
+    todoTotal: Int,
+    contextPercent: Double,
+    modifier: Modifier = Modifier,
+    isArchived: Boolean = false,
+) {
+    if (!hasThreadRowMeta(branch = branch, worktreePath = worktreePath, todoTotal = todoTotal, contextPercent = contextPercent)) {
+        return
+    }
+    val palette = LocalKeyCodePalette.current
+    val metaColor = palette.mutedText.copy(alpha = if (isArchived) 0.56f else 0.85f)
+    val shortBranch = remember(branch) {
+        branch?.takeIf { it.isNotBlank() }?.let { formatMiddleTruncatedBranch(it, maxChars = 18) }
+    }
+    val ctxLabel = remember(contextPercent) {
+        if (contextPercent > 0.0) {
+            "窗口 ${formatCompactContextPercent(1, contextPercent)}"
+        } else {
+            null
+        }
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (shortBranch != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                KcIcon(
+                    resId = R.drawable.ic_kc_git_branch,
+                    contentDescription = null,
+                    tint = metaColor,
+                    size = 10.5.dp,
+                )
+                Text(
+                    text = shortBranch,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = metaColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!worktreePath.isNullOrBlank()) {
+            Text(
+                text = "WT",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.secondaryText.copy(alpha = if (isArchived) 0.56f else 0.9f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.well)
+                    .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
+            )
+        }
+        if (todoTotal > 0) {
+            Text(
+                text = "待办 $todoCompleted/$todoTotal",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = metaColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        if (ctxLabel != null) {
+            Text(
+                text = ctxLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = metaColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}

@@ -177,6 +177,8 @@ data class AppPreferences(
     val hideCompletedSideTodo: Boolean = false,
     /** 子代理全部完成后彻底隐藏右侧边缘子代理标签（false 则保留历史入口）。 */
     val hideCompletedSideSubagents: Boolean = false,
+    /** 抽屉线程行密度：compact（单行紧凑）/ detailed（双行折叠元信息）。 */
+    val drawerRowDensity: String = "compact",
 ) {
     fun endpointCandidatesFor(environmentId: String?): List<String> {
         val id = environmentId?.trim().orEmpty()
@@ -263,6 +265,7 @@ class PreferencesStore(
         val SIDE_TODO_VERTICAL_BIAS = floatPreferencesKey("side_todo_vertical_bias")
         val HIDE_COMPLETED_SIDE_TODO = booleanPreferencesKey("hide_completed_side_todo")
         val HIDE_COMPLETED_SIDE_SUBAGENTS = booleanPreferencesKey("hide_completed_side_subagents")
+        val DRAWER_ROW_DENSITY = stringPreferencesKey("drawer_row_density")
     }
 
     val flow: Flow<AppPreferences> =
@@ -432,6 +435,7 @@ class PreferencesStore(
                 sideTodoVerticalBias = (prefs[Keys.SIDE_TODO_VERTICAL_BIAS] ?: -0.24f).coerceIn(-0.62f, 0.56f),
                 hideCompletedSideTodo = prefs[Keys.HIDE_COMPLETED_SIDE_TODO] ?: false,
                 hideCompletedSideSubagents = prefs[Keys.HIDE_COMPLETED_SIDE_SUBAGENTS] ?: false,
+                drawerRowDensity = prefs[Keys.DRAWER_ROW_DENSITY] ?: "compact",
             )
         }
 
@@ -611,6 +615,11 @@ class PreferencesStore(
 
     suspend fun setCollapsedProjects(ids: Set<String>) {
         context.keyCodeDataStore.edit { it[Keys.COLLAPSED_PROJECTS] = ids }
+    }
+
+    suspend fun setDrawerRowDensity(density: String) {
+        val normalized = if (density.equals("detailed", ignoreCase = true)) "detailed" else "compact"
+        context.keyCodeDataStore.edit { it[Keys.DRAWER_ROW_DENSITY] = normalized }
     }
 
     suspend fun setBackgroundNotifications(enabled: Boolean) {

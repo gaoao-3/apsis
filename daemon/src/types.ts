@@ -269,6 +269,8 @@ export interface ThreadSummary {
   readonly cacheHitRate: number;
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
+  /** 最近一次进入 running 状态的时间戳（ISO-8601），非 running 时为 null。 */
+  readonly runningStartedAt?: string | null;
   readonly updatedAt: string;
   readonly createdAt: string;
 }

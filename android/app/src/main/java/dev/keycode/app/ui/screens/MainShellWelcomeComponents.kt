@@ -101,6 +101,11 @@ import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.LocalComposerStyle
 import dev.keycode.app.ui.components.ProviderBrandIcon
+import dev.keycode.app.ui.components.ThreadRowStatusSlot
+import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
+import dev.keycode.app.ui.components.resolveThreadRowStatus
+import dev.keycode.app.ui.components.resolveThreadTimerStartIso
+import androidx.compose.ui.graphics.graphicsLayer
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.RunningPulse
 import dev.keycode.app.ui.components.StatusDot
@@ -282,6 +287,8 @@ internal fun WelcomeClassicScrollBody(
     onSwitchHost: () -> Unit,
     onOpenExistingThread: (String) -> Unit,
     onLaunchPrompt: (String) -> Unit,
+    unseenCompletedThreadIds: Set<String> = emptySet(),
+    unsentDraftThreadIds: Set<String> = emptySet(),
 ) {
     val palette = LocalKeyCodePalette.current
 
@@ -304,6 +311,8 @@ internal fun WelcomeClassicScrollBody(
             onOpenHost = onOpenHost,
             onOpenExistingThread = onOpenExistingThread,
             onLaunchPrompt = onLaunchPrompt,
+            unseenCompletedThreadIds = unseenCompletedThreadIds,
+            unsentDraftThreadIds = unsentDraftThreadIds,
         )
         return
     }
@@ -445,6 +454,8 @@ private fun WelcomeOnyxMinimalScrollBody(
     onOpenHost: () -> Unit,
     onOpenExistingThread: (String) -> Unit,
     onLaunchPrompt: (String) -> Unit,
+    unseenCompletedThreadIds: Set<String> = emptySet(),
+    unsentDraftThreadIds: Set<String> = emptySet(),
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -582,6 +593,8 @@ private fun WelcomeOnyxMinimalScrollBody(
                 MinimalHomeThreadRow(
                     thread = thread,
                     highlightRecent = false,
+                    hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                    hasUnsentDraft = thread.id in unsentDraftThreadIds,
                     onClick = { onOpenExistingThread(thread.id) },
                 )
             }
@@ -601,6 +614,8 @@ private fun WelcomeOnyxMinimalScrollBody(
                 MinimalHomeThreadRow(
                     thread = thread,
                     highlightRecent = lastVisitedThread != null && thread.id == lastVisitedThread.id,
+                    hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                    hasUnsentDraft = thread.id in unsentDraftThreadIds,
                     onClick = { onOpenExistingThread(thread.id) },
                 )
             }
@@ -726,36 +741,71 @@ private fun MinimalHomeNavRow(
 private fun MinimalHomeThreadRow(
     thread: ThreadSummary,
     highlightRecent: Boolean,
+    hasUnseenCompletion: Boolean = false,
+    hasUnsentDraft: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+    val statusSpec = remember(
+        thread.status,
+        thread.isCompacting,
+        thread.pendingRequest?.id,
+        thread.pendingRequest?.method,
+        hasUnseenCompletion,
+    ) {
+        resolveThreadRowStatus(
+            thread = thread,
+            hasUnseenCompletion = hasUnseenCompletion,
+            isSelected = false,
+            isArchived = false,
+        )
+    }
+    val brandAlpha = remember(statusSpec, highlightRecent) {
+        resolveThreadRowBrandAlpha(
+            statusSpec = statusSpec,
+            isSelected = highlightRecent,
+            isArchived = false,
+        )
+    }
+    val emphasizeTitle = highlightRecent || statusSpec?.emphasizeTitle == true
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 10.5.dp),
+            .padding(horizontal = 2.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when {
-            thread.status == "running" -> RunningPulse(color = palette.accent, size = 7.dp)
-            thread.status == "waiting" -> StatusDot(palette.warning)
-            highlightRecent -> Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer { alpha = brandAlpha },
+            contentAlignment = Alignment.Center,
+        ) {
+            ProviderBrandIcon(
+                provider = thread.provider,
+                modelId = thread.modelId,
+                engine = thread.engine,
+                size = 15.dp,
+            )
+        }
+        if (hasUnsentDraft) {
+            KcIcon(
+                resId = R.drawable.ic_t3_draft_pen,
+                contentDescription = "有未发送草稿",
+                tint = palette.mutedText.copy(alpha = 0.85f),
+                size = 11.5.dp,
             )
         }
         Text(
             text = thread.title.ifBlank { "未命名会话" },
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (highlightRecent || thread.status == "running") FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (emphasizeTitle) FontWeight.Medium else FontWeight.Normal,
                 fontSize = 14.5.sp,
             ),
-            color = palette.foreground,
+            color = if (emphasizeTitle) palette.foreground else palette.foreground.copy(alpha = 0.86f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -775,16 +825,12 @@ private fun MinimalHomeThreadRow(
                     .padding(horizontal = 5.dp, vertical = 1.dp),
             )
         }
-        if (relTime.isNotBlank()) {
-            Text(
-                text = relTime,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFeatureSettings = "tnum",
-                    fontSize = 12.sp,
-                ),
-                color = palette.mutedText,
-            )
-        }
+        ThreadRowStatusSlot(
+            statusSpec = statusSpec,
+            fallbackTime = relTime,
+            isSelected = highlightRecent,
+            startedAtIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
+        )
     }
 }
 

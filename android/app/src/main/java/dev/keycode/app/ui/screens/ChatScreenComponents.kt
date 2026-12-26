@@ -1009,6 +1009,7 @@ internal fun ChatTopChromeBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {}
                 .onSizeChanged { onTopBarHeightChanged(it.height) },
         ) {
             Row(

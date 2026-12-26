@@ -769,11 +769,11 @@ fun BottomDockRoundedMask(
                             colorStops =
                                 arrayOf(
                                     0.00f to Color.Transparent,
-                                    0.18f to color.copy(alpha = 0.06f),
-                                    0.36f to color.copy(alpha = 0.22f),
-                                    0.54f to color.copy(alpha = 0.48f),
-                                    0.72f to color.copy(alpha = 0.78f),
-                                    0.86f to color.copy(alpha = 0.96f),
+                                    0.16f to color.copy(alpha = 0.06f),
+                                    0.34f to color.copy(alpha = 0.24f),
+                                    0.52f to color.copy(alpha = 0.56f),
+                                    0.68f to color.copy(alpha = 0.90f),
+                                    0.78f to color,
                                     1.00f to color,
                                 ),
                         )

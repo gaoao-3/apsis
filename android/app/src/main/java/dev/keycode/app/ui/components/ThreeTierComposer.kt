@@ -575,15 +575,28 @@ fun ThreeTierComposer(
     val composerBottomMargin = bottomMarginOverrideDp ?: (composerTokens?.composerBottomMarginDp ?: 10).dp
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
     val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
+    val hasCacheTelemetry =
+        contextStats.turnCachedTokens > 0 ||
+            contextStats.totalCachedTokens > 0 ||
+            contextStats.turnCacheHitRate > 0.0 ||
+            contextStats.cumulativeCacheHitRate > 0.0
+    val showTopTelemetryHeader =
+        !voiceState.isActive &&
+            dslComp?.headerStyle != dev.keycode.app.ui.theme.DslComposerHeaderStyle.NONE &&
+            (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0 || hasCacheTelemetry)
+    val showBottomBareTelemetry = showTopTelemetryHeader && isT3MinimalComposer
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            // 阻断悬浮输入舱（含四周外边距、卡片内部留白及底部遥测条）的触摸事件向下穿透至底层聊天列表，
+            // 避免滚动后点击上下文/缓存或边缘缝隙时误触底层消息的复制、回退或长按操作。
+            .pointerInput(Unit) {}
             .padding(
                 start = composerHorizontalMargin,
                 top = 0.dp,
                 end = composerHorizontalMargin,
-                bottom = composerBottomMargin,
+                bottom = if (showBottomBareTelemetry) 0.dp else composerBottomMargin,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -642,15 +655,6 @@ fun ThreeTierComposer(
         )
 
         // THE LIQUID GLASS COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail, skeleton-aware)
-        val hasCacheTelemetry =
-            contextStats.turnCachedTokens > 0 ||
-                contextStats.totalCachedTokens > 0 ||
-                contextStats.turnCacheHitRate > 0.0 ||
-                contextStats.cumulativeCacheHitRate > 0.0
-        val showTopTelemetryHeader =
-            !voiceState.isActive &&
-                dslComp?.headerStyle != dev.keycode.app.ui.theme.DslComposerHeaderStyle.NONE &&
-                (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0 || hasCacheTelemetry)
         var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
         LaunchedEffect(voiceState.isActive, showSlashAutocomplete, showAtAutocomplete) {
@@ -1000,7 +1004,7 @@ fun ThreeTierComposer(
         ) // end ComposerAttachedSurfaceHost
 
         // t3code ComposerSurface.ContextStrip: 独立透明微字遥测行置于卡片下方，让输入舱轻薄如悬浮卡
-        if (showTopTelemetryHeader && isT3MinimalComposer) {
+        if (showBottomBareTelemetry) {
             ComposerTopTelemetryHeader(
                 dark = dark,
                 modelId = modelId,
@@ -1011,6 +1015,7 @@ fun ThreeTierComposer(
                 isCompacting = isCompacting,
                 onOpenContextSheet = onOpenContextSheet,
                 bareStrip = true,
+                bareBottomPaddingDp = composerBottomMargin,
             )
         } else if (!voiceState.isActive && hasCacheTelemetry) {
             // 非极简主题（Bento / Y2K / 玻璃）：在输入框底部右侧贴合展示带 TTL 细条的缓存命中率微章
@@ -2906,6 +2911,7 @@ private fun ComposerTopTelemetryHeader(
     isCompacting: Boolean = false,
     onOpenContextSheet: () -> Unit,
     bareStrip: Boolean = false,
+    bareBottomPaddingDp: Dp = 10.dp,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -2947,6 +2953,11 @@ private fun ComposerTopTelemetryHeader(
     }
     val fgPrimary = if (bareStrip) palette.secondaryText else palette.foreground
     val fgMuted = palette.mutedText
+    val startPad = if (bareStrip) 10.dp else if (isBentoHeader) 12.dp else 15.dp
+    val endPad = if (bareStrip) 10.dp else 12.dp
+    val topPad = if (bareStrip) 3.dp else if (isBentoHeader) 5.dp else 7.dp
+    val bottomPad = if (bareStrip) bareBottomPaddingDp else if (isBentoHeader) 5.dp else 7.dp
+    val hasCachePillInStrip = bareStrip && resolveCacheHitPillSpec(contextStats) != null
 
     Column(
         modifier = Modifier
@@ -2959,32 +2970,34 @@ private fun ComposerTopTelemetryHeader(
                 },
             ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = if (bareStrip) 10.dp else if (isBentoHeader) 12.dp else 15.dp,
-                    end = if (bareStrip) 10.dp else 12.dp,
-                    top = if (bareStrip) 3.dp else if (isBentoHeader) 5.dp else 7.dp,
-                    bottom = if (bareStrip) 0.dp else if (isBentoHeader) 5.dp else 7.dp,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Left: Antigravity Active Model Group Quota Telemetry (or Context Label for non-Agy)
-            if (onOpenAgyQuota != null) {
-                val activeGroup = remember(agyQuota, modelId) {
-                    resolveActiveAgyQuotaGroup(agyQuota, modelId)
-                }
+        if (onOpenAgyQuota != null) {
+            val activeGroup = remember(agyQuota, modelId) {
+                resolveActiveAgyQuotaGroup(agyQuota, modelId)
+            }
+            val quotaInteraction = remember { MutableInteractionSource() }
+            val contextInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left: Antigravity Active Model Group Quota Telemetry（全高热区吸收上下边距，避免边缘漏点）
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable {
+                        .clickable(
+                            interactionSource = quotaInteraction,
+                            indication = null,
+                        ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenAgyQuota()
                         }
-                        .padding(vertical = 1.dp),
+                        .padding(
+                            start = startPad,
+                            end = 8.dp,
+                            top = topPad,
+                            bottom = bottomPad,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -3125,15 +3138,81 @@ private fun ComposerTopTelemetryHeader(
 
                 Box(
                     modifier = Modifier
+                        .padding(top = topPad, bottom = bottomPad)
                         .width(0.75.dp)
                         .height(12.dp)
                         .background(palette.separator.copy(alpha = 0.65f)),
                 )
-            } else {
+
+                // Right: 统一缓存微章 + 上下文环点击热区，覆盖缝隙与右侧/底部留白
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenContextSheet() },
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = contextInteraction,
+                            indication = null,
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenContextSheet()
+                        }
+                        .padding(
+                            start = 8.dp,
+                            end = if (isY2k) 6.dp else endPad,
+                            top = topPad,
+                            bottom = bottomPad,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (hasCachePillInStrip) {
+                        CacheHitRatePill(
+                            contextStats = contextStats,
+                            showStatusText = false,
+                            onClick = null,
+                        )
+                    }
+                    ContextUsageRingPill(
+                        contextStats = contextStats,
+                        palette = palette,
+                        showTokenCount = !isY2k,
+                        showWarmCacheDot = !hasCachePillInStrip,
+                        isCompacting = isCompacting,
+                        onOpenContextSheet = null,
+                    )
+                }
+                if (isY2k) {
+                    Box(
+                        modifier = Modifier.padding(end = endPad, top = topPad, bottom = bottomPad),
+                    ) {
+                        Y2kWindowControlsStrip(dark = dark)
+                    }
+                }
+            }
+        } else {
+            // 无配额抽屉时整条遥测栏均指向「上下文与缓存」面板，统一为整行无死角热区
+            val stripInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(
+                        interactionSource = stripInteraction,
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenContextSheet()
+                    }
+                    .padding(
+                        start = startPad,
+                        end = endPad,
+                        top = topPad,
+                        bottom = bottomPad,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -3153,32 +3232,30 @@ private fun ComposerTopTelemetryHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
 
-            // Right: Cache Hit Rate Pill (bareStrip bottom bar) + Context Ring + optional Y2K Window Controls
-            val hasCachePillInStrip = bareStrip && resolveCacheHitPillSpec(contextStats) != null
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (hasCachePillInStrip) {
-                    CacheHitRatePill(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (hasCachePillInStrip) {
+                        CacheHitRatePill(
+                            contextStats = contextStats,
+                            showStatusText = false,
+                            onClick = null,
+                        )
+                    }
+                    ContextUsageRingPill(
                         contextStats = contextStats,
-                        showStatusText = false,
-                        onClick = onOpenContextSheet,
+                        palette = palette,
+                        showTokenCount = false,
+                        showWarmCacheDot = !hasCachePillInStrip,
+                        isCompacting = isCompacting,
+                        onOpenContextSheet = null,
                     )
                 }
-                ContextUsageRingPill(
-                    contextStats = contextStats,
-                    palette = palette,
-                    showTokenCount = onOpenAgyQuota != null && !isY2k,
-                    showWarmCacheDot = !hasCachePillInStrip,
-                    isCompacting = isCompacting,
-                    onOpenContextSheet = onOpenContextSheet,
-                )
-            }
-            if (isY2k) {
-                Y2kWindowControlsStrip(dark = dark)
+                if (isY2k) {
+                    Y2kWindowControlsStrip(dark = dark)
+                }
             }
         }
 
@@ -3749,7 +3826,7 @@ private fun ContextUsageRingPill(
     showTokenCount: Boolean = false,
     showWarmCacheDot: Boolean = true,
     isCompacting: Boolean = false,
-    onOpenContextSheet: () -> Unit,
+    onOpenContextSheet: (() -> Unit)? = null,
 ) {
     val targetPct = contextStats.contextPercent.toFloat().coerceIn(0f, 100f)
     // 独立隔离动画作用域：弧度仅在 Canvas Draw 阶段读取，绝不触发外层 ThreeTierComposer 重组
@@ -3789,9 +3866,19 @@ private fun ContextUsageRingPill(
 
     Row(
         modifier = Modifier
-            .springPress(0.95f)
-            .clip(RoundedCornerShape(6.dp))
-            .clickable { onOpenContextSheet() }
+            .then(
+                if (onOpenContextSheet != null) {
+                    Modifier
+                        .springPress(0.95f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onOpenContextSheet() }
+                } else {
+                    Modifier
+                },
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "上下文占用 $ringLabel"
+            }
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

@@ -130,7 +130,7 @@ internal fun CacheHitRatePill(
     isBento: Boolean = false,
     isY2k: Boolean = false,
     showStatusText: Boolean = false,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -212,7 +212,7 @@ internal fun CacheHitRatePill(
 
     Box(
         modifier = modifier
-            .springPress(0.94f)
+            .then(if (onClick != null) Modifier.springPress(0.94f) else Modifier)
             .clip(shape)
             .background(bgColor)
             .border(borderWidth, borderColor, shape)
@@ -242,10 +242,16 @@ internal fun CacheHitRatePill(
             .semantics(mergeDescendants = true) {
                 contentDescription = accessibilityDesc
             }
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(

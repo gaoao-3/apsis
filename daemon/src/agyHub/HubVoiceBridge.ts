@@ -200,10 +200,12 @@ export function createHubVoiceProxySession(
       if (ev.type === "voice_audio") {
         try {
           // Send raw 24kHz PCM bytes directly as binary WS frame without extra copy when standalone
-          const payload =
-            ev.pcm.byteOffset === 0 && ev.pcm.byteLength === ev.pcm.buffer.byteLength
-              ? ev.pcm
-              : ev.pcm.slice();
+          const payload: Uint8Array<ArrayBuffer> =
+            ev.pcm.byteOffset === 0 &&
+            ev.pcm.byteLength === ev.pcm.buffer.byteLength &&
+            ev.pcm.buffer instanceof ArrayBuffer
+              ? (ev.pcm as Uint8Array<ArrayBuffer>)
+              : new Uint8Array(ev.pcm);
           clientWs.send(payload);
         } catch {
           // Client closed

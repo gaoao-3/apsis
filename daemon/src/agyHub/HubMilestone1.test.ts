@@ -640,8 +640,7 @@ test("AgyHubSessionManager injects Apsis artifact context once and extracts inli
   t.after(() => mgr2.shutdown());
   const cascadeId = db.getThreadSummary(thread.id)?.agySessionId ?? "";
   assert.ok(cascadeId);
-  await mgr2.revertToMessage({
-    threadId: thread.id,
+  await mgr2.revertToMessage(thread.id, {
     messageId: `${thread.id}:hub-a:1`,
     conversationOnly: true,
   }).catch(() => undefined);

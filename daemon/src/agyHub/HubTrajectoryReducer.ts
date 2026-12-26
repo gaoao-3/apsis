@@ -275,7 +275,10 @@ export class HubTrajectoryReducer {
     return projectHubTodosFromSteps(this.getSortedSteps());
   }
 
-  projectTurns(threadId: string): HubTurnProjection {
+  projectTurns(
+    threadId: string,
+    opts?: { readonly isForeignMessageId?: (id: string) => boolean },
+  ): HubTurnProjection {
     const sorted = this.getSortedSteps();
 
     // Build ordered segments: user steps + following assistant segments.
@@ -359,7 +362,8 @@ export class HubTrajectoryReducer {
       if (type === "CORTEX_STEP_TYPE_USER_INPUT") {
         flushAssistant();
         const text = extractUserInputText(step);
-        const cmid = extractUserClientMessageId(step);
+        const rawCmid = extractUserClientMessageId(step);
+        const cmid = rawCmid && !opts?.isForeignMessageId?.(rawCmid) ? rawCmid : null;
         const rawMedia = extractUserMedia(step);
         segments.push({
           kind: "user",

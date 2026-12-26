@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -196,6 +197,7 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenBrowser: () -> Unit,
     onOpenCheckpoints: () -> Unit,
     onForkThread: () -> Unit,
+    onExportMarkdown: (() -> Unit)? = null,
     onOpenAgyCapabilities: () -> Unit,
     onReturnHome: () -> Unit,
 ) {
@@ -321,6 +323,18 @@ fun ChatWorkspaceExtensionOverlay(
                         },
                     ),
                 )
+                if (onExportMarkdown != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "导出",
+                            iconVector = Icons.Rounded.IosShare,
+                            onClick = {
+                                onDismiss()
+                                onExportMarkdown()
+                            },
+                        ),
+                    )
+                }
                 if (onWorktreeAction != null) {
                     add(
                         WorkspaceMenuTileSpec(

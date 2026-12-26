@@ -209,6 +209,7 @@ fun HomeScreen(
     var activeOnly by rememberSaveable { mutableStateOf(false) }
     var globalSearchHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
     var globalSearchLoading by remember { mutableStateOf(false) }
+    var importingHubExternalId by remember { mutableStateOf<String?>(null) }
     var previewArtifactId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(searchQuery) {
@@ -526,6 +527,40 @@ fun HomeScreen(
                                 hits = globalSearchHits,
                                 onOpenThread = onOpenThread,
                                 onOpenArtifact = { artId, _ -> previewArtifactId = artId },
+                                importingExternalId = importingHubExternalId,
+                                onImportHubSession = { hit ->
+                                    val extId = hit.externalId ?: hit.id.removePrefix("hub:")
+                                    if (extId.isBlank() || importingHubExternalId != null) return@GlobalSearchResultsCard
+                                    importingHubExternalId = extId
+                                    scope.launch {
+                                        val creds = store.currentCreds()
+                                        if (creds == null) {
+                                            importingHubExternalId = null
+                                            return@launch
+                                        }
+                                        runCatching {
+                                            store.api.importExternalSession(
+                                                creds = creds,
+                                                source = "agy",
+                                                externalId = extId,
+                                                preferHub = true,
+                                                title = hit.threadTitle,
+                                                workspaceName = hit.projectName,
+                                            )
+                                        }.onSuccess { res ->
+                                            importingHubExternalId = null
+                                            store.refreshBootstrap()
+                                            onOpenThread(res.thread.id)
+                                        }.onFailure { e ->
+                                            importingHubExternalId = null
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                e.message ?: "导入 Hub 会话失败",
+                                                android.widget.Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
                                 modifier = Modifier.padding(bottom = 12.dp),
                             )
                         }

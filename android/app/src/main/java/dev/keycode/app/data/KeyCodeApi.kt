@@ -1695,10 +1695,16 @@ class KeyCodeApi {
         creds: ConnectionCredentials,
         source: String,
         externalId: String,
+        preferHub: Boolean = false,
+        title: String? = null,
+        workspaceName: String? = null,
     ): ExternalSessionImportResponse {
         val body = buildJsonObject {
             put("source", JsonPrimitive(source))
             put("externalId", JsonPrimitive(externalId))
+            if (preferHub) put("preferHub", JsonPrimitive(true))
+            if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
+            if (!workspaceName.isNullOrBlank()) put("workspaceName", JsonPrimitive(workspaceName))
         }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/external-sessions/import", body.toString())
     }
@@ -1940,6 +1946,17 @@ class KeyCodeApi {
             longOp = createWorktree,
         )
     }
+
+    suspend fun exportThreadMarkdown(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): ThreadMarkdownExportResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/export",
+        )
 
     // --- P2-3: 全引擎与宿主机环境体检 ---
 

@@ -316,6 +316,7 @@ fun ChatScreen(
     var showCheckpointsSheet by remember { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
+    var showExportMarkdownDialog by remember(threadId) { mutableStateOf(false) }
     var revertTarget by remember(threadId) { mutableStateOf<Pair<String, String>?>(null) }
     var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
@@ -1524,6 +1525,7 @@ fun ChatScreen(
                 },
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
+                onExportMarkdown = { showExportMarkdownDialog = true },
                 onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
@@ -1618,6 +1620,13 @@ fun ChatScreen(
             forceScrollTrigger = SystemClock.uptimeMillis()
         },
     )
+    if (showExportMarkdownDialog) {
+        dev.keycode.app.ui.components.ThreadMarkdownExportDialog(
+            store = store,
+            threadId = threadId,
+            onDismiss = { showExportMarkdownDialog = false },
+        )
+    }
     }
 }
 

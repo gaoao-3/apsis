@@ -26,6 +26,7 @@ import {
 } from "./titles/ThreadTitleService.ts";
 import type {
   LiveStreamState,
+  SlashCommandDescriptor,
   ThinkingLevel,
   ThreadEngine,
   ThreadMessage,
@@ -168,7 +169,7 @@ export class EngineRouter {
   setTitleService(titleService: ThreadTitleService): void {
     this.titleService = titleService;
   }
-  private isHubThread(threadId: string): boolean {
+  isHubThread(threadId: string): boolean {
     if (!this.agyHub) return false;
     const summary = this.db.getThreadSummary(threadId);
     if (!summary || summary.engine !== "agy") return false;
@@ -605,15 +606,25 @@ export class EngineRouter {
     return this.agy.revokeToolBridgeToken(threadId);
   }
 
-  /** ACP 原生 `session/fork`：成功返回新的 agySessionId，源会话无活动进程或分叉失败时返回 null。 */
+  /** 原生会话分叉：Hub 走 `ForkConversation`，ACP 走 `session/fork`，不支持或失败返回 null 回退 contextSeed。 */
   async forkAgyNativeSession(
     sourceThreadId: string,
     targetCwd: string,
-    forkMessageId?: string | null,
+    forkAcpMessageId?: string | null,
+    upToMessageId?: string | null,
   ): Promise<string | null> {
-    if (this.isHubThread(sourceThreadId)) return null;
-    const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd, forkMessageId);
+    if (this.isHubThread(sourceThreadId)) {
+      if (!this.agyHub) return null;
+      return this.agyHub.forkHubSession(sourceThreadId, targetCwd, upToMessageId);
+    }
+    if (upToMessageId && !forkAcpMessageId) return null;
+    const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd, forkAcpMessageId);
     return forked?.sessionId ?? null;
+  }
+
+  async hydrateForkedHubThread(threadId: string, cascadeId: string): Promise<number> {
+    if (!this.agyHub) return 0;
+    return this.agyHub.hydrateForkedHubThread(threadId, cascadeId);
   }
 
   /** ACP `session/list`：agy 侧已存储的会话；无活动 agy 进程时返回 null。 */
@@ -621,9 +632,99 @@ export class EngineRouter {
     return this.agy.listNativeSessions();
   }
 
-  /** 获取 agy 原生斜杠命令与 Skill 目录。 */
-  getAgyCommands() {
-    return this.agy.getCachedCommands();
+  /** 获取 agy 原生斜杠命令与 Skill 目录（合并 Hub 实时 60 条原生指令与 ACP 缓存）。 */
+  getAgyCommands(): readonly SlashCommandDescriptor[] {
+    const acpCmds = this.agy.getCachedCommands();
+    const hubCmds = this.agyHub?.getCachedSlashCommands() ?? [];
+    if (hubCmds.length === 0) return acpCmds;
+
+    const acpByName = new Map<string, SlashCommandDescriptor>();
+    for (const c of acpCmds) {
+      acpByName.set(c.name.trim().replace(/^\/+/, "").toLowerCase(), c);
+    }
+
+    const merged: SlashCommandDescriptor[] = [];
+    const seen = new Set<string>();
+    for (const c of acpCmds) {
+      const key = c.name.trim().replace(/^\/+/, "").toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(c);
+    }
+    for (const c of hubCmds) {
+      const key = c.name.trim().replace(/^\/+/, "").toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        name: c.name,
+        description: acpByName.get(key)?.description || c.description,
+        source: c.source,
+      });
+    }
+    return merged;
+  }
+
+  async ensureHubSlashCommandsLoaded(force = false): Promise<void> {
+    if (!this.agyHub) return;
+    await this.agyHub.refreshSlashCommands(force).catch(() => undefined);
+  }
+
+  invalidateHubSlashCommands(): void {
+    this.agyHub?.invalidateSlashCommandsCache();
+  }
+
+  /** 导出任意会话为 Markdown：Hub 会话优先走原生 ConvertTrajectoryToMarkdown，其余引擎或离线回退 SQLite 拼装。 */
+  async exportThreadMarkdown(threadId: string): Promise<{
+    readonly threadId: string;
+    readonly title: string;
+    readonly filename: string;
+    readonly source: "hub" | "local";
+    readonly markdown: string;
+  }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    const safeBase =
+      summary.title
+        .replace(/[\\/:*?"<>|\r\n]+/g, "-")
+        .replace(/\s+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 60) || `thread-${threadId.slice(0, 8)}`;
+    const filename = `${safeBase}.md`;
+
+    if (this.isHubThread(threadId) && this.agyHub) {
+      const hubRes = await this.agyHub.exportThreadMarkdown(threadId);
+      if (hubRes) {
+        return {
+          threadId,
+          title: summary.title,
+          filename,
+          source: "hub",
+          markdown: hubRes.markdown,
+        };
+      }
+    }
+
+    const messages = this.db.listMessages(threadId);
+    return {
+      threadId,
+      title: summary.title,
+      filename,
+      source: "local",
+      markdown: formatThreadMessagesAsMarkdown(summary, messages),
+    };
+  }
+
+  async importHubSession(
+    cascadeId: string,
+    hints?: { readonly title?: string | null; readonly workspaceName?: string | null },
+  ): Promise<{
+    readonly thread: ThreadSummary;
+    readonly importedMessages: number;
+    readonly alreadyImported: boolean;
+  } | null> {
+    if (!this.agyHub) return null;
+    return this.agyHub.importHubSession(cascadeId, hints);
   }
 
   /** 列出 agy 会话下全部子代理的实时状态（含嵌套与 swarm/workflow）。 */
@@ -893,4 +994,55 @@ export function buildContextSeed(messages: readonly ThreadMessage[]): string | n
     body = `…（更早的内容已省略）\n\n${body.slice(-SEED_MAX_CHARS)}`;
   }
   return `${SEED_HEADER}\n\n${body}`;
+}
+
+/** 本地回退 Markdown 导出：供非 Hub 引擎或 Hub 离线时使用。 */
+export function formatThreadMessagesAsMarkdown(
+  summary: Pick<ThreadSummary, "title" | "cwd" | "modelId" | "engine" | "createdAt">,
+  messages: readonly ThreadMessage[],
+): string {
+  const out: string[] = [];
+  out.push(`# ${summary.title || "未命名会话"}`);
+  out.push("");
+  const meta: string[] = [];
+  if (summary.cwd) meta.push(`- **工作区**：\`${summary.cwd}\``);
+  if (summary.modelId) meta.push(`- **模型**：\`${summary.modelId}\``);
+  meta.push(`- **引擎**：\`${summary.engine}\``);
+  if (summary.createdAt) meta.push(`- **创建时间**：${summary.createdAt}`);
+  out.push(...meta);
+  out.push("");
+
+  for (const m of messages) {
+    if (m.role === "system") continue;
+    out.push("---");
+    out.push("");
+    out.push(m.role === "user" ? "## 用户" : "## 助手");
+    out.push("");
+    if (m.thinking && m.thinking.trim()) {
+      out.push("<details>");
+      out.push("<summary>思考过程</summary>");
+      out.push("");
+      out.push(m.thinking.trim());
+      out.push("");
+      out.push("</details>");
+      out.push("");
+    }
+    if (m.toolCalls && m.toolCalls.length > 0) {
+      out.push("<details>");
+      out.push(`<summary>工具调用 (${m.toolCalls.length})</summary>`);
+      out.push("");
+      for (const tc of m.toolCalls) {
+        const label = tc.argsSummary ? `${tc.toolName} — ${tc.argsSummary}` : tc.toolName;
+        out.push(`- \`${label}\` (${tc.status})`);
+      }
+      out.push("");
+      out.push("</details>");
+      out.push("");
+    }
+    if (m.text && m.text.trim()) {
+      out.push(m.text.trim());
+      out.push("");
+    }
+  }
+  return `${out.join("\n").trimEnd()}\n`;
 }

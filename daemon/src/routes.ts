@@ -408,8 +408,15 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
-  app.get("/api/bootstrap", (c) => {
+  app.get("/api/bootstrap", async (c) => {
     const includeArchived = c.req.query("archived") === "1";
+    // Warm Hub slash commands on first cold bootstrap (bounded 250ms so offline Hub never blocks).
+    if (ctx.engines.getAgyCommands().length <= 15) {
+      await Promise.race([
+        ctx.engines.ensureHubSlashCommandsLoaded(false),
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
+    }
     const catalog = ctx.engines.getCachedCatalog();
     const agyInventory = buildAgyAccountsPayload(ctx);
     return c.json({
@@ -892,6 +899,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const profileDir = ctx.engines.getAntigravityManagedRuntime().profileDir;
       await agyCapabilities.togglePlugin(name, enabled, { profileDir });
       hubCapsBridge.invalidateCache();
+      ctx.engines.invalidateHubSlashCommands();
       return c.json({ ok: true, name, enabled });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换插件状态失败" }, 400);
@@ -940,6 +948,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         isUpgrade: body.isUpgrade === true,
       });
       agyCapabilities.invalidatePluginsCache();
+      ctx.engines.invalidateHubSlashCommands();
       return c.json(res);
     } catch (err) {
       return c.json(
@@ -954,6 +963,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     try {
       const res = await hubCapsBridge.uninstallPlugin(ctx.engines.getHubClient(), pluginId);
       agyCapabilities.invalidatePluginsCache();
+      ctx.engines.invalidateHubSlashCommands();
       return c.json(res);
     } catch (err) {
       return c.json(
@@ -2793,10 +2803,12 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.post("/api/external-sessions/import", async (c) => {
-    if (!ctx.externalSessions) return c.json({ error: "会话导入服务未启用" }, 503);
     const body = (await c.req.json().catch(() => ({}))) as {
       source?: string;
       externalId?: string;
+      preferHub?: boolean;
+      title?: string | null;
+      workspaceName?: string | null;
     };
     const source = body.source?.trim().toLowerCase();
     const externalId = body.externalId?.trim() ?? "";
@@ -2804,7 +2816,44 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json({ error: "参数无效：需提供 source (claude/codex/agy) 与 externalId" }, 400);
     }
     try {
-      const result = await ctx.externalSessions.importSession(source, externalId);
+      let result: {
+        readonly thread: unknown;
+        readonly importedMessages: number;
+        readonly alreadyImported: boolean;
+      } | null = null;
+      if (source === "agy" && body.preferHub === true) {
+        result = await ctx.engines
+          .importHubSession(externalId, { title: body.title, workspaceName: body.workspaceName })
+          .catch(() => null);
+      }
+      if (!result) {
+        if (!ctx.externalSessions) {
+          if (source === "agy") {
+            result = await ctx.engines.importHubSession(externalId, {
+              title: body.title,
+              workspaceName: body.workspaceName,
+            });
+          }
+          if (!result) return c.json({ error: "会话导入服务未启用" }, 503);
+        } else {
+          try {
+            result = await ctx.externalSessions.importSession(source, externalId);
+          } catch (extErr) {
+            if (source === "agy") {
+              const hubFallback = await ctx.engines
+                .importHubSession(externalId, {
+                  title: body.title,
+                  workspaceName: body.workspaceName,
+                })
+                .catch(() => null);
+              if (hubFallback) result = hubFallback;
+              else throw extErr;
+            } else {
+              throw extErr;
+            }
+          }
+        }
+      }
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
         payload: { threads: ctx.db.listThreadSummaries(false) },
@@ -3722,8 +3771,13 @@ export function createApiRouter(ctx: AppContext): Hono {
           : undefined,
         branchPrefix: body.branchPrefix ?? null,
         runSetupScript: body.runSetupScript,
-        nativeFork: async (sourceThreadId, targetCwd, forkAcpMessageId) =>
-          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd, forkAcpMessageId),
+        allowStepForkWithoutAcpId: ctx.engines.isHubThread(id),
+        nativeFork: async (sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId) =>
+          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd, forkAcpMessageId, upToMessageId),
+        hydrateNativeFork: ctx.engines.isHubThread(id)
+          ? async (forkedThreadId, nativeSessionId) =>
+              ctx.engines.hydrateForkedHubThread(forkedThreadId, nativeSessionId)
+          : null,
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
@@ -3732,6 +3786,26 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(result, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "分叉会话失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/export", async (c) => {
+    const id = c.req.param("id");
+    const download = c.req.query("download") === "1" || c.req.query("download") === "true";
+    try {
+      const exported = await ctx.engines.exportThreadMarkdown(id);
+      if (download) {
+        c.header("Content-Type", "text/markdown; charset=utf-8");
+        c.header(
+          "Content-Disposition",
+          `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}`,
+        );
+        return c.body(exported.markdown);
+      }
+      return c.json(exported);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "导出会话失败";
+      return c.json({ error: msg }, msg.includes("不存在") ? 404 : 400);
     }
   });
 
@@ -3849,12 +3923,111 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(ctx.activity.getFeed());
   });
 
-  // --- P3-4: Global Full-Text Search (Threads / Messages FTS5 + CJK / Artifacts) ---
+  // --- P3-4: Global Full-Text Search (SQLite FTS/LIKE + Antigravity Hub SearchConversations) ---
 
-  app.get("/api/search", (c) => {
-    const q = c.req.query("q") ?? "";
-    const limit = Number(c.req.query("limit") ?? "30");
-    return c.json(ctx.db.searchGlobalHistory(q, Number.isFinite(limit) ? limit : 30));
+  app.get("/api/search", async (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    const limitRaw = Number(c.req.query("limit") ?? "30");
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(60, Math.floor(limitRaw))) : 30;
+    const local = ctx.db.searchGlobalHistory(q, limit);
+    if (q.length < 2) return c.json(local);
+
+    const hubClient = ctx.engines.getHubClient();
+    if (!hubClient) return c.json(local);
+
+    try {
+      const hubRaw = await hubClient.searchConversations(
+        { query: q, limit: Math.min(limit, 20) },
+        { timeoutMs: 1_500 },
+      );
+      const rawResults = Array.isArray(hubRaw.results) ? hubRaw.results : [];
+      if (rawResults.length === 0) return c.json(local);
+
+      const seenThreadIds = new Set<string>(
+        local.hits.map((h) => h.threadId).filter((id): id is string => Boolean(id)),
+      );
+      const seenCascades = new Set<string>();
+      const hubHits: Array<{
+        readonly kind: "hub_session";
+        readonly id: string;
+        readonly threadId: string | null;
+        readonly externalId: string;
+        readonly threadTitle: string;
+        readonly projectName: string | null;
+        readonly role: string | null;
+        readonly artifactId: string | null;
+        readonly artifactKind: string | null;
+        readonly snippet: string;
+        readonly timestamp: string;
+      }> = [];
+
+      const hubConversationsDir = path.join(os.homedir(), ".gemini", "antigravity-cli", "conversations");
+      for (const item of rawResults.slice(0, 40)) {
+        if (hubHits.length >= 8) break;
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const cascadeId = typeof rec.cascadeId === "string" ? rec.cascadeId.trim() : "";
+        if (!cascadeId || seenCascades.has(cascadeId)) continue;
+        seenCascades.add(cascadeId);
+
+        const existing = ctx.db.findThreadByExternalSession("agy", cascadeId);
+        if (existing && seenThreadIds.has(existing.id)) continue;
+        // Skip stale Hub search-index ghosts whose local .db was already cleaned up.
+        if (!existing && !fs.existsSync(path.join(hubConversationsDir, `${cascadeId}.db`))) continue;
+        if (existing) seenThreadIds.add(existing.id);
+
+        const title =
+          (typeof rec.title === "string" && rec.title.trim()) ||
+          existing?.title ||
+          "Hub 历史会话";
+        let workspaceName: string | null = null;
+        if (typeof rec.workspaceName === "string" && rec.workspaceName.trim()) {
+          const rawWs = rec.workspaceName.trim();
+          try {
+            workspaceName = decodeURIComponent(rawWs);
+          } catch {
+            workspaceName = rawWs;
+          }
+        }
+        const snippet =
+          typeof rec.snippet === "string" ? rec.snippet.replace(/\s+/g, " ").trim().slice(0, 220) : "";
+        const timestamp =
+          typeof rec.lastModifiedTime === "string" ? rec.lastModifiedTime : "";
+        const matchSource = typeof rec.matchSource === "string" ? rec.matchSource : "";
+        const role =
+          matchSource === "MATCH_SOURCE_USER"
+            ? "user"
+            : matchSource === "MATCH_SOURCE_AGENT"
+              ? "assistant"
+              : null;
+
+        hubHits.push({
+          kind: "hub_session",
+          id: `hub:${cascadeId}`,
+          threadId: existing?.id ?? null,
+          externalId: cascadeId,
+          threadTitle: title,
+          projectName: workspaceName,
+          role,
+          artifactId: null,
+          artifactKind: null,
+          snippet,
+          timestamp,
+        });
+      }
+
+      if (hubHits.length === 0) return c.json(local);
+      const localCap = Math.max(12, limit - hubHits.length);
+      const mergedHits = [...local.hits.slice(0, localCap), ...hubHits];
+
+      return c.json({
+        query: local.query,
+        total: mergedHits.length,
+        hits: mergedHits,
+      });
+    } catch {
+      return c.json(local);
+    }
   });
 
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---

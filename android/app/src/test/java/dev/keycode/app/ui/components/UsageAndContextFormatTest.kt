@@ -301,6 +301,26 @@ class UsageAndContextFormatTest {
     }
 
     @Test
+    fun mergeComposerSlashCommandsSupports60HubCommandsAndFiltersByPluginOrDescription() {
+        val hubCommands = buildList {
+            add(SlashCommandDescriptor("goal", "Run until finished", "agy"))
+            add(SlashCommandDescriptor("workers-development", "Debug Cloudflare Workers locally", "plugin:cloudflare"))
+            repeat(58) { i ->
+                add(SlashCommandDescriptor("skill-$i", "Skill description $i", "plugin:demo"))
+            }
+        }
+        val allMerged = mergeComposerSlashCommands(commands = hubCommands, canCompact = true, query = null)
+        assertTrue("expected >= 60 commands, got ${allMerged.size}", allMerged.size >= 60)
+        assertEquals("compact", allMerged.first().name)
+
+        val byPlugin = mergeComposerSlashCommands(commands = hubCommands, canCompact = true, query = "cloudflare")
+        assertEquals(listOf("workers-development"), byPlugin.map { it.name })
+
+        val byDesc = mergeComposerSlashCommands(commands = hubCommands, canCompact = true, query = "workers")
+        assertEquals(listOf("workers-development"), byDesc.map { it.name })
+    }
+
+    @Test
     fun computeUsageChartScaleHandlesZeroPeakAndNormalizesMidAndAverage() {
         val emptyScale = computeUsageChartScale(0.0, 0.0)
         assertEquals(0.0, emptyScale.peak, 0.0001)

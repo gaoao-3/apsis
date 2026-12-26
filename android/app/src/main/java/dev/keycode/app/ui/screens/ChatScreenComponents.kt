@@ -3197,9 +3197,14 @@ private fun ChatWorkspaceAndAttachmentModals(
                             worktreeOptions = state.preferences.toWorktreeCreateOptions(),
                         )
                     }.onSuccess { res ->
+                        val forkToast = if (res.nativeForked) {
+                            "已原生分叉新会话（${res.copiedMessages} 条消息）"
+                        } else {
+                            "已分叉新会话（复制 ${res.copiedMessages} 条消息）"
+                        }
                         Toast.makeText(
                             context,
-                            "已分叉新会话（复制 ${res.copiedMessages} 条消息）",
+                            forkToast,
                             Toast.LENGTH_SHORT,
                         ).show()
                         store.refreshBootstrap()

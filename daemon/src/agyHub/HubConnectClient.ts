@@ -590,6 +590,62 @@ export class HubConnectClient {
     return this.unary("ListPluginAuthProviders", input, { idempotent: true, timeoutMs: 8_000 });
   }
 
+  getSlashCommands(input: {
+    readonly cascadeConfig?: Record<string, unknown>;
+    readonly cascadeId?: string;
+    readonly workspaceUris?: readonly string[];
+  }): Promise<Record<string, unknown>> {
+    return this.unary("GetSlashCommands", input, { idempotent: true, timeoutMs: 8_000 });
+  }
+
+  forkConversation(input: {
+    readonly sourceCascadeId: string;
+    readonly forkAtStepIndex?: number;
+    readonly targetForkWorkspace?: number;
+  }): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ForkConversation",
+      {
+        sourceCascadeId: input.sourceCascadeId,
+        ...(input.forkAtStepIndex !== undefined ? { forkAtStepIndex: input.forkAtStepIndex } : {}),
+        ...(input.targetForkWorkspace !== undefined
+          ? { targetForkWorkspace: input.targetForkWorkspace }
+          : {}),
+      },
+      { idempotent: false, timeoutMs: 30_000 },
+    );
+  }
+
+  forceStopCascadeTree(conversationId: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ForceStopCascadeTree",
+      { conversationId },
+      { idempotent: false, timeoutMs: 10_000 },
+    );
+  }
+
+  convertTrajectoryToMarkdown(conversationId: string): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ConvertTrajectoryToMarkdown",
+      { conversationId },
+      { idempotent: true, timeoutMs: 15_000 },
+    );
+  }
+
+  searchConversations(
+    input: { readonly query: string; readonly limit?: number },
+    opts: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},
+  ): Promise<Record<string, unknown>> {
+    return this.unary(
+      "SearchConversations",
+      {
+        query: input.query,
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+      { idempotent: true, timeoutMs: opts.timeoutMs ?? 4_000, signal: opts.signal },
+    );
+  }
+
   requestAgentStatePageUpdate(input: {
     conversationId: string;
     subscriberId: string;

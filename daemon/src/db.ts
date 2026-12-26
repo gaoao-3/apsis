@@ -1137,6 +1137,13 @@ export class KeyCodeDatabase {
 
   // --- Messages ---
 
+  getMessageThreadId(messageId: string): string | null {
+    const row = this.sqlite
+      .prepare("SELECT thread_id FROM messages WHERE id = ? LIMIT 1")
+      .get(messageId) as { thread_id: string } | undefined;
+    return row?.thread_id ?? null;
+  }
+
   appendMessage(msg: ThreadMessage): void {
     this.sqlite
       .prepare(

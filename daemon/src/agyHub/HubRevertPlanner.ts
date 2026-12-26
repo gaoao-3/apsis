@@ -30,8 +30,9 @@ export function planRevertByMessage(
   reducer: HubTrajectoryReducer,
   threadId: string,
   messageId: string,
+  opts?: { readonly isForeignMessageId?: (id: string) => boolean },
 ): HubRevertPlan {
-  const proj = reducer.projectTurns(threadId);
+  const proj = reducer.projectTurns(threadId, opts);
   const allDrafts = [...proj.settledMessages];
   const activeId = proj.activeAssistantId;
   if (activeId && proj.liveStream) {

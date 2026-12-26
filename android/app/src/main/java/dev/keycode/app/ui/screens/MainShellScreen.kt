@@ -848,6 +848,29 @@ private fun GeminiFloatingDrawerContent(
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     var pendingDeleteWorktreeThread by remember { mutableStateOf<ThreadSummary?>(null) }
     var deletingWorktreeThread by remember { mutableStateOf(false) }
+    var drawerGlobalHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
+    var drawerGlobalLoading by remember { mutableStateOf(false) }
+    var importingDrawerHubId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            drawerGlobalHits = emptyList()
+            drawerGlobalLoading = false
+            return@LaunchedEffect
+        }
+        drawerGlobalLoading = true
+        kotlinx.coroutines.delay(260)
+        val creds = store.currentCreds()
+        if (creds == null) {
+            drawerGlobalHits = emptyList()
+            drawerGlobalLoading = false
+            return@LaunchedEffect
+        }
+        val res = runCatching { store.api.globalSearch(creds, q, 20) }.getOrNull()
+        drawerGlobalHits = res?.hits.orEmpty()
+        drawerGlobalLoading = false
+    }
 
     val runAiSummarizeThread: (ThreadSummary) -> Unit = { target ->
         scope.launch {
@@ -1113,6 +1136,52 @@ private fun GeminiFloatingDrawerContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
+                    if (searchQuery.trim().length >= 2) {
+                        item(key = "drawer_global_search_results") {
+                            dev.keycode.app.ui.components.GlobalSearchResultsCard(
+                                query = searchQuery.trim(),
+                                loading = drawerGlobalLoading,
+                                hits = drawerGlobalHits,
+                                onOpenThread = { tid -> onSelectThread(tid) },
+                                importingExternalId = importingDrawerHubId,
+                                onImportHubSession = { hit ->
+                                    val extId = hit.externalId ?: hit.id.removePrefix("hub:")
+                                    if (extId.isBlank() || importingDrawerHubId != null) return@GlobalSearchResultsCard
+                                    importingDrawerHubId = extId
+                                    scope.launch {
+                                        val creds = store.currentCreds()
+                                        if (creds == null) {
+                                            importingDrawerHubId = null
+                                            return@launch
+                                        }
+                                        runCatching {
+                                            store.api.importExternalSession(
+                                                creds = creds,
+                                                source = "agy",
+                                                externalId = extId,
+                                                preferHub = true,
+                                                title = hit.threadTitle,
+                                                workspaceName = hit.projectName,
+                                            )
+                                        }.onSuccess { res ->
+                                            importingDrawerHubId = null
+                                            store.refreshBootstrap()
+                                            onSelectThread(res.thread.id)
+                                        }.onFailure { e ->
+                                            importingDrawerHubId = null
+                                            Toast.makeText(
+                                                context,
+                                                e.message ?: "导入 Hub 会话失败",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                    }
+
                     orderedProjects.forEach { proj ->
                         val projThreads = threadsByProject[proj.id].orEmpty()
                         val hasThreads = projThreads.isNotEmpty()

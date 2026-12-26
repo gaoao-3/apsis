@@ -1326,7 +1326,18 @@ data class ForkThreadResponse(
     val copiedMessages: Int = 0,
     val sourceThreadId: String = "",
     val upToMessageId: String? = null,
+    val nativeForked: Boolean = false,
     val worktreeMeta: WorktreeOperationMeta? = null,
+)
+
+@Immutable
+@Serializable
+data class ThreadMarkdownExportResponse(
+    val threadId: String = "",
+    val title: String = "",
+    val filename: String = "",
+    val source: String = "local",
+    val markdown: String = "",
 )
 
 // --- P2-3: Engine & Host Doctor ---
@@ -1640,9 +1651,10 @@ data class GitWorktreeRemoveResponse(
 @Immutable
 @Serializable
 data class GlobalSearchHit(
-    val kind: String, // "thread" | "message" | "artifact"
+    val kind: String, // "thread" | "message" | "artifact" | "hub_session"
     val id: String,
     val threadId: String? = null,
+    val externalId: String? = null,
     val threadTitle: String = "",
     val projectName: String? = null,
     val role: String? = null,

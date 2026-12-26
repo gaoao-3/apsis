@@ -233,14 +233,22 @@ internal fun mergeComposerSlashCommands(
         add(SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"))
         add(SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"))
     }
-    // 将渠道实时指令与内置命令去重合并，保留核心高频指令（usage/compact/clear/plan 等）靠前展示
-    val priorityOrder = listOf("usage", "compact", "plan", "parse", "clear", "git", "search", "goal", "schedule", "browser")
+    // 将渠道实时指令与内置命令去重合并，保留核心高频指令靠前展示，支持按名称、描述与插件来源过滤
+    val priorityOrder = listOf(
+        "usage", "compact", "clear", "goal", "schedule", "browser",
+        "boost", "teamwork", "grill-me", "learn", "plan", "parse", "git", "search",
+    )
     val priorityMap = priorityOrder.withIndex().associate { (idx, name) -> name to idx }
     return (commands + builtIns)
         .distinctBy { it.name.trimStart('/').lowercase(Locale.US) }
         .sortedWith(compareBy<SlashCommandDescriptor> { priorityMap[it.name.trimStart('/').lowercase(Locale.US)] ?: Int.MAX_VALUE })
-        .filter { q.isEmpty() || it.name.lowercase(Locale.US).contains(q) }
-        .take(30)
+        .filter {
+            q.isEmpty() ||
+                it.name.lowercase(Locale.US).contains(q) ||
+                it.description.lowercase(Locale.US).contains(q) ||
+                it.source.lowercase(Locale.US).contains(q)
+        }
+        .take(64)
 }
 
 internal const val MAX_MULTI_PICK_ATTACHMENTS = 20
@@ -584,10 +592,19 @@ fun ThreeTierComposer(
             exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             if (showSlashAutocomplete) {
+                val slashTitle = if (matchedCommands.size > 10) {
+                    "斜杠快捷指令 · ${matchedCommands.size}"
+                } else {
+                    "斜杠快捷指令"
+                }
                 AutocompleteCard(
-                    title = "斜杠快捷指令",
+                    title = slashTitle,
                     iconRes = R.drawable.ic_kc_terminal,
-                    items = matchedCommands.map { "/${it.name}" to it.description },
+                    items = matchedCommands.map { cmd ->
+                        val pluginPrefix = cmd.source.takeIf { it.startsWith("plugin:") }?.removePrefix("plugin:")
+                        val sub = if (!pluginPrefix.isNullOrBlank()) "[$pluginPrefix] ${cmd.description}" else cmd.description
+                        "/${cmd.name}" to sub
+                    },
                     onPick = { picked ->
                         showSlashMenu = false
                         onTextChange(if (picked in INSTANT_SLASH_COMMANDS) picked else "$picked ")
@@ -3214,7 +3231,7 @@ private fun AutocompleteCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 210.dp)
+            .heightIn(max = 260.dp)
             .liquidGlassPopover(
                 shape = RoundedCornerShape(22.dp),
                 dark = dark,

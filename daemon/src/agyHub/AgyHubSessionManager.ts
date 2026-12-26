@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { KeyCodeDatabase } from "../db.ts";
@@ -9,6 +10,7 @@ import type {
   AttachmentRef,
   LiveStreamState,
   PendingUiRequest,
+  SlashCommandDescriptor,
   ThreadMessage,
   ThreadStatus,
   ThreadSummary,
@@ -126,6 +128,10 @@ export class AgyHubSessionManager {
   private summarySyncStarted = false;
   private modelCatalogPromise: Promise<void> | null = null;
   private modelCatalogLoadedAt = 0;
+  private slashCommandsPromise: Promise<readonly SlashCommandDescriptor[]> | null = null;
+  private slashCommandsLoadedAt = 0;
+  private cachedSlashCommands: readonly SlashCommandDescriptor[] = [];
+  private slashCommandInfoByName = new Map<string, Record<string, unknown>>();
   private defaultModelIdHint: string | null = null;
   private shellSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
   private lastShellSnapshotAt = 0;
@@ -174,7 +180,9 @@ export class AgyHubSessionManager {
 
   start(): void {
     if (this.disposed) return;
-    void this.refreshModelCatalog(false).catch(() => undefined);
+    void this.refreshModelCatalog(false)
+      .then(() => this.refreshSlashCommands(false))
+      .catch(() => undefined);
     if (this.enableSummarySync) this.startSummarySyncLoop();
   }
 
@@ -227,7 +235,7 @@ export class AgyHubSessionManager {
       if (sub.threadIds.has(threadId)) {
         const cached = sub.liveStreamByThread.get(threadId);
         if (cached !== undefined) return cached;
-        const proj = sub.reducer.projectTurns(threadId);
+        const proj = this.projectTurnsForThread(sub.reducer, threadId);
         sub.liveStreamByThread.set(threadId, proj.liveStream);
         return proj.liveStream;
       }
@@ -403,7 +411,28 @@ export class AgyHubSessionManager {
     if (nonImageNotes.length > 0) {
       promptText = `${promptText}\n\n${nonImageNotes.join("\n")}`;
     }
-    promptItems.push({ text: promptText });
+
+    // If user invoked a Hub native slash command (e.g. `/goal ...` or `/workers-development ...`),
+    // pack it as a Hub TextOrScopeItem `slashCommand` scope item matching Hub Web's native encoding.
+    const leadingSlash = !contextSeed ? /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(promptText.trim()) : null;
+    const matchedCmdName = leadingSlash?.[1]?.toLowerCase() ?? null;
+    const matchedCmdInfo = matchedCmdName ? this.slashCommandInfoByName.get(matchedCmdName) : null;
+    if (matchedCmdInfo) {
+      promptItems.push({
+        item: {
+          slashCommand: {
+            info: matchedCmdInfo,
+            argumentValues: {},
+          },
+        },
+      });
+      const remainder = (leadingSlash?.[2] ?? "").trim();
+      if (remainder) {
+        promptItems.push({ text: ` ${remainder}` });
+      }
+    } else {
+      promptItems.push({ text: promptText });
+    }
 
     sub.reducer.lastError = null;
     sub.awaitingTurnSinceByThread.set(threadId, { atMs: Date.now(), baselineTotalSteps: sub.reducer.totalSteps });
@@ -447,18 +476,28 @@ export class AgyHubSessionManager {
     for (const s of this.subscriptions.values()) s.awaitingTurnSinceByThread.delete(threadId);
     if (summary.agySessionId) {
       const sub = this.subscriptions.get(summary.agySessionId);
+      let stoppedTree = false;
       try {
-        await this.client.cancelCascadeInvocation({
-          cascadeId: summary.agySessionId,
-          ...(sub?.reducer.trajectoryId ? { trajectoryId: sub.reducer.trajectoryId } : {}),
-        });
-      } catch (err) {
-        // Also try cancel with just cascadeId if trajectoryId not known yet.
-        if (err instanceof HubRpcError) {
-          try {
-            await this.client.unary("CancelCascadeSteps", { cascadeId: summary.agySessionId });
-          } catch {
-            // Best-effort cancel.
+        // Prefer ForceStopCascadeTree so any spawned async subagents are stopped cleanly with the root.
+        await this.client.forceStopCascadeTree(summary.agySessionId);
+        stoppedTree = true;
+      } catch {
+        // Fallback to single-cascade cancel below.
+      }
+      if (!stoppedTree) {
+        try {
+          await this.client.cancelCascadeInvocation({
+            cascadeId: summary.agySessionId,
+            ...(sub?.reducer.trajectoryId ? { trajectoryId: sub.reducer.trajectoryId } : {}),
+          });
+        } catch (err) {
+          // Also try cancel with just cascadeId if trajectoryId not known yet.
+          if (err instanceof HubRpcError) {
+            try {
+              await this.client.unary("CancelCascadeSteps", { cascadeId: summary.agySessionId });
+            } catch {
+              // Best-effort cancel.
+            }
           }
         }
       }
@@ -929,6 +968,338 @@ export class AgyHubSessionManager {
     }
   }
 
+  // ---- Hub slash commands, native fork, markdown export & session import ----
+
+  getCachedSlashCommands(): readonly SlashCommandDescriptor[] {
+    return this.cachedSlashCommands;
+  }
+
+  invalidateSlashCommandsCache(): void {
+    this.slashCommandsLoadedAt = 0;
+  }
+
+  async refreshSlashCommands(force = false): Promise<readonly SlashCommandDescriptor[]> {
+    if (this.slashCommandsPromise && !force) return this.slashCommandsPromise;
+    if (
+      !force &&
+      this.cachedSlashCommands.length > 0 &&
+      Date.now() - this.slashCommandsLoadedAt < 60_000
+    ) {
+      return this.cachedSlashCommands;
+    }
+
+    this.slashCommandsPromise = (async () => {
+      try {
+        await this.refreshModelCatalog(false).catch(() => undefined);
+        const planModel = this.translator.resolvePlanModel(this.defaultModelIdHint, "medium");
+        const raw = await this.client.getSlashCommands({
+          cascadeConfig: {
+            plannerConfig: {
+              requestedModel: { model: planModel },
+            },
+          },
+        });
+        const items = Array.isArray(raw.commands) ? raw.commands : [];
+        const nextList: SlashCommandDescriptor[] = [];
+        const nextInfo = new Map<string, Record<string, unknown>>();
+        const seen = new Set<string>();
+
+        for (const entry of items) {
+          const obj = asObj(entry);
+          if (!obj) continue;
+          const info = asObj(obj.info) ?? {};
+          const rawName = (asStr(info.name) ?? asStr(obj.title) ?? "").trim().replace(/^\/+/, "");
+          if (!rawName) continue;
+          const key = rawName.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const cmdType = asStr(info.type) ?? "";
+          const pluginObj = asObj(info.plugin);
+          const pluginName = asStr(pluginObj?.name) ?? asStr(pluginObj?.displayName);
+          const source =
+            cmdType === "SLASH_COMMAND_TYPE_SKILL"
+              ? pluginName
+                ? `plugin:${pluginName}`
+                : "skill"
+              : "agy";
+          const desc = (asStr(obj.description) ?? "").trim() || "Antigravity Hub 指令";
+          nextList.push({ name: rawName, description: desc, source });
+          if (Object.keys(info).length > 0) {
+            nextInfo.set(key, info);
+          }
+        }
+
+        if (nextList.length > 0) {
+          this.cachedSlashCommands = nextList;
+          this.slashCommandInfoByName = nextInfo;
+          this.slashCommandsLoadedAt = Date.now();
+        }
+        return this.cachedSlashCommands;
+      } catch {
+        return this.cachedSlashCommands;
+      }
+    })().finally(() => {
+      this.slashCommandsPromise = null;
+    });
+
+    return this.slashCommandsPromise;
+  }
+
+  /**
+   * Native Hub `ForkConversation`: preserves server-side trajectory and prompt cache
+   * when forking within the same workspace. Returns null for cross-worktree forks or
+   * unavailable Hub so `forkThread` falls back cleanly to cloned history + contextSeed.
+   */
+  async forkHubSession(
+    sourceThreadId: string,
+    targetCwd: string,
+    upToMessageId?: string | null,
+  ): Promise<string | null> {
+    const source = this.db.getThreadSummary(sourceThreadId);
+    if (!source || !source.agySessionId || !this.isHubChannelId(source.channelId)) return null;
+
+    // Worktree forks change cwd; Hub ForkConversation(targetForkWorkspace=1) stays bound to source cwd.
+    const sourceRoot = path.resolve(source.worktreePath || source.cwd);
+    if (path.resolve(targetCwd) !== sourceRoot) return null;
+
+    const cascadeId = source.agySessionId;
+    const sub = this.getOrCreateSubscription(cascadeId, sourceThreadId);
+    await this.ensureHubReducerLoaded(sub, cascadeId);
+    const sorted = sub.reducer.getSortedSteps();
+    if (sorted.length === 0) return null;
+
+    let forkAtStepIndex: number | undefined;
+    if (upToMessageId?.trim()) {
+      const proj = this.projectTurnsForThread(sub.reducer, sourceThreadId);
+      const target = proj.settledMessages.find((d) => d.id === upToMessageId.trim());
+      if (!target || target.hubStepIndex == null) return null;
+      // Hub forbids forking directly at a USER_INPUT step (would carry an unanswered prompt);
+      // fall back cleanly to cloned history + contextSeed for user-message truncation.
+      if (target.role === "user") return null;
+
+      const targetStepIndex = target.hubStepIndex;
+      // Keep the full assistant turn up through the last step before the next user input.
+      let endIdx = targetStepIndex;
+      for (const { index, step } of sorted) {
+        if (index <= targetStepIndex) continue;
+        if (step.type === "CORTEX_STEP_TYPE_USER_INPUT") break;
+        endIdx = index;
+      }
+      forkAtStepIndex = endIdx;
+    } else {
+      // Proto3 defaults omitted forkAtStepIndex to 0 (which is always USER_INPUT and rejected by Hub).
+      // Explicitly pick the last non-USER_INPUT step index for full-conversation native fork.
+      for (let i = sorted.length - 1; i >= 0; i -= 1) {
+        const entry = sorted[i]!;
+        if (entry.step.type !== "CORTEX_STEP_TYPE_USER_INPUT") {
+          forkAtStepIndex = entry.index;
+          break;
+        }
+      }
+    }
+    if (forkAtStepIndex === undefined) return null;
+
+    const res = await this.client.forkConversation({
+      sourceCascadeId: cascadeId,
+      forkAtStepIndex,
+      targetForkWorkspace: 1,
+    });
+    const newCascadeId = asStr(res.newCascadeId);
+    return newCascadeId;
+  }
+
+  /**
+   * Immediately hydrate a newly native-forked Hub thread directly from Hub trajectory
+   * instead of cloning random-UUID messages (which would duplicate once Hub streams back).
+   * Strips usage on historical forked messages so `usage_ledger` is never double-counted.
+   */
+  async hydrateForkedHubThread(threadId: string, cascadeId: string): Promise<number> {
+    const sub = this.getOrCreateSubscription(cascadeId, threadId);
+    sub.threadIds.add(threadId);
+    await this.ensureHubReducerLoaded(sub, cascadeId);
+    const proj = this.projectTurnsForThread(sub.reducer, threadId);
+    const knownIds = new Set<string>();
+    let count = 0;
+    for (const draft of proj.settledMessages) {
+      this.db.appendMessage(this.draftToThreadMessage(threadId, draft, { stripUsage: true }));
+      knownIds.add(draft.id);
+      count += 1;
+    }
+    sub.knownMessageIdsByThread.set(threadId, knownIds);
+    this.hydrateFingerprintCache(sub, threadId);
+    sub.initializedByThread.add(threadId);
+    sub.lastProjectedIdsByThread.set(threadId, new Set(proj.settledMessages.map((d) => d.id)));
+    const todos = sub.reducer.extractTodos() ?? [];
+    if (todos.length > 0) {
+      this.db.setTodos(threadId, todos);
+      sub.lastTodosFingerprintByThread.set(threadId, JSON.stringify(todos));
+    }
+    const stats = sub.reducer.contextStats(this.db.getContextStats(threadId));
+    if (stats) this.db.setContextStats(threadId, stats);
+    if (proj.latestAssistantPreview) {
+      this.db.updateThread(threadId, {
+        latestAssistantPreview: proj.latestAssistantPreview.slice(0, 120),
+      });
+    }
+    this.ensureSubscribed(sub);
+    return count;
+  }
+
+  private foreignMessageIdPredicate(threadId: string): (id: string) => boolean {
+    return (id: string) => {
+      const owner = this.db.getMessageThreadId(id);
+      return owner !== null && owner !== threadId;
+    };
+  }
+
+  private projectTurnsForThread(reducer: HubTrajectoryReducer, threadId: string) {
+    return reducer.projectTurns(threadId, {
+      isForeignMessageId: this.foreignMessageIdPredicate(threadId),
+    });
+  }
+
+  async exportThreadMarkdown(threadId: string): Promise<{ markdown: string; source: "hub" } | null> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary || !summary.agySessionId || !this.isHubChannelId(summary.channelId)) return null;
+    try {
+      const res = await this.client.convertTrajectoryToMarkdown(summary.agySessionId);
+      const md = typeof res.markdown === "string" ? res.markdown.trim() : "";
+      if (!md) return null;
+      return { markdown: md, source: "hub" };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Import any historical Hub conversation by cascadeId directly from Hub RPC,
+   * hydrating full trajectory messages, todos, and live subscription.
+   */
+  async importHubSession(
+    cascadeId: string,
+    hints: { readonly title?: string | null; readonly workspaceName?: string | null } = {},
+  ): Promise<{
+    readonly thread: ThreadSummary;
+    readonly importedMessages: number;
+    readonly alreadyImported: boolean;
+  }> {
+    const cleanId = cascadeId.trim();
+    if (!cleanId) throw new Error("无效的 Hub 会话 ID");
+
+    const existingId = this.findThreadIdByCascade(cleanId);
+    const existing = existingId
+      ? this.db.getThreadSummary(existingId)
+      : this.db.findThreadByExternalSession("agy", cleanId);
+    if (existing) {
+      if (existing.archivedAt) {
+        this.db.updateThread(existing.id, { archivedAt: null });
+      }
+      const refreshed = this.db.getThreadSummary(existing.id) ?? existing;
+      if (this.isHubChannelId(refreshed.channelId)) {
+        const sub = this.getOrCreateSubscription(cleanId, refreshed.id);
+        sub.threadIds.add(refreshed.id);
+        this.ensureSubscribed(sub);
+      }
+      return { thread: refreshed, importedMessages: 0, alreadyImported: true };
+    }
+
+    let metaTitle: string | null = null;
+    let cwd = os.homedir();
+    let metaAvailable = false;
+    try {
+      const metaRes = await this.client.getConversationMetadata(cleanId);
+      metaAvailable = true;
+      const meta = asObj(metaRes.metadata) ?? {};
+      const annotations = asObj(meta.annotations) ?? {};
+      metaTitle = asStr(annotations.title) ?? asStr(meta.title) ?? null;
+      const workspaces = Array.isArray(meta.workspaces) ? meta.workspaces : [];
+      const ws0 = workspaces.length > 0 ? asObj(workspaces[0]) : null;
+      const folderUri =
+        (ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null) ??
+        asStr(meta.workspaceFolderAbsoluteUri) ??
+        asStr(meta.workspaceUri);
+      if (folderUri) {
+        const decoded = folderUri.startsWith("file://")
+          ? decodeURIComponent(folderUri.slice(7))
+          : folderUri;
+        if (decoded && fs.existsSync(decoded)) cwd = decoded;
+      }
+    } catch {
+      // Verify trajectory directly before giving up; avoid creating ghost empty threads.
+      try {
+        await this.client.getCascadeTrajectory(cleanId);
+        metaAvailable = true;
+      } catch {
+        metaAvailable = false;
+      }
+    }
+    if (!metaAvailable) {
+      throw new Error("该 Hub 历史会话原始记录已不存在（可能已被清理）");
+    }
+
+    const projectName =
+      (cwd !== os.homedir() ? path.basename(cwd) : null) ||
+      hints.workspaceName?.trim() ||
+      path.basename(cwd) ||
+      "Workspace";
+    const project = this.db.upsertProject({ name: projectName, rootPath: cwd });
+    const title = (metaTitle || hints.title?.trim() || "Hub 历史会话").slice(0, 120);
+
+    const created = this.db.createThread({
+      projectId: project.id,
+      title,
+      cwd,
+      engine: "agy",
+      channelId: this.channelId,
+      modelId: this.defaultModelIdHint,
+      provider: this.defaultModelIdHint ? "agy" : null,
+      thinkingLevel: "medium",
+      agyMode: "accept-edits",
+      agyPermission: "follow",
+    });
+    this.db.updateThread(created.id, { agySessionId: cleanId, status: "idle" });
+    if (title) this.lastSyncedHubTitles.set(created.id, title);
+
+    const sub = this.getOrCreateSubscription(cleanId, created.id);
+    sub.threadIds.add(created.id);
+    let importedMessages = 0;
+    try {
+      await this.ensureHubReducerLoaded(sub, cleanId);
+      const proj = this.projectTurnsForThread(sub.reducer, created.id);
+      const fpMap = new Map<string, string>();
+      const knownIds = new Set<string>();
+      for (const draft of proj.settledMessages) {
+        const msg = this.draftToThreadMessage(created.id, draft);
+        this.db.appendMessage(msg);
+        knownIds.add(draft.id);
+        importedMessages += 1;
+      }
+      sub.knownMessageIdsByThread.set(created.id, knownIds);
+      sub.persistedFingerprintByThread.set(created.id, fpMap);
+      this.hydrateFingerprintCache(sub, created.id);
+      sub.initializedByThread.add(created.id);
+      const todos = sub.reducer.extractTodos() ?? [];
+      if (todos.length > 0) {
+        this.db.setTodos(created.id, todos);
+        sub.lastTodosFingerprintByThread.set(created.id, JSON.stringify(todos));
+      }
+      const stats = sub.reducer.contextStats(this.db.getContextStats(created.id));
+      if (stats) this.db.setContextStats(created.id, stats);
+      if (proj.latestAssistantPreview) {
+        this.db.updateThread(created.id, {
+          latestAssistantPreview: proj.latestAssistantPreview.slice(0, 120),
+        });
+      }
+    } catch {
+      // Even if immediate hydration fails, live stream subscription will backfill.
+    }
+    this.ensureSubscribed(sub);
+    this.scheduleShellSnapshot();
+    const refreshed = this.db.getThreadSummary(created.id) ?? created;
+    return { thread: refreshed, importedMessages, alreadyImported: false };
+  }
+
   // ---- Hub model catalog & summary sync ----
 
   private async refreshModelCatalog(force: boolean): Promise<void> {
@@ -1322,7 +1693,7 @@ export class AgyHubSessionManager {
       const isInitialLoad = !sub.initializedByThread.has(threadId);
       sub.initializedByThread.add(threadId);
 
-      const proj = sub.reducer.projectTurns(threadId);
+      const proj = this.projectTurnsForThread(sub.reducer, threadId);
       this.pruneRevertedMessages(sub, threadId, proj);
 
       const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
@@ -1629,7 +2000,11 @@ export class AgyHubSessionManager {
     this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: live } });
   }
 
-  private draftToThreadMessage(threadId: string, draft: ProjectedMessageDraft): ThreadMessage {
+  private draftToThreadMessage(
+    threadId: string,
+    draft: ProjectedMessageDraft,
+    opts?: { readonly stripUsage?: boolean },
+  ): ThreadMessage {
     const cachedAtt = this.clientAttachmentByMessageId.get(draft.id);
     const attachments: AttachmentRef[] = cachedAtt
       ? [...cachedAtt]
@@ -1648,7 +2023,7 @@ export class AgyHubSessionManager {
       thinking: draft.thinking,
       toolCalls: draft.toolCalls,
       attachments,
-      usage: draft.usage,
+      usage: opts?.stripUsage ? null : draft.usage,
       createdAt: draft.createdAt,
       acpMessageId: draft.acpMessageId,
     };
@@ -1930,7 +2305,9 @@ export class AgyHubSessionManager {
     const cascadeId = summary.agySessionId!;
     const sub = this.getOrCreateSubscription(cascadeId, threadId);
     await this.ensureHubReducerLoaded(sub, cascadeId);
-    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId);
+    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId, {
+      isForeignMessageId: this.foreignMessageIdPredicate(threadId),
+    });
     const affectedFiles = await this.fetchAffectedFiles(cascadeId, plan.stepIndex, input.conversationOnly);
     return {
       messageId: input.messageId,
@@ -1963,8 +2340,10 @@ export class AgyHubSessionManager {
     }
     await this.ensureHubReducerLoaded(sub, cascadeId);
 
-    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId);
-    const beforeProj = sub.reducer.projectTurns(threadId);
+    const plan = planRevertByMessage(sub.reducer, threadId, input.messageId, {
+      isForeignMessageId: this.foreignMessageIdPredicate(threadId),
+    });
+    const beforeProj = this.projectTurnsForThread(sub.reducer, threadId);
     const beforeProjectedIds = new Set<string>([
       ...beforeProj.settledMessages.map((d) => d.id),
       ...(beforeProj.activeAssistantId ? [beforeProj.activeAssistantId] : []),
@@ -1993,7 +2372,7 @@ export class AgyHubSessionManager {
     sub.reducer.trajectoryChanged = false;
     sub.reducer.removedFromIndex = null;
 
-    const proj = sub.reducer.projectTurns(threadId);
+    const proj = this.projectTurnsForThread(sub.reducer, threadId);
     const validIds = new Set<string>(proj.settledMessages.map((d) => d.id));
     if (proj.activeAssistantId) validIds.add(proj.activeAssistantId);
 

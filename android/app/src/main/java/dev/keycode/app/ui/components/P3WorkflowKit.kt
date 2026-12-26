@@ -1793,6 +1793,8 @@ fun GlobalSearchResultsCard(
     hits: List<GlobalSearchHit>,
     onOpenThread: (String) -> Unit,
     onOpenArtifact: ((artifactId: String, threadId: String?) -> Unit)? = null,
+    onImportHubSession: ((GlobalSearchHit) -> Unit)? = null,
+    importingExternalId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1849,9 +1851,17 @@ fun GlobalSearchResultsCard(
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                hits.take(16).forEach { hit ->
+                hits.take(20).forEach { hit ->
+                    val isHubUnimported = hit.kind == "hub_session" && hit.threadId.isNullOrBlank()
+                    val hitExternalId = hit.externalId ?: hit.id.removePrefix("hub:")
+                    val isImportingThis = isHubUnimported && importingExternalId == hitExternalId
                     val (badgeText, badgeFg, icon) = when (hit.kind) {
                         "artifact" -> Triple("产物", Color(0xFF38BDF8), Icons.Rounded.Description)
+                        "hub_session" -> Triple(
+                            if (isHubUnimported) "Hub · 导入" else "Hub",
+                            palette.foreground,
+                            Icons.Rounded.Forum,
+                        )
                         "message" -> Triple(
                             if (hit.role == "user") "提问" else "回复",
                             palette.accent,
@@ -1859,30 +1869,43 @@ fun GlobalSearchResultsCard(
                         )
                         else -> Triple("会话", palette.success, Icons.Rounded.Forum)
                     }
+                    val badgeBg = if (hit.kind == "hub_session") palette.well else badgeFg.copy(alpha = 0.14f)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(palette.cardAlt.copy(alpha = 0.72f))
-                            .clickable {
+                            .clickable(enabled = !isImportingThis) {
                                 if (hit.kind == "artifact" && !hit.artifactId.isNullOrBlank() && onOpenArtifact != null) {
                                     onOpenArtifact(hit.artifactId, hit.threadId)
                                 } else if (!hit.threadId.isNullOrBlank()) {
                                     onOpenThread(hit.threadId)
+                                } else if (isHubUnimported && onImportHubSession != null) {
+                                    onImportHubSession(hit)
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = badgeFg,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(15.dp),
-                        )
+                        if (isImportingThis) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = palette.foreground,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (hit.kind == "hub_session") palette.secondaryText else badgeFg,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(15.dp),
+                            )
+                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1891,7 +1914,7 @@ fun GlobalSearchResultsCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                P3StatusTag(badgeText, badgeFg, badgeFg.copy(alpha = 0.14f))
+                                P3StatusTag(badgeText, badgeFg, badgeBg)
                                 Text(
                                     text = hit.threadTitle.ifBlank { "未命名会话" },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

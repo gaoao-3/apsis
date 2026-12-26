@@ -23,12 +23,22 @@ export interface ForkThreadInput {
   readonly branchPrefix?: string | null;
   readonly runSetupScript?: boolean;
   /**
-   * 可选：ACP 原生 `session/fork` 回调。返回新的 agySessionId 时，新线程会直接
-   * resume 这个会话（保留 agy 的 continuation key），不再生成预算化 contextSeed；
-   * 返回 null 时完整回落到「克隆历史 + contextSeed」。
+   * 可选：原生分叉回调（ACP `session/fork` 或 Hub `ForkConversation`）。返回新的 agySessionId 时，
+   * 新线程会直接续接这个会话，不再生成预算化 contextSeed；返回 null 时完整回落到「克隆历史 + contextSeed」。
    */
   readonly nativeFork?:
-    | ((sourceThreadId: string, targetCwd: string, forkAcpMessageId?: string | null) => Promise<string | null>)
+    | ((
+        sourceThreadId: string,
+        targetCwd: string,
+        forkAcpMessageId?: string | null,
+        upToMessageId?: string | null,
+      ) => Promise<string | null>)
+    | null;
+  /** 允许无 acpMessageId 的截断分叉继续调用 nativeFork（用于 Hub 渠道通过 stepIndex 原生分叉）。 */
+  readonly allowStepForkWithoutAcpId?: boolean;
+  /** 可选：原生分叉后直接由驱动从上游水合消息（避免随机 UUID 克隆与 Hub 实时投影重复）。 */
+  readonly hydrateNativeFork?:
+    | ((forkedThreadId: string, nativeSessionId: string) => Promise<number>)
     | null;
 }
 
@@ -117,24 +127,24 @@ export async function forkThread(
 
   try {
     // 原生分叉：
-    // - 全量分叉直接调用 session/fork；
-    // - 截断到指定消息节点时，仅在该消息带有 ACP step-keyed `acpMessageId` 时才调用原生轮次分叉，
-    //   避免先分叉再丢弃结果导致上游泄漏孤儿会话。
+    // - 全量分叉直接调用原生分叉（ACP `session/fork` 或 Hub `ForkConversation`）；
+    // - 截断到指定消息节点时，把 `acpMessageId` 与 `upToMessageId` 一并交给驱动判定
+    //   （ACP 需存在 `acpMessageId`，Hub 通过 `upToMessageId` 解析 `forkAtStepIndex`）。
     const cleanUpToId = input.upToMessageId?.trim() || null;
     let nativeSessionId: string | null = null;
     if (source.engine === "agy" && input.nativeFork) {
       if (!cleanUpToId) {
         try {
-          nativeSessionId = await input.nativeFork(source.id, targetCwd, null);
+          nativeSessionId = await input.nativeFork(source.id, targetCwd, null, null);
         } catch {
           nativeSessionId = null;
         }
       } else {
         const targetMsg = db.getMessageById(source.id, cleanUpToId);
         const acpMsgId = targetMsg?.acpMessageId?.trim() || null;
-        if (acpMsgId) {
+        if (acpMsgId || input.allowStepForkWithoutAcpId) {
           try {
-            nativeSessionId = await input.nativeFork(source.id, targetCwd, acpMsgId);
+            nativeSessionId = await input.nativeFork(source.id, targetCwd, acpMsgId, cleanUpToId);
           } catch {
             nativeSessionId = null;
           }
@@ -145,21 +155,38 @@ export async function forkThread(
       db.updateThread(forked.id, { agySessionId: nativeSessionId });
     }
 
-    const cloned = db.cloneMessagesIntoThread(
-      source.id,
-      forked.id,
-      cleanUpToId,
-    );
-    if (!nativeSessionId) {
-      const seed = buildContextSeed(cloned.slice(-40));
-      if (seed) {
-        db.updateThread(forked.id, { contextSeed: seed });
+    let copiedMessages = 0;
+    let hydratedFromNative = false;
+    if (nativeSessionId && input.hydrateNativeFork) {
+      try {
+        const count = await input.hydrateNativeFork(forked.id, nativeSessionId);
+        if (count > 0) {
+          copiedMessages = count;
+          hydratedFromNative = true;
+        }
+      } catch {
+        hydratedFromNative = false;
+      }
+    }
+
+    if (!hydratedFromNative) {
+      const cloned = db.cloneMessagesIntoThread(
+        source.id,
+        forked.id,
+        cleanUpToId,
+      );
+      copiedMessages = cloned.length;
+      if (!nativeSessionId) {
+        const seed = buildContextSeed(cloned.slice(-40));
+        if (seed) {
+          db.updateThread(forked.id, { contextSeed: seed });
+        }
       }
     }
     const refreshed = db.getThreadSummary(forked.id) ?? forked;
     return {
       thread: refreshed,
-      copiedMessages: cloned.length,
+      copiedMessages,
       sourceThreadId: source.id,
       upToMessageId: input.upToMessageId?.trim() || null,
       nativeForked: nativeSessionId !== null,

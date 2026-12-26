@@ -42,7 +42,7 @@ test("detectUsageLimitFromError extracts ISO timestamps, Go delays, and human du
 test("db snooze & usage-limit autoResume lifecycle clears automatically on running/model-switch", () => {
   const { db, dir } = createTestDb();
   try {
-    const t = db.createThread({ title: "Auto test", cwd: dir, engine: "agy" });
+    const t = db.createThread({ projectId: null, title: "Auto test", cwd: dir, engine: "agy" });
 
     // 1. Snooze persists and clears automatically when entering waiting/running
     db.updateThread(t.id, { snoozedUntil: "2026-12-27T06:00:00.000Z" });
@@ -71,8 +71,8 @@ test("db snooze & usage-limit autoResume lifecycle clears automatically on runni
 test("ThreadAutomationService wakes due snoozes and fires armed auto-resume exactly once", async () => {
   const { db, dir } = createTestDb();
   try {
-    const tSnooze = db.createThread({ title: "Snoozed thread", cwd: dir, engine: "pi" });
-    const tResume = db.createThread({ title: "Limited thread", cwd: dir, engine: "agy" });
+    const tSnooze = db.createThread({ projectId: null, title: "Snoozed thread", cwd: dir, engine: "pi" });
+    const tResume = db.createThread({ projectId: null, title: "Limited thread", cwd: dir, engine: "agy" });
     db.updateThread(tSnooze.id, { snoozedUntil: "2026-12-27T04:10:00.000Z" });
     db.updateThread(tResume.id, {
       status: "error",
@@ -107,7 +107,7 @@ test("ThreadAutomationService wakes due snoozes and fires armed auto-resume exac
       },
       sseHub: {
         listenerCount: () => 0,
-        publish: () => {},
+        publish: () => 0,
       },
     });
 

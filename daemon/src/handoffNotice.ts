@@ -145,7 +145,10 @@ export function parseHandoffNoticeText(raw: string | null | undefined): ParsedHa
 }
 
 function norm(label: string): string {
-  return label.trim().toLowerCase();
+  return label
+    .trim()
+    .replace(/\s*[（(](?:low|medium|high|xhigh)[）)]\s*$/i, "")
+    .toLowerCase();
 }
 
 /**

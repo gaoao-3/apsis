@@ -89,6 +89,17 @@ test("planHandoffNoticeUpdate 支持空会话忽略、连续切换合并与切�
     messageId: "sys1",
   });
 
+  // 兼容旧版带思考后缀标签：Gemini Neon (High) -> Carbon -> Gemini Neon 应视为切回同一基础模型并自动消除
+  const revertedLegacyEffort = planHandoffNoticeUpdate({
+    hasConversationMessages: true,
+    lastMessage: { id: "sys_legacy", role: "system", text: "已切换模型：Gemini Neon (High) → Gemini Carbon" },
+    next: { kind: "model_switch", fromLabel: "Gemini Carbon", toLabel: "Gemini Neon" },
+  });
+  assert.deepEqual(revertedLegacyEffort, {
+    action: "delete",
+    messageId: "sys_legacy",
+  });
+
   // 跨引擎交接后紧接着换目标模型 -> 合并到交接终点，不发两条灰字
   const handoffThenModel = planHandoffNoticeUpdate({
     hasConversationMessages: true,

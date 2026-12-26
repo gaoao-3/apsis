@@ -524,12 +524,15 @@ fun ThreeTierComposer(
     }
 
     val currentModelObj = remember(provider, modelId, models) {
-        models.find { it.provider == provider && it.id == modelId }
+        findMatchingModelDescriptor(models = models, provider = provider, modelId = modelId)
     }
     val cleanModelTitle = remember(currentModelObj, provider, modelId) {
         when {
             currentModelObj != null -> formatCleanModelName(currentModelObj.name, currentModelObj.id)
-            !modelId.isNullOrBlank() -> formatCleanModelName(modelId, modelId)
+            !modelId.isNullOrBlank() -> formatCleanModelName(
+                stripModelThinkingSuffix(modelId) ?: modelId,
+                stripModelThinkingSuffix(modelId) ?: modelId,
+            )
             else -> "选择模型"
         }
     }
@@ -3428,7 +3431,7 @@ fun ModelPickerSheet(
                         m.provider.lowercase().contains(q)
                 groupOk && queryOk
             }
-            .sortedByDescending { it.provider == selectedProvider && it.id == selectedModelId }
+            .sortedByDescending { matchesModelSelection(it, selectedProvider, selectedModelId) }
     }
 
     val sheetReveal = rememberSheetReveal(sheetState)
@@ -3676,7 +3679,7 @@ fun ModelPickerSheet(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(filtered, key = { "${it.provider}:${it.id}" }) { m ->
-                    val isSelected = m.provider == selectedProvider && m.id == selectedModelId
+                    val isSelected = matchesModelSelection(m, selectedProvider, selectedModelId)
                     val cap = buildString {
                         when (driver) {
                             "agy" -> {
@@ -4204,6 +4207,37 @@ internal fun formatCompactComposerModelLabel(cleanTitle: String, maxLen: Int = 1
         .removePrefix("openai/")
         .removePrefix("models/")
         .let { if (it.length > maxLen) it.take((maxLen - 1).coerceAtLeast(1)).trimEnd() + "…" else it }
+}
+
+private val MODEL_THINKING_SUFFIX_RE = Regex("-(off|minimal|low|medium|high|xhigh|max)$", RegexOption.IGNORE_CASE)
+
+internal fun stripModelThinkingSuffix(modelId: String?): String? {
+    val raw = modelId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (raw.startsWith("gpt-oss-", ignoreCase = true)) return raw
+    return raw.replace(MODEL_THINKING_SUFFIX_RE, "")
+}
+
+internal fun matchesModelSelection(
+    model: ModelDescriptor,
+    selectedProvider: String?,
+    selectedModelId: String?,
+): Boolean {
+    val targetId = selectedModelId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val providerOk = selectedProvider.isNullOrBlank() || model.provider == selectedProvider
+    if (!providerOk) return false
+    if (model.id == targetId) return true
+    val stripped = stripModelThinkingSuffix(targetId)
+    return stripped != null && stripped != targetId && model.id == stripped
+}
+
+internal fun findMatchingModelDescriptor(
+    models: List<ModelDescriptor>,
+    provider: String?,
+    modelId: String?,
+): ModelDescriptor? {
+    if (modelId.isNullOrBlank()) return null
+    return models.find { matchesModelSelection(it, provider, modelId) }
+        ?: models.find { matchesModelSelection(it, null, modelId) }
 }
 
 fun formatCleanModelName(name: String?, id: String?): String {

@@ -3109,7 +3109,10 @@ export function createApiRouter(ctx: AppContext): Hono {
         modelId: body.modelId,
         thinkingLevel: body.thinkingLevel,
       });
-      return c.json(res);
+      return c.json({
+        ...res,
+        thread: ctx.db.getThreadSummary(id),
+      });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换模型失败" }, 400);
     }

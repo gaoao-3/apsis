@@ -174,7 +174,9 @@ import dev.keycode.app.ui.components.buildParsedWebInlinePrompt
 import dev.keycode.app.ui.components.composeMessageWithCitations
 import dev.keycode.app.ui.components.dslSurface
 import dev.keycode.app.ui.components.extractSubagentEntries
+import dev.keycode.app.ui.components.findMatchingModelDescriptor
 import dev.keycode.app.ui.components.formatCleanModelName
+import dev.keycode.app.ui.components.stripModelThinkingSuffix
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.liquidGlassPopover
 import dev.keycode.app.ui.components.mergeSubagentEntries
@@ -974,13 +976,13 @@ internal fun ChatTopChromeBar(
             else -> state.models
         }
         val activeModelObj = remember(thread?.provider, thread?.modelId, activeModelsList) {
-            activeModelsList.find { it.provider == thread?.provider && it.id == thread?.modelId }
-                ?: activeModelsList.find { it.id == thread?.modelId }
+            findMatchingModelDescriptor(activeModelsList, thread?.provider, thread?.modelId)
         }
         val topModelLabel = remember(activeModelObj, thread?.modelId, currentDriver) {
             val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
+                ?: stripModelThinkingSuffix(thread?.modelId)?.takeIf { it.isNotBlank() }
                 ?: thread?.modelId?.takeIf { it.isNotBlank() }
-            raw?.let { formatCleanModelName(it, thread?.modelId) }
+            raw?.let { formatCleanModelName(it, activeModelObj?.id ?: thread?.modelId) }
         }
         val fallbackEngineLabel = when (currentDriver) {
             "agy" -> "Antigravity"
@@ -1913,7 +1915,12 @@ private fun ChatComposerDockSection(
                             provider = m.provider,
                             modelId = m.id,
                         )
-                    }.onSuccess {
+                    }.onSuccess { res ->
+                        store.applyLocalModelThinkingUpdate(
+                            threadId = threadId,
+                            availableThinkingLevels = res.availableThinkingLevels,
+                            updatedThread = res.thread,
+                        )
                         store.openThread(threadId)
                     }.onFailure {
                         Toast.makeText(context, it.message ?: "切换模型失败", Toast.LENGTH_SHORT).show()
@@ -1921,6 +1928,9 @@ private fun ChatComposerDockSection(
                 }
             },
             onSelectThinking = { lv ->
+                val prevThread = thread
+                val prevLevels = detail?.availableThinkingLevels
+                store.applyLocalModelThinkingUpdate(threadId = threadId, thinkingLevel = lv)
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
                     runCatching {
@@ -1929,7 +1939,21 @@ private fun ChatComposerDockSection(
                             threadId = threadId,
                             thinkingLevel = lv,
                         )
+                    }.onSuccess { res ->
+                        store.applyLocalModelThinkingUpdate(
+                            threadId = threadId,
+                            thinkingLevel = res.thread?.thinkingLevel ?: lv,
+                            availableThinkingLevels = res.availableThinkingLevels,
+                            updatedThread = res.thread,
+                        )
                     }.onFailure {
+                        if (prevThread != null) {
+                            store.applyLocalModelThinkingUpdate(
+                                threadId = threadId,
+                                availableThinkingLevels = prevLevels,
+                                updatedThread = prevThread,
+                            )
+                        }
                         Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -2590,7 +2614,12 @@ private fun ChatEngineAndModelModals(
                             provider = m.provider,
                             modelId = m.id,
                         )
-                    }.onSuccess {
+                    }.onSuccess { res ->
+                        store.applyLocalModelThinkingUpdate(
+                            threadId = threadId,
+                            availableThinkingLevels = res.availableThinkingLevels,
+                            updatedThread = res.thread,
+                        )
                         store.openThread(threadId)
                     }.onFailure {
                         Toast.makeText(context, it.message ?: "切换模型失败", Toast.LENGTH_SHORT).show()
@@ -2623,6 +2652,9 @@ private fun ChatEngineAndModelModals(
             thinkingLevel = thread?.thinkingLevel ?: "medium",
             thinkingLevels = detail?.availableThinkingLevels.orEmpty(),
             onSelectThinking = { lv ->
+                val prevThread = thread
+                val prevLevels = detail?.availableThinkingLevels
+                store.applyLocalModelThinkingUpdate(threadId = threadId, thinkingLevel = lv)
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
                     runCatching {
@@ -2631,7 +2663,21 @@ private fun ChatEngineAndModelModals(
                             threadId = threadId,
                             thinkingLevel = lv,
                         )
+                    }.onSuccess { res ->
+                        store.applyLocalModelThinkingUpdate(
+                            threadId = threadId,
+                            thinkingLevel = res.thread?.thinkingLevel ?: lv,
+                            availableThinkingLevels = res.availableThinkingLevels,
+                            updatedThread = res.thread,
+                        )
                     }.onFailure {
+                        if (prevThread != null) {
+                            store.applyLocalModelThinkingUpdate(
+                                threadId = threadId,
+                                availableThinkingLevels = prevLevels,
+                                updatedThread = prevThread,
+                            )
+                        }
                         Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
                     }
                 }

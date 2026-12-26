@@ -188,19 +188,77 @@ class KeyCodeStore(private val appContext: Context) {
         scope = scope,
         baseWindowMs = 32L,
     ) { list ->
+        var nextActiveDetail: ThreadDetail? = null
         _state.update { st ->
             val activeDetail = st.activeThreadDetail
             val updatedThread = activeDetail?.let { d -> list.find { it.id == d.thread.id } }
+            val nextDetail = if (activeDetail != null && updatedThread != null) {
+                activeDetail.copy(thread = updatedThread).also { nextActiveDetail = it }
+            } else {
+                activeDetail
+            }
             st.copy(
                 threads = list.filter { it.archivedAt == null },
-                activeThreadDetail = if (activeDetail != null && updatedThread != null) {
-                    activeDetail.copy(thread = updatedThread)
-                } else {
-                    activeDetail
-                },
+                activeThreadDetail = nextDetail,
             )
         }
+        nextActiveDetail?.let { cacheThreadDetail(it) }
         syncKeepAliveService()
+    }
+
+    /**
+     * Immediately applies a model or thinking-level update to local state and the LRU detail cache
+     * (optimistically before the HTTP call settles, and authoritatively from the response) so the
+     * segmented thinking control responds at 0ms without depending on WS `shell.snapshot` latency.
+     */
+    fun applyLocalModelThinkingUpdate(
+        threadId: String,
+        thinkingLevel: String? = null,
+        availableThinkingLevels: List<String>? = null,
+        updatedThread: ThreadSummary? = null,
+    ) {
+        var nextActiveDetail: ThreadDetail? = null
+        _state.update { st ->
+            val patchThread: (ThreadSummary) -> ThreadSummary = { cur ->
+                when {
+                    updatedThread != null -> updatedThread
+                    thinkingLevel != null -> cur.copy(thinkingLevel = thinkingLevel)
+                    else -> cur
+                }
+            }
+            val nextThreads = st.threads.map { t ->
+                if (t.id == threadId) patchThread(t) else t
+            }
+            val curDetail = st.activeThreadDetail
+            val nextDetail = if (curDetail != null && curDetail.thread.id == threadId) {
+                curDetail.copy(
+                    thread = patchThread(curDetail.thread),
+                    availableThinkingLevels = availableThinkingLevels ?: curDetail.availableThinkingLevels,
+                ).also { nextActiveDetail = it }
+            } else {
+                curDetail
+            }
+            st.copy(
+                threads = nextThreads,
+                activeThreadDetail = nextDetail,
+            )
+        }
+        if (nextActiveDetail != null) {
+            cacheThreadDetail(nextActiveDetail!!)
+        } else {
+            synchronized(detailCacheLock) {
+                val cached = threadDetailCache[threadId]
+                if (cached != null) {
+                    val patched = updatedThread
+                        ?: thinkingLevel?.let { cached.thread.copy(thinkingLevel = it) }
+                        ?: cached.thread
+                    threadDetailCache[threadId] = cached.copy(
+                        thread = patched,
+                        availableThinkingLevels = availableThinkingLevels ?: cached.availableThinkingLevels,
+                    )
+                }
+            }
+        }
     }
 
     /** Mode ("auto"/"steer"/"follow_up") used for each optimistic bubble, so a retry resends the same way. */

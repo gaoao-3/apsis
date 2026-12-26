@@ -18,7 +18,7 @@ import type {
   TodoItem,
 } from "../types.ts";
 import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
-import { HubModelTranslator } from "./HubModelTranslator.ts";
+import { HubModelTranslator, clampHubThinkingLevel } from "./HubModelTranslator.ts";
 import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
 import {
   HubBattleManager,
@@ -281,8 +281,14 @@ export class AgyHubSessionManager {
     return null;
   }
 
-  getAvailableThinkingLevels(): readonly ThinkingLevel[] {
-    return this.translator.getAvailableThinkingLevels();
+  getAvailableThinkingLevels(threadId?: string): readonly ThinkingLevel[] {
+    const summary = threadId ? this.db.getThreadSummary(threadId) : null;
+    const channelDefault =
+      summary?.channelId
+        ? this.channels?.getChannel(summary.channelId)?.config.defaultModelId ?? null
+        : null;
+    const activeModel = summary?.modelId ?? channelDefault ?? this.defaultModelIdHint;
+    return this.translator.getAvailableThinkingLevels(activeModel);
   }
 
   listHubModels(): Array<{ modelId: string; name: string }> {
@@ -764,17 +770,47 @@ export class AgyHubSessionManager {
   async updateModel(threadId: string, modelId: string): Promise<void> {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
-    await this.refreshModelCatalog(false);
-    const canonical =
-      this.translator.canonicalModelId(modelId, summary.thinkingLevel) ?? modelId;
-    this.db.updateThread(threadId, { modelId: canonical, provider: "agy" });
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    const family = this.translator.familyModelId(modelId) ?? modelId.trim();
+    const explicitThinking = this.translator.extractThinkingFromModelId(modelId);
+    const supported = this.translator.getAvailableThinkingLevels(family);
+    const nextThinking =
+      explicitThinking && supported.includes(explicitThinking)
+        ? explicitThinking
+        : supported.length > 0
+          ? (clampHubThinkingLevel(summary.thinkingLevel, supported) ?? summary.thinkingLevel)
+          : summary.thinkingLevel;
+    this.db.updateThread(threadId, {
+      modelId: family,
+      provider: "agy",
+      ...(nextThinking !== summary.thinkingLevel ? { thinkingLevel: nextThinking } : {}),
+    });
     this.broadcastShellSnapshot();
   }
 
   async updateThinking(threadId: string, level: ThinkingLevel): Promise<void> {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
-    this.db.updateThread(threadId, { thinkingLevel: level });
+    await this.refreshModelCatalog(false).catch(() => undefined);
+    const channelDefault =
+      summary.channelId
+        ? this.channels?.getChannel(summary.channelId)?.config.defaultModelId ?? null
+        : null;
+    const currentModel = summary.modelId ?? channelDefault ?? this.defaultModelIdHint;
+    const family = this.translator.familyModelId(currentModel);
+    const supported = this.translator.getAvailableThinkingLevels(family);
+    if (supported.length === 0) {
+      throw new Error("当前模型没有推理档位可选（例如 Orchestrator 编排模型）");
+    }
+    if (!supported.includes(level)) {
+      throw new Error(`当前模型不支持「${level}」思考档位（可选：${supported.join(" / ")}）`);
+    }
+    const normalizedModel =
+      summary.modelId && family && family !== summary.modelId ? family : undefined;
+    this.db.updateThread(threadId, {
+      thinkingLevel: level,
+      ...(normalizedModel ? { modelId: normalizedModel } : {}),
+    });
     this.broadcastShellSnapshot();
   }
 
@@ -1959,13 +1995,18 @@ export class AgyHubSessionManager {
         }
       }
 
-      // Backfill canonical modelId on imported Hub threads once trajectory metadata reports generatorModel.
+      // Backfill family modelId + thinkingLevel on imported Hub threads once trajectory metadata reports generatorModel.
       if (!summary.modelId) {
         const genModel = sub.reducer.latestGeneratorModel();
         if (genModel) {
-          const canonical = this.translator.canonicalModelId(genModel, summary.thinkingLevel);
-          if (canonical) {
-            this.db.updateThread(threadId, { provider: "agy", modelId: canonical });
+          const family = this.translator.familyModelId(genModel);
+          const genThinking = this.translator.extractThinkingFromModelId(genModel);
+          if (family) {
+            this.db.updateThread(threadId, {
+              provider: "agy",
+              modelId: family,
+              ...(genThinking ? { thinkingLevel: genThinking } : {}),
+            });
             this.broadcastShellSnapshot();
           }
         }

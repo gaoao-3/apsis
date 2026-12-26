@@ -796,13 +796,18 @@ class KeyCodeApi {
             ?.content ?: policy
     }
 
+    data class ModelThinkingUpdateResult(
+        val availableThinkingLevels: List<String>,
+        val thread: ThreadSummary? = null,
+    )
+
     suspend fun updateModelAndThinking(
         creds: ConnectionCredentials,
         threadId: String,
         provider: String? = null,
         modelId: String? = null,
         thinkingLevel: String? = null,
-    ): List<String> {
+    ): ModelThinkingUpdateResult {
         val body =
             buildJsonObject {
                 if (provider != null && modelId != null) {
@@ -815,8 +820,16 @@ class KeyCodeApi {
             }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/model", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
-        val arr = obj["availableThinkingLevels"] as? JsonArray ?: return emptyList()
-        return arr.mapNotNull { it.jsonPrimitive.contentOrNull }
+        val levels = (obj["availableThinkingLevels"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        val updatedThread = obj["thread"]
+            ?.takeUnless { it is JsonNull }
+            ?.let { runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), it) }.getOrNull() }
+        return ModelThinkingUpdateResult(
+            availableThinkingLevels = levels,
+            thread = updatedThread,
+        )
     }
 
     suspend fun respondUiRequest(

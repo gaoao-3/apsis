@@ -215,4 +215,21 @@ class ComposerCapsulesTest {
         )
         assertEquals(listOf("绘图代理 #1", "绘图代理 #2", "调研代理"), chips.map { it.second })
     }
+
+    @Test
+    fun `stripModelThinkingSuffix and findMatchingModelDescriptor match legacy suffixed Hub model IDs`() {
+        assertEquals("gemini-helium", stripModelThinkingSuffix("gemini-helium-medium"))
+        assertEquals("gemini-4-neon", stripModelThinkingSuffix("gemini-4-neon-xhigh"))
+        assertEquals("gpt-oss-120b-medium", stripModelThinkingSuffix("gpt-oss-120b-medium"))
+        assertEquals("gemini-pro-orchestrator-neon", stripModelThinkingSuffix("gemini-pro-orchestrator-neon"))
+
+        val models = listOf(
+            dev.keycode.app.data.ModelDescriptor(provider = "agy", id = "gemini-helium", name = "Gemini Helium"),
+            dev.keycode.app.data.ModelDescriptor(provider = "agy", id = "claude-opus-5-5", name = "Claude Opus 5.5"),
+        )
+        val matched = findMatchingModelDescriptor(models, provider = "agy", modelId = "gemini-helium-medium")
+        assertEquals("gemini-helium", matched?.id)
+        assertTrue(matchesModelSelection(models[0], "agy", "gemini-helium-high"))
+        org.junit.Assert.assertFalse(matchesModelSelection(models[1], "agy", "gemini-helium-high"))
+    }
 }

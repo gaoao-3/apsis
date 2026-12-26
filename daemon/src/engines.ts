@@ -420,7 +420,7 @@ export class EngineRouter {
 
   getAvailableThinkingLevels(threadId: string): readonly ThinkingLevel[] {
     const engine = this.engineFor(threadId);
-    if (engine === "agy") return this.isHubThread(threadId) && this.agyHub ? this.agyHub.getAvailableThinkingLevels() : this.agy.getAvailableThinkingLevels(threadId);
+    if (engine === "agy") return this.isHubThread(threadId) && this.agyHub ? this.agyHub.getAvailableThinkingLevels(threadId) : this.agy.getAvailableThinkingLevels(threadId);
     if (isCliHarness(engine)) return this.harness.getAvailableThinkingLevels(engine);
     return this.pi.getAvailableThinkingLevels(threadId);
   }
@@ -539,7 +539,7 @@ export class EngineRouter {
     if (this.isHubThread(input.threadId) && this.agyHub) {
       if (input.modelId) await this.agyHub.updateModel(input.threadId, input.modelId);
       if (input.thinkingLevel) await this.agyHub.updateThinking(input.threadId, input.thinkingLevel);
-      return { availableThinkingLevels: this.agyHub.getAvailableThinkingLevels() };
+      return { availableThinkingLevels: this.agyHub.getAvailableThinkingLevels(input.threadId) };
     }
     if (input.modelId) {
       await this.agy.updateModel(input.threadId, input.modelId);

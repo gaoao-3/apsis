@@ -27,7 +27,61 @@ export interface HubModelCatalogEntry {
 
 export const DEFAULT_FALLBACK_PLAN_MODEL = "MODEL_PLACEHOLDER_M537";
 
-const THINKING_SUFFIX_RE = /-(low|minimal|medium|high|xhigh|max)$/i;
+const THINKING_ORDER: readonly ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+const VALID_THINKING_SET = new Set<string>(THINKING_ORDER);
+const THINKING_SUFFIX_RE = /-(off|minimal|low|medium|high|xhigh|max)$/i;
+
+export function clampHubThinkingLevel(
+  requested: string | null | undefined,
+  available: readonly ThinkingLevel[],
+): ThinkingLevel | null {
+  if (available.length === 0) return null;
+  const normalized = requested?.trim().toLowerCase() ?? "";
+  if (normalized && available.includes(normalized as ThinkingLevel)) {
+    return normalized as ThinkingLevel;
+  }
+  const reqIdx = THINKING_ORDER.indexOf(normalized as ThinkingLevel);
+  if (reqIdx === -1) {
+    return available.includes("medium") ? "medium" : available[0]!;
+  }
+  for (let i = reqIdx + 1; i < THINKING_ORDER.length; i += 1) {
+    const candidate = THINKING_ORDER[i]!;
+    if (available.includes(candidate)) return candidate;
+  }
+  for (let i = reqIdx - 1; i >= 0; i -= 1) {
+    const candidate = THINKING_ORDER[i]!;
+    if (available.includes(candidate)) return candidate;
+  }
+  return available[0]!;
+}
+
+function inferThinkingLevelsWithoutCatalog(modelId: string | null | undefined): readonly ThinkingLevel[] {
+  const normalized = modelId?.trim().toLowerCase() ?? "";
+  if (!normalized) return ["low", "medium", "high", "xhigh"];
+  if (
+    normalized.startsWith("gpt-oss-") ||
+    normalized.includes("orchestrator") ||
+    /^claude-.*-4(?:-|$)/.test(normalized)
+  ) {
+    return [];
+  }
+  if (
+    normalized.startsWith("gemini-4-neon") ||
+    normalized.startsWith("gemini-helium") ||
+    normalized.startsWith("gemini-4-hydrogen")
+  ) {
+    return ["low", "medium", "high", "xhigh"];
+  }
+  return ["low", "medium", "high"];
+}
 
 function slugifyLabel(label: string): string {
   return label
@@ -116,8 +170,94 @@ export class HubModelTranslator {
     return this.entries;
   }
 
-  getAvailableThinkingLevels(): readonly ThinkingLevel[] {
-    return ["low", "medium", "high", "xhigh"];
+  getAvailableThinkingLevels(modelId?: string | null): readonly ThinkingLevel[] {
+    if (!modelId || !modelId.trim()) {
+      return ["low", "medium", "high", "xhigh"];
+    }
+    if (this.entries.length === 0) {
+      return inferThinkingLevelsWithoutCatalog(modelId);
+    }
+    const family = this.familyModelId(modelId);
+    if (!family) return inferThinkingLevelsWithoutCatalog(modelId);
+    const levels = new Set<ThinkingLevel>();
+    let matchedFamily = false;
+    for (const entry of this.entries) {
+      if (entry.family === family) {
+        matchedFamily = true;
+        if (entry.thinking && VALID_THINKING_SET.has(entry.thinking)) {
+          levels.add(entry.thinking as ThinkingLevel);
+        }
+      }
+    }
+    if (!matchedFamily) {
+      return inferThinkingLevelsWithoutCatalog(modelId);
+    }
+    return THINKING_ORDER.filter((lv) => levels.has(lv));
+  }
+
+  /** Returns the base family model ID without thinking suffix (e.g. "gemini-helium-medium" -> "gemini-helium"). */
+  familyModelId(requestedModelId?: string | null): string | null {
+    const trimmed = requestedModelId?.trim();
+    if (!trimmed) return null;
+    const byPm = this.byPlanModel.get(trimmed);
+    if (byPm) return byPm.family;
+    const byId = this.byModelId.get(trimmed);
+    if (byId) return byId.family;
+    const byFam = this.entries.find((e) => e.family === trimmed);
+    if (byFam) return byFam.family;
+    const stripped = trimmed.replace(THINKING_SUFFIX_RE, "");
+    if (stripped !== trimmed) {
+      const strippedFam = this.entries.find((e) => e.family === stripped);
+      if (strippedFam) return strippedFam.family;
+      if (this.entries.length === 0 && !trimmed.toLowerCase().startsWith("gpt-oss-")) {
+        return stripped;
+      }
+    }
+    return trimmed;
+  }
+
+  /** Extracts an explicit thinking tier encoded in a Hub slug or planModel enum key, if any. */
+  extractThinkingFromModelId(requestedModelId?: string | null): ThinkingLevel | null {
+    const trimmed = requestedModelId?.trim();
+    if (!trimmed) return null;
+    const byPm = this.byPlanModel.get(trimmed);
+    if (byPm) {
+      return byPm.thinking && VALID_THINKING_SET.has(byPm.thinking)
+        ? (byPm.thinking as ThinkingLevel)
+        : null;
+    }
+    const byId = this.byModelId.get(trimmed);
+    if (byId) {
+      return byId.thinking && VALID_THINKING_SET.has(byId.thinking)
+        ? (byId.thinking as ThinkingLevel)
+        : null;
+    }
+    if (this.entries.length === 0 && !trimmed.toLowerCase().startsWith("gpt-oss-")) {
+      const m = trimmed.match(THINKING_SUFFIX_RE);
+      const raw = m?.[1]?.toLowerCase() ?? "";
+      if (raw && VALID_THINKING_SET.has(raw)) return raw as ThinkingLevel;
+    }
+    return null;
+  }
+
+  private resolveFamilyPlanModel(
+    family: string,
+    thinkingLevel?: string | null,
+  ): string | null {
+    const byFamily = this.entries.filter((e) => e.family === family);
+    if (byFamily.length === 0) return null;
+    const supported = THINKING_ORDER.filter((lv) =>
+      byFamily.some((e) => e.thinking === lv),
+    );
+    if (supported.length > 0 && thinkingLevel) {
+      const clamped = clampHubThinkingLevel(thinkingLevel, supported);
+      if (clamped) {
+        const matched = byFamily.find((e) => e.thinking === clamped);
+        if (matched) return matched.planModel;
+      }
+    }
+    const medium = byFamily.find((e) => e.thinking === "medium");
+    return (medium ?? byFamily[0]!).planModel;
   }
 
   /** Resolve to a valid `planModel` enum string accepted by the hub. */
@@ -125,42 +265,61 @@ export class HubModelTranslator {
     requestedModelId?: string | null,
     thinkingLevel?: string | null,
   ): string {
+    const normalizedThinking = thinkingLevel?.trim().toLowerCase() || null;
+
     if (requestedModelId) {
-      // Direct enum key match.
-      if (this.byPlanModel.has(requestedModelId)) return requestedModelId;
+      const trimmed = requestedModelId.trim();
 
-      // Exact hub modelId slug match.
-      const exact = this.byModelId.get(requestedModelId);
-      if (exact) return exact.planModel;
-
-      // Family + thinking suffix composition (e.g. "gemini-4-neon" + "high" -> gemini-4-neon-high).
-      const combinedId =
-        thinkingLevel && !THINKING_SUFFIX_RE.test(requestedModelId)
-          ? `${requestedModelId}-${thinkingLevel}`
-          : null;
-      if (combinedId) {
-        const byCombo = this.byModelId.get(combinedId);
-        if (byCombo) return byCombo.planModel;
+      // Direct enum key match: honor explicit thinkingLevel override when the family has thinking tiers.
+      const byPm = this.byPlanModel.get(trimmed);
+      if (byPm) {
+        if (normalizedThinking && byPm.thinking !== null) {
+          const overridden = this.resolveFamilyPlanModel(byPm.family, normalizedThinking);
+          if (overridden) return overridden;
+        }
+        return trimmed;
       }
 
-      // Family match within catalog.
-      const byFamily = this.entries.filter(
-        (e) => e.family === requestedModelId || e.modelId.startsWith(`${requestedModelId}-`),
+      // Exact hub modelId slug match: when no explicit thinkingLevel is given, return the exact slug;
+      // when an explicit thinkingLevel IS provided (e.g. legacy suffixed thread.modelId="gemini-helium-medium"
+      // with thinkingLevel="high"), override the family's thinking tier so thinking switches take effect.
+      const exact = this.byModelId.get(trimmed);
+      if (exact) {
+        if (normalizedThinking && exact.thinking !== null) {
+          const overridden = this.resolveFamilyPlanModel(exact.family, normalizedThinking);
+          if (overridden) return overridden;
+        }
+        return exact.planModel;
+      }
+
+      // Family + thinking suffix composition (e.g. "gemini-4-neon" + "high" -> gemini-4-neon-high).
+      const familyBase = trimmed.replace(THINKING_SUFFIX_RE, "");
+      const fromFamily = this.resolveFamilyPlanModel(
+        familyBase,
+        normalizedThinking ?? (THINKING_SUFFIX_RE.exec(trimmed)?.[1]?.toLowerCase() || null),
       );
-      if (byFamily.length > 0) {
-        const withThinking = thinkingLevel
-          ? byFamily.find((e) => e.thinking === thinkingLevel)
-          : undefined;
-        return (withThinking ?? byFamily[0]!).planModel;
+      if (fromFamily) return fromFamily;
+
+      // Prefix family match within catalog.
+      const byPrefix = this.entries.filter((e) => e.modelId.startsWith(`${trimmed}-`));
+      if (byPrefix.length > 0) {
+        const overridden = this.resolveFamilyPlanModel(byPrefix[0]!.family, normalizedThinking);
+        if (overridden) return overridden;
       }
 
       // Case-insensitive label / slug fragment match (e.g. "claude-sonnet-5-5").
-      const lower = requestedModelId.toLowerCase();
+      const lower = trimmed.toLowerCase();
       const fuzzy = this.entries.find((e) =>
         e.modelId.toLowerCase().includes(lower) ||
         slugifyLabel(e.name).includes(lower),
       );
-      if (fuzzy) return fuzzy.planModel;
+      if (fuzzy) {
+        if (normalizedThinking && fuzzy.thinking !== null) {
+          const overridden = this.resolveFamilyPlanModel(fuzzy.family, normalizedThinking);
+          if (overridden) return overridden;
+        }
+        return fuzzy.planModel;
+      }
     }
 
     return (

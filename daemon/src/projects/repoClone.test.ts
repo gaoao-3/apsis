@@ -54,9 +54,9 @@ test("cloneRepositoryIntoWorkspace injects scoped auth header, scrubs secrets on
         exec: mockExec,
         vcsProviders: {
           loadSettings: () => ({
-            github: { enabled: true },
-            gitlab: { enabled: true, host: "https://gitlab.example.com" },
-            forgejo: { enabled: false },
+            github: { enabled: true, host: null, token: null },
+            gitlab: { enabled: true, host: "https://gitlab.example.com", token: null },
+            forgejo: { enabled: false, host: null, token: null },
           }),
           getEffectiveToken: (id) => (id === "gitlab" ? "glpat-secret-123" : null),
         },
@@ -91,9 +91,9 @@ test("cloneRepositoryIntoWorkspace injects scoped auth header, scrubs secrets on
             },
             vcsProviders: {
               loadSettings: () => ({
-                github: { enabled: true },
-                gitlab: { enabled: true, host: "https://gitlab.example.com" },
-                forgejo: { enabled: false },
+                github: { enabled: true, host: null, token: null },
+                gitlab: { enabled: true, host: "https://gitlab.example.com", token: null },
+                forgejo: { enabled: false, host: null, token: null },
               }),
               getEffectiveToken: () => "glpat-secret-123",
             },

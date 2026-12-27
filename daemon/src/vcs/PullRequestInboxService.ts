@@ -115,7 +115,7 @@ export class PullRequestInboxService {
   private readonly fallbackGithub: Pick<
     GitHubService,
     "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr"
-  >;
+  > & Partial<Pick<GitHubService, "postPrComment">>;
   private readonly router: VcsAdapterRouter | null;
   private readonly cache = new Map<"open" | "all", InboxCacheEntry>();
   private readonly branchBadgeIndex = new Map<string, ThreadPrBadge>();
@@ -124,7 +124,8 @@ export class PullRequestInboxService {
 
   constructor(
     db: KeyCodeDatabase,
-    github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr">,
+    github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr"> &
+      Partial<Pick<GitHubService, "postPrComment">>,
     router?: VcsAdapterRouter,
   ) {
     this.db = db;
@@ -434,6 +435,9 @@ export class PullRequestInboxService {
         throw new Error(`${match.providerId} 暂不支持发表 PR 评论`);
       }
       return match.adapter.postPrComment(match.ctx, prNumber, body);
+    }
+    if (!this.fallbackGithub.postPrComment) {
+      throw new Error("当前模式不支持发表 PR 评论");
     }
     return this.fallbackGithub.postPrComment(project.rootPath, prNumber, body);
   }

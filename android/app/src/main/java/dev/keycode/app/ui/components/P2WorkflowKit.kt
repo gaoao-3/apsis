@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1201,6 +1202,34 @@ private fun GitSyncPill(
     }
 }
 
+/**
+ * Wave P9-2：按关键词筛选 Git 分支（命中时将当前分支置顶，大小写不敏感）。
+ */
+internal fun filterGitBranches(
+    branches: List<String>,
+    query: String,
+    currentBranch: String?,
+): List<String> {
+    val q = query.trim().lowercase()
+    val matched = if (q.isEmpty()) branches else branches.filter { it.lowercase().contains(q) }
+    if (currentBranch.isNullOrBlank()) return matched
+    return matched.sortedByDescending { it == currentBranch }
+}
+
+/**
+ * Wave P9-2：判断是否为可安全删除的本地分支（排除当前分支、HEAD 及远端引用）。
+ */
+internal fun isDeletableLocalBranch(
+    branch: String,
+    currentBranch: String?,
+): Boolean {
+    val clean = branch.trim()
+    if (clean.isEmpty() || clean == "HEAD") return false
+    if (clean == currentBranch) return false
+    if (clean.startsWith("origin/") || clean.startsWith("remotes/")) return false
+    return true
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GitBranchSheet(
@@ -1208,12 +1237,19 @@ fun GitBranchSheet(
     branches: List<String>,
     busy: Boolean,
     onCheckout: (branch: String, create: Boolean) -> Unit,
+    onDeleteBranch: ((branch: String, force: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
     var newBranch by remember { mutableStateOf("") }
+    var filterQuery by remember { mutableStateOf("") }
+    var pendingDeleteBranch by remember { mutableStateOf<String?>(null) }
+    var forceDelete by remember { mutableStateOf(false) }
+    val filteredBranches = remember(branches, filterQuery, currentBranch) {
+        filterGitBranches(branches, filterQuery, currentBranch)
+    }
 
     ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -1224,10 +1260,10 @@ fun GitBranchSheet(
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "切换或新建分支",
+                text = "切换、新建或清理分支 (${branches.size})",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             )
             Row(
@@ -1239,7 +1275,7 @@ fun GitBranchSheet(
                     value = newBranch,
                     onValueChange = { newBranch = it },
                     label = { Text("新建分支名") },
-                    placeholder = { Text("例如 feat/p2-sync") },
+                    placeholder = { Text("例如 feat/p9-sync") },
                     singleLine = true,
                     keyboardOptions =
                         KeyboardOptions(
@@ -1255,13 +1291,39 @@ fun GitBranchSheet(
                     Text("新建")
                 }
             }
+            OutlinedTextField(
+                value = filterQuery,
+                onValueChange = { filterQuery = it },
+                placeholder = { Text("筛选分支…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (filterQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { filterQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             HorizontalDivider(color = palette.border)
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(branches, key = { _, it -> it }) { idx, b ->
+                if (filteredBranches.isEmpty()) {
+                    item {
+                        Text(
+                            text = "未找到匹配「$filterQuery」的分支",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+                itemsIndexed(filteredBranches, key = { _, it -> it }) { idx, b ->
                     val isCurrent = b == currentBranch
+                    val canDelete = onDeleteBranch != null && isDeletableLocalBranch(b, currentBranch)
                     val rowReveal = rememberRevealProgress(key = b, delayMs = idx.coerceAtMost(5) * 22)
                     Row(
                         modifier =
@@ -1272,7 +1334,7 @@ fun GitBranchSheet(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isCurrent) palette.accentSoft else palette.cardAlt)
                                 .clickable(enabled = !busy && !isCurrent) { onCheckout(b, false) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(start = 12.dp, end = if (canDelete) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1284,6 +1346,9 @@ fun GitBranchSheet(
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                 ),
                             color = if (isCurrent) palette.accent else palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         if (isCurrent) {
                             Text(
@@ -1291,11 +1356,67 @@ fun GitBranchSheet(
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = palette.accent,
                             )
+                        } else if (canDelete) {
+                            IconButton(
+                                enabled = !busy,
+                                onClick = {
+                                    forceDelete = false
+                                    pendingDeleteBranch = b
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除分支 $b",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteBranch?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBranch = null },
+            title = { Text("删除本地分支") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "确认删除本地分支「$target」？默认执行安全删除（git branch -d），仅允许删除已合并分支。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "强制删除未合并分支 (-D)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (forceDelete) palette.danger else palette.foreground,
+                        )
+                        Switch(checked = forceDelete, onCheckedChange = { forceDelete = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val isForce = forceDelete
+                        pendingDeleteBranch = null
+                        onDeleteBranch?.invoke(target, isForce)
+                    },
+                ) { Text(if (forceDelete) "强制删除" else "确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBranch = null }) { Text("取消") }
+            },
+        )
     }
 }
 

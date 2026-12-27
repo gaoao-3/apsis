@@ -2,6 +2,7 @@ import type {
   GitHubCreatePrResult,
   GitHubMergePrResult,
   GitHubPrChecksSummary,
+  GitHubPrCommentItem,
   GitHubPrFileItem,
   GitHubPrFilesResponse,
   GitHubPrItem,
@@ -221,10 +222,30 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
   async getPullRequestFiles(ctx: VcsAdapterContext, prNumber: number): Promise<GitHubPrFilesResponse> {
     const repo = this.buildRepoMeta(ctx);
     const encodedProject = encodeURIComponent(ctx.remote.repoPath);
-    const raw = await this.requestJson<Record<string, unknown>>(
-      ctx,
-      `/projects/${encodedProject}/merge_requests/${prNumber}/changes`,
-    );
+    const [raw, rawNotes] = await Promise.all([
+      this.requestJson<Record<string, unknown>>(
+        ctx,
+        `/projects/${encodedProject}/merge_requests/${prNumber}/changes`,
+      ),
+      this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodedProject}/merge_requests/${prNumber}/notes?per_page=50&sort=asc`,
+      ).catch(() => []),
+    ]);
+    const comments: GitHubPrCommentItem[] = (Array.isArray(rawNotes) ? rawNotes : [])
+      .filter((n) => n && n.system !== true && typeof n.body === "string" && n.body.trim().length > 0)
+      .slice(-50)
+      .map((n, idx) => {
+        const authorObj = n.author && typeof n.author === "object" ? (n.author as Record<string, unknown>) : null;
+        return {
+          id: String(n.id ?? `gl-n-${idx}`),
+          author: String(authorObj?.username ?? authorObj?.name ?? "member"),
+          body: String(n.body ?? "").trim().slice(0, 4_000),
+          createdAt: String(n.created_at ?? ""),
+          url: null,
+          reviewState: null,
+        };
+      });
     const mappedPr = mapGitLabMr(raw);
     const headSha = mappedPr.headSha ?? String(raw.sha ?? "").trim();
     const rawChanges = Array.isArray(raw.changes) ? (raw.changes as Array<Record<string, unknown>>) : [];
@@ -267,6 +288,7 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
       },
       headSha,
       files,
+      comments,
       fetchedAt: new Date().toISOString(),
     };
   }

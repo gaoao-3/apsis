@@ -467,3 +467,72 @@ test("GitLab and Forgejo adapters support submitPrReview and updateIssueState", 
   const fjClosed = await fj.updateIssueState(fjCtx, 15, "closed");
   assert.equal(fjClosed.state, "CLOSED");
 });
+
+test("GitLab and Forgejo getPullRequestFiles include PR discussion comments filtering system notes", async () => {
+  const glFetch: VcsFetchFn = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/merge_requests/19/changes")) {
+      return jsonResponse({
+        iid: 19,
+        title: "feat: discussion",
+        description: "MR description body",
+        state: "opened",
+        source_branch: "feat/d",
+        target_branch: "main",
+        sha: "abc123",
+        author: { username: "hina" },
+        changes: [{ new_path: "a.ts", diff: "@@ -1 +1 @@\n-old\n+new\n" }],
+      });
+    }
+    if (url.includes("/merge_requests/19/notes")) {
+      return jsonResponse([
+        { id: 1, system: true, body: "added 1 commit", author: { username: "bot" }, created_at: "2026-12-27T10:00:00Z" },
+        { id: 2, system: false, body: "Looks clean!", author: { username: "alice" }, created_at: "2026-12-27T11:00:00Z" },
+      ]);
+    }
+    throw new Error(`Unexpected GL P9 URL: ${url}`);
+  };
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+  });
+  const glCtx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+  const glDetail = await gl.getPullRequestFiles(glCtx, 19);
+  assert.equal(glDetail.comments?.length, 1);
+  assert.equal(glDetail.comments?.[0]?.author, "alice");
+  assert.equal(glDetail.comments?.[0]?.body, "Looks clean!");
+
+  const fjFetch: VcsFetchFn = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/pulls/11")) {
+      return jsonResponse({
+        number: 11,
+        title: "feat: fj discussion",
+        body: "PR body",
+        state: "open",
+        head: { ref: "feat/x", sha: "def456" },
+        base: { ref: "main" },
+        user: { login: "hina" },
+      });
+    }
+    if (url.includes("/pulls/11/files")) {
+      return jsonResponse([{ filename: "b.ts", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n+x" }]);
+    }
+    if (url.includes("/issues/11/comments")) {
+      return jsonResponse([
+        { id: 9, body: "Nice patch", user: { login: "bob" }, created_at: "2026-12-27T12:00:00Z", html_url: "https://codeberg.org/c/9" },
+      ]);
+    }
+    throw new Error(`Unexpected FJ P9 URL: ${url}`);
+  };
+  const fj = new ForgejoVcsAdapter({
+    resolveToken: () => "fj-tok",
+    resolveHost: () => "https://codeberg.org",
+    fetchFn: fjFetch,
+  });
+  const fjCtx = { cwd: "/tmp/fj", remote: parseGitRemoteUrl("https://codeberg.org/hina/demo.git")! };
+  const fjDetail = await fj.getPullRequestFiles(fjCtx, 11);
+  assert.equal(fjDetail.comments?.length, 1);
+  assert.equal(fjDetail.comments?.[0]?.author, "bob");
+});

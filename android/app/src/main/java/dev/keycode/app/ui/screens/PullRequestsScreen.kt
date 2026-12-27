@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,11 +84,13 @@ import dev.keycode.app.data.IssueDetailResponse
 import dev.keycode.app.data.IssueInboxItem
 import dev.keycode.app.data.IssueInboxResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.PullRequestCommentItem
 import dev.keycode.app.data.PullRequestFilesDetailResponse
 import dev.keycode.app.data.PullRequestInboxItem
 import dev.keycode.app.data.PullRequestInboxResponse
 import dev.keycode.app.data.PullRequestReviewFileItem
 import dev.keycode.app.ui.components.LocalProjectFaviconAuth
+import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.components.ProjectAvatarBadge
 import dev.keycode.app.ui.components.ProjectFaviconAuth
 import dev.keycode.app.ui.components.formatRelativeShort
@@ -260,6 +263,9 @@ fun PullRequestsScreen(
     var prCommentDraft by remember { mutableStateOf("") }
     var postingPrComment by remember { mutableStateOf(false) }
     var reviewFileFilter by remember { mutableStateOf(PrReviewFileFilter.ALL) }
+    var prDetailTab by remember { mutableStateOf("files") } // "files" | "discussion"
+    var prQuickReplyDraft by remember { mutableStateOf("") }
+    var sendingPrQuickReply by remember { mutableStateOf(false) }
 
     val activeCreds = store.currentCreds()
     val faviconAuth = remember(activeCreds?.baseUrl, activeCreds?.accessToken) {
@@ -297,6 +303,8 @@ fun PullRequestsScreen(
         expandedFiles.clear()
         reviewNotes.clear()
         reviewFileFilter = PrReviewFileFilter.ALL
+        prDetailTab = "files"
+        prQuickReplyDraft = ""
         scope.launch {
             detailLoading = true
             val creds = store.currentCreds()
@@ -683,6 +691,239 @@ fun PullRequestsScreen(
                             val anyFileExpanded = displayedFiles.any { expandedFiles[it.path] == true }
                             val highlightColors = rememberHighlightColors(palette)
 
+                            // Wave P9-1: PR 详情 2-Segment 切换（变更文件 | 讨论与说明）
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.well)
+                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    "files" to "变更文件 (${detail.files.size})",
+                                    "discussion" to "讨论与说明 (${detail.comments.size})",
+                                ).forEach { (tabKey, tabLabel) ->
+                                    val active = prDetailTab == tabKey
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (active) palette.card else Color.Transparent)
+                                            .border(
+                                                0.75.dp,
+                                                if (active) palette.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                                RoundedCornerShape(9.dp),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                prDetailTab = tabKey
+                                            }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = tabLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            ),
+                                            color = if (active) palette.foreground else palette.mutedText,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+
+                            if (prDetailTab == "discussion") {
+                                LazyColumn(
+                                    modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    item(key = "pr-description-card") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(palette.card)
+                                                .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = "PR 说明",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.mutedText,
+                                                )
+                                                if (detail.pr.author.isNotBlank()) {
+                                                    Text(
+                                                        text = "@${detail.pr.author}",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = palette.secondaryText,
+                                                    )
+                                                }
+                                            }
+                                            if (detail.pr.body.isNotBlank()) {
+                                                MarkdownView(text = detail.pr.body)
+                                            } else {
+                                                Text(
+                                                    text = "（该 PR 暂无正文说明）",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.mutedText,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    item(key = "pr-comments-header") {
+                                        Text(
+                                            text = "审阅与讨论 (${detail.comments.size})",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.secondaryText,
+                                            modifier = Modifier.padding(horizontal = 2.dp),
+                                        )
+                                    }
+
+                                    if (detail.comments.isEmpty()) {
+                                        item(key = "pr-comments-empty") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(palette.card)
+                                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                                    .padding(18.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "暂无审阅评论，可以在下方直接回复。",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.mutedText,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        items(detail.comments, key = { it.id.ifBlank { "${it.author}:${it.createdAt}" } }) { comment ->
+                                            val reviewBadge = when (comment.reviewState?.uppercase()) {
+                                                "APPROVED" -> "已批准" to emeraldTint
+                                                "CHANGES_REQUESTED" -> "请求修改" to coralTint
+                                                "COMMENTED" -> "审阅评论" to violetTint
+                                                else -> null
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(palette.card)
+                                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "@${comment.author.ifBlank { "member" }}",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = palette.foreground,
+                                                    )
+                                                    reviewBadge?.let { (lbl, tint) ->
+                                                        Text(
+                                                            text = lbl,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                                            color = tint,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(5.dp))
+                                                                .background(tint.copy(alpha = 0.14f))
+                                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.weight(1f))
+                                                    if (comment.createdAt.isNotBlank()) {
+                                                        Text(
+                                                            text = formatRelativeShort(comment.createdAt),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = palette.mutedText,
+                                                        )
+                                                    }
+                                                }
+                                                if (comment.body.isNotBlank()) {
+                                                    MarkdownView(text = comment.body)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    item(key = "pr-inline-reply-box") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(palette.card)
+                                                .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                                .padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = prQuickReplyDraft,
+                                                onValueChange = { prQuickReplyDraft = it },
+                                                enabled = !sendingPrQuickReply,
+                                                placeholder = { Text("回复 PR 讨论…", style = MaterialTheme.typography.bodySmall) },
+                                                maxLines = 4,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                enabled = !sendingPrQuickReply && prQuickReplyDraft.isNotBlank(),
+                                                onClick = {
+                                                    val bodyText = prQuickReplyDraft.trim()
+                                                    if (bodyText.isEmpty()) return@IconButton
+                                                    sendingPrQuickReply = true
+                                                    scope.launch {
+                                                        val creds = store.currentCreds()
+                                                        if (creds != null) {
+                                                            runCatching {
+                                                                store.api.postPullRequestComment(creds, detail.projectId, detail.pr.number, bodyText)
+                                                            }.onSuccess { res ->
+                                                                val appended = PullRequestCommentItem(
+                                                                    id = res.comment.id,
+                                                                    author = res.comment.author,
+                                                                    body = res.comment.body,
+                                                                    createdAt = res.comment.createdAt,
+                                                                    url = res.comment.url,
+                                                                )
+                                                                detailResp = detail.copy(comments = detail.comments + appended)
+                                                                prQuickReplyDraft = ""
+                                                                Toast.makeText(context, "评论已发表到 ${formatVcsProviderLabel(detail.provider)}", Toast.LENGTH_SHORT).show()
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "发表评论失败", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                        sendingPrQuickReply = false
+                                                    }
+                                                },
+                                            ) {
+                                                if (sendingPrQuickReply) {
+                                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                                } else {
+                                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送评论", tint = palette.accent)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item { Spacer(Modifier.height(12.dp)) }
+                                }
+                            } else {
                             LazyColumn(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -1092,6 +1333,7 @@ fun PullRequestsScreen(
                                 }
                                 item { Spacer(Modifier.height(12.dp)) }
                             }
+                            } // end if prDetailTab == "discussion" else
 
                             // Bottom Action Bar: Send to Agent for Fix/Review
                             Surface(

@@ -1,6 +1,7 @@
 import type {
   GitHubCreatePrResult,
   GitHubMergePrResult,
+  GitHubPrCommentItem,
   GitHubPrFileItem,
   GitHubPrFilesResponse,
   GitHubPrItem,
@@ -199,13 +200,31 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
   async getPullRequestFiles(ctx: VcsAdapterContext, prNumber: number): Promise<GitHubPrFilesResponse> {
     const repo = this.buildRepoMeta(ctx);
     const { owner, repo: repoSlug } = this.splitOwnerRepo(ctx);
-    const [rawPr, rawFiles] = await Promise.all([
+    const [rawPr, rawFiles, rawComments] = await Promise.all([
       this.requestJson<Record<string, unknown>>(ctx, `/repos/${owner}/${repoSlug}/pulls/${prNumber}`),
       this.requestJson<Array<Record<string, unknown>>>(
         ctx,
         `/repos/${owner}/${repoSlug}/pulls/${prNumber}/files?limit=100`,
       ),
+      this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/repos/${owner}/${repoSlug}/issues/${prNumber}/comments?limit=50`,
+      ).catch(() => []),
     ]);
+    const comments: GitHubPrCommentItem[] = (Array.isArray(rawComments) ? rawComments : [])
+      .filter((c) => c && typeof c.body === "string" && c.body.trim().length > 0)
+      .slice(-50)
+      .map((c, idx) => {
+        const u = c.user && typeof c.user === "object" ? (c.user as Record<string, unknown>) : null;
+        return {
+          id: String(c.id ?? `fj-c-${idx}`),
+          author: String(u?.login ?? u?.username ?? "member"),
+          body: String(c.body ?? "").trim().slice(0, 4_000),
+          createdAt: String(c.created_at ?? ""),
+          url: typeof c.html_url === "string" ? c.html_url : null,
+          reviewState: null,
+        };
+      });
     const mappedPr = mapForgejoPr(rawPr);
     const headSha = mappedPr.headSha ?? "";
     const MAX_PATCH_CHARS = 60_000;
@@ -231,6 +250,7 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
       },
       headSha,
       files,
+      comments,
       fetchedAt: new Date().toISOString(),
     };
   }

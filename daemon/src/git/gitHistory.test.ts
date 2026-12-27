@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { getGitCommitDiff, getGitCommitLog } from "./GitService.ts";
+import { deleteBranch, getGitCommitDiff, getGitCommitLog } from "./GitService.ts";
 
 function git(cwd: string, args: string[]) {
   execFileSync("git", args, {
@@ -66,6 +66,43 @@ test("getGitCommitLog and getGitCommitDiff return commit stats, refs, and file d
     // Rejects injection / invalid hashes
     await assert.rejects(() => getGitCommitDiff(dir, "--help"), /无效的提交哈希/);
     await assert.rejects(() => getGitCommitDiff(dir, "HEAD;rm"), /无效的提交哈希/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deleteBranch rejects current/remote/unsafe refs and enforces force flag on unmerged branches", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-git-branch-del-"));
+  try {
+    git(dir, ["init", "-b", "main"]);
+    fs.writeFileSync(path.join(dir, "a.txt"), "base\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "init"]);
+
+    git(dir, ["checkout", "-b", "feat/merged"]);
+    git(dir, ["checkout", "main"]);
+    git(dir, ["checkout", "-b", "feat/unmerged"]);
+    fs.writeFileSync(path.join(dir, "b.txt"), "wip\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "wip"]);
+    git(dir, ["checkout", "main"]);
+
+    const curErr = await deleteBranch({ cwd: dir, branch: "main" });
+    assert.equal(curErr.ok, false);
+    const remoteErr = await deleteBranch({ cwd: dir, branch: "origin/main" });
+    assert.equal(remoteErr.ok, false);
+    const flagErr = await deleteBranch({ cwd: dir, branch: "--all" });
+    assert.equal(flagErr.ok, false);
+
+    const mergedOk = await deleteBranch({ cwd: dir, branch: "feat/merged" });
+    assert.equal(mergedOk.ok, true);
+
+    const unmergedBlocked = await deleteBranch({ cwd: dir, branch: "feat/unmerged" });
+    assert.equal(unmergedBlocked.ok, false);
+    assert.equal("unmerged" in unmergedBlocked && unmergedBlocked.unmerged, true);
+
+    const forceOk = await deleteBranch({ cwd: dir, branch: "feat/unmerged", force: true });
+    assert.equal(forceOk.ok, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -2117,6 +2117,25 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun gitDeleteBranch(
+        creds: ConnectionCredentials,
+        threadId: String,
+        branch: String,
+        force: Boolean = false,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("branch", JsonPrimitive(branch.trim()))
+            if (force) put("force", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/threads/$threadId/git/branches",
+            body.toString(),
+        )
+    }
+
     suspend fun gitPull(
         creds: ConnectionCredentials,
         threadId: String,

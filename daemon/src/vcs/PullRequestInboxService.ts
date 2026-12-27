@@ -1,6 +1,7 @@
 import type { KeyCodeDatabase } from "../db.ts";
 import type {
   GitHubPrChecksSummary,
+  GitHubPrCommentItem,
   GitHubPrFileItem,
   GitHubPrItem,
   GitHubService,
@@ -78,6 +79,7 @@ export interface PullRequestFilesDetailResponse {
   readonly viewedCount: number;
   readonly linkedThreadId: string | null;
   readonly files: readonly PullRequestReviewFileItem[];
+  readonly comments: readonly GitHubPrCommentItem[];
   readonly fetchedAt: string;
 }
 
@@ -385,6 +387,7 @@ export class PullRequestInboxService {
       viewedCount: files.filter((f) => f.viewed && !f.staleSinceViewed).length,
       linkedThreadId: this.findLinkedThreadId(threads, project.id, raw.pr.headRefName),
       files,
+      comments: raw.comments ?? [],
       fetchedAt: raw.fetchedAt,
     };
   }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddComment
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +75,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +122,16 @@ internal fun buildFileReferenceDraft(
         prev.endsWith("\n") -> "$prev$addition "
         else -> "$prev\n$addition "
     }
+}
+
+/**
+ * Wave P9-3：解析跳转行号输入（兼容 "42"、"L42"、":42"），并校验在 1..totalLines 范围内。
+ */
+internal fun parseJumpLineNumber(raw: String, totalLines: Int): Int? {
+    if (totalLines <= 0) return null
+    val clean = raw.trim().removePrefix(":").removePrefix("L").removePrefix("l").trim()
+    val parsed = clean.toIntOrNull() ?: return null
+    return parsed.takeIf { it in 1..totalLines }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -561,6 +575,13 @@ fun WorkspaceFilesScreen(
                         downloading = downloadingFile,
                         onDownload = { savePreviewFileToDownloads(curPreview) },
                         onShare = { sharePreviewFile(curPreview) },
+                        onQuoteLine = { lineNum, lineText ->
+                            quoteFileToChat(curPreview.relativePath, lineNum, lineText)
+                        },
+                        onCopyLine = { lineNum, lineText ->
+                            clipboard.setText(AnnotatedString(lineText))
+                            Toast.makeText(context, "已复制第 $lineNum 行", Toast.LENGTH_SHORT).show()
+                        },
                         onImportThemePack = if (isThemePackArchiveName(curPreview.name)) {
                             { importPreviewThemePack(curPreview) }
                         } else {
@@ -1266,6 +1287,8 @@ private fun FileCodePreviewPane(
     downloading: Boolean,
     onDownload: () -> Unit,
     onShare: () -> Unit,
+    onQuoteLine: ((lineNumber: Int, lineText: String) -> Unit)? = null,
+    onCopyLine: ((lineNumber: Int, lineText: String) -> Unit)? = null,
     onImportThemePack: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1345,6 +1368,9 @@ private fun FileCodePreviewPane(
     val listState = rememberLazyListState()
     val sharedHScroll = rememberScrollState()
     val gutterChars = remember(lines.size) { maxOf(3, lines.size.toString().length) }
+    val previewScope = rememberCoroutineScope()
+    var activeLine by remember(file.relativePath, highlightLine) { mutableStateOf(highlightLine) }
+    var showJumpLineDialog by remember(file.relativePath) { mutableStateOf(false) }
 
     LaunchedEffect(file.relativePath, highlightLine) {
         if (highlightLine != null && highlightLine in 1..lines.size) {
@@ -1352,48 +1378,65 @@ private fun FileCodePreviewPane(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (file.truncated || highlightLine != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.well.copy(alpha = 0.72f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Text(
                 text = buildString {
-                    append("■ ")
-                    if (file.truncated) {
-                        append("前 512 KB · ${lines.size} LINES")
-                    } else {
-                        append("${file.name} · ${lines.size} LINES · ${formatBytes(file.sizeBytes)}")
-                    }
-                    if (highlightLine != null) append(" · L$highlightLine")
+                    append(if (file.truncated) "前 512 KB · " else "")
+                    append("${lines.size} 行 · ${formatBytes(file.sizeBytes)}")
+                    if (activeLine != null) append(" · L$activeLine")
                 },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "跳行",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = codeFont,
                     fontWeight = FontWeight.Bold,
                 ),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                color = palette.accent,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .clip(CircleShape)
+                    .background(palette.accentSoft)
+                    .clickable { showJumpLineDialog = true }
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
             )
         }
 
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = if (activeLine != null) 72.dp else 12.dp),
         ) {
             itemsIndexed(lines) { idx, line ->
                 val lineNum = idx + 1
-                val isTarget = highlightLine != null && lineNum == highlightLine
+                val isTarget = activeLine != null && lineNum == activeLine
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             if (isTarget) palette.accent.copy(alpha = 0.16f) else Color.Transparent,
                         )
+                        .clickable {
+                            activeLine = if (activeLine == lineNum) null else lineNum
+                        }
                         .padding(vertical = 1.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
@@ -1441,6 +1484,104 @@ private fun FileCodePreviewPane(
                 }
             }
         }
+    }
+
+    // Wave P9-3: 点击任意代码行后底部浮出快捷引用/复制栏
+    val selectedNum = activeLine
+    if (selectedNum != null && selectedNum in 1..lines.size && (onQuoteLine != null || onCopyLine != null)) {
+        val selectedText = lines[selectedNum - 1]
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.card.copy(alpha = 0.96f))
+                .border(0.75.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "L$selectedNum",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
+                color = palette.accent,
+            )
+            if (onQuoteLine != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
+                        .clickable { onQuoteLine(selectedNum, selectedText) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.AddComment, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "引用此行",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                    )
+                }
+            }
+            if (onCopyLine != null) {
+                Text(
+                    text = "复制",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = palette.foreground,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.well)
+                        .clickable { onCopyLine(selectedNum, selectedText) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "取消选中行",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable { activeLine = null },
+            )
+        }
+    }
+    } // end Box
+
+    if (showJumpLineDialog) {
+        var lineInput by remember(showJumpLineDialog) { mutableStateOf(activeLine?.toString().orEmpty()) }
+        val parsedLine = parseJumpLineNumber(lineInput, lines.size)
+        AlertDialog(
+            onDismissRequest = { showJumpLineDialog = false },
+            title = { Text("跳转到指定行") },
+            text = {
+                OutlinedTextField(
+                    value = lineInput,
+                    onValueChange = { lineInput = it },
+                    singleLine = true,
+                    label = { Text("行号 (1–${lines.size})") },
+                    placeholder = { Text("例如 42 或 L42") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = parsedLine != null,
+                    onClick = {
+                        val target = parsedLine ?: return@Button
+                        showJumpLineDialog = false
+                        activeLine = target
+                        previewScope.launch {
+                            listState.animateScrollToItem((target - 4).coerceAtLeast(0))
+                        }
+                    },
+                ) { Text("跳转") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpLineDialog = false }) { Text("取消") }
+            },
+        )
     }
 }
 

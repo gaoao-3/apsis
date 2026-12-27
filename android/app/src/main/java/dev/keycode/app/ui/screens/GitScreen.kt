@@ -1440,7 +1440,7 @@ fun GitScreen(
         GitBranchSheet(
             currentBranch = status.branch,
             branches = statusResp?.branches.orEmpty(),
-            busy = syncBusyAction == "checkout",
+            busy = syncBusyAction == "checkout" || syncBusyAction == "delete-branch",
             onCheckout = { targetBranch, createNew ->
                 val creds = store.currentCreds() ?: return@GitBranchSheet
                 syncBusyAction = "checkout"
@@ -1452,6 +1452,19 @@ fun GitScreen(
                             refresh()
                         }
                         .onFailure { Toast.makeText(context, it.message ?: "切换分支失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onDeleteBranch = { targetBranch, force ->
+                val creds = store.currentCreds() ?: return@GitBranchSheet
+                syncBusyAction = "delete-branch"
+                scope.launch {
+                    runCatching { store.api.gitDeleteBranch(creds, threadId, targetBranch, force = force) }
+                        .onSuccess {
+                            Toast.makeText(context, "已删除分支 $targetBranch", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "删除分支失败", Toast.LENGTH_LONG).show() }
                     syncBusyAction = null
                 }
             },

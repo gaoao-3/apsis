@@ -74,6 +74,15 @@ export interface GitHubPrFileItem {
   readonly truncated: boolean;
 }
 
+export interface GitHubPrCommentItem {
+  readonly id: string;
+  readonly author: string;
+  readonly body: string;
+  readonly createdAt: string;
+  readonly url?: string | null;
+  readonly reviewState?: string | null;
+}
+
 export interface GitHubPrFilesResponse {
   readonly repo: {
     readonly nameWithOwner: string;
@@ -83,6 +92,7 @@ export interface GitHubPrFilesResponse {
   readonly pr: GitHubPrItem & { readonly body: string };
   readonly headSha: string;
   readonly files: readonly GitHubPrFileItem[];
+  readonly comments?: readonly GitHubPrCommentItem[];
   readonly fetchedAt: string;
 }
 
@@ -665,7 +675,7 @@ export class GitHubService {
             "view",
             String(prNumber),
             "--json",
-            "number,title,body,state,isDraft,headRefName,baseRefName,headRefOid,author,labels,url,updatedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup",
+            "number,title,body,state,isDraft,headRefName,baseRefName,headRefOid,author,labels,url,updatedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,comments,reviews",
           ],
           { cwd, timeout: 18_000 },
         ),
@@ -696,11 +706,43 @@ export class GitHubService {
           truncated,
         };
       });
+      const comments: GitHubPrCommentItem[] = [];
+      const rawComments = Array.isArray(rawMeta.comments) ? (rawMeta.comments as Array<Record<string, unknown>>) : [];
+      for (const c of rawComments) {
+        const a = c.author && typeof c.author === "object" ? (c.author as Record<string, unknown>) : null;
+        const text = String(c.body ?? "").trim();
+        if (!text) continue;
+        comments.push({
+          id: String(c.id ?? `gh-c-${comments.length}`),
+          author: String(a?.login ?? a?.name ?? "member"),
+          body: text.slice(0, 4_000),
+          createdAt: String(c.createdAt ?? ""),
+          url: typeof c.url === "string" ? c.url : null,
+          reviewState: null,
+        });
+      }
+      const rawReviews = Array.isArray(rawMeta.reviews) ? (rawMeta.reviews as Array<Record<string, unknown>>) : [];
+      for (const r of rawReviews) {
+        const a = r.author && typeof r.author === "object" ? (r.author as Record<string, unknown>) : null;
+        const state = typeof r.state === "string" ? r.state.trim().toUpperCase() : "";
+        const text = String(r.body ?? "").trim();
+        if (!text && state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue;
+        comments.push({
+          id: String(r.id ?? `gh-r-${comments.length}`),
+          author: String(a?.login ?? a?.name ?? "reviewer"),
+          body: text.slice(0, 4_000),
+          createdAt: String(r.submittedAt ?? r.createdAt ?? ""),
+          url: null,
+          reviewState: state || null,
+        });
+      }
+      comments.sort((a, b) => Date.parse(a.createdAt || "0") - Date.parse(b.createdAt || "0"));
       return {
         repo,
         pr: { ...mappedPr, body },
         headSha,
         files,
+        comments: comments.slice(-60),
         fetchedAt,
       };
     } catch (err) {

@@ -26,6 +26,7 @@ import {
   checkoutBranch,
   commitChanges,
   createWorktree,
+  deleteBranch,
   discardFileChanges,
   getGitCommitDiff,
   getGitCommitLog,
@@ -4252,6 +4253,27 @@ export function createApiRouter(ctx: AppContext): Hono {
       payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     return c.json(res);
+  });
+
+  app.delete("/api/threads/:id/git/branches", async (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      branch?: string;
+      force?: boolean;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await deleteBranch({
+      cwd,
+      branch: body.branch ?? "",
+      force: body.force === true,
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error, unmerged: res.unmerged === true }, 400);
+    }
+    const [status, branches] = await Promise.all([getGitStatus(cwd), listBranches(cwd)]);
+    return c.json({ ...res, status, branches });
   });
 
   app.post("/api/threads/:id/git/pull", async (c) => {

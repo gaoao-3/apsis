@@ -759,6 +759,44 @@ export async function checkoutBranch(input: {
   };
 }
 
+/**
+ * Wave P9-2：安全删除本地分支（拒绝删除当前检出分支、远端引用或非法 ref；未合并分支需显式 force=true）。
+ */
+export async function deleteBranch(input: {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly force?: boolean;
+}): Promise<
+  | { readonly ok: true; readonly branch: string; readonly output: string }
+  | { readonly ok: false; readonly error: string; readonly unmerged?: boolean }
+> {
+  const clean = input.branch.trim();
+  if (!isSafeGitRef(clean) || clean === "HEAD" || clean.startsWith("origin/") || clean.startsWith("remotes/")) {
+    return { ok: false, error: "仅支持删除有效的本地分支" };
+  }
+  const currentRes = await runGit(input.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const current = currentRes.ok ? currentRes.stdout.trim() : "";
+  if (current && current === clean) {
+    return { ok: false, error: "无法删除当前正在使用的分支，请先切换分支" };
+  }
+  const flag = input.force ? "-D" : "-d";
+  const res = await runGit(input.cwd, ["branch", flag, "--", clean]);
+  if (!res.ok) {
+    const msg = res.stderr.trim() || res.stdout.trim() || "删除分支失败";
+    const unmerged = /not fully merged/i.test(msg);
+    return {
+      ok: false,
+      error: unmerged ? `分支 ${clean} 仍有未合并提交，确认无误后可使用强制删除` : msg,
+      unmerged,
+    };
+  }
+  return {
+    ok: true,
+    branch: clean,
+    output: (res.stdout || res.stderr).trim() || `已删除分支 ${clean}`,
+  };
+}
+
 export async function pullChanges(input: {
   readonly cwd: string;
   readonly rebase?: boolean;

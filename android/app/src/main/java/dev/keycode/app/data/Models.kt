@@ -1682,6 +1682,17 @@ data class PullRequestReviewFileItem(
     val staleSinceViewed: Boolean = false,
 )
 
+@Immutable
+@Serializable
+data class PullRequestCommentItem(
+    val id: String = "",
+    val author: String = "",
+    val body: String = "",
+    val createdAt: String = "",
+    val url: String? = null,
+    val reviewState: String? = null,
+)
+
 @Serializable
 data class PullRequestFilesDetailResponse(
     val provider: String = "github",
@@ -1693,6 +1704,7 @@ data class PullRequestFilesDetailResponse(
     val viewedCount: Int = 0,
     val linkedThreadId: String? = null,
     val files: List<PullRequestReviewFileItem> = emptyList(),
+    val comments: List<PullRequestCommentItem> = emptyList(),
     val fetchedAt: String = "",
 )
 

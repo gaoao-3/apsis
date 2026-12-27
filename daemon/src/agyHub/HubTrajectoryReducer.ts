@@ -496,11 +496,14 @@ export class HubTrajectoryReducer {
 
     const sortedLastStepIndex =
       sorted.length > 0 ? (sorted[sorted.length - 1]?.index ?? -1) : -1;
+    let latestTurnError: string | null = null;
 
     for (const { index, step } of sorted) {
       const type = asStr(step.type) ?? "";
       if (type === "CORTEX_STEP_TYPE_USER_INPUT") {
         flushAssistant();
+        // 新一轮用户消息开启后，前序历史回合的错误不再代表当前会话状态
+        latestTurnError = null;
         const text = extractUserInputText(step);
         const rawCmid = extractUserClientMessageId(step);
         const cmid = rawCmid && !opts?.isForeignMessageId?.(rawCmid) ? rawCmid : null;
@@ -588,6 +591,8 @@ export class HubTrajectoryReducer {
           if (resp && resp.trim()) {
             accText.push(resp);
             hasSubstantiveAssistant = true;
+            // 同回合瞬态重试报错后若模型已恢复并产出正文，清除粘滞异常
+            latestTurnError = null;
           }
           if (think && think.trim()) {
             accThinking.push(think);
@@ -620,7 +625,7 @@ export class HubTrajectoryReducer {
           asStr(errObj?.userErrorMessage) ??
           asStr(em?.message) ??
           "Agent execution failed";
-        this.lastError = msg;
+        latestTurnError = msg;
         accText.push(`⚠️ ${msg}`);
         hasSubstantiveAssistant = true;
         continue;
@@ -633,6 +638,7 @@ export class HubTrajectoryReducer {
       }
     }
     flushAssistant();
+    this.lastError = latestTurnError;
 
     // Ensure deterministic strictly-increasing createdAt ordering (SQLite sorts by created_at only).
     let prevTime = 0;

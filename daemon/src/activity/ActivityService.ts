@@ -51,6 +51,17 @@ function truncateText(text: string, maxLen = 88): string {
   return `${clean.slice(0, maxLen - 1)}…`;
 }
 
+function cleanPreviewText(text: string, maxLen = 88): string {
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?/g, " ")
+    .replace(/\|/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1");
+  return truncateText(cleaned, maxLen);
+}
+
 export class ActivityService {
   private readonly db: KeyCodeDatabase;
 
@@ -156,7 +167,7 @@ export class ActivityService {
           kind: "recent_done",
           severity: "info",
           title: t.title,
-          subtitle: truncateText(t.latestAssistantPreview),
+          subtitle: cleanPreviewText(t.latestAssistantPreview),
           threadId: t.id,
           projectName: proj,
           badge: "已完成",

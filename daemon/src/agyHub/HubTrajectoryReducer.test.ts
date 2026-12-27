@@ -324,6 +324,84 @@ test("ERROR_MESSAGE step surfaces friendly error text instead of fake tool card"
   assert.equal(r.lastError, "model not found");
 });
 
+test("historical ERROR_MESSAGE is cleared once a later user turn or recovered response succeeds", () => {
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 4,
+        indices: [0, 1, 2, 3],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "第一轮" }, "2026-12-27T12:12:00.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2026-12-27T12:12:10.000Z" },
+            errorMessage: { error: { shortError: "API error (attempt 5): TLS handshake timeout" } },
+          },
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "第二轮" }, "2026-12-27T16:00:00.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { response: "v0.10.0 发布成功！" }, "2026-12-27T16:00:10.000Z"),
+        ],
+      },
+    },
+  });
+  const p = r.projectTurns("t1");
+  assert.equal(p.settledMessages.length, 4);
+  assert.equal(r.lastError, null);
+
+  // 同回合瞬态重试报错后若模型恢复产出正文，也不应标为异常
+  const r2 = new HubTrajectoryReducer();
+  r2.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 3,
+        indices: [0, 1, 2],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "重试测试" }, "2026-12-27T16:01:00.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2026-12-27T16:01:05.000Z" },
+            errorMessage: { error: { shortError: "API error (attempt 1): transient" } },
+          },
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { response: "已恢复正常输出" }, "2026-12-27T16:01:10.000Z"),
+        ],
+      },
+    },
+  });
+  r2.projectTurns("t2");
+  assert.equal(r2.lastError, null);
+
+  // 若最新一轮在回复后仍终结于 ERROR_MESSAGE，必须保留报错
+  const r3 = new HubTrajectoryReducer();
+  r3.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 3,
+        indices: [0, 1, 2],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "半途报错" }, "2026-12-27T16:02:00.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { response: "执行一半..." }, "2026-12-27T16:02:05.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2026-12-27T16:02:08.000Z" },
+            errorMessage: { error: { shortError: "quota exhausted" } },
+          },
+        ],
+      },
+    },
+  });
+  r3.projectTurns("t3");
+  assert.equal(r3.lastError, "quota exhausted");
+});
+
 test("mapStepToToolCall projects CODE_ACTION edit, create, overwrite, and delete with diffStats and stepIndex", () => {
   const editTc = mapStepToToolCall(7, {
     type: "CORTEX_STEP_TYPE_CODE_ACTION",

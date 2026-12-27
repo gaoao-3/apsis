@@ -1373,7 +1373,7 @@ private fun GeminiFloatingDrawerContent(
                                 modifier = Modifier.size(12.dp),
                             )
                             Text(
-                                text = "PR",
+                                text = "PR·Issue",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,

@@ -1594,6 +1594,7 @@ data class PullRequestInboxItem(
 @Immutable
 @Serializable
 data class PullRequestInboxProjectStatus(
+    val provider: String? = null,
     val projectId: String = "",
     val projectName: String = "",
     val hasFavicon: Boolean = false,
@@ -1653,6 +1654,7 @@ data class PullRequestReviewFileItem(
 
 @Serializable
 data class PullRequestFilesDetailResponse(
+    val provider: String = "github",
     val projectId: String = "",
     val projectName: String = "",
     val repo: GitHubRepoMeta = GitHubRepoMeta(),
@@ -1668,6 +1670,97 @@ data class PullRequestFilesDetailResponse(
 data class PullRequestViewedUpdateResponse(
     val viewedCount: Int = 0,
     val viewedPaths: List<String> = emptyList(),
+)
+
+// --- Wave P3: Cross-Platform Issue Inbox & Comments ---
+
+@Immutable
+@Serializable
+data class IssueInboxItem(
+    val provider: String = "github",
+    val projectId: String = "",
+    val projectName: String = "",
+    val hasFavicon: Boolean = false,
+    val repo: String = "",
+    val repoUrl: String = "",
+    val number: Int = 0,
+    val title: String = "",
+    val state: String = "OPEN",
+    val author: String = "",
+    val labels: List<String> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    val commentsCount: Int = 0,
+    val url: String = "",
+    val updatedAt: String = "",
+    val createdAt: String = "",
+    val bodyPreview: String = "",
+)
+
+@Immutable
+@Serializable
+data class IssueInboxProjectStatus(
+    val provider: String? = null,
+    val projectId: String = "",
+    val projectName: String = "",
+    val hasFavicon: Boolean = false,
+    val repo: String? = null,
+    val available: Boolean = false,
+    val reason: String? = null,
+    val issueCount: Int = 0,
+)
+
+@Serializable
+data class IssueInboxResponse(
+    val state: String = "open",
+    val issues: List<IssueInboxItem> = emptyList(),
+    val projects: List<IssueInboxProjectStatus> = emptyList(),
+    val totalOpen: Int = 0,
+    val fetchedAt: String = "",
+    val cached: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class IssueDetailItem(
+    val number: Int = 0,
+    val title: String = "",
+    val state: String = "OPEN",
+    val author: String = "",
+    val labels: List<String> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    val commentsCount: Int = 0,
+    val url: String = "",
+    val updatedAt: String = "",
+    val createdAt: String = "",
+    val bodyPreview: String = "",
+    val body: String = "",
+)
+
+@Immutable
+@Serializable
+data class IssueCommentItem(
+    val id: String = "",
+    val author: String = "",
+    val body: String = "",
+    val createdAt: String = "",
+    val url: String? = null,
+)
+
+@Serializable
+data class IssueDetailResponse(
+    val provider: String = "github",
+    val projectId: String = "",
+    val projectName: String = "",
+    val repo: GitHubRepoMeta = GitHubRepoMeta(),
+    val issue: IssueDetailItem = IssueDetailItem(),
+    val comments: List<IssueCommentItem> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Serializable
+data class IssuePostCommentResponse(
+    val ok: Boolean = true,
+    val comment: IssueCommentItem = IssueCommentItem(),
 )
 
 // --- P3-2: Global Activity Inbox & Local Offline Outbox ---

@@ -2271,6 +2271,42 @@ class KeyCodeApi {
         )
     }
 
+    // --- Wave P3: Cross-Platform Issue Inbox & Comment Loop ---
+
+    suspend fun getIssueInbox(
+        creds: ConnectionCredentials,
+        state: String = "open",
+        refresh: Boolean = false,
+    ): IssueInboxResponse {
+        val qs = "state=${enc(state)}&refresh=${if (refresh) "1" else "0"}"
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/vcs/issues?$qs")
+    }
+
+    suspend fun getIssueDetail(
+        creds: ConnectionCredentials,
+        projectId: String,
+        issueNumber: Int,
+    ): IssueDetailResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/vcs/issues/${enc(projectId)}/$issueNumber")
+
+    suspend fun postIssueComment(
+        creds: ConnectionCredentials,
+        projectId: String,
+        issueNumber: Int,
+        body: String,
+    ): IssuePostCommentResponse {
+        val payload = buildJsonObject {
+            put("body", JsonPrimitive(body.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/vcs/issues/${enc(projectId)}/$issueNumber/comments",
+            payload.toString(),
+        )
+    }
+
     // --- P3-2: Global Activity Inbox ---
 
     suspend fun getActivityFeed(creds: ConnectionCredentials): ActivityFeedResponse =

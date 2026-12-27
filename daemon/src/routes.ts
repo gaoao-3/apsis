@@ -77,6 +77,7 @@ import {
 } from "./agents/AgentUpdateService.ts";
 import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { GitHubService } from "./github/GitHubService.ts";
+import type { IssueInboxService } from "./vcs/IssueInboxService.ts";
 import type { PullRequestInboxService } from "./vcs/PullRequestInboxService.ts";
 import { VcsProvidersService, isVcsProviderId } from "./vcs/VcsProvidersService.ts";
 import type { FcmPushService } from "./fcm.ts";
@@ -142,6 +143,7 @@ export interface AppContext {
   readonly github?: GitHubService;
   readonly vcsProviders?: VcsProvidersService;
   readonly pullRequests?: PullRequestInboxService;
+  readonly issues?: IssueInboxService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
   readonly agyReclaim?: AgyStorageReclaimService;
@@ -4876,6 +4878,8 @@ export function createApiRouter(ctx: AppContext): Hono {
     };
     try {
       const res = await ctx.vcsProviders.updateProvider(id, body);
+      ctx.pullRequests?.invalidateCache();
+      ctx.issues?.invalidateCache();
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "保存提供方设置失败" }, 400);
@@ -4949,6 +4953,54 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "合并 PR 失败" }, 400);
+    }
+  });
+
+  // --- Wave P3: Cross-Platform Issue Inbox & Comment Loop ---
+
+  app.get("/api/vcs/issues", async (c) => {
+    if (!ctx.issues) return c.json({ error: "Issue 收件箱模块未启用" }, 503);
+    const stateRaw = (c.req.query("state") ?? "open").trim().toLowerCase();
+    const state: "open" | "all" = stateRaw === "all" ? "all" : "open";
+    const forceRefresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    try {
+      const res = await ctx.issues.listInbox({ state, forceRefresh });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "拉取跨平台 Issue 失败" }, 400);
+    }
+  });
+
+  app.get("/api/vcs/issues/:projectId/:number", async (c) => {
+    if (!ctx.issues) return c.json({ error: "Issue 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const issueNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      return c.json({ error: "非法的 Issue 编号" }, 400);
+    }
+    try {
+      const detail = await ctx.issues.getIssueDetail(projectId, issueNumber);
+      return c.json(detail);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取 Issue 详情失败" }, 400);
+    }
+  });
+
+  app.post("/api/vcs/issues/:projectId/:number/comments", async (c) => {
+    if (!ctx.issues) return c.json({ error: "Issue 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const issueNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      return c.json({ error: "非法的 Issue 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+    const text = typeof body.body === "string" ? body.body.trim() : "";
+    if (!text) return c.json({ error: "评论内容不能为空" }, 400);
+    try {
+      const res = await ctx.issues.postIssueComment(projectId, issueNumber, text);
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "发表评论失败" }, 400);
     }
   });
 

@@ -458,6 +458,7 @@ fun SettingsSubPageScreen(
     onOpenThemeWorkshop: (() -> Unit)? = null,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenUsage: (() -> Unit)? = null,
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val prefs = state.preferences
@@ -522,7 +523,10 @@ fun SettingsSubPageScreen(
                         onOpenUsage = onOpenUsage,
                         onOpenUpdates = onNavigateToSection?.let { nav -> { nav("updates") } },
                     )
-                    "vcs" -> VcsSettingsTab(store = store)
+                    "vcs" -> VcsSettingsTab(
+                        store = store,
+                        onOpenPullRequests = onOpenPullRequests,
+                    )
                     "notifications" -> NotificationsTab(
                         store = store,
                         prefs = prefs,
@@ -585,6 +589,7 @@ fun SettingsScreen(
     onOpenThemeWorkshop: (() -> Unit)? = null,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenUsage: (() -> Unit)? = null,
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     var activeSection by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = activeSection != null) {
@@ -645,6 +650,7 @@ fun SettingsScreen(
                     onOpenThemeWorkshop = onOpenThemeWorkshop,
                     onOpenThread = onOpenThread,
                     onOpenUsage = onOpenUsage,
+                    onOpenPullRequests = onOpenPullRequests,
                 )
             } else {
                 SettingsRootScreen(

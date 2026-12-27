@@ -442,11 +442,21 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                 )
                             }
-                            composable("pulls") {
+                            composable(
+                                route = "pulls?tab={tab}",
+                                arguments = listOf(
+                                    navArgument("tab") {
+                                        type = NavType.StringType
+                                        defaultValue = "pulls"
+                                    },
+                                ),
+                            ) { entry ->
+                                val initialSection = entry.arguments?.getString("tab") ?: "pulls"
                                 PullRequestsScreen(
                                     store = store,
                                     onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onBack = { navController.popBackStack() },
+                                    initialSection = initialSection,
                                 )
                             }
                             composable("host") {
@@ -554,6 +564,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenThemeWorkshop = { navigateSingle("theme_workshop") },
                                     onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onOpenUsage = { navigateSingle("usage") },
+                                    onOpenPullRequests = { navigateSingle("pulls") },
                                 )
                             }
                             composable(
@@ -570,6 +581,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenThemeWorkshop = { navigateSingle("theme_workshop") },
                                     onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onOpenUsage = { navigateSingle("usage") },
+                                    onOpenPullRequests = { navigateSingle("pulls") },
                                 )
                             }
                             composable("theme_workshop") {

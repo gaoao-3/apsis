@@ -7,9 +7,11 @@ import type {
 } from "../github/GitHubService.ts";
 import { hasProjectFavicon } from "../projects/projectFavicon.ts";
 import type { ProjectRecord, ThreadPrBadge, ThreadSummary } from "../types.ts";
+import type { VcsProviderId } from "./VcsProvidersService.ts";
+import type { VcsAdapterRouter } from "./VcsAdapterRouter.ts";
 
 export interface PullRequestInboxItem {
-  readonly provider: "github" | "gitlab" | "forgejo";
+  readonly provider: VcsProviderId;
   readonly projectId: string;
   readonly projectName: string;
   readonly hasFavicon: boolean;
@@ -36,6 +38,7 @@ export interface PullRequestInboxItem {
 }
 
 export interface PullRequestInboxProjectStatus {
+  readonly provider: VcsProviderId | null;
   readonly projectId: string;
   readonly projectName: string;
   readonly hasFavicon: boolean;
@@ -61,6 +64,7 @@ export interface PullRequestReviewFileItem extends GitHubPrFileItem {
 }
 
 export interface PullRequestFilesDetailResponse {
+  readonly provider: VcsProviderId;
   readonly projectId: string;
   readonly projectName: string;
   readonly repo: {
@@ -74,17 +78,6 @@ export interface PullRequestFilesDetailResponse {
   readonly linkedThreadId: string | null;
   readonly files: readonly PullRequestReviewFileItem[];
   readonly fetchedAt: string;
-}
-
-/**
- * 可插拔 VCS Pull/Merge Request 适配器抽象（Wave P2-B 首期实现 GitHubAdapter，
- * 后续 Wave P2-C 可直接接入 GitLab / Forgejo 零重构扩展）。
- */
-export interface VcsPullRequestAdapter {
-  readonly providerId: "github" | "gitlab" | "forgejo";
-  listPullRequestsForRepo: GitHubService["listPullRequestsForRepo"];
-  getPullRequestFiles: GitHubService["getPullRequestFiles"];
-  mergePr: GitHubService["mergePr"];
 }
 
 interface InboxCacheEntry {
@@ -119,20 +112,24 @@ function buildBranchBadgeKey(projectId: string, branch: string): string {
 
 export class PullRequestInboxService {
   private readonly db: KeyCodeDatabase;
-  private readonly adapter: VcsPullRequestAdapter;
+  private readonly fallbackGithub: Pick<
+    GitHubService,
+    "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr"
+  >;
+  private readonly router: VcsAdapterRouter | null;
   private readonly cache = new Map<"open" | "all", InboxCacheEntry>();
   private readonly branchBadgeIndex = new Map<string, ThreadPrBadge>();
   private warmInFlight: Promise<void> | null = null;
   private lastWarmAttemptMs = 0;
 
-  constructor(db: KeyCodeDatabase, github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr">) {
+  constructor(
+    db: KeyCodeDatabase,
+    github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr">,
+    router?: VcsAdapterRouter,
+  ) {
     this.db = db;
-    this.adapter = {
-      providerId: "github",
-      listPullRequestsForRepo: github.listPullRequestsForRepo.bind(github),
-      getPullRequestFiles: github.getPullRequestFiles.bind(github),
-      mergePr: github.mergePr.bind(github),
-    };
+    this.fallbackGithub = github;
+    this.router = router ?? null;
   }
 
   /**
@@ -181,7 +178,6 @@ export class PullRequestInboxService {
   }
 
   private rebuildBadgeIndex(pulls: readonly PullRequestInboxItem[]): void {
-    // 优先保留 OPEN > MERGED > CLOSED
     const priority = (state: string): number => {
       const s = state.toUpperCase();
       if (s === "OPEN") return 0;
@@ -213,18 +209,44 @@ export class PullRequestInboxService {
     }
   }
 
-  async listInbox(options?: { readonly state?: "open" | "all"; readonly forceRefresh?: boolean }): Promise<PullRequestInboxResponse> {
+  private async listForProject(project: ProjectRecord, state: "open" | "all") {
+    if (!this.router) {
+      const res = await this.fallbackGithub.listPullRequestsForRepo(project.rootPath, state, 20);
+      return { provider: "github" as VcsProviderId | null, res };
+    }
+    const match = await this.router.resolveForDirectory(project.rootPath);
+    if (!match.ok) {
+      return {
+        provider: match.providerId,
+        res: {
+          available: false,
+          reason: match.reason,
+          repo: null,
+          prs: [] as readonly GitHubPrItem[],
+        },
+      };
+    }
+    const res = await match.adapter.listPullRequestsForRepo(match.ctx, state, 20);
+    return { provider: match.providerId as VcsProviderId | null, res };
+  }
+
+  async listInbox(options?: {
+    readonly state?: "open" | "all";
+    readonly forceRefresh?: boolean;
+  }): Promise<PullRequestInboxResponse> {
     const state: "open" | "all" = options?.state === "all" ? "all" : "open";
     const forceRefresh = options?.forceRefresh === true;
     const now = Date.now();
     const cachedEntry = this.cache.get(state);
     if (!forceRefresh && cachedEntry && now - cachedEntry.fetchedAtMs < CACHE_TTL_MS) {
-      // 依然动态刷新已阅计数与关联线程 ID（纯本地 SQLite <1ms）
       const threads = this.db.listThreadSummaries(false);
       const viewedCounts = this.db.countPrViewedFilesForRepos(cachedEntry.response.pulls.map((p) => p.repo));
       const refreshedPulls = cachedEntry.response.pulls.map((p) => ({
         ...p,
-        viewedCount: Math.min(p.changedFiles, viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0),
+        viewedCount:
+          p.changedFiles > 0
+            ? Math.min(p.changedFiles, viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0)
+            : (viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0),
         linkedThreadId: this.findLinkedThreadId(threads, p.projectId, p.headRefName),
       }));
       return {
@@ -237,22 +259,23 @@ export class PullRequestInboxService {
     const projects = this.db.listProjects();
     const threads = this.db.listThreadSummaries(false);
     const probed = await runWithConcurrency(projects, MAX_CONCURRENCY, async (project: ProjectRecord) => {
-      const res = await this.adapter.listPullRequestsForRepo(project.rootPath, state, 20);
-      return { project, res };
+      const { provider, res } = await this.listForProject(project, state);
+      return { project, provider, res };
     });
 
     const seenRepos = new Set<string>();
     const pullsRaw: Omit<PullRequestInboxItem, "viewedCount">[] = [];
     const projectStatuses: PullRequestInboxProjectStatus[] = [];
 
-    for (const { project, res } of probed) {
+    for (const { project, provider, res } of probed) {
       const favicon = hasProjectFavicon(project.rootPath);
       const repoName = res.repo?.nameWithOwner ?? null;
-      const repoKey = repoName?.toLowerCase() ?? null;
+      const repoKey = repoName && provider ? `${provider}::${repoName.toLowerCase()}` : null;
       const duplicateRepo = repoKey !== null && seenRepos.has(repoKey);
       if (repoKey) seenRepos.add(repoKey);
 
       projectStatuses.push({
+        provider,
         projectId: project.id,
         projectName: project.name,
         hasFavicon: favicon,
@@ -262,10 +285,10 @@ export class PullRequestInboxService {
         prCount: duplicateRepo ? 0 : res.prs.length,
       });
 
-      if (!res.available || !res.repo || duplicateRepo) continue;
+      if (!res.available || !res.repo || !provider || duplicateRepo) continue;
       for (const pr of res.prs) {
         pullsRaw.push({
-          provider: this.adapter.providerId,
+          provider,
           projectId: project.id,
           projectName: project.name,
           hasFavicon: favicon,
@@ -294,10 +317,13 @@ export class PullRequestInboxService {
 
     const viewedCounts = this.db.countPrViewedFilesForRepos(pullsRaw.map((p) => p.repo));
     const pulls: PullRequestInboxItem[] = pullsRaw
-      .map((p) => ({
-        ...p,
-        viewedCount: Math.min(p.changedFiles, viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0),
-      }))
+      .map((p) => {
+        const rawViewed = viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0;
+        return {
+          ...p,
+          viewedCount: p.changedFiles > 0 ? Math.min(p.changedFiles, rawViewed) : rawViewed,
+        };
+      })
       .sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
 
     this.rebuildBadgeIndex(pulls);
@@ -319,7 +345,18 @@ export class PullRequestInboxService {
     if (!project) {
       throw new Error("项目不存在");
     }
-    const raw = await this.adapter.getPullRequestFiles(project.rootPath, prNumber);
+
+    let provider: VcsProviderId = "github";
+    let raw;
+    if (this.router) {
+      const match = await this.router.resolveForDirectory(project.rootPath);
+      if (!match.ok) throw new Error(match.reason);
+      provider = match.providerId;
+      raw = await match.adapter.getPullRequestFiles(match.ctx, prNumber);
+    } else {
+      raw = await this.fallbackGithub.getPullRequestFiles(project.rootPath, prNumber);
+    }
+
     const viewedRows = this.db.listPrViewedFiles(raw.repo.nameWithOwner, prNumber);
     const viewedByPath = new Map(viewedRows.map((v) => [v.filePath, v]));
 
@@ -337,6 +374,7 @@ export class PullRequestInboxService {
 
     const threads = this.db.listThreadSummaries(false);
     return {
+      provider,
       projectId: project.id,
       projectName: project.name,
       repo: raw.repo,
@@ -372,7 +410,14 @@ export class PullRequestInboxService {
     if (!project) {
       throw new Error("项目不存在");
     }
-    const result = await this.adapter.mergePr(project.rootPath, prNumber, method);
+    let result;
+    if (this.router) {
+      const match = await this.router.resolveForDirectory(project.rootPath);
+      if (!match.ok) throw new Error(match.reason);
+      result = await match.adapter.mergePr(match.ctx, prNumber, method);
+    } else {
+      result = await this.fallbackGithub.mergePr(project.rootPath, prNumber, method);
+    }
     this.invalidateCache();
     return result;
   }

@@ -20,9 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Source
 import androidx.compose.material3.AlertDialog
@@ -62,6 +64,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun VcsSettingsTab(
     store: KeyCodeStore,
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
@@ -216,6 +219,56 @@ internal fun VcsSettingsTab(
                     }
                 }
 
+                if (onOpenPullRequests != null) {
+                    SectionCard("统一收件箱") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenPullRequests)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.accentSoft)
+                                    .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Merge,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "打开跨平台 PR · Issue 收件箱",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                Text(
+                                    text = "按 Git remote 自动聚合 GitHub / GitLab / Forgejo 仓库",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedText,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
+
                 SectionCard("说明") {
                     Column(
                         modifier = Modifier
@@ -229,7 +282,7 @@ internal fun VcsSettingsTab(
                             color = palette.mutedText,
                         )
                         Text(
-                            text = "GitLab 与 Forgejo / Gitea 支持配置自建服务器地址与访问令牌，后续可在项目 Git 页统一管理 PR / Issue / CI。",
+                            text = "GitLab 与 Forgejo / Gitea 支持配置自建服务器地址与访问令牌；保存配置后会自动失效缓存并在 PR · Issue 收件箱立即生效。",
                             style = MaterialTheme.typography.labelSmall.copy(lineHeight = 17.sp),
                             color = palette.mutedText,
                         )

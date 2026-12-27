@@ -1,0 +1,364 @@
+import type {
+  GitHubMergePrResult,
+  GitHubPrChecksSummary,
+  GitHubPrFileItem,
+  GitHubPrFilesResponse,
+  GitHubPrItem,
+  GitHubRepoPullsResult,
+} from "../github/GitHubService.ts";
+import { normalizeHostBaseUrl } from "./remoteUrlParser.ts";
+import type {
+  VcsAdapterContext,
+  VcsIssueCommentItem,
+  VcsIssueDetailResult,
+  VcsIssueItem,
+  VcsPostCommentResult,
+  VcsProviderAdapter,
+  VcsRepoIssuesResult,
+} from "./vcsAdapterTypes.ts";
+
+export type VcsFetchFn = typeof fetch;
+
+export interface GitLabAdapterOptions {
+  readonly resolveToken: () => string | null;
+  readonly resolveHost: () => string | null;
+  readonly fetchFn?: VcsFetchFn;
+}
+
+function mapGitLabPipelineStatus(rawStatus: unknown): GitHubPrChecksSummary {
+  const s = String(rawStatus ?? "").toLowerCase();
+  if (!s) return { pass: 0, fail: 0, pending: 0, state: "none" };
+  if (s === "success") return { pass: 1, fail: 0, pending: 0, state: "success" };
+  if (s === "failed" || s === "canceled" || s === "cancelled") {
+    return { pass: 0, fail: 1, pending: 0, state: "failure" };
+  }
+  if (s === "running" || s === "pending" || s === "created" || s === "preparing" || s === "waiting_for_resource") {
+    return { pass: 0, fail: 0, pending: 1, state: "pending" };
+  }
+  return { pass: 0, fail: 0, pending: 0, state: "none" };
+}
+
+function mapGitLabState(raw: unknown): string {
+  const s = String(raw ?? "opened").toLowerCase();
+  if (s === "opened") return "OPEN";
+  if (s === "merged") return "MERGED";
+  if (s === "closed") return "CLOSED";
+  return s.toUpperCase();
+}
+
+function countDiffLines(diff: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) additions += 1;
+    else if (line.startsWith("-")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function mapGitLabMr(raw: Record<string, unknown>): GitHubPrItem {
+  const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+  const pipelineObj =
+    raw.head_pipeline && typeof raw.head_pipeline === "object"
+      ? (raw.head_pipeline as Record<string, unknown>)
+      : raw.pipeline && typeof raw.pipeline === "object"
+        ? (raw.pipeline as Record<string, unknown>)
+        : null;
+  const labels = Array.isArray(raw.labels)
+    ? raw.labels.map((l) => String(l ?? "").trim()).filter(Boolean)
+    : [];
+  const headSha = typeof raw.sha === "string" && raw.sha.trim() ? raw.sha.trim() : null;
+  const changesCountNum = Number.parseInt(String(raw.changes_count ?? "0").replace(/\+$/, ""), 10);
+  return {
+    number: Number(raw.iid ?? raw.id ?? 0),
+    title: String(raw.title ?? ""),
+    state: mapGitLabState(raw.state),
+    isDraft: Boolean(raw.draft ?? raw.work_in_progress),
+    headRefName: String(raw.source_branch ?? ""),
+    baseRefName: String(raw.target_branch ?? ""),
+    ...(headSha ? { headSha } : {}),
+    author: String(authorObj?.username ?? authorObj?.name ?? ""),
+    ...(labels.length > 0 ? { labels } : {}),
+    url: String(raw.web_url ?? ""),
+    updatedAt: String(raw.updated_at ?? ""),
+    additions: 0,
+    deletions: 0,
+    changedFiles: Number.isFinite(changesCountNum) && changesCountNum > 0 ? changesCountNum : 0,
+    reviewDecision: null,
+    checks: mapGitLabPipelineStatus(pipelineObj?.status),
+  };
+}
+
+function mapGitLabIssue(raw: Record<string, unknown>): VcsIssueItem {
+  const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+  const labels = Array.isArray(raw.labels)
+    ? raw.labels.map((l) => String(l ?? "").trim()).filter(Boolean)
+    : [];
+  const assignees = Array.isArray(raw.assignees)
+    ? raw.assignees
+        .map((a) => String((a as { username?: unknown; name?: unknown })?.username ?? (a as { name?: unknown })?.name ?? "").trim())
+        .filter(Boolean)
+    : [];
+  const desc = String(raw.description ?? "").replace(/\s+/g, " ").trim();
+  return {
+    number: Number(raw.iid ?? raw.id ?? 0),
+    title: String(raw.title ?? ""),
+    state: mapGitLabState(raw.state),
+    author: String(authorObj?.username ?? authorObj?.name ?? ""),
+    labels,
+    assignees,
+    commentsCount: Number(raw.user_notes_count ?? 0),
+    url: String(raw.web_url ?? ""),
+    updatedAt: String(raw.updated_at ?? ""),
+    createdAt: String(raw.created_at ?? ""),
+    bodyPreview: desc.slice(0, 180),
+  };
+}
+
+/**
+ * Wave P3: GitLab REST API v4 适配器（零 CLI 依赖，原生支持自建 GitLab 与多级子组仓库）。
+ */
+export class GitLabVcsAdapter implements VcsProviderAdapter {
+  readonly providerId = "gitlab" as const;
+  private readonly options: GitLabAdapterOptions;
+  private readonly fetchFn: VcsFetchFn;
+
+  constructor(options: GitLabAdapterOptions) {
+    this.options = options;
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  private resolveBaseUrl(ctx: VcsAdapterContext): string {
+    const configured = this.options.resolveHost();
+    if (configured && configured.trim()) {
+      return normalizeHostBaseUrl(configured, ctx.remote.host);
+    }
+    return ctx.remote.webBaseUrl;
+  }
+
+  private async requestJson<T>(ctx: VcsAdapterContext, apiPath: string, init?: RequestInit): Promise<T> {
+    const token = this.options.resolveToken()?.trim() || "";
+    const base = this.resolveBaseUrl(ctx);
+    const url = `${base}/api/v4${apiPath}`;
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { "PRIVATE-TOKEN": token } : {}),
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16_000);
+    try {
+      const res = await this.fetchFn(url, {
+        ...init,
+        headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("GitLab 认证失败，请在「设置 → 版本控制」中配置有效的 GitLab Token");
+        }
+        throw new Error(`GitLab API HTTP ${res.status}${text ? `: ${text.slice(0, 160)}` : ""}`);
+      }
+      return (await res.json()) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private buildRepoMeta(ctx: VcsAdapterContext) {
+    const base = this.resolveBaseUrl(ctx);
+    return {
+      nameWithOwner: ctx.remote.repoPath,
+      defaultBranch: "main",
+      url: `${base}/${ctx.remote.repoPath}`,
+    };
+  }
+
+  async listPullRequestsForRepo(
+    ctx: VcsAdapterContext,
+    state: "open" | "all" = "open",
+    limit = 20,
+  ): Promise<GitHubRepoPullsResult> {
+    const repo = this.buildRepoMeta(ctx);
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const glState = state === "all" ? "all" : "opened";
+    const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+    try {
+      const arr = await this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodedProject}/merge_requests?state=${glState}&order_by=updated_at&sort=desc&per_page=${safeLimit}`,
+      );
+      const prs = (Array.isArray(arr) ? arr : []).map(mapGitLabMr);
+      return { available: true, reason: null, repo, prs };
+    } catch (err) {
+      return {
+        available: false,
+        reason: err instanceof Error ? err.message : "读取 GitLab Merge Requests 失败",
+        repo,
+        prs: [],
+      };
+    }
+  }
+
+  async getPullRequestFiles(ctx: VcsAdapterContext, prNumber: number): Promise<GitHubPrFilesResponse> {
+    const repo = this.buildRepoMeta(ctx);
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const raw = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests/${prNumber}/changes`,
+    );
+    const mappedPr = mapGitLabMr(raw);
+    const headSha = mappedPr.headSha ?? String(raw.sha ?? "").trim();
+    const rawChanges = Array.isArray(raw.changes) ? (raw.changes as Array<Record<string, unknown>>) : [];
+    const MAX_PATCH_CHARS = 60_000;
+    let totalAdd = 0;
+    let totalDel = 0;
+    const files: GitHubPrFileItem[] = rawChanges.slice(0, 100).map((ch) => {
+      const rawDiff = typeof ch.diff === "string" ? ch.diff : "";
+      const truncated = rawDiff.length > MAX_PATCH_CHARS;
+      const patch = truncated ? rawDiff.slice(0, MAX_PATCH_CHARS) : rawDiff;
+      const { additions, deletions } = countDiffLines(rawDiff);
+      totalAdd += additions;
+      totalDel += deletions;
+      const status = ch.new_file
+        ? "added"
+        : ch.deleted_file
+          ? "deleted"
+          : ch.renamed_file
+            ? "renamed"
+            : "modified";
+      return {
+        path: String(ch.new_path ?? ch.old_path ?? ""),
+        previousPath: ch.renamed_file && ch.old_path ? String(ch.old_path) : null,
+        status,
+        additions,
+        deletions,
+        blobSha: `${headSha}:${String(ch.new_path ?? "")}`,
+        patch,
+        truncated,
+      };
+    });
+    return {
+      repo,
+      pr: {
+        ...mappedPr,
+        additions: totalAdd,
+        deletions: totalDel,
+        changedFiles: files.length,
+        body: String(raw.description ?? "").slice(0, 6_000),
+      },
+      headSha,
+      files,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async mergePr(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    method: "squash" | "merge" | "rebase" = "squash",
+  ): Promise<GitHubMergePrResult> {
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests/${prNumber}/merge`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ squash: method === "squash" }),
+      },
+    );
+    return {
+      ok: true,
+      number: prNumber,
+      method,
+      message: `GitLab MR !${prNumber} 已按 ${method} 合并`,
+    };
+  }
+
+  async listIssuesForRepo(
+    ctx: VcsAdapterContext,
+    state: "open" | "all" = "open",
+    limit = 25,
+  ): Promise<VcsRepoIssuesResult> {
+    const repo = this.buildRepoMeta(ctx);
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const glState = state === "all" ? "all" : "opened";
+    const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+    try {
+      const arr = await this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodedProject}/issues?state=${glState}&order_by=updated_at&sort=desc&per_page=${safeLimit}`,
+      );
+      const issues = (Array.isArray(arr) ? arr : []).map(mapGitLabIssue);
+      return { available: true, reason: null, repo, issues };
+    } catch (err) {
+      return {
+        available: false,
+        reason: err instanceof Error ? err.message : "读取 GitLab Issues 失败",
+        repo,
+        issues: [],
+      };
+    }
+  }
+
+  async getIssueDetail(ctx: VcsAdapterContext, issueNumber: number): Promise<VcsIssueDetailResult> {
+    const repo = this.buildRepoMeta(ctx);
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const [rawIssue, rawNotes] = await Promise.all([
+      this.requestJson<Record<string, unknown>>(ctx, `/projects/${encodedProject}/issues/${issueNumber}`),
+      this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodedProject}/issues/${issueNumber}/notes?sort=asc&per_page=40`,
+      ).catch(() => []),
+    ]);
+    const mapped = mapGitLabIssue(rawIssue);
+    const comments: VcsIssueCommentItem[] = (Array.isArray(rawNotes) ? rawNotes : [])
+      .filter((n) => !n.system)
+      .map((n, idx) => {
+        const a = n.author && typeof n.author === "object" ? (n.author as Record<string, unknown>) : null;
+        return {
+          id: String(n.id ?? `gl-n-${idx}`),
+          author: String(a?.username ?? a?.name ?? ""),
+          body: String(n.body ?? "").slice(0, 6_000),
+          createdAt: String(n.created_at ?? ""),
+          url: null,
+        };
+      });
+    return {
+      repo,
+      issue: {
+        ...mapped,
+        body: String(rawIssue.description ?? "").slice(0, 16_000),
+      },
+      comments,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async postIssueComment(ctx: VcsAdapterContext, issueNumber: number, body: string): Promise<VcsPostCommentResult> {
+    const cleanBody = body.trim();
+    if (!cleanBody) throw new Error("评论内容不能为空");
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const created = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/issues/${issueNumber}/notes`,
+      {
+        method: "POST",
+        body: JSON.stringify({ body: cleanBody }),
+      },
+    );
+    const authorObj = created.author && typeof created.author === "object" ? (created.author as Record<string, unknown>) : null;
+    return {
+      ok: true,
+      comment: {
+        id: String(created.id ?? `gl-c-${Date.now()}`),
+        author: String(authorObj?.username ?? authorObj?.name ?? "me"),
+        body: String(created.body ?? cleanBody),
+        createdAt: String(created.created_at ?? new Date().toISOString()),
+        url: null,
+      },
+    };
+  }
+}

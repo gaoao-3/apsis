@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { prepareCommandForSpawn } from "../platform.ts";
+import type {
+  VcsIssueCommentItem,
+  VcsIssueDetailResult,
+  VcsIssueItem,
+  VcsPostCommentResult,
+  VcsRepoIssuesResult,
+} from "../vcs/vcsAdapterTypes.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -689,6 +696,207 @@ export class GitHubService {
         headSha,
         files,
         fetchedAt,
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P3: 拉取单个 GitHub 仓库的 Issue 列表（供跨平台 Issue 收件箱调用）。 */
+  async listIssuesForRepo(
+    cwd: string,
+    state: "open" | "all" = "open",
+    limit = 25,
+  ): Promise<VcsRepoIssuesResult> {
+    let repo: VcsRepoIssuesResult["repo"] = null;
+    try {
+      const repoOut = await this.exec(
+        "gh",
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
+        { cwd, timeout: 12_000 },
+      );
+      const parsed = JSON.parse(repoOut.stdout) as {
+        nameWithOwner?: string;
+        defaultBranchRef?: { name?: string };
+        url?: string;
+      };
+      if (!parsed.nameWithOwner) {
+        return { available: false, reason: "未识别 GitHub 远端", repo: null, issues: [] };
+      }
+      repo = {
+        nameWithOwner: parsed.nameWithOwner,
+        defaultBranch: parsed.defaultBranchRef?.name || "main",
+        url: parsed.url || `https://github.com/${parsed.nameWithOwner}`,
+      };
+    } catch (err) {
+      return { available: false, reason: friendlyGhError(err), repo: null, issues: [] };
+    }
+
+    try {
+      const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+      const out = await this.exec(
+        "gh",
+        [
+          "issue",
+          "list",
+          "--state",
+          state === "all" ? "all" : "open",
+          "--limit",
+          String(safeLimit),
+          "--json",
+          "number,title,state,author,labels,assignees,comments,url,updatedAt,createdAt,body",
+        ],
+        { cwd, timeout: 18_000 },
+      );
+      const rawArr = JSON.parse(out.stdout) as Array<Record<string, unknown>>;
+      const issues: VcsIssueItem[] = (Array.isArray(rawArr) ? rawArr : []).map((raw) => {
+        const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+        const labels = Array.isArray(raw.labels)
+          ? raw.labels
+              .map((l) => (typeof l === "string" ? l : String((l as { name?: unknown })?.name ?? "")))
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+        const assignees = Array.isArray(raw.assignees)
+          ? raw.assignees
+              .map((a) => String((a as { login?: unknown; name?: unknown })?.login ?? (a as { name?: unknown })?.name ?? "").trim())
+              .filter(Boolean)
+          : [];
+        const commentsCount = Array.isArray(raw.comments)
+          ? raw.comments.length
+          : Number((raw.comments as { totalCount?: unknown } | undefined)?.totalCount ?? raw.comments ?? 0);
+        const bodyRaw = String(raw.body ?? "").replace(/\s+/g, " ").trim();
+        return {
+          number: Number(raw.number ?? 0),
+          title: String(raw.title ?? ""),
+          state: String(raw.state ?? "OPEN").toUpperCase(),
+          author: String(authorObj?.login ?? authorObj?.name ?? ""),
+          labels,
+          assignees,
+          commentsCount: Number.isFinite(commentsCount) ? commentsCount : 0,
+          url: String(raw.url ?? ""),
+          updatedAt: String(raw.updatedAt ?? ""),
+          createdAt: String(raw.createdAt ?? ""),
+          bodyPreview: bodyRaw.slice(0, 180),
+        };
+      });
+      return { available: true, reason: null, repo, issues };
+    } catch (err) {
+      return { available: false, reason: friendlyGhError(err), repo, issues: [] };
+    }
+  }
+
+  /** Wave P3: 读取单个 GitHub Issue 全文与最近评论。 */
+  async getIssueDetail(cwd: string, issueNumber: number): Promise<VcsIssueDetailResult> {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error("非法的 Issue 编号");
+    }
+    const fetchedAt = new Date().toISOString();
+    let repo: VcsIssueDetailResult["repo"];
+    try {
+      const repoOut = await this.exec(
+        "gh",
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
+        { cwd, timeout: 12_000 },
+      );
+      const parsed = JSON.parse(repoOut.stdout) as {
+        nameWithOwner?: string;
+        defaultBranchRef?: { name?: string };
+        url?: string;
+      };
+      if (!parsed.nameWithOwner) throw new Error("未绑定 GitHub 远程仓库");
+      repo = {
+        nameWithOwner: parsed.nameWithOwner,
+        defaultBranch: parsed.defaultBranchRef?.name || "main",
+        url: parsed.url || `https://github.com/${parsed.nameWithOwner}`,
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+
+    try {
+      const out = await this.exec(
+        "gh",
+        [
+          "issue",
+          "view",
+          String(issueNumber),
+          "--json",
+          "number,title,body,state,author,labels,assignees,comments,url,updatedAt,createdAt",
+        ],
+        { cwd, timeout: 18_000 },
+      );
+      const raw = JSON.parse(out.stdout) as Record<string, unknown>;
+      const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+      const labels = Array.isArray(raw.labels)
+        ? raw.labels
+            .map((l) => (typeof l === "string" ? l : String((l as { name?: unknown })?.name ?? "")))
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      const assignees = Array.isArray(raw.assignees)
+        ? raw.assignees
+            .map((a) => String((a as { login?: unknown; name?: unknown })?.login ?? (a as { name?: unknown })?.name ?? "").trim())
+            .filter(Boolean)
+        : [];
+      const rawComments = Array.isArray(raw.comments) ? (raw.comments as Array<Record<string, unknown>>) : [];
+      const comments: VcsIssueCommentItem[] = rawComments.slice(-40).map((c, idx) => {
+        const ca = c.author && typeof c.author === "object" ? (c.author as Record<string, unknown>) : null;
+        return {
+          id: String(c.id ?? `gh-c-${idx}`),
+          author: String(ca?.login ?? ca?.name ?? ""),
+          body: String(c.body ?? "").slice(0, 6_000),
+          createdAt: String(c.createdAt ?? ""),
+          url: typeof c.url === "string" ? c.url : null,
+        };
+      });
+      const fullBody = String(raw.body ?? "").slice(0, 16_000);
+      return {
+        repo,
+        issue: {
+          number: Number(raw.number ?? issueNumber),
+          title: String(raw.title ?? ""),
+          state: String(raw.state ?? "OPEN").toUpperCase(),
+          author: String(authorObj?.login ?? authorObj?.name ?? ""),
+          labels,
+          assignees,
+          commentsCount: rawComments.length,
+          url: String(raw.url ?? ""),
+          updatedAt: String(raw.updatedAt ?? ""),
+          createdAt: String(raw.createdAt ?? ""),
+          bodyPreview: fullBody.replace(/\s+/g, " ").trim().slice(0, 180),
+          body: fullBody,
+        },
+        comments,
+        fetchedAt,
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P3: 给指定 GitHub Issue 发表评论。 */
+  async postIssueComment(cwd: string, issueNumber: number, body: string): Promise<VcsPostCommentResult> {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error("非法的 Issue 编号");
+    }
+    const cleanBody = body.trim();
+    if (!cleanBody) throw new Error("评论内容不能为空");
+    try {
+      const out = await this.exec("gh", ["issue", "comment", String(issueNumber), "--body", cleanBody], {
+        cwd,
+        timeout: 18_000,
+      });
+      const urlMatch = /https:\/\/github\.com\/[^\s]+/.exec(`${out.stdout}\n${out.stderr}`);
+      return {
+        ok: true,
+        comment: {
+          id: `gh-local-${Date.now()}`,
+          author: "me",
+          body: cleanBody,
+          createdAt: new Date().toISOString(),
+          url: urlMatch?.[0] ?? null,
+        },
       };
     } catch (err) {
       throw new Error(friendlyGhError(err));

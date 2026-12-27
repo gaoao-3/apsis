@@ -79,6 +79,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.keycode.app.data.IssueDetailResponse
+import dev.keycode.app.data.IssueInboxItem
+import dev.keycode.app.data.IssueInboxResponse
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.PullRequestFilesDetailResponse
 import dev.keycode.app.data.PullRequestInboxItem
@@ -106,10 +109,14 @@ internal fun filterPullRequestInboxItems(
     projectId: String?,
     quickFilter: PullRequestQuickFilter,
     query: String,
+    providerFilter: String? = null,
 ): List<PullRequestInboxItem> {
     val q = query.trim().lowercase()
     return pulls.filter { pr ->
         if (!projectId.isNullOrBlank() && pr.projectId != projectId) return@filter false
+        if (!providerFilter.isNullOrBlank() && !pr.provider.equals(providerFilter, ignoreCase = true)) {
+            return@filter false
+        }
         when (quickFilter) {
             PullRequestQuickFilter.ALL -> Unit
             PullRequestQuickFilter.CI_FAILED -> if (pr.checks.state != "failure") return@filter false
@@ -117,7 +124,7 @@ internal fun filterPullRequestInboxItems(
             PullRequestQuickFilter.DRAFT -> if (!pr.isDraft) return@filter false
         }
         if (q.isNotEmpty()) {
-            val hay = "${pr.title} #${pr.number} ${pr.repo} ${pr.projectName} ${pr.headRefName} ${pr.author} ${pr.labels.joinToString(" ")}".lowercase()
+            val hay = "${pr.title} ${formatPrRefNumber(pr.provider, pr.number)} #${pr.number} ${pr.repo} ${pr.projectName} ${pr.provider} ${pr.headRefName} ${pr.author} ${pr.labels.joinToString(" ")}".lowercase()
             if (!hay.contains(q)) return@filter false
         }
         true
@@ -128,7 +135,9 @@ internal fun buildPrAgentFixPrompt(
     detail: PullRequestFilesDetailResponse,
     notes: List<Pair<String, String>>,
 ): String = buildString {
-    append("请协助审阅并修复 PR #")
+    val prPrefix = if (detail.provider.equals("gitlab", ignoreCase = true)) "MR !" else "PR #"
+    append("请协助审阅并修复 ")
+    append(prPrefix)
     append(detail.pr.number)
     append("（")
     append(detail.repo.nameWithOwner)
@@ -149,13 +158,14 @@ internal fun buildPrAgentFixPrompt(
 }.trim()
 
 /**
- * Wave P2-B：跨项目 PR 聚合收件箱 + PR 逐文件已阅审阅页。
+ * Wave P2-B / P3：跨平台 PR / MR 与 Issues 统一收件箱 + 逐文件已阅审阅 + Issue 一键 Worktree 交办。
  */
 @Composable
 fun PullRequestsScreen(
     store: KeyCodeStore,
     onOpenThread: (String) -> Unit,
     onBack: () -> Unit,
+    initialSection: String = "pulls",
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -165,14 +175,32 @@ fun PullRequestsScreen(
     val context = LocalContext.current
     val codeFont = LocalCodeFontFamily.current
 
+    var activeSection by remember(initialSection) {
+        mutableStateOf(if (initialSection.equals("issues", ignoreCase = true)) "issues" else "pulls")
+    }
     var stateFilter by remember { mutableStateOf("open") } // "open" | "all"
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var selectedProvider by remember { mutableStateOf<String?>(null) }
     var quickFilter by remember { mutableStateOf(PullRequestQuickFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
 
     var inbox by remember { mutableStateOf<PullRequestInboxResponse?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    // Wave P3: Issues inbox & detail state
+    var issueInbox by remember { mutableStateOf<IssueInboxResponse?>(null) }
+    var issueLoading by remember { mutableStateOf(false) }
+    var issueError by remember { mutableStateOf<String?>(null) }
+    var issueProjectId by remember { mutableStateOf<String?>(null) }
+    var issueProviderFilter by remember { mutableStateOf<String?>(null) }
+    var issueSearchQuery by remember { mutableStateOf("") }
+    var selectedIssue by remember { mutableStateOf<IssueInboxItem?>(null) }
+    var issueDetailResp by remember { mutableStateOf<IssueDetailResponse?>(null) }
+    var issueDetailLoading by remember { mutableStateOf(false) }
+    var issueDetailError by remember { mutableStateOf<String?>(null) }
+    var postingIssueComment by remember { mutableStateOf(false) }
+    var sendingIssueToAgent by remember { mutableStateOf(false) }
 
     // 选中的 PR 审阅详情态
     var selectedPr by remember { mutableStateOf<PullRequestInboxItem?>(null) }
@@ -360,14 +388,121 @@ fun PullRequestsScreen(
         }
     }
 
-    LaunchedEffect(stateFilter) {
-        loadInbox(forceRefresh = false)
+    fun loadIssueInbox(forceRefresh: Boolean = false) {
+        scope.launch {
+            issueLoading = true
+            issueError = null
+            val creds = store.currentCreds()
+            if (creds == null) {
+                issueLoading = false
+                issueError = "尚未连接开发主机"
+                return@launch
+            }
+            runCatching { store.api.getIssueInbox(creds, state = stateFilter, refresh = forceRefresh) }
+                .onSuccess { res -> issueInbox = res }
+                .onFailure { err -> issueError = err.message ?: "加载 Issue 收件箱失败" }
+            issueLoading = false
+        }
     }
 
-    BackHandler(enabled = selectedPr != null) {
-        selectedPr = null
-        detailResp = null
-        loadInbox(forceRefresh = false)
+    fun openIssueDetail(item: IssueInboxItem) {
+        selectedIssue = item
+        issueDetailResp = null
+        issueDetailError = null
+        scope.launch {
+            issueDetailLoading = true
+            val creds = store.currentCreds()
+            if (creds == null) {
+                issueDetailLoading = false
+                issueDetailError = "尚未连接开发主机"
+                return@launch
+            }
+            runCatching { store.api.getIssueDetail(creds, item.projectId, item.number) }
+                .onSuccess { res -> issueDetailResp = res }
+                .onFailure { err -> issueDetailError = err.message ?: "读取 Issue 详情失败" }
+            issueDetailLoading = false
+        }
+    }
+
+    fun postCommentOnIssue(body: String, onCleared: () -> Unit) {
+        val current = issueDetailResp ?: return
+        if (postingIssueComment) return
+        postingIssueComment = true
+        scope.launch {
+            val creds = store.currentCreds()
+            if (creds == null) {
+                postingIssueComment = false
+                Toast.makeText(context, "尚未连接开发主机", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            runCatching {
+                store.api.postIssueComment(creds, current.projectId, current.issue.number, body)
+            }.onSuccess { res ->
+                issueDetailResp = current.copy(comments = current.comments + res.comment)
+                onCleared()
+                Toast.makeText(context, "评论已发表到 ${formatVcsProviderLabel(current.provider)}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "发表评论失败", Toast.LENGTH_LONG).show()
+            }
+            postingIssueComment = false
+        }
+    }
+
+    fun handOffIssueToAgent(detail: IssueDetailResponse, useWorktree: Boolean, branchName: String) {
+        if (sendingIssueToAgent) return
+        sendingIssueToAgent = true
+        scope.launch {
+            val creds = store.currentCreds()
+            if (creds == null) {
+                sendingIssueToAgent = false
+                Toast.makeText(context, "尚未连接开发主机", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val project = state.projects.firstOrNull { it.id == detail.projectId }
+            val prompt = buildIssueAgentFixPrompt(detail)
+            val createdResult = runCatching {
+                store.api.createThread(
+                    creds = creds,
+                    projectId = detail.projectId,
+                    title = "Issue #${detail.issue.number}: ${detail.issue.title.take(36)}",
+                    cwd = project?.rootPath ?: state.homeDir,
+                    createWorktree = useWorktree,
+                    createWorktreeBranch = if (useWorktree) branchName else null,
+                )
+            }
+            sendingIssueToAgent = false
+            createdResult.onSuccess { created ->
+                store.refreshBootstrap()
+                store.sendOptimistic(created.id, prompt, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+                val suffix = if (useWorktree) "（Worktree $branchName）" else ""
+                Toast.makeText(context, "已创建修复会话$suffix", Toast.LENGTH_SHORT).show()
+                onOpenThread(created.id)
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "创建 Issue 修复会话失败", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(stateFilter, activeSection) {
+        if (activeSection == "issues") {
+            loadIssueInbox(forceRefresh = false)
+        } else {
+            loadInbox(forceRefresh = false)
+        }
+    }
+
+    BackHandler(enabled = selectedPr != null || selectedIssue != null) {
+        if (selectedPr != null) {
+            selectedPr = null
+            detailResp = null
+            loadInbox(forceRefresh = false)
+        } else if (selectedIssue != null) {
+            selectedIssue = null
+            issueDetailResp = null
+            loadIssueInbox(forceRefresh = false)
+        }
     }
 
     val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
@@ -409,21 +544,27 @@ fun PullRequestsScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回列表", tint = palette.foreground, modifier = Modifier.size(19.dp))
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "#${activePr.number} ${activePr.title}",
+                                text = "${formatPrRefNumber(activePr.provider, activePr.number)} ${activePr.title}",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
                                 color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = "${activePr.repo} · ${activePr.headRefName} → ${activePr.baseRefName}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                VcsProviderChip(provider = detailResp?.provider ?: activePr.provider)
+                                Text(
+                                    text = "${activePr.repo} · ${activePr.headRefName} → ${activePr.baseRefName}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         if (activePr.url.isNotBlank()) {
                             IconButton(
@@ -784,16 +925,42 @@ fun PullRequestsScreen(
                         }
                     }
                 }
+            } else if (selectedIssue != null) {
+                VcsIssueDetailPane(
+                    activeIssue = selectedIssue!!,
+                    detailResp = issueDetailResp,
+                    loading = issueDetailLoading,
+                    errorMsg = issueDetailError,
+                    postingComment = postingIssueComment,
+                    sendingToAgent = sendingIssueToAgent,
+                    onBack = {
+                        selectedIssue = null
+                        issueDetailResp = null
+                        loadIssueInbox(forceRefresh = false)
+                    },
+                    onRetry = { openIssueDetail(selectedIssue!!) },
+                    onPostComment = { body, onCleared -> postCommentOnIssue(body, onCleared) },
+                    onHandOffToAgent = { detail, useWt, branch -> handOffIssueToAgent(detail, useWt, branch) },
+                )
             } else {
-                // Cross-Project PR Inbox List View
-                val filteredPulls = remember(inbox?.pulls, selectedProjectId, quickFilter, searchQuery) {
+                // Cross-Platform PR & Issues Unified Inbox List View
+                val filteredPulls = remember(inbox?.pulls, selectedProjectId, selectedProvider, quickFilter, searchQuery) {
                     filterPullRequestInboxItems(
                         pulls = inbox?.pulls.orEmpty(),
                         projectId = selectedProjectId,
                         quickFilter = quickFilter,
                         query = searchQuery,
+                        providerFilter = selectedProvider,
                     )
                 }
+                val prProviders = remember(inbox?.pulls, inbox?.projects) {
+                    buildList {
+                        inbox?.projects.orEmpty().mapNotNull { it.provider?.lowercase()?.takeIf(String::isNotBlank) }.forEach { add(it) }
+                        inbox?.pulls.orEmpty().map { it.provider.lowercase() }.forEach { add(it) }
+                    }.distinct()
+                }
+                val isIssuesTab = activeSection == "issues"
+                val activeBusy = if (isIssuesTab) issueLoading else loading
 
                 Column(
                     modifier = Modifier
@@ -824,14 +991,22 @@ fun PullRequestsScreen(
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
-                                text = "跨项目 PR 收件箱",
+                                text = "跨平台 PR · Issue",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp),
                                 color = palette.foreground,
                             )
-                            val subtitle = when {
-                                loading -> "正在聚合已注册项目的 PR…"
-                                inbox != null -> "${inbox!!.totalOpen} 个打开 · ${inbox!!.projects.count { it.available }}/${inbox!!.projects.size} 个 GitHub 仓库"
-                                else -> "多项目代码审阅与已阅进度"
+                            val subtitle = if (isIssuesTab) {
+                                when {
+                                    issueLoading && issueInbox == null -> "正在聚合跨平台 Issue…"
+                                    issueInbox != null -> "${issueInbox!!.totalOpen} 个打开 · ${issueInbox!!.projects.count { it.available }}/${issueInbox!!.projects.size} 个托管仓库"
+                                    else -> "GitHub / GitLab / Forgejo 统一 Issue"
+                                }
+                            } else {
+                                when {
+                                    loading && inbox == null -> "正在聚合跨平台 PR / MR…"
+                                    inbox != null -> "${inbox!!.totalOpen} 个打开 · ${inbox!!.projects.count { it.available }}/${inbox!!.projects.size} 个托管仓库"
+                                    else -> "GitHub / GitLab / Forgejo 代码审阅"
+                                }
                             }
                             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
                         }
@@ -862,19 +1037,88 @@ fun PullRequestsScreen(
                                 .clip(CircleShape)
                                 .background(palette.card)
                                 .border(0.75.dp, palette.hairline, CircleShape)
-                                .clickable(enabled = !loading) {
+                                .clickable(enabled = !activeBusy) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    loadInbox(forceRefresh = true)
+                                    if (isIssuesTab) loadIssueInbox(forceRefresh = true) else loadInbox(forceRefresh = true)
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (loading) {
+                            if (activeBusy) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(15.dp))
                             } else {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground, modifier = Modifier.size(17.dp))
                             }
                         }
                     }
+
+                    // Dual-segment switcher: PR / MR | Issues
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val prCountLabel = inbox?.let { " (${it.pulls.size})" }.orEmpty()
+                        val issueCountLabel = issueInbox?.let { " (${it.issues.size})" }.orEmpty()
+                        listOf(
+                            "pulls" to "PR / MR$prCountLabel",
+                            "issues" to "Issues$issueCountLabel",
+                        ).forEach { (key, label) ->
+                            val active = activeSection == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) palette.card else Color.Transparent)
+                                    .border(
+                                        width = if (active) 0.75.dp else 0.dp,
+                                        color = if (active) palette.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                        shape = RoundedCornerShape(9.dp),
+                                    )
+                                    .clickable {
+                                        if (activeSection != key) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeSection = key
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 12.5.sp,
+                                    ),
+                                    color = if (active) palette.foreground else palette.mutedText,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    if (isIssuesTab) {
+                        VcsIssuesListPane(
+                            inbox = issueInbox,
+                            loading = issueLoading,
+                            errorMsg = issueError,
+                            selectedProjectId = issueProjectId,
+                            onSelectProjectId = { issueProjectId = it },
+                            selectedProvider = issueProviderFilter,
+                            onSelectProvider = { issueProviderFilter = it },
+                            searchQuery = issueSearchQuery,
+                            onSearchQueryChange = { issueSearchQuery = it },
+                            onRetry = { loadIssueInbox(forceRefresh = true) },
+                            onOpenIssue = { openIssueDetail(it) },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
 
                     // Search bar
                     Row(
@@ -961,7 +1205,7 @@ fun PullRequestsScreen(
                         }
                     }
 
-                    // Status quick filter chips
+                    // Status & optional multi-provider quick filter chips
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -975,6 +1219,16 @@ fun PullRequestsScreen(
                                 accent = quickFilter == f,
                                 onClick = { quickFilter = f },
                             )
+                        }
+                        if (prProviders.size > 1) {
+                            prProviders.forEach { p ->
+                                val active = selectedProvider.equals(p, ignoreCase = true)
+                                PrCompactPillButton(
+                                    label = formatVcsProviderLabel(p),
+                                    accent = active,
+                                    onClick = { selectedProvider = if (active) null else p },
+                                )
+                            }
                         }
                     }
 
@@ -1018,7 +1272,7 @@ fun PullRequestsScreen(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(filteredPulls, key = { "${it.repo}#${it.number}" }) { pr ->
+                                items(filteredPulls, key = { "${it.provider}:${it.repo}#${it.number}" }) { pr ->
                                     PullRequestInboxCard(
                                         pr = pr,
                                         emeraldTint = emeraldTint,
@@ -1030,6 +1284,7 @@ fun PullRequestsScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1159,8 +1414,9 @@ private fun PullRequestInboxCard(
                 hasFavicon = pr.hasFavicon,
                 size = 18.dp,
             )
+            VcsProviderChip(provider = pr.provider)
             Text(
-                text = "${pr.repo} #${pr.number}",
+                text = "${pr.repo} ${formatPrRefNumber(pr.provider, pr.number)}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold),
                 color = palette.secondaryText,
                 maxLines = 1,

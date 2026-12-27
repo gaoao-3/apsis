@@ -12,14 +12,15 @@ val releaseKeystoreProps =
         val candidates =
             listOf(
                 rootProject.file("keystore.properties"),
+                file("${System.getProperty("user.home")}/.apsis/keystore.properties"),
                 file("${System.getProperty("user.home")}/.keycode/keystore.properties"),
             )
         candidates.firstOrNull { it.isFile }?.inputStream()?.use { load(it) }
     }
-val releaseStorePath = System.getenv("KEYCODE_KEYSTORE_PATH") ?: releaseKeystoreProps.getProperty("storeFile")
-val releaseStorePassword = System.getenv("KEYCODE_KEYSTORE_PASSWORD") ?: releaseKeystoreProps.getProperty("storePassword")
-val releaseKeyAlias = System.getenv("KEYCODE_KEY_ALIAS") ?: releaseKeystoreProps.getProperty("keyAlias")
-val releaseKeyPassword = System.getenv("KEYCODE_KEY_PASSWORD") ?: releaseKeystoreProps.getProperty("keyPassword")
+val releaseStorePath = System.getenv("APSIS_KEYSTORE_PATH") ?: System.getenv("KEYCODE_KEYSTORE_PATH") ?: releaseKeystoreProps.getProperty("storeFile")
+val releaseStorePassword = System.getenv("APSIS_KEYSTORE_PASSWORD") ?: System.getenv("KEYCODE_KEYSTORE_PASSWORD") ?: releaseKeystoreProps.getProperty("storePassword")
+val releaseKeyAlias = System.getenv("APSIS_KEY_ALIAS") ?: System.getenv("KEYCODE_KEY_ALIAS") ?: releaseKeystoreProps.getProperty("keyAlias")
+val releaseKeyPassword = System.getenv("APSIS_KEY_PASSWORD") ?: System.getenv("KEYCODE_KEY_PASSWORD") ?: releaseKeystoreProps.getProperty("keyPassword")
 val hasReleaseSigning =
     !releaseStorePath.isNullOrBlank() &&
         file(releaseStorePath).isFile &&
@@ -35,8 +36,8 @@ android {
         applicationId = "dev.apsis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 124
-        versionName = "0.9.84"
+        versionCode = 125
+        versionName = "0.10.0"
         buildConfigField("Boolean", "HAS_GOOGLE_SERVICES", file("google-services.json").isFile.toString())
         vectorDrawables { useSupportLibrary = true }
         ndk {

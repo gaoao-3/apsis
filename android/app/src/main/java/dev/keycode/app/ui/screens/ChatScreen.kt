@@ -614,9 +614,31 @@ fun ChatScreen(
     var showSwarmBoardSheet by remember(threadId) { mutableStateOf(false) }
     var showSideQuestionSheet by remember(threadId) { mutableStateOf(false) }
     var sideQuestionDraft by remember(threadId) { mutableStateOf("") }
+    var hubSideQuestions by remember(threadId) { mutableStateOf<List<dev.keycode.app.data.HubSideQuestionItem>>(emptyList()) }
     var showHubTerminalSheet by remember(threadId) { mutableStateOf(false) }
     var showChapterNavigatorSheet by remember(threadId) { mutableStateOf(false) }
     var showArtifactSnapshotsSheet by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(threadId, thread?.channelId, showSideQuestionSheet) {
+        if (thread?.channelId != "agy-hub") {
+            hubSideQuestions = emptyList()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val creds = store.currentCreds() ?: break
+            val fetched = runCatching { store.api.fetchHubSideQuestions(creds, threadId) }.getOrNull()
+            if (fetched != null) {
+                hubSideQuestions = fetched.items
+            } else {
+                break
+            }
+            val anyRunning = fetched.items.any { it.status.equals("running", ignoreCase = true) }
+            if (anyRunning) {
+                delay(3_000L)
+            } else {
+                break
+            }
+        }
+    }
     LaunchedEffect(showVoiceCallSheet, threadId) {
         if (!showVoiceCallSheet || thread?.channelId != "agy-hub") return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
@@ -1721,18 +1743,43 @@ fun ChatScreen(
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
 
-            // Milestone 5: 最小化后的实时语音通话悬浮胶囊（支持一边看 diff/代码一边继续通话）
-            if (voiceCallUiState.isLive && !showVoiceCallSheet) {
-                dev.keycode.app.ui.components.HubVoiceCallMiniPill(
-                    uiState = voiceCallUiState,
-                    onExpand = { showVoiceCallSheet = true },
-                    onToggleMute = { voiceController.toggleMute() },
-                    onHangup = { voiceController.stopCall(keepTranscript = true) },
+            // Milestone 5 + P2-3: 最小化语音通话胶囊 & 子代理/旁路问答实时伴随横条
+            val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy) {
+                dev.keycode.app.ui.components.buildChatCompanionItems(
+                    subagents = subagentEntries,
+                    sideQuestions = hubSideQuestions,
+                    isThreadBusy = isThreadBusy,
+                )
+            }
+            if ((voiceCallUiState.isLive && !showVoiceCallSheet) || companionChips.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = topBarHeightDp + 6.dp, start = 16.dp, end = 16.dp)
+                        .padding(top = topBarHeightDp + 6.dp)
                         .zIndex(4f),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (voiceCallUiState.isLive && !showVoiceCallSheet) {
+                        dev.keycode.app.ui.components.HubVoiceCallMiniPill(
+                            uiState = voiceCallUiState,
+                            onExpand = { showVoiceCallSheet = true },
+                            onToggleMute = { voiceController.toggleMute() },
+                            onHangup = { voiceController.stopCall(keepTranscript = true) },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                    if (companionChips.isNotEmpty()) {
+                        dev.keycode.app.ui.components.ChatCompanionStrip(
+                            items = companionChips,
+                            onTapSubagent = { childId -> openSubagentSheet(childId) },
+                            onTapSideQuestion = {
+                                sideQuestionDraft = ""
+                                showSideQuestionSheet = true
+                            },
+                        )
+                    }
+                }
             }
         }
     }

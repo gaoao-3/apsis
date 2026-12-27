@@ -71,6 +71,7 @@ private data class PreviewRowSample(
     val statusSpec: ThreadRowStatusSpec?,
     val fallbackTime: String,
     val startedAtIso: String? = null,
+    val prBadge: dev.keycode.app.data.ThreadPrBadge? = null,
 )
 
 /**
@@ -119,6 +120,12 @@ fun ThreadRowCustomizationSheet(
                 ),
                 fallbackTime = "刚刚",
                 startedAtIso = runningStartIso,
+                prBadge = dev.keycode.app.data.ThreadPrBadge(
+                    number = 42,
+                    state = "OPEN",
+                    isDraft = false,
+                    checksState = "success",
+                ),
             ),
             PreviewRowSample(
                 projectName = "keycode",
@@ -307,6 +314,9 @@ fun ThreadRowCustomizationSheet(
                                         .padding(horizontal = 4.dp, vertical = 1.dp),
                                 )
                             }
+                            if (!config.detailed && sample.prBadge != null && ThreadRowMetaSlot.PR.key in config.visibleSlots) {
+                                dev.keycode.app.ui.components.ThreadPrLightBadge(prBadge = sample.prBadge)
+                            }
                             ThreadRowStatusSlot(
                                 statusSpec = sample.statusSpec,
                                 fallbackTime = sample.fallbackTime,
@@ -323,6 +333,7 @@ fun ThreadRowCustomizationSheet(
                                 todoTotal = sample.todoTotal,
                                 contextPercent = sample.contextPct,
                                 modelLabel = sample.modelLabel,
+                                prBadge = sample.prBadge,
                                 visibleSlots = config.visibleSlots,
                                 modifier = Modifier
                                     .fillMaxWidth()

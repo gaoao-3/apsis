@@ -295,6 +295,15 @@ export class KeyCodeDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS pr_viewed_files (
+        repo TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        file_path TEXT NOT NULL,
+        head_sha TEXT NOT NULL,
+        viewed_at TEXT NOT NULL,
+        PRIMARY KEY (repo, pr_number, file_path)
+      );
+
       CREATE TABLE IF NOT EXISTS threads (
         id TEXT PRIMARY KEY,
         project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
@@ -3729,5 +3738,77 @@ export class KeyCodeDatabase {
     }
 
     return { query, total: hits.length, hits };
+  }
+
+  // --- Wave P2-B: PR File-level Viewed Tracking ---
+
+  listPrViewedFiles(
+    repo: string,
+    prNumber: number,
+  ): Array<{ readonly filePath: string; readonly headSha: string; readonly viewedAt: string }> {
+    const cleanRepo = repo.trim().toLowerCase();
+    if (!cleanRepo || !Number.isInteger(prNumber) || prNumber <= 0) return [];
+    const rows = this.sqlite
+      .prepare(
+        `SELECT file_path, head_sha, viewed_at
+         FROM pr_viewed_files
+         WHERE repo = ? AND pr_number = ?
+         ORDER BY file_path ASC`,
+      )
+      .all(cleanRepo, prNumber) as Array<{ file_path: string; head_sha: string; viewed_at: string }>;
+    return rows.map((r) => ({
+      filePath: r.file_path,
+      headSha: r.head_sha,
+      viewedAt: r.viewed_at,
+    }));
+  }
+
+  countPrViewedFilesForRepos(repos: readonly string[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    const unique = [...new Set(repos.map((r) => r.trim().toLowerCase()).filter(Boolean))];
+    if (unique.length === 0) return counts;
+    const placeholders = unique.map(() => "?").join(", ");
+    const rows = this.sqlite
+      .prepare(
+        `SELECT repo, pr_number, COUNT(*) AS cnt
+         FROM pr_viewed_files
+         WHERE repo IN (${placeholders})
+         GROUP BY repo, pr_number`,
+      )
+      .all(...unique) as Array<{ repo: string; pr_number: number; cnt: number }>;
+    for (const row of rows) {
+      counts.set(`${row.repo}#${row.pr_number}`, Number(row.cnt ?? 0));
+    }
+    return counts;
+  }
+
+  setPrFilesViewed(
+    repo: string,
+    prNumber: number,
+    files: ReadonlyArray<{ readonly filePath: string; readonly headSha: string }>,
+    viewed: boolean,
+  ): void {
+    const cleanRepo = repo.trim().toLowerCase();
+    if (!cleanRepo || !Number.isInteger(prNumber) || prNumber <= 0 || files.length === 0) return;
+    const now = new Date().toISOString();
+    const upsertStmt = this.sqlite.prepare(
+      `INSERT INTO pr_viewed_files (repo, pr_number, file_path, head_sha, viewed_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(repo, pr_number, file_path) DO UPDATE SET
+         head_sha = excluded.head_sha,
+         viewed_at = excluded.viewed_at`,
+    );
+    const deleteStmt = this.sqlite.prepare(
+      `DELETE FROM pr_viewed_files WHERE repo = ? AND pr_number = ? AND file_path = ?`,
+    );
+    for (const f of files) {
+      const fp = f.filePath.trim();
+      if (!fp) continue;
+      if (viewed) {
+        upsertStmt.run(cleanRepo, prNumber, fp, f.headSha.trim() || "unknown", now);
+      } else {
+        deleteStmt.run(cleanRepo, prNumber, fp);
+      }
+    }
   }
 }

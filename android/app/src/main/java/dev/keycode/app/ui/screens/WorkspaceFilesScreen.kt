@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,10 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Palette
@@ -101,6 +104,11 @@ fun WorkspaceFilesScreen(
     store: KeyCodeStore,
     threadId: String,
     onBack: () -> Unit,
+    embeddedInInspector: Boolean = false,
+    requestedFilePath: String? = null,
+    requestedFileSeq: Int = 0,
+    modifiedPaths: Set<String> = emptySet(),
+    onJumpToDiff: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -241,6 +249,31 @@ fun WorkspaceFilesScreen(
         loadTree("")
     }
 
+    LaunchedEffect(requestedFilePath, requestedFileSeq) {
+        val target = requestedFilePath?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        if (requestedFileSeq > 0) {
+            openFile(target)
+        }
+    }
+
+    val handleStepBack: () -> Unit = {
+        when {
+            preview != null -> {
+                preview = null
+                previewHighlightLine = null
+            }
+            mode != WorkspaceFilesMode.BROWSE -> mode = WorkspaceFilesMode.BROWSE
+            currentPath.isNotEmpty() -> loadTree(currentPath.substringBeforeLast('/', ""))
+            else -> onBack()
+        }
+    }
+
+    if (embeddedInInspector) {
+        BackHandler(enabled = preview != null || mode != WorkspaceFilesMode.BROWSE || currentPath.isNotEmpty()) {
+            handleStepBack()
+        }
+    }
+
     // 全局搜文件（防抖 220ms）
     LaunchedEffect(mode, fileSearchQuery, threadId) {
         if (mode != WorkspaceFilesMode.FIND_FILE) return@LaunchedEffect
@@ -307,79 +340,147 @@ fun WorkspaceFilesScreen(
     Scaffold(
         containerColor = palette.canvas,
         topBar = {
-            KeyCodeHeader(
-                title = preview?.name ?: "工作区文件",
-                subtitle = preview?.relativePath ?: when (mode) {
-                    WorkspaceFilesMode.BROWSE -> currentPath.ifEmpty { "/ (根目录)" }
-                    WorkspaceFilesMode.FIND_FILE -> "全仓路径检索"
-                    WorkspaceFilesMode.GREP_CODE -> "全仓代码内容搜索 (rg)"
-                },
-                onBack = {
-                    when {
-                        preview != null -> {
-                            preview = null
-                            previewHighlightLine = null
-                        }
-                        mode != WorkspaceFilesMode.BROWSE -> mode = WorkspaceFilesMode.BROWSE
-                        currentPath.isNotEmpty() -> loadTree(currentPath.substringBeforeLast('/', ""))
-                        else -> onBack()
-                    }
-                },
-                actions = {
-                    if (preview != null) {
-                        val curPreview = preview!!
-                        IconButton(
-                            enabled = !downloadingFile,
-                            onClick = { savePreviewFileToDownloads(curPreview) },
-                        ) {
-                            if (downloadingFile) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = palette.accent,
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Download, contentDescription = "保存到下载", tint = palette.foreground)
-                            }
-                        }
-                        if (!curPreview.isBinary && curPreview.content != null) {
-                            if (!curPreview.truncated) {
-                                IconButton(onClick = { editingPreviewFile = curPreview }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑文件", tint = palette.foreground)
+            if (!embeddedInInspector) {
+                KeyCodeHeader(
+                    title = preview?.name ?: "工作区文件",
+                    subtitle = preview?.relativePath ?: when (mode) {
+                        WorkspaceFilesMode.BROWSE -> currentPath.ifEmpty { "/ (根目录)" }
+                        WorkspaceFilesMode.FIND_FILE -> "全仓路径检索"
+                        WorkspaceFilesMode.GREP_CODE -> "全仓代码内容搜索 (rg)"
+                    },
+                    onBack = handleStepBack,
+                    actions = {
+                        if (preview != null) {
+                            val curPreview = preview!!
+                            IconButton(
+                                enabled = !downloadingFile,
+                                onClick = { savePreviewFileToDownloads(curPreview) },
+                            ) {
+                                if (downloadingFile) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = palette.accent,
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Download, contentDescription = "保存到下载", tint = palette.foreground)
                                 }
                             }
-                            if (!curPreview.content.isNullOrEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(curPreview.content))
-                                        Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
-                                    },
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "复制文件内容", tint = palette.foreground)
+                            if (!curPreview.isBinary && curPreview.content != null) {
+                                if (!curPreview.truncated) {
+                                    IconButton(onClick = { editingPreviewFile = curPreview }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "编辑文件", tint = palette.foreground)
+                                    }
+                                }
+                                if (!curPreview.content.isNullOrEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(curPreview.content))
+                                            Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
+                                        },
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制文件内容", tint = palette.foreground)
+                                    }
                                 }
                             }
-                        }
-                    } else if (mode == WorkspaceFilesMode.BROWSE) {
-                        if (currentPath.isNotEmpty()) {
-                            IconButton(onClick = { loadTree(currentPath.substringBeforeLast('/', "")) }) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级", tint = palette.foreground)
+                        } else if (mode == WorkspaceFilesMode.BROWSE) {
+                            if (currentPath.isNotEmpty()) {
+                                IconButton(onClick = { loadTree(currentPath.substringBeforeLast('/', "")) }) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级", tint = palette.foreground)
+                                }
+                            }
+                            IconButton(onClick = { loadTree(currentPath) }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground)
                             }
                         }
-                        IconButton(onClick = { loadTree(currentPath) }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground)
-                        }
-                    }
-                },
-            )
+                    },
+                )
+            }
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .consumeWindowInsets(padding)
                 .imePadding(),
         ) {
+            if (embeddedInInspector && (preview != null || (mode == WorkspaceFilesMode.BROWSE && currentPath.isNotEmpty()))) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    IconButton(onClick = handleStepBack, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = if (preview != null) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.ArrowUpward,
+                            contentDescription = if (preview != null) "返回文件列表" else "上一级目录",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Text(
+                        text = preview?.relativePath ?: "/$currentPath",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val curPreview = preview
+                    if (curPreview != null) {
+                        if (onJumpToDiff != null && curPreview.relativePath in modifiedPaths) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.accentSoft)
+                                    .clickable { onJumpToDiff(curPreview.relativePath) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Difference,
+                                    contentDescription = "查看差异",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "看 Diff",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                        if (!curPreview.isBinary && curPreview.content != null && !curPreview.truncated) {
+                            IconButton(onClick = { editingPreviewFile = curPreview }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "编辑文件", tint = palette.foreground, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (!curPreview.content.isNullOrEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(curPreview.content))
+                                    Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = palette.foreground, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { loadTree(currentPath) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loading -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -483,6 +584,7 @@ fun WorkspaceFilesScreen(
                         Spacer(Modifier.size(8.dp))
                     }
                 }
+            }
             }
         }
     }

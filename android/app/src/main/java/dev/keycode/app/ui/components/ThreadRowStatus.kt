@@ -2,9 +2,11 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -58,6 +60,7 @@ enum class ThreadRowMetaSlot(
 ) {
     BRANCH("branch", "分支名"),
     WORKTREE("worktree", "WT 标记"),
+    PR("pr", "PR 编号"),
     MODEL("model", "精简模型"),
     TODOS("todos", "待办进度"),
     CONTEXT("context", "上下文 %"),
@@ -65,7 +68,7 @@ enum class ThreadRowMetaSlot(
 
     companion object {
         val ALL_KEYS: Set<String> = entries.mapTo(LinkedHashSet()) { it.key }
-        val DEFAULT_KEYS: Set<String> = setOf(BRANCH.key, WORKTREE.key, TODOS.key, CONTEXT.key)
+        val DEFAULT_KEYS: Set<String> = setOf(BRANCH.key, WORKTREE.key, PR.key, TODOS.key, CONTEXT.key)
 
         fun normalize(raw: Set<String>?): Set<String> =
             raw?.filterTo(LinkedHashSet()) { it in ALL_KEYS } ?: DEFAULT_KEYS
@@ -332,10 +335,12 @@ fun hasThreadRowMeta(
     contextPercent: Double,
     channelLabel: String? = null,
     modelLabel: String? = null,
+    prBadge: dev.keycode.app.data.ThreadPrBadge? = null,
     visibleSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
 ): Boolean = !channelLabel.isNullOrBlank() ||
     (ThreadRowMetaSlot.BRANCH.key in visibleSlots && !branch.isNullOrBlank()) ||
     (ThreadRowMetaSlot.WORKTREE.key in visibleSlots && !worktreePath.isNullOrBlank()) ||
+    (ThreadRowMetaSlot.PR.key in visibleSlots && prBadge != null && prBadge.number > 0) ||
     (ThreadRowMetaSlot.MODEL.key in visibleSlots && !modelLabel.isNullOrBlank()) ||
     (ThreadRowMetaSlot.TODOS.key in visibleSlots && todoTotal > 0) ||
     (ThreadRowMetaSlot.CONTEXT.key in visibleSlots && contextPercent > 0.0)
@@ -473,6 +478,52 @@ fun ThreadRowStatusSlot(
     }
 }
 
+/** 线程行 #PR 轻徽标（Wave P2-B：编号 + CI/状态色点）。 */
+@Composable
+fun ThreadPrLightBadge(
+    prBadge: dev.keycode.app.data.ThreadPrBadge,
+    isArchived: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
+    val stateUpper = prBadge.state.uppercase()
+    val dotColor = when {
+        stateUpper == "MERGED" -> if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+        stateUpper == "CLOSED" -> palette.mutedText
+        prBadge.isDraft -> palette.mutedText
+        prBadge.checksState == "failure" -> palette.danger
+        prBadge.checksState == "pending" -> palette.warning
+        prBadge.checksState == "success" -> palette.success
+        else -> palette.accent
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(dotColor.copy(alpha = if (isDark) 0.16f else 0.11f))
+            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = if (isArchived) 0.55f else 1f)),
+        )
+        Text(
+            text = "#${prBadge.number}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = dotColor.copy(alpha = if (isArchived) 0.6f else 0.95f),
+            maxLines = 1,
+        )
+    }
+}
+
 /** 折叠式第二行元信息（无内容自动折叠不占高，支持按 `visibleSlots` 动态定制）。 */
 @Composable
 fun ThreadRowMetaLine(
@@ -484,6 +535,7 @@ fun ThreadRowMetaLine(
     modifier: Modifier = Modifier,
     isArchived: Boolean = false,
     modelLabel: String? = null,
+    prBadge: dev.keycode.app.data.ThreadPrBadge? = null,
     visibleSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
 ) {
     if (
@@ -493,6 +545,7 @@ fun ThreadRowMetaLine(
             todoTotal = todoTotal,
             contextPercent = contextPercent,
             modelLabel = modelLabel,
+            prBadge = prBadge,
             visibleSlots = visibleSlots,
         )
     ) {
@@ -502,6 +555,7 @@ fun ThreadRowMetaLine(
     val metaColor = palette.mutedText.copy(alpha = if (isArchived) 0.56f else 0.85f)
     val showBranch = ThreadRowMetaSlot.BRANCH.key in visibleSlots
     val showWorktree = ThreadRowMetaSlot.WORKTREE.key in visibleSlots
+    val showPr = ThreadRowMetaSlot.PR.key in visibleSlots
     val showModel = ThreadRowMetaSlot.MODEL.key in visibleSlots
     val showTodos = ThreadRowMetaSlot.TODOS.key in visibleSlots
     val showContext = ThreadRowMetaSlot.CONTEXT.key in visibleSlots
@@ -563,6 +617,9 @@ fun ThreadRowMetaLine(
                     .background(palette.well)
                     .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
             )
+        }
+        if (showPr && prBadge != null && prBadge.number > 0) {
+            ThreadPrLightBadge(prBadge = prBadge, isArchived = isArchived)
         }
         if (cleanModel != null) {
             Text(

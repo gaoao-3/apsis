@@ -77,6 +77,7 @@ import {
 } from "./agents/AgentUpdateService.ts";
 import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { GitHubService } from "./github/GitHubService.ts";
+import type { PullRequestInboxService } from "./vcs/PullRequestInboxService.ts";
 import { VcsProvidersService, isVcsProviderId } from "./vcs/VcsProvidersService.ts";
 import type { FcmPushService } from "./fcm.ts";
 import { forkThread } from "./fork/forkThread.ts";
@@ -140,6 +141,7 @@ export interface AppContext {
   readonly doctor?: DoctorService;
   readonly github?: GitHubService;
   readonly vcsProviders?: VcsProvidersService;
+  readonly pullRequests?: PullRequestInboxService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
   readonly agyReclaim?: AgyStorageReclaimService;
@@ -433,6 +435,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
     const catalog = ctx.engines.getCachedCatalog();
     const agyInventory = buildAgyAccountsPayload(ctx);
+    ctx.pullRequests?.scheduleBackgroundWarmup();
+    const rawThreads = ctx.db.listThreadSummaries(includeArchived);
+    const hydratedThreads = ctx.pullRequests ? ctx.pullRequests.hydrateThreadSummaries(rawThreads) : rawThreads;
     return c.json({
       environmentId: ctx.environmentId,
       hostname: os.hostname(),
@@ -441,7 +446,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         ...p,
         hasFavicon: hasProjectFavicon(p.rootPath),
       })),
-      threads: ctx.db.listThreadSummaries(includeArchived),
+      threads: hydratedThreads,
       models: catalog.models,
       commands: catalog.commands,
       agyCommands: ctx.engines.getAgyCommands(),
@@ -4874,6 +4879,76 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "保存提供方设置失败" }, 400);
+    }
+  });
+
+  // --- Wave P2-B: Cross-Project PR Inbox & File-Level Viewed Tracking ---
+
+  app.get("/api/vcs/pulls", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const stateRaw = (c.req.query("state") ?? "open").trim().toLowerCase();
+    const state: "open" | "all" = stateRaw === "all" ? "all" : "open";
+    const forceRefresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    try {
+      const res = await ctx.pullRequests.listInbox({ state, forceRefresh });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "拉取跨项目 PR 失败" }, 400);
+    }
+  });
+
+  app.get("/api/vcs/pulls/:projectId/:number/files", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    try {
+      const detail = await ctx.pullRequests.getPullRequestFiles(projectId, prNumber);
+      return c.json(detail);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取 PR 文件变更失败" }, 400);
+    }
+  });
+
+  app.put("/api/vcs/pulls/:projectId/:number/files/viewed", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repo?: string;
+      viewed?: boolean;
+      files?: Array<{ filePath?: string; headSha?: string }>;
+    };
+    const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+    if (!repo) return c.json({ error: "缺少仓库名 repo" }, 400);
+    const files = Array.isArray(body.files)
+      ? body.files
+          .filter((f): f is { filePath: string; headSha?: string } => typeof f?.filePath === "string" && f.filePath.trim().length > 0)
+          .map((f) => ({ filePath: f.filePath.trim(), headSha: typeof f.headSha === "string" ? f.headSha.trim() : "" }))
+      : [];
+    if (files.length === 0) return c.json({ error: "缺少 files 列表" }, 400);
+    const result = ctx.pullRequests.setPullRequestFilesViewed(repo, prNumber, files, body.viewed !== false);
+    return c.json(result);
+  });
+
+  app.post("/api/vcs/pulls/:projectId/:number/merge", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { method?: "squash" | "merge" | "rebase" };
+    const method = body.method === "merge" || body.method === "rebase" ? body.method : "squash";
+    try {
+      const res = await ctx.pullRequests.mergePullRequest(projectId, prNumber, method);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "合并 PR 失败" }, 400);
     }
   });
 

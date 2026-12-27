@@ -23,6 +23,7 @@ import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { ActivityService } from "./activity/ActivityService.ts";
 import { DoctorService } from "./doctor/DoctorService.ts";
 import { GitHubService } from "./github/GitHubService.ts";
+import { PullRequestInboxService } from "./vcs/PullRequestInboxService.ts";
 import { VcsProvidersService } from "./vcs/VcsProvidersService.ts";
 import { EngineRouter } from "./engines.ts";
 import { ExternalSessionService } from "./externalSessions/ExternalSessionService.ts";
@@ -216,6 +217,7 @@ function main(): void {
   const github = new GitHubService(undefined, {
     resolveToken: () => vcsProviders.getEffectiveToken("github"),
   });
+  const pullRequests = new PullRequestInboxService(db, github);
   const activity = new ActivityService(db);
   const agyCapabilities = new AgyCapabilitiesService({
     resolveAgyBin: () => {
@@ -425,6 +427,7 @@ function main(): void {
       doctor,
       github,
       vcsProviders,
+      pullRequests,
       activity,
       agyCapabilities,
       agyReclaim,

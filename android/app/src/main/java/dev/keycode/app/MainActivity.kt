@@ -71,8 +71,10 @@ import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
 import dev.keycode.app.ui.screens.SettingsSubPageScreen
 import dev.keycode.app.ui.screens.ThemeWorkshopScreen
+import dev.keycode.app.ui.screens.PullRequestsScreen
 import dev.keycode.app.ui.screens.UsageScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
+import dev.keycode.app.ui.screens.WorkspaceInspectorScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
@@ -427,6 +429,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenGitWorktrees = { tid -> navigateSingle("git/${Uri.encode(tid)}?tab=worktrees") },
                                     onOpenHost = { navigateSingle("host") },
                                     onOpenUsage = { navigateSingle("usage") },
+                                    onOpenPullRequests = { navigateSingle("pulls") },
                                     onOpenSettings = { navigateSingle("settings") },
                                     onOpenSettingsSubPage = { section -> navigateSingle("settings/${Uri.encode(section)}") },
                                     onNavigateToWorktrees = { navigateSingle("worktrees") },
@@ -434,6 +437,13 @@ class MainActivity : ComponentActivity() {
                             }
                             composable("usage") {
                                 UsageScreen(
+                                    store = store,
+                                    onOpenThread = { tid -> openThreadInHomeShell(tid) },
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+                            composable("pulls") {
+                                PullRequestsScreen(
                                     store = store,
                                     onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onBack = { navController.popBackStack() },
@@ -468,9 +478,12 @@ class MainActivity : ComponentActivity() {
                                 arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
                             ) { entry ->
                                 val tid = entry.arguments?.getString("threadId") ?: return@composable
-                                WorkspaceFilesScreen(
+                                WorkspaceInspectorScreen(
                                     store = store,
                                     threadId = tid,
+                                    initialTab = "files",
+                                    onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
+                                    onOpenPullRequestsInbox = { navigateSingle("pulls") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -486,11 +499,40 @@ class MainActivity : ComponentActivity() {
                             ) { entry ->
                                 val tid = entry.arguments?.getString("threadId") ?: return@composable
                                 val initialTab = entry.arguments?.getString("tab") ?: "changes"
-                                GitScreen(
+                                WorkspaceInspectorScreen(
                                     store = store,
                                     threadId = tid,
-                                    initialTab = initialTab,
+                                    initialTab = "git",
+                                    initialGitTab = initialTab,
                                     onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
+                                    onOpenPullRequestsInbox = { navigateSingle("pulls") },
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+                            composable(
+                                route = "inspector/{threadId}?tab={tab}&gitTab={gitTab}",
+                                arguments = listOf(
+                                    navArgument("threadId") { type = NavType.StringType },
+                                    navArgument("tab") {
+                                        type = NavType.StringType
+                                        defaultValue = "files"
+                                    },
+                                    navArgument("gitTab") {
+                                        type = NavType.StringType
+                                        defaultValue = "changes"
+                                    },
+                                ),
+                            ) { entry ->
+                                val tid = entry.arguments?.getString("threadId") ?: return@composable
+                                val tab = entry.arguments?.getString("tab") ?: "files"
+                                val gitTab = entry.arguments?.getString("gitTab") ?: "changes"
+                                WorkspaceInspectorScreen(
+                                    store = store,
+                                    threadId = tid,
+                                    initialTab = tab,
+                                    initialGitTab = gitTab,
+                                    onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
+                                    onOpenPullRequestsInbox = { navigateSingle("pulls") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }

@@ -2201,6 +2201,76 @@ class KeyCodeApi {
         )
     }
 
+    // --- Wave P2-B: Cross-Project PR Inbox & File-Level Viewed Tracking ---
+
+    suspend fun getPullRequestInbox(
+        creds: ConnectionCredentials,
+        state: String = "open",
+        refresh: Boolean = false,
+    ): PullRequestInboxResponse {
+        val qs = "state=${enc(state)}&refresh=${if (refresh) "1" else "0"}"
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/vcs/pulls?$qs")
+    }
+
+    suspend fun getPullRequestFiles(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+    ): PullRequestFilesDetailResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/vcs/pulls/${enc(projectId)}/$prNumber/files")
+
+    suspend fun setPullRequestFilesViewed(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+        repo: String,
+        files: List<Pair<String, String>>,
+        viewed: Boolean,
+    ): PullRequestViewedUpdateResponse {
+        val payload = buildJsonObject {
+            put("repo", JsonPrimitive(repo))
+            put("viewed", JsonPrimitive(viewed))
+            put(
+                "files",
+                buildJsonArray {
+                    files.forEach { (filePath, headSha) ->
+                        add(
+                            buildJsonObject {
+                                put("filePath", JsonPrimitive(filePath))
+                                put("headSha", JsonPrimitive(headSha))
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/vcs/pulls/${enc(projectId)}/$prNumber/files/viewed",
+            payload.toString(),
+        )
+    }
+
+    suspend fun mergeProjectPullRequest(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+        method: String = "squash",
+    ): GitHubMergePrResult {
+        val payload = buildJsonObject {
+            put("method", JsonPrimitive(method))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/vcs/pulls/${enc(projectId)}/$prNumber/merge",
+            payload.toString(),
+        )
+    }
+
     // --- P3-2: Global Activity Inbox ---
 
     suspend fun getActivityFeed(creds: ConnectionCredentials): ActivityFeedResponse =

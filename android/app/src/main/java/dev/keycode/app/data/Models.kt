@@ -166,6 +166,16 @@ data class ProjectRecord(
 
 @Immutable
 @Serializable
+data class ThreadPrBadge(
+    val number: Int,
+    val state: String = "OPEN",
+    val isDraft: Boolean = false,
+    val checksState: String = "none", // "success" | "failure" | "pending" | "none"
+    val url: String? = null,
+)
+
+@Immutable
+@Serializable
 data class ThreadAutoResumeState(
     val reason: String = "usage_limit",
     val sourceError: String = "",
@@ -261,6 +271,8 @@ data class ThreadSummary(
     val snoozedUntil: String? = null,
     /** 429 / 配额限流后的自动续跑候选或已武装状态（Wave P1-B）。 */
     val autoResume: ThreadAutoResumeState? = null,
+    /** 与当前分支关联的 PR 轻徽标（Wave P2-B）。 */
+    val prBadge: ThreadPrBadge? = null,
     /** 最近一次进入 running 状态的时间戳（ISO-8601），旧版 Daemon 未下发时为 null。 */
     val runningStartedAt: String? = null,
     val updatedAt: String = "",
@@ -1546,6 +1558,116 @@ data class GitHubMergePrResult(
     val number: Int = 0,
     val method: String = "squash",
     val message: String = "",
+)
+
+// --- Wave P2-B: Cross-Project PR Inbox & File-Level Viewed Tracking ---
+
+@Immutable
+@Serializable
+data class PullRequestInboxItem(
+    val provider: String = "github",
+    val projectId: String = "",
+    val projectName: String = "",
+    val hasFavicon: Boolean = false,
+    val repo: String = "",
+    val repoUrl: String = "",
+    val number: Int = 0,
+    val title: String = "",
+    val state: String = "OPEN",
+    val isDraft: Boolean = false,
+    val headRefName: String = "",
+    val baseRefName: String = "",
+    val headSha: String? = null,
+    val author: String = "",
+    val labels: List<String> = emptyList(),
+    val url: String = "",
+    val updatedAt: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val changedFiles: Int = 0,
+    val viewedCount: Int = 0,
+    val reviewDecision: String? = null,
+    val checks: GitHubPrChecksSummary = GitHubPrChecksSummary(),
+    val linkedThreadId: String? = null,
+)
+
+@Immutable
+@Serializable
+data class PullRequestInboxProjectStatus(
+    val projectId: String = "",
+    val projectName: String = "",
+    val hasFavicon: Boolean = false,
+    val repo: String? = null,
+    val available: Boolean = false,
+    val reason: String? = null,
+    val prCount: Int = 0,
+)
+
+@Serializable
+data class PullRequestInboxResponse(
+    val state: String = "open",
+    val pulls: List<PullRequestInboxItem> = emptyList(),
+    val projects: List<PullRequestInboxProjectStatus> = emptyList(),
+    val totalOpen: Int = 0,
+    val fetchedAt: String = "",
+    val cached: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class PullRequestDetailPr(
+    val number: Int = 0,
+    val title: String = "",
+    val body: String = "",
+    val state: String = "OPEN",
+    val isDraft: Boolean = false,
+    val headRefName: String = "",
+    val baseRefName: String = "",
+    val headSha: String? = null,
+    val author: String = "",
+    val labels: List<String> = emptyList(),
+    val url: String = "",
+    val updatedAt: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val changedFiles: Int = 0,
+    val reviewDecision: String? = null,
+    val checks: GitHubPrChecksSummary = GitHubPrChecksSummary(),
+)
+
+@Immutable
+@Serializable
+data class PullRequestReviewFileItem(
+    val path: String = "",
+    val previousPath: String? = null,
+    val status: String = "modified",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val blobSha: String = "",
+    val patch: String = "",
+    val truncated: Boolean = false,
+    val viewed: Boolean = false,
+    val viewedHeadSha: String? = null,
+    val staleSinceViewed: Boolean = false,
+)
+
+@Serializable
+data class PullRequestFilesDetailResponse(
+    val projectId: String = "",
+    val projectName: String = "",
+    val repo: GitHubRepoMeta = GitHubRepoMeta(),
+    val pr: PullRequestDetailPr = PullRequestDetailPr(),
+    val headSha: String = "",
+    val viewedCount: Int = 0,
+    val linkedThreadId: String? = null,
+    val files: List<PullRequestReviewFileItem> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Serializable
+data class PullRequestViewedUpdateResponse(
+    val viewedCount: Int = 0,
+    val viewedPaths: List<String> = emptyList(),
 )
 
 // --- P3-2: Global Activity Inbox & Local Offline Outbox ---

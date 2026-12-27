@@ -123,6 +123,52 @@ internal fun QuickBashSheet(
     onLoadProjectActions: (suspend () -> List<dev.keycode.app.data.ProjectActionItem>)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val palette = LocalKeyCodePalette.current
+    var fullScreen by remember { mutableStateOf(false) }
+    val sheetReveal = rememberSheetReveal(sheetState)
+    ApsisModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        showDragHandle = false,
+        glassContainerColor = palette.chrome,
+    ) {
+        QuickBashTerminalBody(
+            workspaceLabel = workspaceLabel,
+            onDismiss = onDismiss,
+            onRun = onRun,
+            onSendToAgent = onSendToAgent,
+            onOpenUrl = onOpenUrl,
+            pty = pty,
+            onLoadProjectActions = onLoadProjectActions,
+            embeddedInInspector = false,
+            fullScreen = fullScreen,
+            onToggleFullScreen = { fullScreen = !fullScreen },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (fullScreen) Modifier.fillMaxHeight(0.95f) else Modifier.heightIn(min = 430.dp, max = 640.dp))
+                .sheetReveal(sheetReveal)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun QuickBashTerminalBody(
+    workspaceLabel: String = "",
+    onDismiss: () -> Unit = {},
+    onRun: suspend (String) -> BashResponse,
+    onSendToAgent: ((String) -> Unit)? = null,
+    onOpenUrl: ((String) -> Unit)? = null,
+    pty: PtyTerminalCallbacks? = null,
+    onLoadProjectActions: (suspend () -> List<dev.keycode.app.data.ProjectActionItem>)? = null,
+    embeddedInInspector: Boolean = false,
+    fullScreen: Boolean = false,
+    onToggleFullScreen: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -153,7 +199,6 @@ internal fun QuickBashSheet(
     val cmdState = remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var runningCommand by remember { mutableStateOf<String?>(null) }
-    var fullScreen by remember { mutableStateOf(false) }
     var wrapLines by remember { mutableStateOf(false) }
     var activeCwd by remember { mutableStateOf(workspaceLabel) }
     val entries = remember { mutableStateListOf<QuickBashEntry>() }
@@ -318,23 +363,10 @@ internal fun QuickBashSheet(
     val termErrBg = Color(0xFF3E1919)
     val termErrFg = Color(0xFFFF8A80)
 
-    val sheetReveal = rememberSheetReveal(sheetState)
-    ApsisModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        showDragHandle = false,
-        glassContainerColor = palette.chrome,
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (fullScreen) Modifier.fillMaxHeight(0.95f) else Modifier.heightIn(min = 430.dp, max = 640.dp))
-                .sheetReveal(sheetReveal)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
             // Top Console Header
             QuickBashHeaderBar(
                 ptyMode = ptyMode,
@@ -343,11 +375,12 @@ internal fun QuickBashSheet(
                 fontSizeStep = fontSizeStep,
                 wrapLines = wrapLines,
                 fullScreen = fullScreen,
+                showFullScreenToggle = !embeddedInInspector,
                 canClearEntries = entries.isNotEmpty(),
                 onTogglePtyMode = { ptyMode = !ptyMode },
                 onCycleFontSize = { fontSizeStep = (fontSizeStep + 1) % 3 },
                 onToggleWrapLines = { wrapLines = !wrapLines },
-                onToggleFullScreen = { fullScreen = !fullScreen },
+                onToggleFullScreen = onToggleFullScreen,
                 onClear = {
                     if (ptyMode && pty != null) {
                         ptyBuffer = ""
@@ -450,7 +483,6 @@ internal fun QuickBashSheet(
                 cmdState = cmdState,
                 onExecuteCommand = ::executeCommand,
             )
-        }
     }
 }
 
@@ -501,6 +533,7 @@ private fun QuickBashHeaderBar(
     fontSizeStep: Int,
     wrapLines: Boolean,
     fullScreen: Boolean,
+    showFullScreenToggle: Boolean = true,
     canClearEntries: Boolean,
     onTogglePtyMode: () -> Unit,
     onCycleFontSize: () -> Unit,
@@ -567,11 +600,13 @@ private fun QuickBashHeaderBar(
             onClick = onCycleFontSize,
         )
         QuickBashConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines, onClick = onToggleWrapLines)
-        QuickBashConsoleKey(
-            icon = if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-            active = fullScreen,
-            onClick = onToggleFullScreen,
-        )
+        if (showFullScreenToggle) {
+            QuickBashConsoleKey(
+                icon = if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                active = fullScreen,
+                onClick = onToggleFullScreen,
+            )
+        }
         if ((ptyMode && hasPty) || canClearEntries) {
             QuickBashConsoleKey(icon = Icons.Rounded.DeleteOutline, onClick = onClear)
         }

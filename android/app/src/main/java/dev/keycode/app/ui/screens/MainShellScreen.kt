@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -281,6 +282,7 @@ fun MainShellScreen(
     onOpenGit: (String) -> Unit,
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit = {},
+    onOpenPullRequests: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenSettingsSubPage: (String) -> Unit,
     onNavigateToWorktrees: () -> Unit,
@@ -567,6 +569,10 @@ fun MainShellScreen(
                 onOpenUsage = {
                     scope.launch { drawerState.close() }
                     onOpenUsage()
+                },
+                onOpenPullRequests = {
+                    scope.launch { drawerState.close() }
+                    onOpenPullRequests()
                 },
                 onOpenBrowser = {
                     scope.launch { drawerState.close() }
@@ -916,6 +922,7 @@ private fun GeminiFloatingDrawerContent(
     onRenameThread: (ThreadSummary) -> Unit,
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit,
+    onOpenPullRequests: () -> Unit = {},
     onOpenBrowser: () -> Unit,
     onOpenExternalSessions: () -> Unit,
     onOpenScheduledTasks: () -> Unit,
@@ -1332,6 +1339,59 @@ private fun GeminiFloatingDrawerContent(
                                         maxLines = 1,
                                     )
                                 }
+                            }
+                        }
+
+                        // Wave P2-B: 跨项目 PR 收件箱轻入口胶囊（保留清爽单手抽屉与现有 Dock）
+                        val openPrBadgeCount = remember(threads) {
+                            threads.mapNotNull { it.prBadge?.takeIf { b -> b.state.equals("OPEN", ignoreCase = true) }?.number }.distinct().size
+                        }
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (showDrawerWallpaper) palette.card.copy(alpha = if (dark) 0.48f else 0.72f) else palette.well,
+                                )
+                                .border(
+                                    width = 0.7.dp,
+                                    color = palette.hairline.copy(alpha = 0.55f),
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenPullRequests()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Merge,
+                                contentDescription = "跨项目 PR 收件箱",
+                                tint = palette.accent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "PR",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                            if (openPrBadgeCount > 0) {
+                                Text(
+                                    text = "$openPrBadgeCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -3200,6 +3260,12 @@ private fun DrawerThreadRow(
                                 .padding(horizontal = 4.dp, vertical = 1.dp),
                         )
                     }
+                    if (!detailed && thread.prBadge != null && thread.prBadge.number > 0 && ThreadRowMetaSlot.PR.key in rowConfig.visibleSlots) {
+                        dev.keycode.app.ui.components.ThreadPrLightBadge(
+                            prBadge = thread.prBadge,
+                            isArchived = isArchived,
+                        )
+                    }
                     if (thread.pinnedAt != null) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
@@ -3299,6 +3365,7 @@ private fun DrawerThreadRow(
                     contextPercent = thread.contextPercent,
                     isArchived = isArchived,
                     modelLabel = cleanModel,
+                    prBadge = thread.prBadge,
                     visibleSlots = rowConfig.visibleSlots,
                     modifier = Modifier
                         .fillMaxWidth()

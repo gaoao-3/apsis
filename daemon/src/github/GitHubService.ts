@@ -38,7 +38,9 @@ export interface GitHubPrItem {
   readonly isDraft: boolean;
   readonly headRefName: string;
   readonly baseRefName: string;
+  readonly headSha?: string | null;
   readonly author: string;
+  readonly labels?: readonly string[];
   readonly url: string;
   readonly updatedAt: string;
   readonly additions: number;
@@ -46,6 +48,40 @@ export interface GitHubPrItem {
   readonly changedFiles: number;
   readonly reviewDecision: string | null;
   readonly checks: GitHubPrChecksSummary;
+}
+
+export interface GitHubPrFileItem {
+  readonly path: string;
+  readonly previousPath: string | null;
+  readonly status: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly blobSha: string;
+  readonly patch: string;
+  readonly truncated: boolean;
+}
+
+export interface GitHubPrFilesResponse {
+  readonly repo: {
+    readonly nameWithOwner: string;
+    readonly defaultBranch: string;
+    readonly url: string;
+  };
+  readonly pr: GitHubPrItem & { readonly body: string };
+  readonly headSha: string;
+  readonly files: readonly GitHubPrFileItem[];
+  readonly fetchedAt: string;
+}
+
+export interface GitHubRepoPullsResult {
+  readonly available: boolean;
+  readonly reason: string | null;
+  readonly repo: {
+    readonly nameWithOwner: string;
+    readonly defaultBranch: string;
+    readonly url: string;
+  } | null;
+  readonly prs: readonly GitHubPrItem[];
 }
 
 export interface GitHubWorkflowRunItem {
@@ -164,6 +200,17 @@ function summarizeChecks(rollup: unknown): GitHubPrChecksSummary {
 
 function mapPrItem(raw: Record<string, unknown>): GitHubPrItem {
   const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+  const labelsRaw = Array.isArray(raw.labels) ? raw.labels : [];
+  const labels: string[] = [];
+  for (const item of labelsRaw) {
+    if (typeof item === "string" && item.trim()) {
+      labels.push(item.trim());
+    } else if (item && typeof item === "object" && "name" in item) {
+      const name = String((item as { name?: unknown }).name ?? "").trim();
+      if (name) labels.push(name);
+    }
+  }
+  const headSha = typeof raw.headRefOid === "string" && raw.headRefOid.trim() ? raw.headRefOid.trim() : null;
   return {
     number: Number(raw.number ?? 0),
     title: String(raw.title ?? ""),
@@ -171,7 +218,9 @@ function mapPrItem(raw: Record<string, unknown>): GitHubPrItem {
     isDraft: Boolean(raw.isDraft),
     headRefName: String(raw.headRefName ?? ""),
     baseRefName: String(raw.baseRefName ?? ""),
+    ...(headSha ? { headSha } : {}),
     author: String(authorObj?.login ?? authorObj?.name ?? ""),
+    ...(labels.length > 0 ? { labels } : {}),
     url: String(raw.url ?? ""),
     updatedAt: String(raw.updatedAt ?? ""),
     additions: Number(raw.additions ?? 0),
@@ -507,6 +556,140 @@ export class GitHubService {
       });
       const msg = (out.stdout || out.stderr).trim() || `PR #${prNumber} 已按 ${method} 合并`;
       return { ok: true, number: prNumber, method, message: msg };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P2-B: 拉取单个项目目录对应的 GitHub PR 列表（供跨项目 PR 聚合服务调用）。 */
+  async listPullRequestsForRepo(
+    cwd: string,
+    state: "open" | "all" = "open",
+    limit = 20,
+  ): Promise<GitHubRepoPullsResult> {
+    let repo: GitHubRepoPullsResult["repo"] = null;
+    try {
+      const repoOut = await this.exec(
+        "gh",
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
+        { cwd, timeout: 12_000 },
+      );
+      const parsed = JSON.parse(repoOut.stdout) as {
+        nameWithOwner?: string;
+        defaultBranchRef?: { name?: string };
+        url?: string;
+      };
+      if (!parsed.nameWithOwner) {
+        return { available: false, reason: "未识别 GitHub 远端", repo: null, prs: [] };
+      }
+      repo = {
+        nameWithOwner: parsed.nameWithOwner,
+        defaultBranch: parsed.defaultBranchRef?.name || "main",
+        url: parsed.url || `https://github.com/${parsed.nameWithOwner}`,
+      };
+    } catch (err) {
+      return { available: false, reason: friendlyGhError(err), repo: null, prs: [] };
+    }
+
+    try {
+      const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+      const prsOut = await this.exec(
+        "gh",
+        [
+          "pr",
+          "list",
+          "--state",
+          state === "all" ? "all" : "open",
+          "--limit",
+          String(safeLimit),
+          "--json",
+          "number,title,state,isDraft,headRefName,baseRefName,headRefOid,author,labels,url,updatedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup",
+        ],
+        { cwd, timeout: 18_000 },
+      );
+      const rawArr = JSON.parse(prsOut.stdout) as Record<string, unknown>[];
+      const prs = Array.isArray(rawArr) ? rawArr.map(mapPrItem) : [];
+      return { available: true, reason: null, repo, prs };
+    } catch (err) {
+      return { available: false, reason: friendlyGhError(err), repo, prs: [] };
+    }
+  }
+
+  /** Wave P2-B: 拉取指定 PR 的元信息与逐文件 Diff（用于移动端审阅与文件已阅勾选）。 */
+  async getPullRequestFiles(cwd: string, prNumber: number): Promise<GitHubPrFilesResponse> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      throw new Error("非法的 PR 编号");
+    }
+    const fetchedAt = new Date().toISOString();
+    let repo: GitHubPrFilesResponse["repo"];
+    try {
+      const repoOut = await this.exec(
+        "gh",
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
+        { cwd, timeout: 12_000 },
+      );
+      const parsed = JSON.parse(repoOut.stdout) as {
+        nameWithOwner?: string;
+        defaultBranchRef?: { name?: string };
+        url?: string;
+      };
+      if (!parsed.nameWithOwner) throw new Error("未绑定 GitHub 远程仓库");
+      repo = {
+        nameWithOwner: parsed.nameWithOwner,
+        defaultBranch: parsed.defaultBranchRef?.name || "main",
+        url: parsed.url || `https://github.com/${parsed.nameWithOwner}`,
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+
+    try {
+      const [metaOut, filesOut] = await Promise.all([
+        this.exec(
+          "gh",
+          [
+            "pr",
+            "view",
+            String(prNumber),
+            "--json",
+            "number,title,body,state,isDraft,headRefName,baseRefName,headRefOid,author,labels,url,updatedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup",
+          ],
+          { cwd, timeout: 18_000 },
+        ),
+        this.exec(
+          "gh",
+          ["api", `repos/${repo.nameWithOwner}/pulls/${prNumber}/files?per_page=100`],
+          { cwd, timeout: 22_000, maxBuffer: 6 * 1024 * 1024 },
+        ),
+      ]);
+      const rawMeta = JSON.parse(metaOut.stdout) as Record<string, unknown>;
+      const mappedPr = mapPrItem(rawMeta);
+      const headSha = mappedPr.headSha ?? String(rawMeta.headRefOid ?? "").trim();
+      const body = String(rawMeta.body ?? "").slice(0, 6_000);
+      const rawFiles = JSON.parse(filesOut.stdout) as Array<Record<string, unknown>>;
+      const MAX_PATCH_CHARS = 60_000;
+      const files: GitHubPrFileItem[] = (Array.isArray(rawFiles) ? rawFiles : []).slice(0, 100).map((f) => {
+        const rawPatch = typeof f.patch === "string" ? f.patch : "";
+        const truncated = rawPatch.length > MAX_PATCH_CHARS;
+        const patch = truncated ? rawPatch.slice(0, MAX_PATCH_CHARS) : rawPatch;
+        return {
+          path: String(f.filename ?? ""),
+          previousPath: typeof f.previous_filename === "string" && f.previous_filename ? f.previous_filename : null,
+          status: String(f.status ?? "modified"),
+          additions: Number(f.additions ?? 0),
+          deletions: Number(f.deletions ?? 0),
+          blobSha: String(f.sha ?? headSha),
+          patch,
+          truncated,
+        };
+      });
+      return {
+        repo,
+        pr: { ...mappedPr, body },
+        headSha,
+        files,
+        fetchedAt,
+      };
     } catch (err) {
       throw new Error(friendlyGhError(err));
     }

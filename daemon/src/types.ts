@@ -246,6 +246,14 @@ export interface ThreadMessage {
   readonly acpMessageId?: string | null;
 }
 
+export interface ThreadPrBadge {
+  readonly number: number;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly checksState: "success" | "failure" | "pending" | "none";
+  readonly url?: string | null;
+}
+
 export interface ThreadSummary {
   readonly id: string;
   readonly projectId: string | null;
@@ -285,6 +293,8 @@ export interface ThreadSummary {
   readonly snoozedUntil?: string | null;
   /** 429 / 配额限流后的到点自动续跑候选或武装状态（Wave P1-B）。 */
   readonly autoResume?: ThreadAutoResumeState | null;
+  /** 与当前分支关联的 PR 轻徽标（Wave P2-B，来自内存 PR 缓存懒水合）。 */
+  readonly prBadge?: ThreadPrBadge | null;
   /** 最近一次进入 running 状态的时间戳（ISO-8601），非 running 时为 null。 */
   readonly runningStartedAt?: string | null;
   readonly updatedAt: string;

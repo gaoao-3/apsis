@@ -1,0 +1,379 @@
+import type { KeyCodeDatabase } from "../db.ts";
+import type {
+  GitHubPrChecksSummary,
+  GitHubPrFileItem,
+  GitHubPrItem,
+  GitHubService,
+} from "../github/GitHubService.ts";
+import { hasProjectFavicon } from "../projects/projectFavicon.ts";
+import type { ProjectRecord, ThreadPrBadge, ThreadSummary } from "../types.ts";
+
+export interface PullRequestInboxItem {
+  readonly provider: "github" | "gitlab" | "forgejo";
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly hasFavicon: boolean;
+  readonly repo: string;
+  readonly repoUrl: string;
+  readonly number: number;
+  readonly title: string;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly headRefName: string;
+  readonly baseRefName: string;
+  readonly headSha: string | null;
+  readonly author: string;
+  readonly labels: readonly string[];
+  readonly url: string;
+  readonly updatedAt: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly changedFiles: number;
+  readonly viewedCount: number;
+  readonly reviewDecision: string | null;
+  readonly checks: GitHubPrChecksSummary;
+  readonly linkedThreadId: string | null;
+}
+
+export interface PullRequestInboxProjectStatus {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly hasFavicon: boolean;
+  readonly repo: string | null;
+  readonly available: boolean;
+  readonly reason: string | null;
+  readonly prCount: number;
+}
+
+export interface PullRequestInboxResponse {
+  readonly state: "open" | "all";
+  readonly pulls: readonly PullRequestInboxItem[];
+  readonly projects: readonly PullRequestInboxProjectStatus[];
+  readonly totalOpen: number;
+  readonly fetchedAt: string;
+  readonly cached: boolean;
+}
+
+export interface PullRequestReviewFileItem extends GitHubPrFileItem {
+  readonly viewed: boolean;
+  readonly viewedHeadSha: string | null;
+  readonly staleSinceViewed: boolean;
+}
+
+export interface PullRequestFilesDetailResponse {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly repo: {
+    readonly nameWithOwner: string;
+    readonly defaultBranch: string;
+    readonly url: string;
+  };
+  readonly pr: GitHubPrItem & { readonly body: string };
+  readonly headSha: string;
+  readonly viewedCount: number;
+  readonly linkedThreadId: string | null;
+  readonly files: readonly PullRequestReviewFileItem[];
+  readonly fetchedAt: string;
+}
+
+/**
+ * 可插拔 VCS Pull/Merge Request 适配器抽象（Wave P2-B 首期实现 GitHubAdapter，
+ * 后续 Wave P2-C 可直接接入 GitLab / Forgejo 零重构扩展）。
+ */
+export interface VcsPullRequestAdapter {
+  readonly providerId: "github" | "gitlab" | "forgejo";
+  listPullRequestsForRepo: GitHubService["listPullRequestsForRepo"];
+  getPullRequestFiles: GitHubService["getPullRequestFiles"];
+  mergePr: GitHubService["mergePr"];
+}
+
+interface InboxCacheEntry {
+  readonly fetchedAtMs: number;
+  readonly response: PullRequestInboxResponse;
+}
+
+const CACHE_TTL_MS = 60_000;
+const MAX_CONCURRENCY = 3;
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx]!);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function buildBranchBadgeKey(projectId: string, branch: string): string {
+  return `${projectId}::${branch.trim()}`;
+}
+
+export class PullRequestInboxService {
+  private readonly db: KeyCodeDatabase;
+  private readonly adapter: VcsPullRequestAdapter;
+  private readonly cache = new Map<"open" | "all", InboxCacheEntry>();
+  private readonly branchBadgeIndex = new Map<string, ThreadPrBadge>();
+  private warmInFlight: Promise<void> | null = null;
+  private lastWarmAttemptMs = 0;
+
+  constructor(db: KeyCodeDatabase, github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr">) {
+    this.db = db;
+    this.adapter = {
+      providerId: "github",
+      listPullRequestsForRepo: github.listPullRequestsForRepo.bind(github),
+      getPullRequestFiles: github.getPullRequestFiles.bind(github),
+      mergePr: github.mergePr.bind(github),
+    };
+  }
+
+  /**
+   * 仅从内存缓存零阻塞为线程列表附带 `#PR` 轻徽标（不阻塞 /api/bootstrap 或 /api/threads）。
+   */
+  hydrateThreadSummaries(threads: readonly ThreadSummary[]): ThreadSummary[] {
+    if (this.branchBadgeIndex.size === 0) return [...threads];
+    return threads.map((t) => {
+      if (!t.projectId || !t.branch) return t;
+      const badge = this.branchBadgeIndex.get(buildBranchBadgeKey(t.projectId, t.branch));
+      if (!badge) return t;
+      return { ...t, prBadge: badge };
+    });
+  }
+
+  /** 在后台低频预热 PR 缓存（最多每 5 分钟触发一次），用于首屏侧栏 #PR 徽标自动浮现。 */
+  scheduleBackgroundWarmup(): void {
+    const now = Date.now();
+    if (this.warmInFlight) return;
+    if (this.cache.has("open") && now - (this.cache.get("open")?.fetchedAtMs ?? 0) < CACHE_TTL_MS) return;
+    if (now - this.lastWarmAttemptMs < 5 * 60_000) return;
+    this.lastWarmAttemptMs = now;
+    this.warmInFlight = this.listInbox({ state: "open", forceRefresh: false })
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        this.warmInFlight = null;
+      });
+  }
+
+  invalidateCache(): void {
+    this.cache.clear();
+  }
+
+  private findLinkedThreadId(
+    threads: readonly ThreadSummary[],
+    projectId: string,
+    headRefName: string,
+  ): string | null {
+    const branch = headRefName.trim();
+    if (!branch) return null;
+    const match = threads.find(
+      (t) => !t.archivedAt && t.projectId === projectId && (t.branch ?? "").trim() === branch,
+    );
+    return match?.id ?? null;
+  }
+
+  private rebuildBadgeIndex(pulls: readonly PullRequestInboxItem[]): void {
+    // 优先保留 OPEN > MERGED > CLOSED
+    const priority = (state: string): number => {
+      const s = state.toUpperCase();
+      if (s === "OPEN") return 0;
+      if (s === "MERGED") return 1;
+      return 2;
+    };
+    const next = new Map<string, { prio: number; badge: ThreadPrBadge }>();
+    for (const pr of pulls) {
+      if (!pr.headRefName) continue;
+      const key = buildBranchBadgeKey(pr.projectId, pr.headRefName);
+      const prio = priority(pr.state);
+      const existing = next.get(key);
+      if (!existing || prio < existing.prio) {
+        next.set(key, {
+          prio,
+          badge: {
+            number: pr.number,
+            state: pr.state,
+            isDraft: pr.isDraft,
+            checksState: pr.checks.state,
+            url: pr.url,
+          },
+        });
+      }
+    }
+    this.branchBadgeIndex.clear();
+    for (const [k, v] of next) {
+      this.branchBadgeIndex.set(k, v.badge);
+    }
+  }
+
+  async listInbox(options?: { readonly state?: "open" | "all"; readonly forceRefresh?: boolean }): Promise<PullRequestInboxResponse> {
+    const state: "open" | "all" = options?.state === "all" ? "all" : "open";
+    const forceRefresh = options?.forceRefresh === true;
+    const now = Date.now();
+    const cachedEntry = this.cache.get(state);
+    if (!forceRefresh && cachedEntry && now - cachedEntry.fetchedAtMs < CACHE_TTL_MS) {
+      // 依然动态刷新已阅计数与关联线程 ID（纯本地 SQLite <1ms）
+      const threads = this.db.listThreadSummaries(false);
+      const viewedCounts = this.db.countPrViewedFilesForRepos(cachedEntry.response.pulls.map((p) => p.repo));
+      const refreshedPulls = cachedEntry.response.pulls.map((p) => ({
+        ...p,
+        viewedCount: Math.min(p.changedFiles, viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0),
+        linkedThreadId: this.findLinkedThreadId(threads, p.projectId, p.headRefName),
+      }));
+      return {
+        ...cachedEntry.response,
+        pulls: refreshedPulls,
+        cached: true,
+      };
+    }
+
+    const projects = this.db.listProjects();
+    const threads = this.db.listThreadSummaries(false);
+    const probed = await runWithConcurrency(projects, MAX_CONCURRENCY, async (project: ProjectRecord) => {
+      const res = await this.adapter.listPullRequestsForRepo(project.rootPath, state, 20);
+      return { project, res };
+    });
+
+    const seenRepos = new Set<string>();
+    const pullsRaw: Omit<PullRequestInboxItem, "viewedCount">[] = [];
+    const projectStatuses: PullRequestInboxProjectStatus[] = [];
+
+    for (const { project, res } of probed) {
+      const favicon = hasProjectFavicon(project.rootPath);
+      const repoName = res.repo?.nameWithOwner ?? null;
+      const repoKey = repoName?.toLowerCase() ?? null;
+      const duplicateRepo = repoKey !== null && seenRepos.has(repoKey);
+      if (repoKey) seenRepos.add(repoKey);
+
+      projectStatuses.push({
+        projectId: project.id,
+        projectName: project.name,
+        hasFavicon: favicon,
+        repo: repoName,
+        available: res.available,
+        reason: res.reason,
+        prCount: duplicateRepo ? 0 : res.prs.length,
+      });
+
+      if (!res.available || !res.repo || duplicateRepo) continue;
+      for (const pr of res.prs) {
+        pullsRaw.push({
+          provider: this.adapter.providerId,
+          projectId: project.id,
+          projectName: project.name,
+          hasFavicon: favicon,
+          repo: res.repo.nameWithOwner,
+          repoUrl: res.repo.url,
+          number: pr.number,
+          title: pr.title,
+          state: pr.state,
+          isDraft: pr.isDraft,
+          headRefName: pr.headRefName,
+          baseRefName: pr.baseRefName,
+          headSha: pr.headSha ?? null,
+          author: pr.author,
+          labels: pr.labels ?? [],
+          url: pr.url,
+          updatedAt: pr.updatedAt,
+          additions: pr.additions,
+          deletions: pr.deletions,
+          changedFiles: pr.changedFiles,
+          reviewDecision: pr.reviewDecision,
+          checks: pr.checks,
+          linkedThreadId: this.findLinkedThreadId(threads, project.id, pr.headRefName),
+        });
+      }
+    }
+
+    const viewedCounts = this.db.countPrViewedFilesForRepos(pullsRaw.map((p) => p.repo));
+    const pulls: PullRequestInboxItem[] = pullsRaw
+      .map((p) => ({
+        ...p,
+        viewedCount: Math.min(p.changedFiles, viewedCounts.get(`${p.repo.toLowerCase()}#${p.number}`) ?? 0),
+      }))
+      .sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
+
+    this.rebuildBadgeIndex(pulls);
+
+    const response: PullRequestInboxResponse = {
+      state,
+      pulls,
+      projects: projectStatuses,
+      totalOpen: pulls.filter((p) => p.state.toUpperCase() === "OPEN").length,
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+    };
+    this.cache.set(state, { fetchedAtMs: now, response });
+    return response;
+  }
+
+  async getPullRequestFiles(projectId: string, prNumber: number): Promise<PullRequestFilesDetailResponse> {
+    const project = this.db.getProject(projectId);
+    if (!project) {
+      throw new Error("项目不存在");
+    }
+    const raw = await this.adapter.getPullRequestFiles(project.rootPath, prNumber);
+    const viewedRows = this.db.listPrViewedFiles(raw.repo.nameWithOwner, prNumber);
+    const viewedByPath = new Map(viewedRows.map((v) => [v.filePath, v]));
+
+    const files: PullRequestReviewFileItem[] = raw.files.map((file) => {
+      const rec = viewedByPath.get(file.path);
+      const currentSha = file.blobSha || raw.headSha;
+      const stale = Boolean(rec && currentSha && rec.headSha !== currentSha);
+      return {
+        ...file,
+        viewed: Boolean(rec),
+        viewedHeadSha: rec?.headSha ?? null,
+        staleSinceViewed: stale,
+      };
+    });
+
+    const threads = this.db.listThreadSummaries(false);
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      repo: raw.repo,
+      pr: raw.pr,
+      headSha: raw.headSha,
+      viewedCount: files.filter((f) => f.viewed && !f.staleSinceViewed).length,
+      linkedThreadId: this.findLinkedThreadId(threads, project.id, raw.pr.headRefName),
+      files,
+      fetchedAt: raw.fetchedAt,
+    };
+  }
+
+  setPullRequestFilesViewed(
+    repo: string,
+    prNumber: number,
+    files: ReadonlyArray<{ readonly filePath: string; readonly headSha: string }>,
+    viewed: boolean,
+  ): { readonly viewedCount: number; readonly viewedPaths: readonly string[] } {
+    this.db.setPrFilesViewed(repo, prNumber, files, viewed);
+    const remaining = this.db.listPrViewedFiles(repo, prNumber);
+    return {
+      viewedCount: remaining.length,
+      viewedPaths: remaining.map((r) => r.filePath),
+    };
+  }
+
+  async mergePullRequest(
+    projectId: string,
+    prNumber: number,
+    method: "squash" | "merge" | "rebase" = "squash",
+  ) {
+    const project = this.db.getProject(projectId);
+    if (!project) {
+      throw new Error("项目不存在");
+    }
+    const result = await this.adapter.mergePr(project.rootPath, prNumber, method);
+    this.invalidateCache();
+    return result;
+  }
+}

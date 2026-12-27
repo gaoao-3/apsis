@@ -1,0 +1,1294 @@
+package dev.keycode.app.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Merge
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.PullRequestFilesDetailResponse
+import dev.keycode.app.data.PullRequestInboxItem
+import dev.keycode.app.data.PullRequestInboxResponse
+import dev.keycode.app.data.PullRequestReviewFileItem
+import dev.keycode.app.ui.components.LocalProjectFaviconAuth
+import dev.keycode.app.ui.components.ProjectAvatarBadge
+import dev.keycode.app.ui.components.ProjectFaviconAuth
+import dev.keycode.app.ui.components.formatRelativeShort
+import dev.keycode.app.ui.components.highlightCode
+import dev.keycode.app.ui.components.rememberHighlightColors
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.launch
+
+enum class PullRequestQuickFilter(val label: String) {
+    ALL("全部"),
+    CI_FAILED("CI 失败"),
+    NEEDS_REVIEW("待审阅"),
+    DRAFT("草稿"),
+}
+
+internal fun filterPullRequestInboxItems(
+    pulls: List<PullRequestInboxItem>,
+    projectId: String?,
+    quickFilter: PullRequestQuickFilter,
+    query: String,
+): List<PullRequestInboxItem> {
+    val q = query.trim().lowercase()
+    return pulls.filter { pr ->
+        if (!projectId.isNullOrBlank() && pr.projectId != projectId) return@filter false
+        when (quickFilter) {
+            PullRequestQuickFilter.ALL -> Unit
+            PullRequestQuickFilter.CI_FAILED -> if (pr.checks.state != "failure") return@filter false
+            PullRequestQuickFilter.NEEDS_REVIEW -> if (pr.isDraft || pr.state.uppercase() != "OPEN" || pr.reviewDecision == "APPROVED") return@filter false
+            PullRequestQuickFilter.DRAFT -> if (!pr.isDraft) return@filter false
+        }
+        if (q.isNotEmpty()) {
+            val hay = "${pr.title} #${pr.number} ${pr.repo} ${pr.projectName} ${pr.headRefName} ${pr.author} ${pr.labels.joinToString(" ")}".lowercase()
+            if (!hay.contains(q)) return@filter false
+        }
+        true
+    }
+}
+
+internal fun buildPrAgentFixPrompt(
+    detail: PullRequestFilesDetailResponse,
+    notes: List<Pair<String, String>>,
+): String = buildString {
+    append("请协助审阅并修复 PR #")
+    append(detail.pr.number)
+    append("（")
+    append(detail.repo.nameWithOwner)
+    append(" · 分支 ")
+    append(detail.pr.headRefName)
+    append(" → ")
+    append(detail.pr.baseRefName)
+    append("）：\n标题：")
+    append(detail.pr.title)
+    if (notes.isNotEmpty()) {
+        append("\n\n我在移动端审阅 PR 时添加了以下批注，请逐条核对并修改代码：\n")
+        notes.forEachIndexed { idx, (path, note) ->
+            append("${idx + 1}. [$path] $note\n")
+        }
+    } else {
+        append("\n\n请检查当前 PR 的主要变更、潜在边界问题与失败的 CI 检查，并给出修复方案。")
+    }
+}.trim()
+
+/**
+ * Wave P2-B：跨项目 PR 聚合收件箱 + PR 逐文件已阅审阅页。
+ */
+@Composable
+fun PullRequestsScreen(
+    store: KeyCodeStore,
+    onOpenThread: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val state by store.state.collectAsState()
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val codeFont = LocalCodeFontFamily.current
+
+    var stateFilter by remember { mutableStateOf("open") } // "open" | "all"
+    var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var quickFilter by remember { mutableStateOf(PullRequestQuickFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    var inbox by remember { mutableStateOf<PullRequestInboxResponse?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    // 选中的 PR 审阅详情态
+    var selectedPr by remember { mutableStateOf<PullRequestInboxItem?>(null) }
+    var detailResp by remember { mutableStateOf<PullRequestFilesDetailResponse?>(null) }
+    var detailLoading by remember { mutableStateOf(false) }
+    var detailError by remember { mutableStateOf<String?>(null) }
+    val expandedFiles = remember { mutableStateMapOf<String, Boolean>() }
+    val reviewNotes = remember { mutableStateListOf<Pair<String, String>>() }
+    var draftingNotePath by remember { mutableStateOf<String?>(null) }
+    var draftingNoteText by remember { mutableStateOf("") }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var merging by remember { mutableStateOf(false) }
+    var sendingToAgent by remember { mutableStateOf(false) }
+
+    val activeCreds = store.currentCreds()
+    val faviconAuth = remember(activeCreds?.baseUrl, activeCreds?.accessToken) {
+        activeCreds?.let { ProjectFaviconAuth(it.baseUrl, it.accessToken) }
+    }
+
+    fun loadInbox(forceRefresh: Boolean = false) {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            val creds = store.currentCreds()
+            if (creds == null) {
+                loading = false
+                errorMsg = "尚未连接开发主机"
+                return@launch
+            }
+            runCatching { store.api.getPullRequestInbox(creds, state = stateFilter, refresh = forceRefresh) }
+                .onSuccess { res ->
+                    inbox = res
+                    if (forceRefresh) {
+                        store.refreshBootstrap()
+                    }
+                }
+                .onFailure { err ->
+                    errorMsg = err.message ?: "加载 PR 收件箱失败"
+                }
+            loading = false
+        }
+    }
+
+    fun openPrDetail(item: PullRequestInboxItem) {
+        selectedPr = item
+        detailResp = null
+        detailError = null
+        expandedFiles.clear()
+        reviewNotes.clear()
+        scope.launch {
+            detailLoading = true
+            val creds = store.currentCreds()
+            if (creds == null) {
+                detailLoading = false
+                detailError = "尚未连接开发主机"
+                return@launch
+            }
+            runCatching { store.api.getPullRequestFiles(creds, item.projectId, item.number) }
+                .onSuccess { res ->
+                    detailResp = res
+                    res.files.forEachIndexed { idx, file ->
+                        expandedFiles[file.path] = !file.viewed && idx < 2
+                    }
+                }
+                .onFailure { err ->
+                    detailError = err.message ?: "读取 PR 变更文件失败"
+                }
+            detailLoading = false
+        }
+    }
+
+    fun toggleFileViewed(file: PullRequestReviewFileItem, nextViewed: Boolean) {
+        val current = detailResp ?: return
+        val creds = store.currentCreds() ?: return
+        val sha = file.blobSha.ifBlank { current.headSha }
+        // 乐观更新，响应瞬间跟手
+        val optimisticFiles = current.files.map { f ->
+            if (f.path == file.path) {
+                f.copy(
+                    viewed = nextViewed,
+                    viewedHeadSha = if (nextViewed) sha else null,
+                    staleSinceViewed = false,
+                )
+            } else {
+                f
+            }
+        }
+        detailResp = current.copy(
+            files = optimisticFiles,
+            viewedCount = optimisticFiles.count { it.viewed && !it.staleSinceViewed },
+        )
+        if (nextViewed) {
+            expandedFiles[file.path] = false
+        }
+        scope.launch {
+            runCatching {
+                store.api.setPullRequestFilesViewed(
+                    creds = creds,
+                    projectId = current.projectId,
+                    prNumber = current.pr.number,
+                    repo = current.repo.nameWithOwner,
+                    files = listOf(file.path to sha),
+                    viewed = nextViewed,
+                )
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "同步已阅状态失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun setAllFilesViewed(viewed: Boolean) {
+        val current = detailResp ?: return
+        val creds = store.currentCreds() ?: return
+        val targets = current.files.map { f -> f.path to f.blobSha.ifBlank { current.headSha } }
+        if (targets.isEmpty()) return
+        val optimisticFiles = current.files.map { f ->
+            val sha = f.blobSha.ifBlank { current.headSha }
+            f.copy(viewed = viewed, viewedHeadSha = if (viewed) sha else null, staleSinceViewed = false)
+        }
+        detailResp = current.copy(
+            files = optimisticFiles,
+            viewedCount = if (viewed) optimisticFiles.size else 0,
+        )
+        if (viewed) {
+            optimisticFiles.forEach { expandedFiles[it.path] = false }
+        }
+        scope.launch {
+            runCatching {
+                store.api.setPullRequestFilesViewed(
+                    creds = creds,
+                    projectId = current.projectId,
+                    prNumber = current.pr.number,
+                    repo = current.repo.nameWithOwner,
+                    files = targets,
+                    viewed = viewed,
+                )
+            }.onSuccess {
+                Toast.makeText(context, if (viewed) "已全部标记为已阅" else "已清空已阅标记", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "更新失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun sendReviewToAgent(detail: PullRequestFilesDetailResponse) {
+        if (sendingToAgent) return
+        sendingToAgent = true
+        scope.launch {
+            val prompt = buildPrAgentFixPrompt(detail, reviewNotes.toList())
+            val existingTid = detail.linkedThreadId
+            if (!existingTid.isNullOrBlank()) {
+                store.sendOptimistic(existingTid, prompt, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+                sendingToAgent = false
+                Toast.makeText(context, "已发送到关联会话", Toast.LENGTH_SHORT).show()
+                onOpenThread(existingTid)
+                return@launch
+            }
+            val creds = store.currentCreds()
+            val project = state.projects.firstOrNull { it.id == detail.projectId }
+            val created = if (creds != null) {
+                runCatching {
+                    store.api.createThread(
+                        creds = creds,
+                        projectId = detail.projectId,
+                        title = "PR #${detail.pr.number}: ${detail.pr.title.take(36)}",
+                        cwd = project?.rootPath ?: state.homeDir,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            sendingToAgent = false
+            if (created != null) {
+                store.refreshBootstrap()
+                store.sendOptimistic(created.id, prompt, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+                Toast.makeText(context, "已创建会话并发送 PR 批注", Toast.LENGTH_SHORT).show()
+                onOpenThread(created.id)
+            } else {
+                Toast.makeText(context, "创建关联会话失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(stateFilter) {
+        loadInbox(forceRefresh = false)
+    }
+
+    BackHandler(enabled = selectedPr != null) {
+        selectedPr = null
+        detailResp = null
+        loadInbox(forceRefresh = false)
+    }
+
+    val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
+    val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val amberTint = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val violetTint = if (dark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+
+    CompositionLocalProvider(LocalProjectFaviconAuth provides faviconAuth) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .statusBarsPadding(),
+        ) {
+            if (selectedPr != null) {
+                val activePr = selectedPr!!
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Detail Top Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.card)
+                                .border(0.75.dp, palette.hairline, CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedPr = null
+                                    detailResp = null
+                                    loadInbox(forceRefresh = false)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回列表", tint = palette.foreground, modifier = Modifier.size(19.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "#${activePr.number} ${activePr.title}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${activePr.repo} · ${activePr.headRefName} → ${activePr.baseRefName}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (activePr.url.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(activePr.url)))
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "浏览器打开", tint = palette.foreground, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+
+                    when {
+                        detailLoading -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = palette.accent)
+                            }
+                        }
+                        detailError != null -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(detailError!!, color = palette.danger, style = MaterialTheme.typography.bodyMedium)
+                                    OutlinedButton(onClick = { openPrDetail(activePr) }) { Text("重试") }
+                                }
+                            }
+                        }
+                        detailResp != null -> {
+                            val detail = detailResp!!
+                            val totalFiles = detail.files.size.coerceAtLeast(1)
+                            val viewedFraction = (detail.viewedCount.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
+                            val allViewed = detail.files.isNotEmpty() && detail.viewedCount >= detail.files.size
+                            val highlightColors = rememberHighlightColors(palette)
+
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                // Summary & Viewed Progress Deck
+                                item(key = "pr-summary-deck") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(palette.card)
+                                            .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                PrChecksBadge(checksState = detail.pr.checks.state, pass = detail.pr.checks.pass, fail = detail.pr.checks.fail, pending = detail.pr.checks.pending)
+                                                Text("+${detail.pr.additions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold), color = emeraldTint)
+                                                Text("-${detail.pr.deletions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold), color = coralTint)
+                                            }
+                                            Text(
+                                                text = "已阅 ${detail.viewedCount}/${detail.files.size}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = codeFont, fontWeight = FontWeight.Bold),
+                                                color = if (allViewed) emeraldTint else palette.foreground,
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { viewedFraction },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                            color = emeraldTint,
+                                            trackColor = palette.well,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            PrCompactPillButton(
+                                                label = if (allViewed) "清空已阅" else "全部标为已阅",
+                                                accent = !allViewed,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    setAllFilesViewed(!allViewed)
+                                                },
+                                            )
+                                            if (detail.pr.state.uppercase() == "OPEN") {
+                                                PrCompactPillButton(
+                                                    label = "合并 PR",
+                                                    accent = false,
+                                                    onClick = { showMergeDialog = true },
+                                                )
+                                            }
+                                            if (!detail.linkedThreadId.isNullOrBlank()) {
+                                                PrCompactPillButton(
+                                                    label = "打开关联会话",
+                                                    accent = false,
+                                                    onClick = { onOpenThread(detail.linkedThreadId) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                items(detail.files, key = { it.path }) { file ->
+                                    val expanded = expandedFiles[file.path] == true
+                                    val parsedLines = remember(file.path, file.patch) {
+                                        if (file.patch.isBlank()) emptyList() else UnifiedDiffParser.parse(file.patch)
+                                    }
+                                    val fileNotes = reviewNotes.filter { it.first == file.path }
+                                    val cardBorder = when {
+                                        file.staleSinceViewed -> amberTint.copy(alpha = 0.55f)
+                                        file.viewed -> emeraldTint.copy(alpha = 0.35f)
+                                        else -> palette.hairline
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(palette.card)
+                                            .border(0.75.dp, cardBorder, RoundedCornerShape(14.dp)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { expandedFiles[file.path] = !expanded }
+                                                .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    val next = !(file.viewed && !file.staleSinceViewed)
+                                                    toggleFileViewed(file, next)
+                                                },
+                                                modifier = Modifier.size(30.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (file.viewed && !file.staleSinceViewed) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                                    contentDescription = "标记已阅",
+                                                    tint = if (file.viewed && !file.staleSinceViewed) emeraldTint else palette.mutedText,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = file.path.substringAfterLast('/'),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFamily = codeFont,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = if (file.viewed && !file.staleSinceViewed) palette.secondaryText else palette.foreground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    val parent = file.path.substringBeforeLast('/', "")
+                                                    if (parent.isNotEmpty()) {
+                                                        Text(
+                                                            text = parent,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                                                            color = palette.mutedText,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                    }
+                                                    if (file.additions > 0) {
+                                                        Text("+${file.additions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp), color = emeraldTint)
+                                                    }
+                                                    if (file.deletions > 0) {
+                                                        Text("-${file.deletions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp), color = coralTint)
+                                                    }
+                                                    if (file.staleSinceViewed) {
+                                                        Text(
+                                                            text = "新提交",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                                            color = amberTint,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(amberTint.copy(alpha = 0.16f))
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                    if (fileNotes.isNotEmpty()) {
+                                                        Text(
+                                                            text = "${fileNotes.size} 批注",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                                                            color = violetTint,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    draftingNotePath = file.path
+                                                    draftingNoteText = ""
+                                                },
+                                                modifier = Modifier.size(30.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AddComment,
+                                                    contentDescription = "添加批注",
+                                                    tint = if (fileNotes.isNotEmpty()) violetTint else palette.mutedText,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                contentDescription = null,
+                                                tint = palette.mutedText,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+
+                                        if (fileNotes.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                fileNotes.forEach { note ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(violetTint.copy(alpha = if (dark) 0.14f else 0.09f))
+                                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = note.second,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = palette.foreground,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = "删除批注",
+                                                            tint = palette.mutedText,
+                                                            modifier = Modifier
+                                                                .size(15.dp)
+                                                                .clickable { reviewNotes.remove(note) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (expanded) {
+                                            if (parsedLines.isEmpty()) {
+                                                Text(
+                                                    text = "（二进制文件或补丁内容为空）",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedText,
+                                                    modifier = Modifier.padding(12.dp),
+                                                )
+                                            } else {
+                                                val lang = remember(file.path) { UnifiedDiffParser.guessLangFromPath(file.path) }
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState())
+                                                        .padding(bottom = 8.dp),
+                                                ) {
+                                                    parsedLines.take(160).forEach { line ->
+                                                        val lineBg = when (line.kind) {
+                                                            DiffLineKind.ADD -> emeraldTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                            DiffLineKind.DEL -> coralTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                            DiffLineKind.HUNK -> palette.accentSoft
+                                                            else -> Color.Transparent
+                                                        }
+                                                        val prefix = when (line.kind) {
+                                                            DiffLineKind.ADD -> "+"
+                                                            DiffLineKind.DEL -> "-"
+                                                            DiffLineKind.HUNK -> ""
+                                                            else -> " "
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .background(lineBg)
+                                                                .padding(horizontal = 10.dp, vertical = 1.dp),
+                                                        ) {
+                                                            val rendered = if (line.kind == DiffLineKind.HUNK) {
+                                                                androidx.compose.ui.text.AnnotatedString(line.content)
+                                                            } else {
+                                                                highlightCode(line.content, lang, highlightColors)
+                                                                    ?: androidx.compose.ui.text.AnnotatedString(line.content)
+                                                            }
+                                                            Text(
+                                                                text = prefix,
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
+                                                                color = when (line.kind) {
+                                                                    DiffLineKind.ADD -> emeraldTint
+                                                                    DiffLineKind.DEL -> coralTint
+                                                                    else -> palette.mutedText
+                                                                },
+                                                                modifier = Modifier.width(12.dp),
+                                                            )
+                                                            Text(
+                                                                text = rendered,
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
+                                                                color = if (line.kind == DiffLineKind.HUNK) palette.accent else palette.foreground,
+                                                                softWrap = false,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item { Spacer(Modifier.height(12.dp)) }
+                            }
+
+                            // Bottom Action Bar: Send to Agent for Fix/Review
+                            Surface(
+                                color = palette.card,
+                                tonalElevation = 0.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(0.75.dp, palette.hairline)
+                                    .navigationBarsPadding(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Button(
+                                        enabled = !sendingToAgent,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            sendReviewToAgent(detail)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = palette.onAccent,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = when {
+                                                sendingToAgent -> "正在发送…"
+                                                reviewNotes.isNotEmpty() -> "将 ${reviewNotes.size} 条批注交给 Agent 修复"
+                                                else -> "交给 Agent 审查并修复此 PR"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Cross-Project PR Inbox List View
+                val filteredPulls = remember(inbox?.pulls, selectedProjectId, quickFilter, searchQuery) {
+                    filterPullRequestInboxItems(
+                        pulls = inbox?.pulls.orEmpty(),
+                        projectId = selectedProjectId,
+                        quickFilter = quickFilter,
+                        query = searchQuery,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                ) {
+                    // Inbox Top Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.card)
+                                .border(0.75.dp, palette.hairline, CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onBack()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = palette.foreground, modifier = Modifier.size(19.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "跨项目 PR 收件箱",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp),
+                                color = palette.foreground,
+                            )
+                            val subtitle = when {
+                                loading -> "正在聚合已注册项目的 PR…"
+                                inbox != null -> "${inbox!!.totalOpen} 个打开 · ${inbox!!.projects.count { it.available }}/${inbox!!.projects.size} 个 GitHub 仓库"
+                                else -> "多项目代码审阅与已阅进度"
+                            }
+                            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.well)
+                                .border(0.75.dp, palette.hairline, CircleShape)
+                                .padding(2.dp),
+                        ) {
+                            listOf("open" to "打开", "all" to "全部").forEach { (key, label) ->
+                                val active = stateFilter == key
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                    color = if (active) palette.foreground else palette.mutedText,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (active) palette.selected else Color.Transparent)
+                                        .clickable { stateFilter = key }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(palette.card)
+                                .border(0.75.dp, palette.hairline, CircleShape)
+                                .clickable(enabled = !loading) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    loadInbox(forceRefresh = true)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(15.dp))
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+
+                    // Search bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(16.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text("搜索 PR 标题、编号、分支或作者…", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                                }
+                                inner()
+                            },
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "清空",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(16.dp).clickable { searchQuery = "" },
+                            )
+                        }
+                    }
+
+                    // Project filter row (reusing ProjectAvatarBadge favicons!)
+                    val projectsList = inbox?.projects.orEmpty()
+                    if (projectsList.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PrCompactPillButton(
+                                label = "全部项目",
+                                accent = selectedProjectId == null,
+                                onClick = { selectedProjectId = null },
+                            )
+                            projectsList.forEach { proj ->
+                                val active = selectedProjectId == proj.projectId
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (active) palette.accentSoft else palette.well)
+                                        .border(0.75.dp, if (active) palette.accent.copy(alpha = 0.55f) else palette.hairline, CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedProjectId = if (active) null else proj.projectId
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    ProjectAvatarBadge(
+                                        name = proj.projectName,
+                                        projectId = proj.projectId,
+                                        hasFavicon = proj.hasFavicon,
+                                        size = 15.dp,
+                                    )
+                                    Text(
+                                        text = if (proj.prCount > 0) "${proj.projectName} ${proj.prCount}" else proj.projectName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                        color = if (active) palette.accent else palette.secondaryText,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Status quick filter chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PullRequestQuickFilter.entries.forEach { f ->
+                            PrCompactPillButton(
+                                label = f.label,
+                                accent = quickFilter == f,
+                                onClick = { quickFilter = f },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    when {
+                        loading && inbox == null -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = palette.accent)
+                            }
+                        }
+                        errorMsg != null && inbox == null -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(errorMsg!!, color = palette.danger, style = MaterialTheme.typography.bodyMedium)
+                                    OutlinedButton(onClick = { loadInbox(forceRefresh = true) }) { Text("重新加载") }
+                                }
+                            }
+                        }
+                        filteredPulls.isEmpty() -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "暂无匹配的 Pull Request",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                    )
+                                    val hint = inbox?.projects?.firstOrNull { !it.available && !it.reason.isNullOrBlank() }?.reason
+                                        ?: "已注册项目的打开 PR 将自动汇聚于此。"
+                                    Text(
+                                        text = hint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(filteredPulls, key = { "${it.repo}#${it.number}" }) { pr ->
+                                    PullRequestInboxCard(
+                                        pr = pr,
+                                        emeraldTint = emeraldTint,
+                                        coralTint = coralTint,
+                                        violetTint = violetTint,
+                                        onClick = { openPrDetail(pr) },
+                                        onOpenLinkedThread = pr.linkedThreadId?.let { tid -> { onOpenThread(tid) } },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Add note dialog
+    if (draftingNotePath != null) {
+        AlertDialog(
+            onDismissRequest = { draftingNotePath = null },
+            title = { Text("添加 PR 批注", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = draftingNotePath!!,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                        color = palette.mutedText,
+                    )
+                    OutlinedTextField(
+                        value = draftingNoteText,
+                        onValueChange = { draftingNoteText = it },
+                        placeholder = { Text("说明需要修改的问题或边界条件…") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = draftingNoteText.isNotBlank(),
+                    onClick = {
+                        reviewNotes.add(draftingNotePath!! to draftingNoteText.trim())
+                        draftingNotePath = null
+                        draftingNoteText = ""
+                    },
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { draftingNotePath = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Merge PR confirm dialog
+    if (showMergeDialog && detailResp != null) {
+        val detail = detailResp!!
+        AlertDialog(
+            onDismissRequest = { if (!merging) showMergeDialog = false },
+            icon = { Icon(Icons.Rounded.Merge, contentDescription = null, tint = palette.accent) },
+            title = { Text("合并 PR #${detail.pr.number}") },
+            text = { Text("将使用 Squash 方式把 ${detail.pr.headRefName} 合并至 ${detail.pr.baseRefName}。") },
+            confirmButton = {
+                Button(
+                    enabled = !merging,
+                    onClick = {
+                        merging = true
+                        scope.launch {
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                runCatching {
+                                    store.api.mergeProjectPullRequest(creds, detail.projectId, detail.pr.number, "squash")
+                                }.onSuccess { res ->
+                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                    showMergeDialog = false
+                                    selectedPr = null
+                                    detailResp = null
+                                    loadInbox(forceRefresh = true)
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "合并失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            merging = false
+                        }
+                    },
+                ) { Text(if (merging) "合并中…" else "确认 Squash 合并") }
+            },
+            dismissButton = {
+                TextButton(enabled = !merging, onClick = { showMergeDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PullRequestInboxCard(
+    pr: PullRequestInboxItem,
+    emeraldTint: Color,
+    coralTint: Color,
+    violetTint: Color,
+    onClick: () -> Unit,
+    onOpenLinkedThread: (() -> Unit)?,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val stateUpper = pr.state.uppercase()
+    val stateColor = when {
+        stateUpper == "MERGED" -> violetTint
+        stateUpper == "CLOSED" -> palette.mutedText
+        pr.isDraft -> palette.mutedText
+        else -> emeraldTint
+    }
+    val stateLabel = when {
+        stateUpper == "MERGED" -> "已合并"
+        stateUpper == "CLOSED" -> "已关闭"
+        pr.isDraft -> "草稿"
+        else -> "打开"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.hairline, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            ProjectAvatarBadge(
+                name = pr.projectName,
+                projectId = pr.projectId,
+                hasFavicon = pr.hasFavicon,
+                size = 18.dp,
+            )
+            Text(
+                text = "${pr.repo} #${pr.number}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stateLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                color = stateColor,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(stateColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+            )
+        }
+
+        Text(
+            text = pr.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
+            color = palette.foreground,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "${pr.headRefName} → ${pr.baseRefName}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                color = palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text("+${pr.additions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp), color = emeraldTint)
+            Text("-${pr.deletions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp), color = coralTint)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PrChecksBadge(
+                checksState = pr.checks.state,
+                pass = pr.checks.pass,
+                fail = pr.checks.fail,
+                pending = pr.checks.pending,
+            )
+            if (pr.changedFiles > 0) {
+                Text(
+                    text = "已阅 ${pr.viewedCount}/${pr.changedFiles}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                    color = if (pr.viewedCount >= pr.changedFiles) emeraldTint else palette.mutedText,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (onOpenLinkedThread != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
+                        .clickable(onClick = onOpenLinkedThread)
+                        .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Rounded.Forum, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                    Text("关联会话", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = palette.accent)
+                }
+            }
+            Text(
+                text = formatRelativeShort(pr.updatedAt),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = palette.mutedText,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrChecksBadge(
+    checksState: String,
+    pass: Int,
+    fail: Int,
+    pending: Int,
+) {
+    val palette = LocalKeyCodePalette.current
+    val (color, label) = when (checksState) {
+        "success" -> palette.success to "CI ✓${if (pass > 0) " $pass" else ""}"
+        "failure" -> palette.danger to "CI ✕${if (fail > 0) " $fail" else ""}"
+        "pending" -> palette.warning to "CI …${if (pending > 0) " $pending" else ""}"
+        else -> palette.mutedText to "无 CI"
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+    )
+}
+
+@Composable
+private fun PrCompactPillButton(
+    label: String,
+    accent: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = if (accent) FontWeight.Bold else FontWeight.Medium,
+            fontSize = 11.sp,
+        ),
+        color = if (accent) palette.accent else palette.secondaryText,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (accent) palette.accentSoft else palette.well)
+            .border(0.75.dp, if (accent) palette.accent.copy(alpha = 0.55f) else palette.hairline, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
+}

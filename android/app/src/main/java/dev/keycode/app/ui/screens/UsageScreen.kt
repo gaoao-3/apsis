@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -43,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -86,7 +89,10 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,10 +134,103 @@ private val UsageDarkInputBlue = Color(0xFF38BDF8)
 private val UsageDarkCacheWriteViolet = Color(0xFFA78BFA)
 private val UsageAmberDeep = Color(0xFFEA580C)
 
-private enum class UsageMainTab { OVERVIEW, QUOTA }
+private enum class UsageMainTab { COST, TOKENS, QUOTA }
 private enum class UsageMetricMode { TOKEN, COST }
 private enum class UsageGroupBy { MODEL, CHANNEL, THREAD }
 private enum class UsageChartStyle { BAR, AREA }
+
+internal data class UsagePeriodRecap(
+    val rangeLabel: String,
+    val activeDays: Int,
+    val totalCostUsd: Double,
+    val totalTokens: Long,
+    val avgDailyCostUsd: Double,
+    val avgDailyTokens: Long,
+    val peakLabel: String?,
+    val peakCostUsd: Double,
+    val peakTokens: Long,
+    val topModelName: String?,
+    val topModelSharePercent: Int,
+    val cacheSavedUsd: Double,
+    val cacheHitRatePercent: Int,
+)
+
+internal fun computeUsagePeriodRecap(
+    stats: UsageResponse?,
+    daily: List<UsageDailyStat>,
+    rangeLabel: String,
+    isCostMode: Boolean,
+): UsagePeriodRecap? {
+    if (stats == null) return null
+    val hasData = stats.totalProcessed > 0L || stats.totalCostUsd > 0.0 || daily.any { it.total > 0L || it.cost > 0.0 }
+    if (!hasData) return null
+    val activeDays = stats.activeDays.coerceAtLeast(daily.count { it.total > 0L || it.cost > 0.0 }).coerceAtLeast(1)
+    val peakBucket = if (isCostMode) {
+        daily.maxByOrNull { it.cost }
+    } else {
+        daily.maxByOrNull { it.total }
+    }
+    val topModel = if (isCostMode) {
+        stats.models.maxByOrNull { it.costUsd }
+    } else {
+        stats.models.maxByOrNull { it.totalTokens }
+    }
+    val topSharePct = if (topModel != null) {
+        val frac = if (isCostMode && stats.totalCostUsd > 0.0) {
+            (topModel.costUsd / stats.totalCostUsd) * 100.0
+        } else if (stats.totalProcessed > 0L) {
+            (topModel.totalTokens.toDouble() / stats.totalProcessed.toDouble()) * 100.0
+        } else {
+            topModel.percentage
+        }
+        frac.roundToInt().coerceIn(0, 100)
+    } else {
+        0
+    }
+    val avgDailyCost = stats.totalCostUsd / activeDays.toDouble()
+    val avgDailyTokens = if (stats.avgDailyTokens > 0L) stats.avgDailyTokens else (stats.totalProcessed / activeDays.toLong())
+    return UsagePeriodRecap(
+        rangeLabel = rangeLabel,
+        activeDays = activeDays,
+        totalCostUsd = stats.totalCostUsd,
+        totalTokens = stats.totalProcessed,
+        avgDailyCostUsd = avgDailyCost,
+        avgDailyTokens = avgDailyTokens,
+        peakLabel = peakBucket?.date?.takeIf { it.isNotBlank() }?.let { formatShortDayLabel(it) },
+        peakCostUsd = peakBucket?.cost ?: 0.0,
+        peakTokens = peakBucket?.total ?: 0L,
+        topModelName = topModel?.modelId?.takeIf { it.isNotBlank() }
+            ?.let { dev.keycode.app.ui.components.formatCleanModelName(topModel.provider, it) },
+        topModelSharePercent = topSharePct,
+        cacheSavedUsd = stats.cacheSavedUsd,
+        cacheHitRatePercent = (stats.overallCacheHitRate * 100.0).roundToInt().coerceIn(0, 100),
+    )
+}
+
+internal fun formatUsageRecapShareText(recap: UsagePeriodRecap): String = buildString {
+    append("Apsis ")
+    append(recap.rangeLabel)
+    append("用量回顾：总计 ")
+    append(formatUsageUsd(recap.totalCostUsd))
+    append(" / ")
+    append(formatUsageTokens(recap.totalTokens))
+    append(" Tokens（活跃 ")
+    append(recap.activeDays)
+    append(" 天，日均 ")
+    append(formatUsageUsd(recap.avgDailyCostUsd))
+    append("）")
+    if (!recap.topModelName.isNullOrBlank()) {
+        append("；主力模型 ")
+        append(recap.topModelName)
+        if (recap.topModelSharePercent > 0) append(" (${recap.topModelSharePercent}%)")
+    }
+    if (recap.cacheSavedUsd >= 0.01) {
+        append("；缓存命中率 ")
+        append(recap.cacheHitRatePercent)
+        append("%，节省约 ")
+        append(formatUsageUsd(recap.cacheSavedUsd))
+    }
+}
 
 internal data class UsageChartScale(
     val peak: Double,
@@ -174,8 +273,9 @@ fun UsageScreen(
     val scope = rememberCoroutineScope()
     val isDark = palette.canvas.luminance() < 0.18f
 
-    var activeTab by remember { mutableStateOf(UsageMainTab.OVERVIEW) }
-    var metricMode by remember { mutableStateOf(UsageMetricMode.COST) }
+    var activeTab by remember { mutableStateOf(UsageMainTab.COST) }
+    val metricMode = if (activeTab == UsageMainTab.TOKENS) UsageMetricMode.TOKEN else UsageMetricMode.COST
+    val isOverviewTab = activeTab != UsageMainTab.QUOTA
     val selectedRangeKey = usageDaysToRangeKey(state.usageDays)
     var groupBy by remember { mutableStateOf(UsageGroupBy.MODEL) }
     var refreshingOverview by remember { mutableStateOf(false) }
@@ -294,7 +394,7 @@ fun UsageScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (activeTab == UsageMainTab.OVERVIEW) {
+                            if (isOverviewTab) {
                                 val isAllScope = usageScope != "apsis"
                                 Row(
                                     modifier = Modifier
@@ -328,7 +428,7 @@ fun UsageScreen(
                         val isBusySync = usageLoading || logSyncing
                         val hostLine = buildString {
                             append(state.hostname.ifBlank { "开发主机" })
-                            if (activeTab == UsageMainTab.OVERVIEW) {
+                            if (isOverviewTab) {
                                 when {
                                     usageLoading -> append(" · 正在刷新统计…")
                                     !isAllScope -> append(" · 仅统计 Apsis 会话")
@@ -344,7 +444,7 @@ fun UsageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            if (activeTab == UsageMainTab.OVERVIEW && isBusySync) {
+                            if (isOverviewTab && isBusySync) {
                                 CircularProgressIndicator(
                                     strokeWidth = 1.5.dp,
                                     color = palette.accent,
@@ -434,13 +534,13 @@ fun UsageScreen(
 
             // Main scrollable body
             AnimatedContent(
-                targetState = activeTab,
+                targetState = activeTab == UsageMainTab.QUOTA,
                 transitionSpec = {
                     fadeIn(MotionTokens.ContentEnterFadeTween) togetherWith fadeOut(MotionTokens.ContentExitFadeTween)
                 },
                 label = "usage-main-tab",
                 modifier = Modifier.weight(1f),
-            ) { tab ->
+            ) { isQuotaTab ->
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -449,8 +549,22 @@ fun UsageScreen(
                         .padding(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (tab == UsageMainTab.OVERVIEW) {
-                        // 1. 仅当默认账号余量告急 (<30%) 时亮出预警条；日常余量已内嵌于「账号额度」Tab 徽章中，释放 110dp+ 首屏空间
+                    if (!isQuotaTab) {
+                        val rangeLabel = when (selectedRangeKey) {
+                            "24h" -> "24h"
+                            "7d" -> "7天"
+                            "90d" -> "90天"
+                            else -> "30天"
+                        }
+                        val periodRecap = remember(usageStats, dailyStats, rangeLabel, metricMode) {
+                            computeUsagePeriodRecap(
+                                stats = usageStats,
+                                daily = dailyStats,
+                                rangeLabel = rangeLabel,
+                                isCostMode = metricMode == UsageMetricMode.COST,
+                            )
+                        }
+                        // 1. 仅当默认账号余量告急 (<30%) 时亮出预警条；日常余量已内嵌于「配额」Tab 徽章中
                         if (defaultAccount != null && defaultMinQuotaFraction != null && defaultMinQuotaFraction < 0.30) {
                             DefaultAccountQuotaStrip(
                                 account = defaultAccount,
@@ -464,7 +578,18 @@ fun UsageScreen(
                             )
                         }
 
-                        // 2. Time Range + Metric Toggle Row (Unified Onyx Monochrome)
+                        // P2-1: 可折叠周期回顾卡（峰值日 / 主力模型 / 缓存省钱，支持一键复制）
+                        if (periodRecap != null) {
+                            UsagePeriodRecapCard(
+                                recap = periodRecap,
+                                isCostMode = metricMode == UsageMetricMode.COST,
+                                cardBg = cardBg,
+                                cardBorder = cardBorder,
+                                palette = palette,
+                            )
+                        }
+
+                        // 2. Time Range + Daily Average Pill (Unified Onyx Monochrome)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -504,57 +629,26 @@ fun UsageScreen(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(palette.well)
-                                    .border(0.75.dp, palette.hairline, CircleShape)
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                val isCost = metricMode == UsageMetricMode.COST
-                                Box(
+                            if (periodRecap != null) {
+                                val avgText = if (metricMode == UsageMetricMode.COST) {
+                                    "日均 ${formatUsageUsd(periodRecap.avgDailyCostUsd)}"
+                                } else {
+                                    "日均 ${formatUsageTokens(periodRecap.avgDailyTokens)}"
+                                }
+                                Text(
+                                    text = avgText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                    ),
+                                    color = palette.secondaryText,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(if (!isCost) palette.selected else Color.Transparent)
-                                        .then(
-                                            if (!isCost) Modifier.border(0.75.dp, palette.hairline, CircleShape) else Modifier,
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            metricMode = UsageMetricMode.TOKEN
-                                        }
+                                        .background(palette.well)
+                                        .border(0.75.dp, palette.hairline, CircleShape)
                                         .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = "Token",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (!isCost) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (!isCost) palette.foreground else palette.mutedText,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (isCost) palette.selected else Color.Transparent)
-                                        .then(
-                                            if (isCost) Modifier.border(0.75.dp, palette.hairline, CircleShape) else Modifier,
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            metricMode = UsageMetricMode.COST
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = "真实费用",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (isCost) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (isCost) palette.foreground else palette.mutedText,
-                                    )
-                                }
+                                )
                             }
                         }
 
@@ -588,7 +682,7 @@ fun UsageScreen(
                             palette = palette,
                             onSwitchToCost = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                metricMode = UsageMetricMode.COST
+                                activeTab = UsageMainTab.COST
                             },
                         )
 
@@ -683,6 +777,11 @@ private fun UsageSlidingTabs(
     palette: KeyCodePalette,
     modifier: Modifier = Modifier,
 ) {
+    val activeIndex = when (activeTab) {
+        UsageMainTab.COST -> 0
+        UsageMainTab.TOKENS -> 1
+        UsageMainTab.QUOTA -> 2
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -691,9 +790,9 @@ private fun UsageSlidingTabs(
             .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
             .padding(3.dp),
     ) {
-        val segmentWidth = maxWidth / 2
+        val segmentWidth = maxWidth / 3
         val thumbOffset by animateDpAsState(
-            targetValue = if (activeTab == UsageMainTab.OVERVIEW) 0.dp else segmentWidth,
+            targetValue = segmentWidth * activeIndex,
             animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
             label = "usage-seg-offset",
         )
@@ -716,30 +815,47 @@ private fun UsageSlidingTabs(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(UsageMainTab.OVERVIEW) },
+                    .clip(RoundedCornerShape(11.dp))
+                    .clickable { onSelect(UsageMainTab.COST) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "消耗总览",
+                    text = "费用",
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (activeTab == UsageMainTab.OVERVIEW) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (activeTab == UsageMainTab.COST) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 13.sp,
                     ),
-                    color = if (activeTab == UsageMainTab.OVERVIEW) palette.foreground else palette.mutedText,
+                    color = if (activeTab == UsageMainTab.COST) palette.foreground else palette.mutedText,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(11.dp))
+                    .clickable { onSelect(UsageMainTab.TOKENS) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Tokens",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (activeTab == UsageMainTab.TOKENS) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                    ),
+                    color = if (activeTab == UsageMainTab.TOKENS) palette.foreground else palette.mutedText,
                 )
             }
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(11.dp))
                     .clickable { onSelect(UsageMainTab.QUOTA) },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "账号额度",
+                    text = "配额",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = if (activeTab == UsageMainTab.QUOTA) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 13.sp,
@@ -747,7 +863,7 @@ private fun UsageSlidingTabs(
                     color = if (activeTab == UsageMainTab.QUOTA) palette.foreground else palette.mutedText,
                 )
                 if (defaultMinQuotaFraction != null) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     val qColor = quotaLevelColor(defaultMinQuotaFraction, palette)
                     Text(
                         text = formatQuotaPercent(defaultMinQuotaFraction),
@@ -760,10 +876,10 @@ private fun UsageSlidingTabs(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(qColor.copy(alpha = 0.16f))
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                 } else if (accountCount > 0) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = "$accountCount",
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -774,8 +890,175 @@ private fun UsageSlidingTabs(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(palette.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsagePeriodRecapCard(
+    recap: UsagePeriodRecap,
+    isCostMode: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
+    palette: KeyCodePalette,
+) {
+    var expanded by remember(recap.rangeLabel) { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cardBg)
+            .border(0.75.dp, cardBorder, shape)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                expanded = !expanded
+            }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "${recap.rangeLabel}用量回顾",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
+                    color = palette.foreground,
+                    maxLines = 1,
+                )
+                val summaryLine = buildString {
+                    if (!recap.peakLabel.isNullOrBlank()) {
+                        append("峰值 ${recap.peakLabel}")
+                    }
+                    if (!recap.topModelName.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("主力 ${recap.topModelName}")
+                        if (recap.topModelSharePercent > 0) append(" ${recap.topModelSharePercent}%")
+                    }
+                    if (recap.cacheSavedUsd >= 0.01) {
+                        if (isNotEmpty()) append(" · ")
+                        append("缓存省 ${formatUsageUsd(recap.cacheSavedUsd)}")
+                    }
+                }.ifBlank { "活跃 ${recap.activeDays} 天 · 点击查看周期摘要" }
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起回顾" else "展开回顾",
+                tint = palette.mutedText,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HorizontalDivider(thickness = 0.75.dp, color = palette.hairline)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.well)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text("活跃天数 / 日均", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        Text(
+                            text = "${recap.activeDays} 天 · " + if (isCostMode) {
+                                formatUsageUsd(recap.avgDailyCostUsd)
+                            } else {
+                                formatUsageTokens(recap.avgDailyTokens)
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontFamily = codeFont),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.well)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text("峰值日", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        val peakVal = if (isCostMode) formatUsageUsd(recap.peakCostUsd) else formatUsageTokens(recap.peakTokens)
+                        Text(
+                            text = "${recap.peakLabel ?: "—"} · $peakVal",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontFamily = codeFont),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "缓存命中 ${recap.cacheHitRatePercent}% · 累计节省 ${formatUsageUsd(recap.cacheSavedUsd)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(formatUsageRecapShareText(recap)))
+                                Toast.makeText(context, "已复制周期用量摘要", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制摘要",
+                            tint = palette.accent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "复制摘要",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                        )
+                    }
                 }
             }
         }

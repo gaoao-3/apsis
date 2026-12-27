@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Commit
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -152,6 +153,10 @@ fun GitScreen(
     onBack: () -> Unit,
     initialTab: String = "changes",
     onOpenThread: ((String) -> Unit)? = null,
+    embeddedInInspector: Boolean = false,
+    onDiffCountChanged: ((Int, Set<String>) -> Unit)? = null,
+    onOpenSourceFile: ((String) -> Unit)? = null,
+    onOpenPullRequestsInbox: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
@@ -220,6 +225,7 @@ fun GitScreen(
                 val (s, d, st) = triple
                 statusResp = s
                 diffFiles = d.files
+                onDiffCountChanged?.invoke(d.files.size, d.files.map { it.path }.toSet())
                 parsedDiffByPath = parsedMap
                 stashes = st
                 // 默认展开前 3 个文件（其余折叠防大提交卡顿）
@@ -264,110 +270,112 @@ fun GitScreen(
         containerColor = palette.canvas,
         contentColor = palette.foreground,
         topBar = {
-            KeyCodeHeader(
-                title = "变更审查",
-                subtitleContent = status?.branch?.let { b ->
-                    {
-                        val mono = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (status.isWorktree) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(palette.accentSoft)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountTree,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(10.dp),
-                                    )
+            if (!embeddedInInspector) {
+                KeyCodeHeader(
+                    title = "变更审查",
+                    subtitleContent = status?.branch?.let { b ->
+                        {
+                            val mono = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (status.isWorktree) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(palette.accentSoft)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountTree,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                        Text(
+                                            text = "Worktree",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                lineHeight = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = palette.accent,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = b,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = mono,
+                                        fontSize = 11.sp,
+                                    ),
+                                    color = if (status.isWorktree) palette.foreground.copy(alpha = 0.85f) else palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (status.ahead > 0) {
                                     Text(
-                                        text = "Worktree",
+                                        text = "↑${status.ahead}",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.5.sp,
-                                            lineHeight = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = mono,
+                                            fontSize = 10.5.sp,
                                         ),
                                         color = palette.accent,
                                     )
                                 }
+                                if (status.behind > 0) {
+                                    Text(
+                                        text = "↓${status.behind}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = mono,
+                                            fontSize = 10.5.sp,
+                                        ),
+                                        color = palette.warning,
+                                    )
+                                }
                             }
-                            Text(
-                                text = b,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = mono,
-                                    fontSize = 11.sp,
-                                ),
-                                color = if (status.isWorktree) palette.foreground.copy(alpha = 0.85f) else palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (status.ahead > 0) {
-                                Text(
-                                    text = "↑${status.ahead}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = mono,
-                                        fontSize = 10.5.sp,
-                                    ),
-                                    color = palette.accent,
-                                )
-                            }
-                            if (status.behind > 0) {
-                                Text(
-                                    text = "↓${status.behind}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = mono,
-                                        fontSize = 10.5.sp,
-                                    ),
-                                    color = palette.warning,
+                        }
+                    },
+                    onBack = onBack,
+                    actions = {
+                        if (diffFiles.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !allExpanded
+                                    diffFiles.forEach { expandedPaths[it.path] = next }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                    contentDescription = if (allExpanded) "全部折叠" else "全部展开",
+                                    tint = palette.foreground,
                                 )
                             }
                         }
-                    }
-                },
-                onBack = onBack,
-                actions = {
-                    if (diffFiles.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val next = !allExpanded
-                                diffFiles.forEach { expandedPaths[it.path] = next }
-                            },
-                        ) {
+                        if (status?.isRepo == true && !status.isWorktree) {
+                            IconButton(onClick = { showWorktreeDialog = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "创建 Worktree",
+                                    tint = palette.foreground,
+                                )
+                            }
+                        }
+                        IconButton(onClick = { refresh() }) {
                             Icon(
-                                imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                                contentDescription = if (allExpanded) "全部折叠" else "全部展开",
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新",
                                 tint = palette.foreground,
                             )
                         }
-                    }
-                    if (status?.isRepo == true && !status.isWorktree) {
-                        IconButton(onClick = { showWorktreeDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "创建 Worktree",
-                                tint = palette.foreground,
-                            )
-                        }
-                    }
-                    IconButton(onClick = { refresh() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新",
-                            tint = palette.foreground,
-                        )
-                    }
-                },
-            )
+                    },
+                )
+            }
         },
         bottomBar = {
             if (activeGitTab == "changes" && status?.isRepo == true && (diffFiles.isNotEmpty() || reviewComments.isNotEmpty())) {
@@ -467,6 +475,91 @@ fun GitScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            if (embeddedInInspector) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val mono = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (status?.isWorktree == true) {
+                            Text(
+                                text = "WT",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        Text(
+                            text = status?.branch ?: currentThread?.branch ?: "Git 仓库",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontSize = 11.5.sp),
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if ((status?.ahead ?: 0) > 0) {
+                            Text("↑${status?.ahead}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono), color = palette.accent)
+                        }
+                        if ((status?.behind ?: 0) > 0) {
+                            Text("↓${status?.behind}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono), color = palette.warning)
+                        }
+                    }
+                    if (activeGitTab == "github" && onOpenPullRequestsInbox != null) {
+                        Text(
+                            text = "跨项目 PR",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenPullRequestsInbox()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (diffFiles.isNotEmpty() && activeGitTab == "changes") {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = !allExpanded
+                                diffFiles.forEach { expandedPaths[it.path] = next }
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                contentDescription = if (allExpanded) "全部折叠" else "全部展开",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (status?.isRepo == true && !status.isWorktree) {
+                        IconButton(onClick = { showWorktreeDialog = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Add, contentDescription = "创建 Worktree", tint = palette.foreground, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(onClick = { refresh() }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
             // P3-1 & P3-4 Top Tab Switch: 本地变更 / GitHub PR & CI / Worktrees
             Row(
                 modifier = Modifier
@@ -876,6 +969,14 @@ fun GitScreen(
                                         reviewComments.removeAll { it.id == id }
                                     },
                                     onDiscardFile = { pendingDiscardFile = file },
+                                    onOpenSourceFile = if (onOpenSourceFile != null && file.status != "deleted") {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenSourceFile(file.path)
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -1440,6 +1541,7 @@ private fun DiffFileCard(
     onEditComment: (DiffReviewComment) -> Unit,
     onDeleteComment: (String) -> Unit,
     onDiscardFile: () -> Unit,
+    onOpenSourceFile: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
@@ -1610,6 +1712,18 @@ private fun DiffFileCard(
                             )
                         }
                     }
+                }
+            }
+
+            // Open source file in Inspector Files tab (P2-2)
+            if (onOpenSourceFile != null) {
+                IconButton(onClick = onOpenSourceFile, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = "打开源文件",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
 

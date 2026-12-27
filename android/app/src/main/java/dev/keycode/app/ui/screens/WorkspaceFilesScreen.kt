@@ -3,9 +3,11 @@ package dev.keycode.app.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import java.util.Locale
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,9 +42,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -157,6 +163,32 @@ internal fun joinWorkspacePath(parentDir: String, entryName: String): String {
     return if (dir.isEmpty()) name else "$dir/$name"
 }
 
+/**
+ * Wave P11-2：校验重命名/移动的目标相对路径（合法、非原路径、不将目录移入自身）。
+ */
+internal fun validateWorkspaceRenameTarget(fromPath: String, toRaw: String): String? {
+    val cleanFrom = validateWorkspaceEntryName(fromPath) ?: return null
+    val cleanTo = validateWorkspaceEntryName(toRaw) ?: return null
+    if (cleanFrom == cleanTo) return null
+    if (cleanTo.startsWith("$cleanFrom/")) return null
+    return cleanTo
+}
+
+/**
+ * Wave P11-3：在代码行列表中大小写无关检索匹配关键词的 0-based 行索引列表。
+ */
+internal fun findMatchingCodeLineIndices(lines: List<String>, query: String): List<Int> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return emptyList()
+    val result = ArrayList<Int>()
+    lines.forEachIndexed { idx, line ->
+        if (line.contains(needle, ignoreCase = true)) {
+            result.add(idx)
+        }
+    }
+    return result
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceFilesScreen(
@@ -183,6 +215,9 @@ fun WorkspaceFilesScreen(
     var creatingEntry by remember { mutableStateOf(false) }
     var pendingDeletePath by remember { mutableStateOf<String?>(null) }
     var deletingEntry by remember { mutableStateOf(false) }
+    var pendingRenameFromPath by remember { mutableStateOf<String?>(null) }
+    var renameTargetInput by remember { mutableStateOf("") }
+    var renamingEntry by remember { mutableStateOf(false) }
 
     fun quoteFileToChat(relativePath: String, lineNumber: Int? = null, snippet: String? = null) {
         val nextDraft = buildFileReferenceDraft(
@@ -467,6 +502,14 @@ fun WorkspaceFilesScreen(
                                 }
                             }
                             IconButton(
+                                onClick = {
+                                    pendingRenameFromPath = curPreview.relativePath
+                                    renameTargetInput = curPreview.relativePath
+                                },
+                            ) {
+                                Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = "重命名或移动", tint = palette.foreground)
+                            }
+                            IconButton(
                                 onClick = { pendingDeletePath = curPreview.relativePath },
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除文件", tint = palette.danger)
@@ -583,6 +626,15 @@ fun WorkspaceFilesScreen(
                             }
                         }
                         IconButton(
+                            onClick = {
+                                pendingRenameFromPath = curPreview.relativePath
+                                renameTargetInput = curPreview.relativePath
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = "重命名或移动", tint = palette.foreground, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
                             onClick = { pendingDeletePath = curPreview.relativePath },
                             modifier = Modifier.size(32.dp),
                         ) {
@@ -680,6 +732,10 @@ fun WorkspaceFilesScreen(
                                         createEntryKind = "file"
                                         createEntryName = ""
                                         showCreateEntryDialog = true
+                                    },
+                                    onRequestRenameEntry = { entry ->
+                                        pendingRenameFromPath = entry.relativePath
+                                        renameTargetInput = entry.relativePath
                                     },
                                     modifier = tabBodyMod,
                                 )
@@ -887,6 +943,67 @@ fun WorkspaceFilesScreen(
             },
         )
     }
+
+    pendingRenameFromPath?.let { fromPath ->
+        val validTarget = validateWorkspaceRenameTarget(fromPath, renameTargetInput)
+        AlertDialog(
+            onDismissRequest = { if (!renamingEntry) pendingRenameFromPath = null },
+            title = { Text("重命名或移动") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "原路径：$fromPath",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                        color = palette.mutedText,
+                    )
+                    OutlinedTextField(
+                        value = renameTargetInput,
+                        onValueChange = { renameTargetInput = it },
+                        enabled = !renamingEntry,
+                        singleLine = true,
+                        label = { Text("新相对路径（可含目录）") },
+                        placeholder = { Text("例如 docs/new-name.md") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !renamingEntry && validTarget != null,
+                    onClick = {
+                        val safeTo = validTarget ?: return@Button
+                        val creds = store.currentCreds() ?: return@Button
+                        renamingEntry = true
+                        scope.launch {
+                            runCatching {
+                                store.api.renameWorkspaceEntry(creds, threadId, fromPath, safeTo)
+                            }.onSuccess { res ->
+                                pendingRenameFromPath = null
+                                if (preview?.relativePath == fromPath) {
+                                    preview = preview?.copy(
+                                        relativePath = res.toPath,
+                                        name = res.toPath.substringAfterLast('/'),
+                                    )
+                                }
+                                Toast.makeText(context, "已重命名为 ${res.toPath}", Toast.LENGTH_SHORT).show()
+                                loadTree(currentPath)
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "重命名失败", Toast.LENGTH_LONG).show()
+                            }
+                            renamingEntry = false
+                        }
+                    },
+                ) {
+                    Text(if (renamingEntry) "保存中…" else "确认重命名")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !renamingEntry, onClick = { pendingRenameFromPath = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1039,6 +1156,7 @@ private fun WorkspaceFilesSearchWell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkspaceBrowseTabContent(
     currentPath: String,
@@ -1049,6 +1167,7 @@ private fun WorkspaceBrowseTabContent(
     onLoadTree: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenCreateEntry: (() -> Unit)? = null,
+    onRequestRenameEntry: ((FileEntry) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1152,9 +1271,12 @@ private fun WorkspaceBrowseTabContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (isDir) onLoadTree(entry.relativePath) else onOpenFile(entry.relativePath)
-                            }
+                            .combinedClickable(
+                                onClick = {
+                                    if (isDir) onLoadTree(entry.relativePath) else onOpenFile(entry.relativePath)
+                                },
+                                onLongClick = { onRequestRenameEntry?.invoke(entry) },
+                            )
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1587,10 +1709,23 @@ private fun FileCodePreviewPane(
     val previewScope = rememberCoroutineScope()
     var activeLine by remember(file.relativePath, highlightLine) { mutableStateOf(highlightLine) }
     var showJumpLineDialog by remember(file.relativePath) { mutableStateOf(false) }
+    var showFindBar by remember(file.relativePath) { mutableStateOf(false) }
+    var findQuery by remember(file.relativePath) { mutableStateOf("") }
+    val matchLineIndices = remember(lines, findQuery) { findMatchingCodeLineIndices(lines, findQuery) }
+    var activeMatchPos by remember(file.relativePath, findQuery) { mutableStateOf(0) }
 
     LaunchedEffect(file.relativePath, highlightLine) {
         if (highlightLine != null && highlightLine in 1..lines.size) {
             listState.scrollToItem((highlightLine - 4).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(matchLineIndices, activeMatchPos, showFindBar) {
+        if (showFindBar && matchLineIndices.isNotEmpty()) {
+            val clamped = activeMatchPos.coerceIn(0, matchLineIndices.lastIndex)
+            val lineIdx = matchLineIndices[clamped]
+            activeLine = lineIdx + 1
+            listState.scrollToItem((lineIdx - 3).coerceAtLeast(0))
         }
     }
 
@@ -1604,7 +1739,7 @@ private fun FileCodePreviewPane(
                 .background(palette.well.copy(alpha = 0.72f))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = buildString {
@@ -1622,6 +1757,23 @@ private fun FileCodePreviewPane(
                 modifier = Modifier.weight(1f),
             )
             Text(
+                text = "查找",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = codeFont,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = if (showFindBar) palette.onAccent else palette.secondaryText,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (showFindBar) palette.accent else palette.card)
+                    .border(0.75.dp, if (showFindBar) palette.accent else palette.hairline, CircleShape)
+                    .clickable {
+                        showFindBar = !showFindBar
+                        if (!showFindBar) findQuery = ""
+                    }
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
+            )
+            Text(
                 text = "跳行",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = codeFont,
@@ -1634,6 +1786,77 @@ private fun FileCodePreviewPane(
                     .clickable { showJumpLineDialog = true }
                     .padding(horizontal = 9.dp, vertical = 2.dp),
             )
+        }
+
+        // Wave P11-3: 页内关键词查找与上下跳转栏
+        if (showFindBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.card)
+                    .border(0.6.dp, palette.hairline)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(15.dp))
+                BasicTextField(
+                    value = findQuery,
+                    onValueChange = {
+                        findQuery = it
+                        activeMatchPos = 0
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground, fontFamily = codeFont),
+                    cursorBrush = SolidColor(palette.accent),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (findQuery.isEmpty()) {
+                            Text("页内查找关键词…", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        }
+                        inner()
+                    },
+                )
+                if (findQuery.isNotBlank()) {
+                    val countText = if (matchLineIndices.isEmpty()) "0/0" else "${activeMatchPos.coerceIn(0, matchLineIndices.lastIndex) + 1}/${matchLineIndices.size}"
+                    Text(
+                        text = countText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold),
+                        color = if (matchLineIndices.isEmpty()) palette.danger else palette.accent,
+                    )
+                    IconButton(
+                        enabled = matchLineIndices.isNotEmpty(),
+                        onClick = {
+                            if (matchLineIndices.isNotEmpty()) {
+                                activeMatchPos = if (activeMatchPos <= 0) matchLineIndices.lastIndex else activeMatchPos - 1
+                            }
+                        },
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上一处", tint = palette.foreground, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        enabled = matchLineIndices.isNotEmpty(),
+                        onClick = {
+                            if (matchLineIndices.isNotEmpty()) {
+                                activeMatchPos = (activeMatchPos + 1) % matchLineIndices.size
+                            }
+                        },
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下一处", tint = palette.foreground, modifier = Modifier.size(17.dp))
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        showFindBar = false
+                        findQuery = ""
+                    },
+                    modifier = Modifier.size(24.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭查找", tint = palette.mutedText, modifier = Modifier.size(15.dp))
+                }
+            }
         }
 
         LazyColumn(
@@ -1686,8 +1909,18 @@ private fun FileCodePreviewPane(
                             .horizontalScroll(sharedHScroll)
                             .padding(end = 12.dp),
                     ) {
+                        val renderedLine = if (showFindBar && findQuery.isNotBlank()) {
+                            highlightNeedle(
+                                text = line.ifEmpty { " " },
+                                needle = findQuery.trim(),
+                                fg = palette.accent,
+                                bg = palette.accent.copy(alpha = 0.24f),
+                            )
+                        } else {
+                            AnnotatedString(line.ifEmpty { " " })
+                        }
                         Text(
-                            text = line.ifEmpty { " " },
+                            text = renderedLine,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = codeFont,
                                 lineHeight = 19.sp,

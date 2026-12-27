@@ -1045,17 +1045,39 @@ class KeyCodeApi {
         message: String,
         files: List<String> = emptyList(),
         stagedOnly: Boolean = false,
+        amend: Boolean = false,
     ): GitCommitResponse {
         val body =
             buildJsonObject {
                 put("message", JsonPrimitive(message))
                 if (stagedOnly) put("stagedOnly", JsonPrimitive(true))
+                if (amend) put("amend", JsonPrimitive(true))
                 if (files.isNotEmpty()) {
                     put("files", buildJsonArray { files.forEach { add(JsonPrimitive(it)) } })
                 }
             }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/commit", body.toString())
     }
+
+    suspend fun gitUndoLastCommit(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): GitUndoCommitResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/undo-last-commit", "{}")
+
+    suspend fun gitRevertCommit(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sha: String,
+    ): GitCommitResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/commits/${enc(sha)}/revert", "{}")
+
+    suspend fun gitCherryPickCommit(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sha: String,
+    ): GitCommitResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/commits/${enc(sha)}/cherry-pick", "{}")
 
     suspend fun gitStageFile(
         creds: ConnectionCredentials,
@@ -1186,6 +1208,19 @@ class KeyCodeApi {
             "DELETE",
             "/api/threads/$threadId/files/entry?path=${enc(relPath)}",
         )
+
+    suspend fun renameWorkspaceEntry(
+        creds: ConnectionCredentials,
+        threadId: String,
+        fromPath: String,
+        toPath: String,
+    ): WorkspaceRenameResponse {
+        val body = buildJsonObject {
+            put("fromPath", JsonPrimitive(fromPath))
+            put("toPath", JsonPrimitive(toPath))
+        }
+        return request(creds.baseUrl, creds.accessToken, "PATCH", "/api/threads/$threadId/files/entry", body.toString())
+    }
 
     suspend fun searchWorkspaceFiles(
         creds: ConnectionCredentials,

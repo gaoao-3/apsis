@@ -35,12 +35,15 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -123,6 +126,7 @@ internal fun GitCommitHistoryPanel(
     threadId: String,
     store: KeyCodeStore,
     onSendPromptToChat: (String) -> Unit,
+    onMutated: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -145,6 +149,8 @@ internal fun GitCommitHistoryPanel(
     var diffLoading by remember(threadId) { mutableStateOf(false) }
     var diffError by remember(threadId) { mutableStateOf<String?>(null) }
     val expandedFiles = remember(threadId) { mutableStateMapOf<String, Boolean>() }
+    var pendingCommitAction by remember(threadId) { mutableStateOf<String?>(null) } // "undo" | "revert" | "cherry-pick"
+    var runningCommitAction by remember(threadId) { mutableStateOf(false) }
 
     fun copySha(sha: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -352,6 +358,60 @@ internal fun GitCommitHistoryPanel(
                                         }
                                     }
                                 }
+                                // Wave P11-1: 高级提交操作（撤回最新未推提交 / Revert / Cherry-Pick）
+                                val isHeadCommit = logResp?.commits?.firstOrNull()?.hash == detail.commit.hash
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (isHeadCommit) {
+                                        Text(
+                                            text = "撤回提交 (Soft)",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = coralTint,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(coralTint.copy(alpha = if (dark) 0.14f else 0.10f))
+                                                .border(0.75.dp, coralTint.copy(alpha = 0.4f), CircleShape)
+                                                .clickable(enabled = !runningCommitAction) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    pendingCommitAction = "undo"
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Revert 回滚",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.foreground,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.well)
+                                            .border(0.75.dp, palette.hairline, CircleShape)
+                                            .clickable(enabled = !runningCommitAction) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                pendingCommitAction = "revert"
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                    Text(
+                                        text = "Cherry-Pick",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.foreground,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.well)
+                                            .border(0.75.dp, palette.hairline, CircleShape)
+                                            .clickable(enabled = !runningCommitAction) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                pendingCommitAction = "cherry-pick"
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -480,6 +540,82 @@ internal fun GitCommitHistoryPanel(
                     }
                 }
             }
+        }
+        pendingCommitAction?.let { action ->
+            val shaShort = activeCommit.shortHash.ifBlank { activeCommit.hash.take(7) }
+            val (dlgTitle, dlgDesc, confirmLabel) = when (action) {
+                "undo" -> Triple(
+                    "撤回最近一次提交",
+                    "将执行 git reset --soft HEAD~1 撤回「${activeCommit.subject}」，所有修改会安全保留在暂存区。若提交已推送至远端会被自动拦截。",
+                    "确认撤回",
+                )
+                "revert" -> Triple(
+                    "Revert 提交 $shaShort",
+                    "将生成一个新的反向提交来安全撤销「${activeCommit.subject}」。若发生冲突会自动中止以保持工作区洁净。",
+                    "确认 Revert",
+                )
+                else -> Triple(
+                    "Cherry-Pick 提交 $shaShort",
+                    "将把「${activeCommit.subject}」的变更重放到当前分支。若发生冲突会自动中止以保持工作区洁净。",
+                    "确认应用",
+                )
+            }
+            AlertDialog(
+                onDismissRequest = { if (!runningCommitAction) pendingCommitAction = null },
+                title = { Text(dlgTitle) },
+                text = { Text(dlgDesc, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText) },
+                confirmButton = {
+                    Button(
+                        enabled = !runningCommitAction,
+                        onClick = {
+                            val creds = store.currentCreds() ?: return@Button
+                            runningCommitAction = true
+                            scope.launch {
+                                when (action) {
+                                    "undo" -> runCatching { store.api.gitUndoLastCommit(creds, threadId) }
+                                        .onSuccess { res ->
+                                            Toast.makeText(context, res.output.ifBlank { "已撤回提交" }, Toast.LENGTH_SHORT).show()
+                                            pendingCommitAction = null
+                                            selectedCommit = null
+                                            commitDiff = null
+                                            loadLog()
+                                            onMutated?.invoke()
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "撤回提交失败", Toast.LENGTH_LONG).show() }
+                                    "revert" -> runCatching { store.api.gitRevertCommit(creds, threadId, activeCommit.hash.ifBlank { shaShort }) }
+                                        .onSuccess { res ->
+                                            Toast.makeText(context, "已 Revert 生成 ${res.hash}", Toast.LENGTH_SHORT).show()
+                                            pendingCommitAction = null
+                                            selectedCommit = null
+                                            commitDiff = null
+                                            loadLog()
+                                            onMutated?.invoke()
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "Revert 失败", Toast.LENGTH_LONG).show() }
+                                    else -> runCatching { store.api.gitCherryPickCommit(creds, threadId, activeCommit.hash.ifBlank { shaShort }) }
+                                        .onSuccess { res ->
+                                            Toast.makeText(context, "已 Cherry-Pick 生成 ${res.hash}", Toast.LENGTH_SHORT).show()
+                                            pendingCommitAction = null
+                                            selectedCommit = null
+                                            commitDiff = null
+                                            loadLog()
+                                            onMutated?.invoke()
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "Cherry-Pick 失败", Toast.LENGTH_LONG).show() }
+                                }
+                                runningCommitAction = false
+                            }
+                        },
+                    ) {
+                        Text(if (runningCommitAction) "执行中…" else confirmLabel)
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !runningCommitAction, onClick = { pendingCommitAction = null }) {
+                        Text("取消")
+                    }
+                },
+            )
         }
         return
     }

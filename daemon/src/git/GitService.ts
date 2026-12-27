@@ -677,23 +677,32 @@ export async function commitChanges(input: {
   readonly message: string;
   readonly files?: readonly string[];
   readonly stagedOnly?: boolean;
+  readonly amend?: boolean;
 }): Promise<{ readonly ok: true; readonly hash: string; readonly summary: string } | { readonly ok: false; readonly error: string }> {
   const status = await getGitStatus(input.cwd);
   if (!status.isRepo) {
     return { ok: false, error: "当前目录不是 Git 仓库" };
   }
-  if (status.files.length === 0) {
+  const amend = input.amend === true;
+  if (amend) {
+    const headCheck = await runGit(input.cwd, ["rev-parse", "--verify", "HEAD"]);
+    if (!headCheck.ok) {
+      return { ok: false, error: "当前分支尚无提交记录，无法使用 --amend" };
+    }
+  } else if (status.files.length === 0) {
     return { ok: false, error: "工作区没有可提交的改动" };
   }
 
   const selectedFiles = (input.files ?? []).map((f) => f.trim()).filter((f) => f.length > 0 && !f.startsWith("-"));
   if (input.stagedOnly) {
-    // 仅提交暂存区已有改动（适用于逐 Hunk / 选择性暂存）
-    const stagedDiff = await runGit(input.cwd, ["diff", "--cached", "--name-only"]);
-    if (!stagedDiff.ok || !stagedDiff.stdout.trim()) {
-      return { ok: false, error: "暂存区为空，请先暂存至少一个文件或代码片段" };
+    // 仅提交暂存区已有改动（适用于逐 Hunk / 选择性暂存）；amend 模式下允许仅修改提交说明
+    if (!amend) {
+      const stagedDiff = await runGit(input.cwd, ["diff", "--cached", "--name-only"]);
+      if (!stagedDiff.ok || !stagedDiff.stdout.trim()) {
+        return { ok: false, error: "暂存区为空，请先暂存至少一个文件或代码片段" };
+      }
     }
-  } else {
+  } else if (status.files.length > 0) {
     const stageArgs =
       selectedFiles.length > 0
         ? ["add", "--", ...selectedFiles]
@@ -704,24 +713,36 @@ export async function commitChanges(input: {
     }
   }
 
+  const trimmedMsg = input.message.trim();
   const msg =
-    input.message.trim() ||
-    `chore: update ${selectedFiles.length > 0 ? selectedFiles.length : status.files.length} file(s)`;
+    trimmedMsg ||
+    (amend
+      ? ""
+      : `chore: update ${selectedFiles.length > 0 ? selectedFiles.length : status.files.length} file(s)`);
 
-  const commitArgs =
-    !input.stagedOnly && selectedFiles.length > 0
-      ? ["commit", "-m", msg, "--", ...selectedFiles]
-      : ["commit", "-m", msg];
+  const commitArgs: string[] = ["commit"];
+  if (amend) commitArgs.push("--amend");
+  if (msg) {
+    commitArgs.push("-m", msg);
+  } else {
+    commitArgs.push("--no-edit");
+  }
+  if (!input.stagedOnly && selectedFiles.length > 0) {
+    commitArgs.push("--", ...selectedFiles);
+  }
   const commitRes = await runGit(input.cwd, commitArgs);
   if (!commitRes.ok) {
     return { ok: false, error: commitRes.stderr.trim() || "git commit 失败" };
   }
 
-  const hashRes = await runGit(input.cwd, ["rev-parse", "--short", "HEAD"]);
+  const [hashRes, subjectRes] = await Promise.all([
+    runGit(input.cwd, ["rev-parse", "--short", "HEAD"]),
+    runGit(input.cwd, ["log", "-1", "--pretty=%s"]),
+  ]);
   return {
     ok: true,
     hash: hashRes.ok ? hashRes.stdout.trim() : "",
-    summary: msg,
+    summary: msg || (subjectRes.ok ? subjectRes.stdout.trim() : ""),
   };
 }
 
@@ -1432,5 +1453,137 @@ export async function getGitCommitDiff(cwd: string, sha: string): Promise<GitCom
   return {
     commit,
     files: parseGitPatchSections(patchRes.stdout),
+  };
+}
+
+/**
+ * Wave P11-1：安全撤回最近一次尚未推送的本地提交（git reset --soft HEAD~1），保留全部改动在暂存区。
+ */
+export async function undoLastCommit(
+  cwd: string,
+): Promise<
+  | { readonly ok: true; readonly undoneSubject: string; readonly output: string }
+  | { readonly ok: false; readonly error: string; readonly pushed?: boolean }
+> {
+  const status = await getGitStatus(cwd);
+  if (!status.isRepo) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const parentCheck = await runGit(cwd, ["rev-parse", "--verify", "HEAD~1"]);
+  if (!parentCheck.ok) {
+    return { ok: false, error: "当前已是初始提交，无法继续撤回" };
+  }
+  const upstreamCheck = await runGit(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (upstreamCheck.ok && upstreamCheck.stdout.trim()) {
+    const aheadRes = await runGit(cwd, ["rev-list", "--count", "@{u}..HEAD"]);
+    const aheadCount = Number.parseInt(aheadRes.stdout.trim(), 10);
+    if (aheadRes.ok && Number.isFinite(aheadCount) && aheadCount === 0) {
+      return {
+        ok: false,
+        pushed: true,
+        error: "最近一次提交已推送至远端，为避免改写公共历史已拦截撤回（请改用 Revert）",
+      };
+    }
+  }
+  const subjectRes = await runGit(cwd, ["log", "-1", "--pretty=%s"]);
+  const undoneSubject = subjectRes.ok ? subjectRes.stdout.trim() : "";
+  const resetRes = await runGit(cwd, ["reset", "--soft", "HEAD~1"]);
+  if (!resetRes.ok) {
+    return { ok: false, error: resetRes.stderr.trim() || "撤回提交失败" };
+  }
+  return {
+    ok: true,
+    undoneSubject,
+    output: undoneSubject ? `已撤回提交「${undoneSubject}」，改动已保留在暂存区` : "已撤回最近一次提交，改动保留在暂存区",
+  };
+}
+
+/**
+ * Wave P11-1：安全 Revert 指定提交；若遇冲突自动中止以保护工作区不陷入半合并状态。
+ */
+export async function revertCommit(input: {
+  readonly cwd: string;
+  readonly sha: string;
+}): Promise<
+  | { readonly ok: true; readonly hash: string; readonly summary: string }
+  | { readonly ok: false; readonly error: string; readonly conflict?: boolean }
+> {
+  const cleanSha = input.sha.trim();
+  if (!VALID_COMMIT_SHA_RE.test(cleanSha)) {
+    return { ok: false, error: "无效的提交哈希" };
+  }
+  const status = await getGitStatus(input.cwd);
+  if (!status.isRepo) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  if (status.files.length > 0) {
+    return { ok: false, error: "工作区有未提交改动，请先暂存或 Stash 后再执行 Revert" };
+  }
+  const res = await runGit(input.cwd, ["revert", "--no-edit", cleanSha]);
+  if (!res.ok) {
+    const inProgress = await runGit(input.cwd, ["rev-parse", "--verify", "REVERT_HEAD"]);
+    if (inProgress.ok) {
+      await runGit(input.cwd, ["revert", "--abort"]);
+      return {
+        ok: false,
+        conflict: true,
+        error: "Revert 产生代码冲突，已自动中止以保护工作区；建议交给 Agent 辅助回滚",
+      };
+    }
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git revert 失败" };
+  }
+  const [hashRes, subjectRes] = await Promise.all([
+    runGit(input.cwd, ["rev-parse", "--short", "HEAD"]),
+    runGit(input.cwd, ["log", "-1", "--pretty=%s"]),
+  ]);
+  return {
+    ok: true,
+    hash: hashRes.ok ? hashRes.stdout.trim() : "",
+    summary: subjectRes.ok ? subjectRes.stdout.trim() : `Revert ${cleanSha}`,
+  };
+}
+
+/**
+ * Wave P11-1：安全 Cherry-Pick 指定提交到当前分支；若遇冲突自动中止以保护工作区。
+ */
+export async function cherryPickCommit(input: {
+  readonly cwd: string;
+  readonly sha: string;
+}): Promise<
+  | { readonly ok: true; readonly hash: string; readonly summary: string }
+  | { readonly ok: false; readonly error: string; readonly conflict?: boolean }
+> {
+  const cleanSha = input.sha.trim();
+  if (!VALID_COMMIT_SHA_RE.test(cleanSha)) {
+    return { ok: false, error: "无效的提交哈希" };
+  }
+  const status = await getGitStatus(input.cwd);
+  if (!status.isRepo) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  if (status.files.length > 0) {
+    return { ok: false, error: "工作区有未提交改动，请先暂存或 Stash 后再执行 Cherry-Pick" };
+  }
+  const res = await runGit(input.cwd, ["cherry-pick", cleanSha]);
+  if (!res.ok) {
+    const inProgress = await runGit(input.cwd, ["rev-parse", "--verify", "CHERRY_PICK_HEAD"]);
+    if (inProgress.ok) {
+      await runGit(input.cwd, ["cherry-pick", "--abort"]);
+      return {
+        ok: false,
+        conflict: true,
+        error: "Cherry-Pick 产生代码冲突，已自动中止以保护工作区；建议交给 Agent 辅助合并",
+      };
+    }
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git cherry-pick 失败" };
+  }
+  const [hashRes, subjectRes] = await Promise.all([
+    runGit(input.cwd, ["rev-parse", "--short", "HEAD"]),
+    runGit(input.cwd, ["log", "-1", "--pretty=%s"]),
+  ]);
+  return {
+    ok: true,
+    hash: hashRes.ok ? hashRes.stdout.trim() : "",
+    summary: subjectRes.ok ? subjectRes.stdout.trim() : `Cherry-pick ${cleanSha}`,
   };
 }

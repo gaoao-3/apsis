@@ -68,6 +68,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -613,6 +614,7 @@ fun GitScreen(
                             Toast.makeText(context, "已发送到当前会话", Toast.LENGTH_SHORT).show()
                             onBack()
                         },
+                        onMutated = { refresh() },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1219,12 +1221,17 @@ fun GitScreen(
     if (showCommitDialog) {
         val stagedCount = status?.files?.count { it.staged } ?: 0
         var commitStagedOnly by remember(showCommitDialog, stagedCount) { mutableStateOf(stagedCount > 0) }
+        var amendLastCommit by remember(showCommitDialog) { mutableStateOf(false) }
         var generatingCommitMsg by remember(showCommitDialog) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!committing && !generatingCommitMsg) showCommitDialog = false },
             title = {
                 Text(
-                    if (commitStagedOnly && stagedCount > 0) "提交已暂存 ($stagedCount 个文件)" else "暂存全部并提交 (${diffFiles.size} 个文件)",
+                    when {
+                        amendLastCommit -> "修改上次提交 (--amend)"
+                        commitStagedOnly && stagedCount > 0 -> "提交已暂存 ($stagedCount 个文件)"
+                        else -> "暂存全部并提交 (${diffFiles.size} 个文件)"
+                    },
                 )
             },
             text = {
@@ -1311,11 +1318,35 @@ fun GitScreen(
                     OutlinedTextField(
                         value = commitMessage,
                         onValueChange = { commitMessage = it },
-                        label = { Text("提交说明（留空将自动生成）") },
+                        label = { Text(if (amendLastCommit) "新提交说明（留空保留原说明）" else "提交说明（留空将自动生成）") },
                         minLines = 1,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    // Wave P11-1: Commit --amend 开关
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "追加并覆盖上次提交 (--amend)",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.foreground,
+                            )
+                            Text(
+                                text = if (amendLastCommit) "将改写 HEAD，仅建议用于未推送的本地提交" else "合并当前改动到最近一次提交",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (amendLastCommit) palette.warning else palette.mutedText,
+                            )
+                        }
+                        Switch(
+                            checked = amendLastCommit,
+                            onCheckedChange = { amendLastCommit = it },
+                            enabled = !committing && !generatingCommitMsg,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1334,12 +1365,17 @@ fun GitScreen(
                                     threadId = threadId,
                                     message = commitMessage,
                                     stagedOnly = commitStagedOnly && stagedCount > 0,
+                                    amend = amendLastCommit,
                                 )
                             }
                                 .onSuccess { res ->
                                     commitMessage = ""
                                     showCommitDialog = false
-                                    Toast.makeText(context, "已提交 ${res.hash}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        if (amendLastCommit) "已 Amend 更新 ${res.hash}" else "已提交 ${res.hash}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     refresh()
                                 }
                                 .onFailure {
@@ -1349,7 +1385,13 @@ fun GitScreen(
                         }
                     },
                 ) {
-                    Text(if (committing) "正在提交…" else "确认提交")
+                    Text(
+                        when {
+                            committing -> "正在提交…"
+                            amendLastCommit -> "确认 Amend"
+                            else -> "确认提交"
+                        },
+                    )
                 }
             },
             dismissButton = {

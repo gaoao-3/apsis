@@ -925,6 +925,14 @@ data class WorkspaceEntryActionResponse(
 )
 
 @Serializable
+data class WorkspaceRenameResponse(
+    val ok: Boolean = true,
+    val fromPath: String = "",
+    val toPath: String = "",
+    val kind: String = "file",
+)
+
+@Serializable
 data class GitStageResponse(
     val ok: Boolean = true,
     val path: String? = null,
@@ -996,6 +1004,13 @@ data class GitCommitResponse(
     val ok: Boolean = false,
     val hash: String = "",
     val summary: String = "",
+)
+
+@Serializable
+data class GitUndoCommitResponse(
+    val ok: Boolean = true,
+    val undoneSubject: String = "",
+    val output: String = "",
 )
 
 @Immutable

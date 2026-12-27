@@ -17,6 +17,7 @@ import {
   deleteWorkspaceEntry,
   listWorkspaceDirectory,
   readWorkspaceFilePreview,
+  renameWorkspaceEntry,
   resolveWorkspaceRawFile,
   saveUploadedAttachment,
   searchWorkspaceContent,
@@ -26,6 +27,7 @@ import {
 import { discoverProjectActions } from "./files/ProjectActionsService.ts";
 import {
   checkoutBranch,
+  cherryPickCommit,
   commitChanges,
   createWorktree,
   deleteBranch,
@@ -44,6 +46,7 @@ import {
   pullChanges,
   pushChanges,
   removeWorktree,
+  revertCommit,
   sameResolvedPath,
   stageFileChanges,
   stageHunkPatch,
@@ -51,6 +54,7 @@ import {
   stashDrop,
   stashPop,
   stashPush,
+  undoLastCommit,
 } from "./git/GitService.ts";
 import {
   loadRepoWorktreeConfig,
@@ -4106,6 +4110,33 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  app.post("/api/threads/:id/git/commits/:sha/revert", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await revertCommit({ cwd, sha: c.req.param("sha") });
+    if (!res.ok) return c.json({ error: res.error, conflict: res.conflict === true }, res.conflict ? 409 : 400);
+    return c.json(res);
+  });
+
+  app.post("/api/threads/:id/git/commits/:sha/cherry-pick", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await cherryPickCommit({ cwd, sha: c.req.param("sha") });
+    if (!res.ok) return c.json({ error: res.error, conflict: res.conflict === true }, res.conflict ? 409 : 400);
+    return c.json(res);
+  });
+
+  app.post("/api/threads/:id/git/undo-last-commit", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await undoLastCommit(cwd);
+    if (!res.ok) return c.json({ error: res.error, pushed: res.pushed === true }, res.pushed ? 409 : 400);
+    return c.json(res);
+  });
+
   app.post("/api/threads/:id/git/worktree", async (c) => {
     const id = c.req.param("id");
     const thread = ctx.db.getThreadSummary(id);
@@ -4196,6 +4227,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       message?: string;
       files?: string[];
       stagedOnly?: boolean;
+      amend?: boolean;
     };
     const cwd = thread.worktreePath || thread.cwd;
     const res = await commitChanges({
@@ -4203,6 +4235,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       message: body.message ?? "",
       files: body.files,
       stagedOnly: body.stagedOnly === true,
+      amend: body.amend === true,
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
     return c.json(res);
@@ -4534,6 +4567,22 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!relPath.trim()) return c.json({ error: "缺少 path 参数" }, 400);
     const root = thread.worktreePath || thread.cwd;
     const res = deleteWorkspaceEntry({ root, relPath });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  app.patch("/api/threads/:id/files/entry", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      fromPath?: string;
+      toPath?: string;
+    };
+    if (typeof body.fromPath !== "string" || typeof body.toPath !== "string") {
+      return c.json({ error: "缺少 fromPath 或 toPath 参数" }, 400);
+    }
+    const root = thread.worktreePath || thread.cwd;
+    const res = renameWorkspaceEntry({ root, fromPath: body.fromPath, toPath: body.toPath });
     if (!res.ok) return c.json({ error: res.error }, 400);
     return c.json(res);
   });

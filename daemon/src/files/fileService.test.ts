@@ -9,6 +9,7 @@ import {
   createWorkspaceEntry,
   deleteWorkspaceEntry,
   inferMimeTypeFromFileName,
+  renameWorkspaceEntry,
   resolveWorkspaceRawFile,
   searchWorkspaceContent,
   searchWorkspaceFiles,
@@ -210,6 +211,38 @@ test("createWorkspaceEntry 与 deleteWorkspaceEntry 安全创建和删除文件/
     // Protected/traversal delete refused
     assert.equal(deleteWorkspaceEntry({ root, relPath: "../outside" }).ok, false);
     assert.equal(deleteWorkspaceEntry({ root, relPath: ".git" }).ok, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("renameWorkspaceEntry 支持重命名、跨目录移动并拦截越界、覆盖与目录移入自身", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-rename-p11-"));
+  try {
+    assert.equal(createWorkspaceEntry({ root, relPath: "draft.md", kind: "file", content: "hello\n" }).ok, true);
+    assert.equal(createWorkspaceEntry({ root, relPath: "existing.md", kind: "file", content: "keep\n" }).ok, true);
+    assert.equal(createWorkspaceEntry({ root, relPath: "docs/sub", kind: "directory" }).ok, true);
+
+    // Move & rename file into nested dir
+    const mv = renameWorkspaceEntry({ root, fromPath: "draft.md", toPath: "docs/archive/final.md" });
+    assert.equal(mv.ok, true);
+    assert.equal(fs.existsSync(path.join(root, "draft.md")), false);
+    assert.equal(fs.readFileSync(path.join(root, "docs/archive/final.md"), "utf8"), "hello\n");
+
+    // Refuse overwrite
+    assert.equal(renameWorkspaceEntry({ root, fromPath: "docs/archive/final.md", toPath: "existing.md" }).ok, false);
+    // Refuse self-same path
+    assert.equal(renameWorkspaceEntry({ root, fromPath: "existing.md", toPath: "existing.md" }).ok, false);
+    // Refuse moving dir into itself
+    assert.equal(renameWorkspaceEntry({ root, fromPath: "docs", toPath: "docs/nested/docs" }).ok, false);
+    // Refuse traversal and .git
+    assert.equal(renameWorkspaceEntry({ root, fromPath: "existing.md", toPath: "../escape.md" }).ok, false);
+    assert.equal(renameWorkspaceEntry({ root, fromPath: "existing.md", toPath: ".git/evil" }).ok, false);
+
+    // Rename directory succeeds
+    const mvDir = renameWorkspaceEntry({ root, fromPath: "docs/sub", toPath: "docs/sub-renamed" });
+    assert.equal(mvDir.ok, true);
+    assert.equal(fs.existsSync(path.join(root, "docs/sub-renamed")), true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

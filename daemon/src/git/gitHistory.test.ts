@@ -5,14 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  cherryPickCommit,
+  commitChanges,
   deleteBranch,
   getGitCommitDiff,
   getGitCommitLog,
   getStashDiff,
   listStashes,
+  revertCommit,
   stashApply,
   stashDrop,
   stashPush,
+  undoLastCommit,
 } from "./GitService.ts";
 
 function git(cwd: string, args: string[]) {
@@ -154,5 +158,93 @@ test("getStashDiff, stashApply, and stashDrop manage stash lifecycle safely whil
     assert.equal((await listStashes(dir)).length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("commitChanges(amend), undoLastCommit, revertCommit, and cherryPickCommit guard pushed history and auto-abort conflicts", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-git-p11-"));
+  const remote = path.join(base, "remote.git");
+  const dir = path.join(base, "repo");
+  try {
+    fs.mkdirSync(remote, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
+    git(remote, ["init", "--bare", "-b", "main"]);
+    git(dir, ["init", "-b", "main"]);
+    git(dir, ["remote", "add", "origin", remote]);
+
+    fs.writeFileSync(path.join(dir, "f.txt"), "line1\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "init"]);
+    git(dir, ["push", "-u", "origin", "main"]);
+
+    // Root commit cannot be undone; pushed commit blocked
+    const rootUndo = await undoLastCommit(dir);
+    assert.equal(rootUndo.ok, false);
+
+    fs.writeFileSync(path.join(dir, "f.txt"), "line1\nline2\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "feat: add line2"]);
+    git(dir, ["push"]);
+
+    const pushedUndo = await undoLastCommit(dir);
+    assert.equal(pushedUndo.ok, false);
+    assert.equal("pushed" in pushedUndo && pushedUndo.pushed, true);
+
+    // Local unpushed commit can be amended and then soft-undone cleanly
+    fs.writeFileSync(path.join(dir, "extra.txt"), "hello\n");
+    const c1 = await commitChanges({ cwd: dir, message: "feat: draft extra" });
+    assert.equal(c1.ok, true);
+
+    const amended = await commitChanges({ cwd: dir, message: "feat: polished extra", amend: true });
+    assert.equal(amended.ok, true);
+    assert.equal(amended.summary, "feat: polished extra");
+
+    const logAfterAmend = await getGitCommitLog(dir, 5);
+    assert.equal(logAfterAmend.commits[0]!.subject, "feat: polished extra");
+
+    const undone = await undoLastCommit(dir);
+    assert.equal(undone.ok, true);
+    assert.equal(undone.undoneSubject, "feat: polished extra");
+    // File remains intact in working tree/index after soft reset
+    assert.equal(fs.existsSync(path.join(dir, "extra.txt")), true);
+
+    // Commit it back, then revert cleanly
+    const c2 = await commitChanges({ cwd: dir, message: "feat: keep extra" });
+    assert.equal(c2.ok, true);
+    const rev = await revertCommit({ cwd: dir, sha: c2.hash });
+    assert.equal(rev.ok, true);
+    assert.equal(fs.existsSync(path.join(dir, "extra.txt")), false);
+
+    // Create side branch commit that conflicts with main, verify cherry-pick auto-aborts cleanly
+    git(dir, ["checkout", "-b", "side"]);
+    fs.writeFileSync(path.join(dir, "f.txt"), "side-change\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "feat: side edit"]);
+    const sideSha = (await getGitCommitLog(dir, 1)).commits[0]!.hash;
+
+    git(dir, ["checkout", "main"]);
+    fs.writeFileSync(path.join(dir, "f.txt"), "main-conflict\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "feat: main edit"]);
+
+    const conflictPick = await cherryPickCommit({ cwd: dir, sha: sideSha });
+    assert.equal(conflictPick.ok, false);
+    assert.equal("conflict" in conflictPick && conflictPick.conflict, true);
+    // Working tree must remain completely clean after auto-abort
+    const postConflictStatus = await getGitCommitLog(dir, 1);
+    assert.equal(postConflictStatus.commits[0]!.subject, "feat: main edit");
+
+    // Non-conflicting cherry-pick succeeds
+    git(dir, ["checkout", "side"]);
+    fs.writeFileSync(path.join(dir, "clean.txt"), "ok\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "feat: clean side file"]);
+    const cleanSha = (await getGitCommitLog(dir, 1)).commits[0]!.hash;
+    git(dir, ["checkout", "main"]);
+    const okPick = await cherryPickCommit({ cwd: dir, sha: cleanSha });
+    assert.equal(okPick.ok, true);
+    assert.equal(fs.readFileSync(path.join(dir, "clean.txt"), "utf8"), "ok\n");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

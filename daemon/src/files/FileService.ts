@@ -521,6 +521,83 @@ export function deleteWorkspaceEntry(input: {
   }
 }
 
+/**
+ * Wave P11-2：安全重命名或移动工作区内的文件/目录（严格防越界、.git、覆盖既有条目及目录移入自身）。
+ */
+export function renameWorkspaceEntry(input: {
+  readonly root: string;
+  readonly fromPath: string;
+  readonly toPath: string;
+}):
+  | {
+      readonly ok: true;
+      readonly fromPath: string;
+      readonly toPath: string;
+      readonly kind: "file" | "directory";
+    }
+  | { readonly ok: false; readonly error: string } {
+  const cleanFrom = input.fromPath.replace(/\\/g, "/").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  const cleanTo = input.toPath.replace(/\\/g, "/").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!cleanFrom || !cleanTo) {
+    return { ok: false, error: "缺少源路径或目标路径" };
+  }
+  if (cleanFrom === cleanTo) {
+    return { ok: false, error: "目标路径与原路径相同" };
+  }
+  const fromSegs = cleanFrom.split("/").filter(Boolean);
+  const toSegs = cleanTo.split("/").filter(Boolean);
+  const invalidSeg = (s: string) => s === "." || s === ".." || s === ".git" || s.includes("\u0000");
+  if (fromSegs.length === 0 || toSegs.length === 0 || fromSegs.some(invalidSeg) || toSegs.some(invalidSeg)) {
+    return { ok: false, error: "禁止操作受保护目录或非法路径" };
+  }
+  if (cleanTo.startsWith(`${cleanFrom}/`)) {
+    return { ok: false, error: "不能将目录移动到其自身子目录中" };
+  }
+
+  const resolvedRoot = path.resolve(input.root);
+  const rawFrom = path.resolve(resolvedRoot, cleanFrom);
+  const rawTo = path.resolve(resolvedRoot, cleanTo);
+  const relFrom = path.relative(resolvedRoot, rawFrom);
+  const relTo = path.relative(resolvedRoot, rawTo);
+  if (!relFrom || relFrom.startsWith("..") || path.isAbsolute(relFrom)) {
+    return { ok: false, error: "源路径越界" };
+  }
+  if (!relTo || relTo.startsWith("..") || path.isAbsolute(relTo)) {
+    return { ok: false, error: "目标路径越界" };
+  }
+  if (!fs.existsSync(rawFrom)) {
+    return { ok: false, error: "源文件或目录不存在" };
+  }
+  const fromStat = fs.lstatSync(rawFrom);
+  if (fromStat.isSymbolicLink()) {
+    return { ok: false, error: "为防越界，暂不支持直接重命名符号链接" };
+  }
+  const safeFrom = resolveInsideRoot(input.root, cleanFrom);
+  if (!safeFrom || safeFrom === fs.realpathSync(resolvedRoot)) {
+    return { ok: false, error: "源路径越界或不可移动" };
+  }
+  const safeTo = resolveInsideRoot(input.root, cleanTo);
+  if (!safeTo || !resolveNearestExistingAncestorInsideRoot(input.root, safeTo)) {
+    return { ok: false, error: "目标路径越界或命中非法软链接" };
+  }
+  if (fs.existsSync(safeTo)) {
+    return { ok: false, error: "目标路径已存在同名文件或目录" };
+  }
+  const kind: "file" | "directory" = fromStat.isDirectory() ? "directory" : "file";
+  try {
+    fs.mkdirSync(path.dirname(safeTo), { recursive: true });
+    fs.renameSync(safeFrom, safeTo);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "重命名失败" };
+  }
+  return {
+    ok: true,
+    fromPath: path.relative(resolvedRoot, rawFrom).replace(/\\/g, "/"),
+    toPath: path.relative(resolvedRoot, rawTo).replace(/\\/g, "/"),
+    kind,
+  };
+}
+
 export function searchWorkspaceFiles(root: string, query: string, limit = 50): string[] {
   const needle = query.trim().toLowerCase();
   const resolvedRoot = path.resolve(root);

@@ -49,6 +49,7 @@ class WaveP2HelpersTest {
         assertNotNull(recap)
         assertEquals(2, recap!!.activeDays)
         assertEquals("12-26", recap.peakLabel)
+        assertEquals("claude opus 4 5", recap.topModelName)
         assertEquals(77, recap.topModelSharePercent)
         assertEquals(72, recap.cacheHitRatePercent)
         val share = formatUsageRecapShareText(recap)

@@ -200,7 +200,7 @@ internal fun computeUsagePeriodRecap(
         peakCostUsd = peakBucket?.cost ?: 0.0,
         peakTokens = peakBucket?.total ?: 0L,
         topModelName = topModel?.modelId?.takeIf { it.isNotBlank() }
-            ?.let { dev.keycode.app.ui.components.formatCleanModelName(topModel.provider, it) },
+            ?.let { dev.keycode.app.ui.components.formatCleanModelName(null, it) },
         topModelSharePercent = topSharePct,
         cacheSavedUsd = stats.cacheSavedUsd,
         cacheHitRatePercent = (stats.overallCacheHitRate * 100.0).roundToInt().coerceIn(0, 100),

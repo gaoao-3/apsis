@@ -125,6 +125,8 @@ test("getStashDiff, stashApply, and stashDrop manage stash lifecycle safely whil
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-git-stash-p10-"));
   try {
     git(dir, ["init", "-b", "main"]);
+    git(dir, ["config", "user.name", "Hina Tester"]);
+    git(dir, ["config", "user.email", "hina@example.com"]);
     fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
     git(dir, ["add", "."]);
     git(dir, ["commit", "-m", "init"]);
@@ -170,6 +172,8 @@ test("commitChanges(amend), undoLastCommit, revertCommit, and cherryPickCommit g
     fs.mkdirSync(dir, { recursive: true });
     git(remote, ["init", "--bare", "-b", "main"]);
     git(dir, ["init", "-b", "main"]);
+    git(dir, ["config", "user.name", "Hina Tester"]);
+    git(dir, ["config", "user.email", "hina@example.com"]);
     git(dir, ["remote", "add", "origin", remote]);
 
     fs.writeFileSync(path.join(dir, "f.txt"), "line1\n");

@@ -44,6 +44,118 @@ export interface GitDiffFile {
   readonly deletions: number;
 }
 
+export interface GitCommitSummary {
+  readonly hash: string;
+  readonly shortHash: string;
+  readonly subject: string;
+  readonly body: string;
+  readonly authorName: string;
+  readonly authorEmail: string;
+  readonly authoredAt: string;
+  readonly refs: readonly string[];
+  readonly filesChanged: number;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface GitCommitLogResponse {
+  readonly isRepo: boolean;
+  readonly branch: string | null;
+  readonly commits: readonly GitCommitSummary[];
+}
+
+export interface GitCommitDiffResponse {
+  readonly commit: GitCommitSummary;
+  readonly files: readonly GitDiffFile[];
+}
+
+const VALID_COMMIT_SHA_RE = /^[0-9a-fA-F]{4,40}$/;
+
+function parseGitPatchSections(raw: string): GitDiffFile[] {
+  const files: GitDiffFile[] = [];
+  if (raw.trim().length === 0) return files;
+  const sections = raw.split(/^diff --git /m).filter((s) => s.trim().length > 0);
+  for (const section of sections) {
+    const lines = section.split(/\r?\n/);
+    const firstLine = lines[0] ?? "";
+    const match = /a\/(.+?)\s+b\/(.+)$/.exec(firstLine);
+    const filePath = match?.[2] ?? match?.[1] ?? firstLine;
+    let fileStatus: GitDiffFile["status"] = "modified";
+    if (section.includes("\nnew file mode ")) fileStatus = "added";
+    else if (section.includes("\ndeleted file mode ")) fileStatus = "deleted";
+    else if (section.includes("\nrename from ")) fileStatus = "renamed";
+
+    let insertions = 0;
+    let deletions = 0;
+    for (const line of lines) {
+      if (line.startsWith("+") && !line.startsWith("+++")) insertions += 1;
+      else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+    }
+
+    files.push({
+      path: filePath,
+      status: fileStatus,
+      patch: `diff --git ${section}`.slice(0, 120_000),
+      insertions,
+      deletions,
+    });
+  }
+  return files;
+}
+
+function parseGitCommitRecords(raw: string): GitCommitSummary[] {
+  const commits: GitCommitSummary[] = [];
+  const records = raw.split("\x1e").filter((r) => r.trim().length > 0);
+  for (const record of records) {
+    const parts = record.split("\x1f");
+    if (parts.length < 8) continue;
+    const hash = (parts[0] ?? "").trim();
+    if (!hash) continue;
+    const shortHash = (parts[1] ?? "").trim() || hash.slice(0, 7);
+    const subject = (parts[2] ?? "").trim();
+    const body = (parts[3] ?? "").trim();
+    const authorName = (parts[4] ?? "").trim();
+    const authorEmail = (parts[5] ?? "").trim();
+    const authoredAt = (parts[6] ?? "").trim();
+    const rawRefs = (parts[7] ?? "").trim();
+    const refs = rawRefs
+      ? rawRefs
+          .split(",")
+          .map((r) => r.trim())
+          .filter(Boolean)
+      : [];
+    const numstatRaw = parts.slice(8).join("\x1f");
+    let filesChanged = 0;
+    let additions = 0;
+    let deletions = 0;
+    for (const line of numstatRaw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const cols = trimmed.split("\t");
+      if (cols.length < 3) continue;
+      filesChanged += 1;
+      const addVal = Number.parseInt(cols[0] ?? "", 10);
+      const delVal = Number.parseInt(cols[1] ?? "", 10);
+      if (Number.isFinite(addVal)) additions += addVal;
+      if (Number.isFinite(delVal)) deletions += delVal;
+    }
+    commits.push({
+      hash,
+      shortHash,
+      subject,
+      body,
+      authorName,
+      authorEmail,
+      authoredAt,
+      refs,
+      filesChanged,
+      additions,
+      deletions,
+    });
+  }
+  return commits;
+}
+
 async function runGit(
   cwd: string,
   args: readonly string[],
@@ -207,35 +319,7 @@ export async function getWorkingTreeDiff(cwd: string): Promise<GitDiffFile[]> {
     ? diffRes.stdout
     : (await runGit(cwd, ["diff", "--no-color", "--unified=3"])).stdout;
 
-  const files: GitDiffFile[] = [];
-  if (trackedRaw.trim().length > 0) {
-    const sections = trackedRaw.split(/^diff --git /m).filter((s) => s.trim().length > 0);
-    for (const section of sections) {
-      const lines = section.split(/\r?\n/);
-      const firstLine = lines[0] ?? "";
-      const match = /a\/(.+?)\s+b\/(.+)$/.exec(firstLine);
-      const filePath = match?.[2] ?? match?.[1] ?? firstLine;
-      let fileStatus: GitDiffFile["status"] = "modified";
-      if (section.includes("\nnew file mode ")) fileStatus = "added";
-      else if (section.includes("\ndeleted file mode ")) fileStatus = "deleted";
-      else if (section.includes("\nrename from ")) fileStatus = "renamed";
-
-      let insertions = 0;
-      let deletions = 0;
-      for (const line of lines) {
-        if (line.startsWith("+") && !line.startsWith("+++")) insertions += 1;
-        else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
-      }
-
-      files.push({
-        path: filePath,
-        status: fileStatus,
-        patch: `diff --git ${section}`.slice(0, 120_000),
-        insertions,
-        deletions,
-      });
-    }
-  }
+  const files: GitDiffFile[] = parseGitPatchSections(trackedRaw);
 
   for (const item of status.files) {
     if (item.status !== "??") continue;
@@ -1176,4 +1260,78 @@ export async function stageHunkPatch(input: {
     };
   }
   return { ok: true, staged: !input.unstage };
+}
+
+/**
+ * Wave P7-1：读取当前仓库最近 N 条提交记录（含分支/标签 ref 与 numstat 增删统计）。
+ */
+export async function getGitCommitLog(cwd: string, limit = 30): Promise<GitCommitLogResponse> {
+  const status = await getGitStatus(cwd);
+  if (!status.isRepo) {
+    return { isRepo: false, branch: null, commits: [] };
+  }
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit || 30)));
+  const res = await runGit(cwd, [
+    "log",
+    "-n",
+    String(safeLimit),
+    "--date=iso-strict",
+    "--numstat",
+    "--format=%x1e%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f",
+  ]);
+  if (!res.ok) {
+    // 兼容刚 git init 尚无任何提交的空仓库
+    return { isRepo: true, branch: status.branch, commits: [] };
+  }
+  return {
+    isRepo: true,
+    branch: status.branch,
+    commits: parseGitCommitRecords(res.stdout),
+  };
+}
+
+/**
+ * Wave P7-1：读取单次提交的完整元信息与逐文件 Unified Diff（严格校验 SHA 防参数注入）。
+ */
+export async function getGitCommitDiff(cwd: string, sha: string): Promise<GitCommitDiffResponse> {
+  const cleanSha = sha.trim();
+  if (!VALID_COMMIT_SHA_RE.test(cleanSha)) {
+    throw new Error("无效的提交哈希");
+  }
+  const status = await getGitStatus(cwd);
+  if (!status.isRepo) {
+    throw new Error("当前目录不是 Git 仓库");
+  }
+  const [metaRes, patchRes] = await Promise.all([
+    runGit(cwd, [
+      "show",
+      "--root",
+      "--no-patch",
+      "--date=iso-strict",
+      "--numstat",
+      "--format=%x1e%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f",
+      cleanSha,
+    ]),
+    runGit(cwd, [
+      "show",
+      "--root",
+      "--format=",
+      "--patch",
+      "--no-color",
+      "--unified=3",
+      cleanSha,
+    ]),
+  ]);
+  if (!metaRes.ok || !patchRes.ok) {
+    throw new Error(metaRes.stderr.trim() || patchRes.stderr.trim() || "读取提交详情失败");
+  }
+  const parsed = parseGitCommitRecords(metaRes.stdout);
+  const commit = parsed[0];
+  if (!commit) {
+    throw new Error("未找到指定提交");
+  }
+  return {
+    commit,
+    files: parseGitPatchSections(patchRes.stdout),
+  };
 }

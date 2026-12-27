@@ -380,6 +380,8 @@ fun MainShellScreen(
     var renamingProject by remember { mutableStateOf<ProjectRecord?>(null) }
     var removingProject by remember { mutableStateOf<ProjectRecord?>(null) }
     var projectMutating by remember { mutableStateOf(false) }
+    // Wave P7-3: 全局搜索命中后跳转到会话并自动定位匹配消息
+    var pendingInThreadSearch by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
     LaunchedEffect(state.pendingShellThreadId) {
@@ -559,6 +561,16 @@ fun MainShellScreen(
                 attentionCount = attentionCount,
                 onSelectThread = { tid ->
                     dismissKeyboard()
+                    pendingInThreadSearch = null
+                    activeThreadId = tid
+                    lastVisitedThreadId = tid
+                    allowHomeExit = false
+                    scope.launch { drawerState.close() }
+                },
+                onSelectThreadWithSearch = { tid, query ->
+                    dismissKeyboard()
+                    val clean = query.trim()
+                    pendingInThreadSearch = if (clean.isNotEmpty()) tid to clean else null
                     activeThreadId = tid
                     lastVisitedThreadId = tid
                     allowHomeExit = false
@@ -710,6 +722,12 @@ fun MainShellScreen(
                                 allowHomeExit = false
                             },
                             attentionCount = attentionCount,
+                            initialSearchQuery = pendingInThreadSearch?.takeIf { it.first == activeTid }?.second,
+                            onInitialSearchConsumed = {
+                                if (pendingInThreadSearch?.first == activeTid) {
+                                    pendingInThreadSearch = null
+                                }
+                            },
                         )
                     }
                 } else {
@@ -1166,6 +1184,7 @@ private fun GeminiFloatingDrawerContent(
     latencyMs: Long?,
     attentionCount: Int,
     onSelectThread: (String) -> Unit,
+    onSelectThreadWithSearch: (String, String) -> Unit = { tid, _ -> onSelectThread(tid) },
     onStartNewChat: () -> Unit,
     onNewThreadInProject: (String?) -> Unit,
     onAddProject: () -> Unit,
@@ -2150,7 +2169,7 @@ private fun GeminiFloatingDrawerContent(
                                 query = trimmedSearchQuery,
                                 loading = drawerGlobalLoading,
                                 hits = drawerGlobalHits,
-                                onOpenThread = { tid -> onSelectThread(tid) },
+                                onOpenThread = { tid -> onSelectThreadWithSearch(tid, trimmedSearchQuery) },
                                 importingExternalId = importingDrawerHubId,
                                 onImportHubSession = { hit ->
                                     val extId = hit.externalId ?: hit.id.removePrefix("hub:")
@@ -2174,7 +2193,7 @@ private fun GeminiFloatingDrawerContent(
                                         }.onSuccess { res ->
                                             importingDrawerHubId = null
                                             store.refreshBootstrap()
-                                            onSelectThread(res.thread.id)
+                                            onSelectThreadWithSearch(res.thread.id, trimmedSearchQuery)
                                         }.onFailure { e ->
                                             importingDrawerHubId = null
                                             Toast.makeText(

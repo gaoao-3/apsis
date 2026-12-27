@@ -230,6 +230,8 @@ fun PullRequestsScreen(
     var issueDetailError by remember { mutableStateOf<String?>(null) }
     var postingIssueComment by remember { mutableStateOf(false) }
     var sendingIssueToAgent by remember { mutableStateOf(false) }
+    var showCreateIssueDialog by remember { mutableStateOf(false) }
+    var creatingIssue by remember { mutableStateOf(false) }
 
     // 选中的 PR 审阅详情态
     var selectedPr by remember { mutableStateOf<PullRequestInboxItem?>(null) }
@@ -1267,6 +1269,7 @@ fun PullRequestsScreen(
                             onSearchQueryChange = { issueSearchQuery = it },
                             onRetry = { loadIssueInbox(forceRefresh = true) },
                             onOpenIssue = { openIssueDetail(it) },
+                            onOpenCreateIssue = { showCreateIssueDialog = true },
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     } else {
@@ -1574,6 +1577,152 @@ fun PullRequestsScreen(
             },
             dismissButton = {
                 TextButton(enabled = !merging, onClick = { showMergeDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    // Wave P7-2: Cross-platform Create Issue Dialog
+    if (showCreateIssueDialog) {
+        val availableProjects = remember(issueInbox?.projects, state.projects) {
+            val fromInbox = issueInbox?.projects.orEmpty().filter { it.available }
+            if (fromInbox.isNotEmpty()) {
+                fromInbox.map { Triple(it.projectId, it.projectName, it.provider to it.repo) }
+            } else {
+                state.projects.map { Triple(it.id, it.name, null to it.rootPath) }
+            }
+        }
+        var targetProjectId by remember(showCreateIssueDialog, issueProjectId, availableProjects) {
+            mutableStateOf(
+                availableProjects.firstOrNull { it.first == issueProjectId }?.first
+                    ?: availableProjects.firstOrNull()?.first
+                    ?: "",
+            )
+        }
+        var titleDraft by remember(showCreateIssueDialog) { mutableStateOf("") }
+        var bodyDraft by remember(showCreateIssueDialog) { mutableStateOf("") }
+        var labelsDraft by remember(showCreateIssueDialog) { mutableStateOf("") }
+        val selectedMeta = availableProjects.firstOrNull { it.first == targetProjectId }
+
+        AlertDialog(
+            onDismissRequest = { if (!creatingIssue) showCreateIssueDialog = false },
+            title = { Text("新建 Issue") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (availableProjects.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = "目标仓库",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                availableProjects.forEach { (pid, pname, _) ->
+                                    val active = pid == targetProjectId
+                                    PrCompactPillButton(
+                                        label = pname,
+                                        accent = active,
+                                        onClick = { if (!creatingIssue) targetProjectId = pid },
+                                    )
+                                }
+                            }
+                            selectedMeta?.third?.let { (provider, repo) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (!provider.isNullOrBlank()) {
+                                        VcsProviderChip(provider = provider)
+                                    }
+                                    if (!repo.isNullOrBlank()) {
+                                        Text(
+                                            text = repo,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "暂无可用的托管仓库项目，请先添加 Git 仓库并在「设置 → 代码托管平台」中配置凭据。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = titleDraft,
+                        onValueChange = { titleDraft = it },
+                        enabled = !creatingIssue,
+                        singleLine = true,
+                        label = { Text("Issue 标题") },
+                        placeholder = { Text("简明描述问题或需求…") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = bodyDraft,
+                        onValueChange = { bodyDraft = it },
+                        enabled = !creatingIssue,
+                        minLines = 3,
+                        maxLines = 6,
+                        label = { Text("详细说明（可选，支持 Markdown）") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = labelsDraft,
+                        onValueChange = { labelsDraft = it },
+                        enabled = !creatingIssue,
+                        singleLine = true,
+                        label = { Text("标签（可选，逗号分隔）") },
+                        placeholder = { Text("例如：bug, mobile") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !creatingIssue && targetProjectId.isNotBlank() && titleDraft.isNotBlank(),
+                    onClick = {
+                        creatingIssue = true
+                        scope.launch {
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                runCatching {
+                                    store.api.createProjectIssue(
+                                        creds = creds,
+                                        projectId = targetProjectId,
+                                        title = titleDraft.trim(),
+                                        body = bodyDraft.trim(),
+                                        labels = parseIssueLabelsInput(labelsDraft),
+                                    )
+                                }.onSuccess { res ->
+                                    showCreateIssueDialog = false
+                                    val numLabel = if (res.issue.number > 0) " #${res.issue.number}" else ""
+                                    Toast.makeText(
+                                        context,
+                                        "已在 ${formatVcsProviderLabel(res.provider)} 创建 Issue$numLabel",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    loadIssueInbox(forceRefresh = true)
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "创建 Issue 失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            creatingIssue = false
+                        }
+                    },
+                ) { Text(if (creatingIssue) "发布中…" else "发布 Issue") }
+            },
+            dismissButton = {
+                TextButton(enabled = !creatingIssue, onClick = { showCreateIssueDialog = false }) { Text("取消") }
             },
         )
     }

@@ -330,3 +330,72 @@ test("GitLab postPrComment and getRunFailedLog fetch MR notes and strip ANSI fro
   assert.ok(log.logTail.includes("FAIL src/auth.test.ts"));
   assert.ok(!log.logTail.includes("\x1b["), "ANSI codes should be stripped");
 });
+
+test("GitLab and Forgejo adapters support createIssue", async () => {
+  const glFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/issues") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(payload.title, "Fix dark mode contrast");
+      assert.equal(payload.labels, "ui,bug");
+      return jsonResponse({
+        iid: 42,
+        title: payload.title,
+        description: payload.description,
+        state: "opened",
+        labels: ["ui", "bug"],
+        author: { username: "hina" },
+        web_url: "https://gitlab.example.com/team/app/-/issues/42",
+        created_at: "2026-12-27T15:00:00Z",
+      });
+    }
+    throw new Error(`Unexpected GL createIssue URL: ${url}`);
+  };
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+  });
+  const glCtx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+  const glCreated = await gl.createIssue(glCtx, {
+    title: "Fix dark mode contrast",
+    body: "Sidebar pill text is dim",
+    labels: ["ui", "bug"],
+  });
+  assert.equal(glCreated.ok, true);
+  assert.equal(glCreated.issue.number, 42);
+  assert.deepEqual(glCreated.issue.labels, ["ui", "bug"]);
+
+  const fjFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/repos/hina/demo/issues") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(payload.title, "Support Forgejo tags");
+      return jsonResponse({
+        number: 15,
+        title: payload.title,
+        body: payload.body,
+        state: "open",
+        user: { login: "hina" },
+        html_url: "https://codeberg.org/hina/demo/issues/15",
+        created_at: "2026-12-27T15:05:00Z",
+      });
+    }
+    throw new Error(`Unexpected FJ createIssue URL: ${url}`);
+  };
+  const fj = new ForgejoVcsAdapter({
+    resolveToken: () => "fj-tok",
+    resolveHost: () => "https://codeberg.org",
+    fetchFn: fjFetch,
+  });
+  const fjCtx = { cwd: "/tmp/fj", remote: parseGitRemoteUrl("https://codeberg.org/hina/demo.git")! };
+  const fjCreated = await fj.createIssue(fjCtx, {
+    title: "Support Forgejo tags",
+    body: "List tags in git history",
+  });
+  assert.equal(fjCreated.ok, true);
+  assert.equal(fjCreated.issue.number, 15);
+  assert.equal(fjCreated.issue.url, "https://codeberg.org/hina/demo/issues/15");
+});

@@ -14,6 +14,8 @@ import {
 } from "./remoteUrlParser.ts";
 import type {
   VcsAdapterContext,
+  VcsCreateIssueInput,
+  VcsCreateIssueResult,
   VcsCreatePrInput,
   VcsIssueCommentItem,
   VcsIssueDetailResult,
@@ -436,6 +438,39 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
         body: String(created.body ?? cleanBody),
         createdAt: String(created.created_at ?? new Date().toISOString()),
         url: typeof created.html_url === "string" ? created.html_url : null,
+      },
+    };
+  }
+
+  async createIssue(ctx: VcsAdapterContext, input: VcsCreateIssueInput): Promise<VcsCreateIssueResult> {
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) throw new Error("Issue 标题不能为空");
+    const cleanBody = (input.body ?? "").trim();
+    const { owner, repo: repoSlug } = this.splitOwnerRepo(ctx);
+    const created = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/repos/${owner}/${repoSlug}/issues`,
+      {
+        method: "POST",
+        body: JSON.stringify({ title: cleanTitle, body: cleanBody }),
+      },
+    );
+    const u = created.user && typeof created.user === "object" ? (created.user as Record<string, unknown>) : null;
+    const now = new Date().toISOString();
+    return {
+      ok: true,
+      issue: {
+        number: Number(created.number ?? 0),
+        title: String(created.title ?? cleanTitle),
+        state: String(created.state ?? "open").toLowerCase() === "closed" ? "CLOSED" : "OPEN",
+        author: String(u?.login ?? u?.username ?? "me"),
+        labels: [],
+        assignees: [],
+        commentsCount: 0,
+        url: String(created.html_url ?? created.url ?? ""),
+        updatedAt: String(created.updated_at ?? created.created_at ?? now),
+        createdAt: String(created.created_at ?? now),
+        bodyPreview: String(created.body ?? cleanBody).slice(0, 220),
       },
     };
   }

@@ -974,6 +974,20 @@ class KeyCodeApi {
         threadId: String,
     ): GitDiffResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/diff")
 
+    suspend fun getGitCommitLog(
+        creds: ConnectionCredentials,
+        threadId: String,
+        limit: Int = 40,
+    ): GitCommitLogResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/log?limit=$limit")
+
+    suspend fun getGitCommitDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sha: String,
+    ): GitCommitDiffResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/commits/${enc(sha)}/diff")
+
     suspend fun createWorktree(
         creds: ConnectionCredentials,
         threadId: String,
@@ -2359,6 +2373,29 @@ class KeyCodeApi {
             creds.accessToken,
             "POST",
             "/api/vcs/issues/${enc(projectId)}/$issueNumber/comments",
+            payload.toString(),
+        )
+    }
+
+    suspend fun createProjectIssue(
+        creds: ConnectionCredentials,
+        projectId: String,
+        title: String,
+        body: String = "",
+        labels: List<String> = emptyList(),
+    ): CreateIssueResponse {
+        val payload = buildJsonObject {
+            put("title", JsonPrimitive(title.trim()))
+            if (body.isNotBlank()) put("body", JsonPrimitive(body.trim()))
+            if (labels.isNotEmpty()) {
+                put("labels", JsonArray(labels.map { JsonPrimitive(it) }))
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/vcs/issues/${enc(projectId)}",
             payload.toString(),
         )
     }

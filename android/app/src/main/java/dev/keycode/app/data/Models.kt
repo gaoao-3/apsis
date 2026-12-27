@@ -991,6 +991,35 @@ data class GitCommitResponse(
     val summary: String = "",
 )
 
+@Immutable
+@Serializable
+data class GitCommitSummary(
+    val hash: String = "",
+    val shortHash: String = "",
+    val subject: String = "",
+    val body: String = "",
+    val authorName: String = "",
+    val authorEmail: String = "",
+    val authoredAt: String = "",
+    val refs: List<String> = emptyList(),
+    val filesChanged: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class GitCommitLogResponse(
+    val isRepo: Boolean = false,
+    val branch: String? = null,
+    val commits: List<GitCommitSummary> = emptyList(),
+)
+
+@Serializable
+data class GitCommitDiffResponse(
+    val commit: GitCommitSummary = GitCommitSummary(),
+    val files: List<GitDiffFile> = emptyList(),
+)
+
 @Serializable
 data class BashResponse(
     val output: String = "",
@@ -1762,6 +1791,28 @@ data class IssueDetailResponse(
 data class IssuePostCommentResponse(
     val ok: Boolean = true,
     val comment: IssueCommentItem = IssueCommentItem(),
+)
+
+@Serializable
+data class CreatedVcsIssueSummary(
+    val number: Int = 0,
+    val title: String = "",
+    val state: String = "OPEN",
+    val author: String = "",
+    val labels: List<String> = emptyList(),
+    val url: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+    val bodyPreview: String = "",
+)
+
+@Serializable
+data class CreateIssueResponse(
+    val ok: Boolean = true,
+    val provider: String = "github",
+    val projectId: String = "",
+    val repo: String = "",
+    val issue: CreatedVcsIssueSummary = CreatedVcsIssueSummary(),
 )
 
 @Serializable

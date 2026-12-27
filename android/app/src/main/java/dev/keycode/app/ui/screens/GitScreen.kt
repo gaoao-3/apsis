@@ -572,6 +572,7 @@ fun GitScreen(
             ) {
                 listOf(
                     "changes" to "变更 (${diffFiles.size})",
+                    "history" to "历史",
                     "github" to "PR & CI",
                     "worktrees" to "Worktrees",
                 ).forEach { (tabKey, label) ->
@@ -601,6 +602,20 @@ fun GitScreen(
             }
 
             when (activeGitTab) {
+                "history" -> {
+                    GitCommitHistoryPanel(
+                        threadId = threadId,
+                        store = store,
+                        onSendPromptToChat = { prompt ->
+                            store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            }
+                            Toast.makeText(context, "已发送到当前会话", Toast.LENGTH_SHORT).show()
+                            onBack()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 "github" -> {
                     GitHubPrCiPanel(
                         threadId = threadId,

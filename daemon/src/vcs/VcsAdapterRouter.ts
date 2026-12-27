@@ -51,7 +51,8 @@ export function createGitHubVcsAdapter(
     | "listIssuesForRepo"
     | "getIssueDetail"
     | "postIssueComment"
-  >,
+  > &
+    Partial<Pick<GitHubService, "createIssue">>,
 ): VcsProviderAdapter {
   return {
     providerId: "github",
@@ -65,6 +66,7 @@ export function createGitHubVcsAdapter(
     listIssuesForRepo: (ctx, state, limit) => github.listIssuesForRepo(ctx.cwd, state, limit),
     getIssueDetail: (ctx, issueNumber) => github.getIssueDetail(ctx.cwd, issueNumber),
     postIssueComment: (ctx, issueNumber, body) => github.postIssueComment(ctx.cwd, issueNumber, body),
+    createIssue: github.createIssue ? (ctx, input) => github.createIssue!(ctx.cwd, input) : undefined,
   };
 }
 

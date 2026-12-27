@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { prepareCommandForSpawn } from "../platform.ts";
 import type {
+  VcsCreateIssueInput,
+  VcsCreateIssueResult,
   VcsIssueCommentItem,
   VcsIssueDetailResult,
   VcsIssueItem,
@@ -924,6 +926,44 @@ export class GitHubService {
           body: cleanBody,
           createdAt: new Date().toISOString(),
           url: urlMatch?.[0] ?? null,
+        },
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P7-2: 在当前仓库创建 GitHub Issue。 */
+  async createIssue(cwd: string, input: VcsCreateIssueInput): Promise<VcsCreateIssueResult> {
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) throw new Error("Issue 标题不能为空");
+    const cleanBody = (input.body ?? "").trim();
+    const cleanLabels = (input.labels ?? []).map((l) => l.trim()).filter(Boolean).slice(0, 8);
+    const args = ["issue", "create", "--title", cleanTitle, "--body", cleanBody];
+    for (const label of cleanLabels) {
+      args.push("--label", label);
+    }
+    try {
+      const out = await this.exec("gh", args, { cwd, timeout: 22_000 });
+      const combined = `${out.stdout}\n${out.stderr}`;
+      const urlMatch = /https:\/\/github\.com\/[^\s]+\/issues\/(\d+)/.exec(combined);
+      const url = urlMatch?.[0] ?? "";
+      const number = urlMatch?.[1] ? Number.parseInt(urlMatch[1], 10) : 0;
+      const now = new Date().toISOString();
+      return {
+        ok: true,
+        issue: {
+          number,
+          title: cleanTitle,
+          state: "OPEN",
+          author: "me",
+          labels: cleanLabels,
+          assignees: [],
+          commentsCount: 0,
+          url,
+          updatedAt: now,
+          createdAt: now,
+          bodyPreview: cleanBody.slice(0, 220),
         },
       };
     } catch (err) {

@@ -2,7 +2,12 @@ import type { KeyCodeDatabase } from "../db.ts";
 import { hasProjectFavicon } from "../projects/projectFavicon.ts";
 import type { ProjectRecord } from "../types.ts";
 import type { VcsAdapterRouter } from "./VcsAdapterRouter.ts";
-import type { VcsIssueCommentItem, VcsIssueItem, VcsPostCommentResult } from "./vcsAdapterTypes.ts";
+import type {
+  VcsCreateIssueInput,
+  VcsIssueCommentItem,
+  VcsIssueItem,
+  VcsPostCommentResult,
+} from "./vcsAdapterTypes.ts";
 import type { VcsProviderId } from "./VcsProvidersService.ts";
 
 export interface IssueInboxItem {
@@ -213,5 +218,33 @@ export class IssueInboxService {
     const res = await match.adapter.postIssueComment(match.ctx, issueNumber, body);
     this.invalidateCache();
     return res;
+  }
+
+  async createIssue(
+    projectId: string,
+    input: VcsCreateIssueInput,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly provider: VcsProviderId;
+    readonly projectId: string;
+    readonly repo: string;
+    readonly issue: VcsIssueItem;
+  }> {
+    const project = this.db.getProject(projectId);
+    if (!project) throw new Error("项目不存在");
+    const match = await this.router.resolveForDirectory(project.rootPath);
+    if (!match.ok) throw new Error(match.reason);
+    if (!match.adapter.createIssue) {
+      throw new Error(`${match.providerId} 暂不支持直接创建 Issue`);
+    }
+    const res = await match.adapter.createIssue(match.ctx, input);
+    this.invalidateCache();
+    return {
+      ok: res.ok,
+      provider: match.providerId,
+      projectId: project.id,
+      repo: match.ctx.remote.repoPath,
+      issue: res.issue,
+    };
   }
 }

@@ -302,6 +302,8 @@ fun ChatScreen(
     onReturnHome: (() -> Unit)? = null,
     attentionCount: Int = 0,
     onOpenGitWorktrees: ((String) -> Unit)? = null,
+    initialSearchQuery: String? = null,
+    onInitialSearchConsumed: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -790,6 +792,9 @@ fun ChatScreen(
     LaunchedEffect(threadId, timelineItems.isNotEmpty()) {
         if (!hasInitialScrolled && timelineItems.isNotEmpty()) {
             hasInitialScrolled = true
+            if (showInThreadSearch && inThreadSearchQuery.isNotBlank()) {
+                return@LaunchedEffect
+            }
             if (state.preferences.openThreadAtLastUserMessage && !isThreadBusy) {
                 val targetIdx = dev.keycode.app.ui.components.findLastUserMessageListIndex(
                     timelineItems = timelineItems,
@@ -1803,8 +1808,17 @@ fun ChatScreen(
                 inThreadSearchQuery = ""
                 inThreadSearchCursor = 0
             }
+            LaunchedEffect(threadId, initialSearchQuery) {
+                val q = initialSearchQuery?.trim().orEmpty()
+                if (q.isNotEmpty()) {
+                    showInThreadSearch = true
+                    inThreadSearchQuery = q
+                    inThreadSearchCursor = 0
+                    onInitialSearchConsumed()
+                }
+            }
             LaunchedEffect(showInThreadSearch) {
-                if (showInThreadSearch) {
+                if (showInThreadSearch && inThreadSearchQuery.isEmpty()) {
                     runCatching { inThreadSearchFocusRequester.requestFocus() }
                 }
             }

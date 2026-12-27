@@ -58,6 +58,17 @@ export interface VcsPostCommentResult {
   readonly comment: VcsIssueCommentItem;
 }
 
+export interface VcsCreateIssueInput {
+  readonly title: string;
+  readonly body?: string;
+  readonly labels?: readonly string[];
+}
+
+export interface VcsCreateIssueResult {
+  readonly ok: boolean;
+  readonly issue: VcsIssueItem;
+}
+
 export interface VcsCreatePrInput {
   readonly title?: string;
   readonly body?: string;
@@ -103,4 +114,5 @@ export interface VcsProviderAdapter {
   ): Promise<VcsRepoIssuesResult>;
   getIssueDetail(ctx: VcsAdapterContext, issueNumber: number): Promise<VcsIssueDetailResult>;
   postIssueComment(ctx: VcsAdapterContext, issueNumber: number, body: string): Promise<VcsPostCommentResult>;
+  createIssue?(ctx: VcsAdapterContext, input: VcsCreateIssueInput): Promise<VcsCreateIssueResult>;
 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -82,6 +83,25 @@ internal fun formatVcsProviderLabel(provider: String?): String = when (provider?
 
 internal fun formatPrRefNumber(provider: String?, number: Int): String =
     if (provider.equals("gitlab", ignoreCase = true)) "!$number" else "#$number"
+
+/**
+ * Wave P7-2：将逗号/中文逗号/分号分隔的标签输入规范化为去重列表（最多 8 个）。
+ */
+internal fun parseIssueLabelsInput(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    val result = ArrayList<String>()
+    for (part in raw.split(',', '，', ';', '；')) {
+        val trimmed = part.trim()
+        if (trimmed.isEmpty()) continue
+        val key = trimmed.lowercase()
+        if (seen.add(key)) {
+            result.add(trimmed)
+            if (result.size >= 8) break
+        }
+    }
+    return result
+}
 
 internal fun filterIssueInboxItems(
     issues: List<IssueInboxItem>,
@@ -203,6 +223,7 @@ internal fun VcsIssuesListPane(
     onSearchQueryChange: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenIssue: (IssueInboxItem) -> Unit,
+    onOpenCreateIssue: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -226,40 +247,70 @@ internal fun VcsIssuesListPane(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Search bar
+        // Search bar + New Issue action
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.well)
-                .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(16.dp))
-            BasicTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
-                cursorBrush = SolidColor(palette.accent),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (searchQuery.isEmpty()) {
-                        Text("搜索 Issue 标题、编号、标签或作者…", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                    }
-                    inner()
-                },
-            )
-            if (searchQuery.isNotEmpty()) {
-                Icon(
-                    Icons.Rounded.Close,
-                    contentDescription = "清空",
-                    tint = palette.mutedText,
-                    modifier = Modifier.size(16.dp).clickable { onSearchQueryChange("") },
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(16.dp))
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                    cursorBrush = SolidColor(palette.accent),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (searchQuery.isEmpty()) {
+                            Text("搜索 Issue 标题、编号、标签或作者…", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                        }
+                        inner()
+                    },
                 )
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "清空",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(16.dp).clickable { onSearchQueryChange("") },
+                    )
+                }
+            }
+            if (onOpenCreateIssue != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft)
+                        .border(0.75.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenCreateIssue()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "新建 Issue", tint = palette.accent, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "新建",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 

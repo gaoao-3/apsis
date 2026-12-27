@@ -27,6 +27,8 @@ import {
   commitChanges,
   createWorktree,
   discardFileChanges,
+  getGitCommitDiff,
+  getGitCommitLog,
   getGitStatus,
   getWorkingTreeDiff,
   isManagedWorktreePath,
@@ -4075,6 +4077,29 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({ files });
   });
 
+  app.get("/api/threads/:id/git/log", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const limitRaw = Number(c.req.query("limit") ?? "30");
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 30;
+    const log = await getGitCommitLog(cwd, limit);
+    return c.json(log);
+  });
+
+  app.get("/api/threads/:id/git/commits/:sha/diff", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const sha = c.req.param("sha");
+    try {
+      const detail = await getGitCommitDiff(cwd, sha);
+      return c.json(detail);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取提交 Diff 失败" }, 400);
+    }
+  });
+
   app.post("/api/threads/:id/git/worktree", async (c) => {
     const id = c.req.param("id");
     const thread = ctx.db.getThreadSummary(id);
@@ -5081,6 +5106,28 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(res);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "拉取跨平台 Issue 失败" }, 400);
+    }
+  });
+
+  app.post("/api/vcs/issues/:projectId", async (c) => {
+    if (!ctx.issues) return c.json({ error: "Issue 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      body?: string;
+      labels?: unknown;
+    };
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    if (!title) return c.json({ error: "Issue 标题不能为空" }, 400);
+    const description = typeof body.body === "string" ? body.body : "";
+    const labels = Array.isArray(body.labels)
+      ? body.labels.filter((l): l is string => typeof l === "string" && l.trim().length > 0)
+      : undefined;
+    try {
+      const created = await ctx.issues.createIssue(projectId, { title, body: description, labels });
+      return c.json(created, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建 Issue 失败" }, 400);
     }
   });
 

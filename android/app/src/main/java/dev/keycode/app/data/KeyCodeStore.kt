@@ -220,9 +220,16 @@ class KeyCodeStore(private val appContext: Context) {
             } else {
                 activeDetail
             }
+            val nextActiveThreads = adjustedList.filter { it.archivedAt == null }
             st.copy(
-                threads = adjustedList.filter { it.archivedAt == null },
+                threads = nextActiveThreads,
                 activeThreadDetail = nextDetail,
+                unseenCompletedThreadIds = computeUnseenCompletedThreads(
+                    prevThreads = st.threads,
+                    nextThreads = nextActiveThreads,
+                    activeThreadId = nextDetail?.thread?.id,
+                    currentUnseen = st.unseenCompletedThreadIds,
+                ),
             )
         }
         nextActiveDetail?.let { cacheThreadDetail(it) }
@@ -400,6 +407,23 @@ class KeyCodeStore(private val appContext: Context) {
             val savedOutbox = runCatching { prefs.loadOfflineOutbox() }.getOrDefault(emptyList())
             if (savedOutbox.isNotEmpty()) {
                 _state.update { it.copy(offlineOutbox = savedOutbox) }
+            }
+        }
+        scope.launch {
+            val savedDrafts = runCatching { prefs.loadThreadDrafts() }.getOrDefault(emptyMap())
+            if (savedDrafts.isNotEmpty()) {
+                val mergedKeys = synchronized(threadDraftsLock) {
+                    // 不覆盖冷启期间用户已经敲入的新草稿
+                    for ((tid, txt) in savedDrafts) {
+                        if (!threadDrafts.containsKey(tid) && txt.isNotBlank()) {
+                            threadDrafts[tid] = txt
+                        }
+                    }
+                    threadDrafts.keys.toSet()
+                }
+                _state.update { st ->
+                    st.copy(unsentDraftThreadIds = st.unsentDraftThreadIds + mergedKeys)
+                }
             }
         }
         scope.launch {
@@ -780,6 +804,70 @@ class KeyCodeStore(private val appContext: Context) {
         _state.update { st ->
             val current = st.queuedMessagesByThread[threadId].orEmpty()
             st.copy(queuedMessagesByThread = st.queuedMessagesByThread + (threadId to (current + item)))
+        }
+    }
+
+    private val threadDraftsLock = Any()
+    private val threadDrafts = LinkedHashMap<String, String>()
+    private var draftPersistJob: Job? = null
+
+    fun getThreadDraft(threadId: String): String =
+        synchronized(threadDraftsLock) { threadDrafts[threadId].orEmpty() }
+
+    fun saveThreadDraft(threadId: String, text: String, immediatePersist: Boolean = false) {
+        if (threadId.isBlank()) return
+        val hasDraft = text.isNotBlank()
+        val snapshot = synchronized(threadDraftsLock) {
+            val prev = threadDrafts[threadId]
+            if (!hasDraft) {
+                if (prev == null) return@synchronized null
+                threadDrafts.remove(threadId)
+            } else {
+                val capped = if (text.length > 16_000) text.take(16_000) else text
+                if (prev == capped) return@synchronized null
+                threadDrafts.remove(threadId) // LRU: 移到末尾
+                threadDrafts[threadId] = capped
+                while (threadDrafts.size > 50) {
+                    val oldest = threadDrafts.keys.firstOrNull() ?: break
+                    threadDrafts.remove(oldest)
+                }
+            }
+            LinkedHashMap(threadDrafts)
+        }
+        setThreadHasDraft(threadId, hasDraft)
+        if (snapshot != null) {
+            draftPersistJob?.cancel()
+            draftPersistJob = scope.launch(Dispatchers.IO) {
+                if (!immediatePersist) kotlinx.coroutines.delay(250L)
+                runCatching { prefs.saveThreadDrafts(snapshot) }
+            }
+        }
+    }
+
+    fun clearThreadDraft(threadId: String) {
+        saveThreadDraft(threadId, "", immediatePersist = true)
+    }
+
+    fun updateQueuedMessage(
+        threadId: String,
+        itemId: String,
+        newText: String,
+        newMode: String? = null,
+    ) {
+        val trimmed = newText.trim()
+        _state.update { st ->
+            val current = st.queuedMessagesByThread[threadId].orEmpty()
+            val next = current.map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        text = trimmed.ifEmpty { item.text },
+                        mode = newMode?.takeIf { it.isNotBlank() } ?: item.mode,
+                    )
+                } else {
+                    item
+                }
+            }
+            st.copy(queuedMessagesByThread = st.queuedMessagesByThread + (threadId to next))
         }
     }
 

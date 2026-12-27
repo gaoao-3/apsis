@@ -96,6 +96,33 @@ export class MessageQueueService {
     return this.broadcastQueue(threadId);
   }
 
+  update(
+    threadId: string,
+    itemId: string,
+    patch: {
+      readonly text?: string;
+      readonly mode?: "auto" | "steer" | "follow_up";
+    },
+  ): { readonly item: QueuedMessageRecord; readonly items: QueuedMessageRecord[] } {
+    const existing = this.db.getQueuedMessage(itemId);
+    if (!existing || existing.threadId !== threadId) {
+      throw new Error("排队消息不存在");
+    }
+    const nextText = patch.text !== undefined ? patch.text : existing.text;
+    if (!nextText.trim() && existing.attachmentIds.length === 0) {
+      throw new Error("排队消息不能为空");
+    }
+    const updated = this.db.updateQueuedMessage(threadId, itemId, {
+      text: nextText,
+      mode: patch.mode,
+    });
+    if (!updated) {
+      throw new Error("排队消息不存在");
+    }
+    const items = this.broadcastQueue(threadId);
+    return { item: updated, items };
+  }
+
   clear(threadId: string): QueuedMessageRecord[] {
     const timer = this.timers.get(threadId);
     if (timer) {

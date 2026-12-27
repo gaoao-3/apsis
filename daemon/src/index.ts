@@ -431,6 +431,7 @@ function main(): void {
       doctor,
       github,
       vcsProviders,
+      vcsRouter,
       pullRequests,
       issues,
       activity,

@@ -79,6 +79,7 @@ import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { GitHubService } from "./github/GitHubService.ts";
 import type { IssueInboxService } from "./vcs/IssueInboxService.ts";
 import type { PullRequestInboxService } from "./vcs/PullRequestInboxService.ts";
+import type { VcsAdapterRouter } from "./vcs/VcsAdapterRouter.ts";
 import { VcsProvidersService, isVcsProviderId } from "./vcs/VcsProvidersService.ts";
 import type { FcmPushService } from "./fcm.ts";
 import { forkThread } from "./fork/forkThread.ts";
@@ -142,6 +143,7 @@ export interface AppContext {
   readonly doctor?: DoctorService;
   readonly github?: GitHubService;
   readonly vcsProviders?: VcsProvidersService;
+  readonly vcsRouter?: VcsAdapterRouter;
   readonly pullRequests?: PullRequestInboxService;
   readonly issues?: IssueInboxService;
   readonly activity?: ActivityService;
@@ -4729,6 +4731,29 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  app.patch("/api/threads/:id/queue/:itemId", async (c) => {
+    if (!ctx.messageQueue) return c.json({ error: "消息队列模块未启用" }, 503);
+    const id = c.req.param("id");
+    const itemId = c.req.param("itemId");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string;
+      mode?: "auto" | "steer" | "follow_up";
+    };
+    try {
+      const res = ctx.messageQueue.update(id, itemId, {
+        text: typeof body.text === "string" ? body.text : undefined,
+        mode:
+          body.mode === "auto" || body.mode === "steer" || body.mode === "follow_up"
+            ? body.mode
+            : undefined,
+      });
+      return c.json(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "更新排队项失败";
+      return c.json({ error: msg }, msg === "排队消息不存在" ? 404 : 400);
+    }
+  });
+
   app.delete("/api/threads/:id/queue/:itemId", (c) => {
     if (!ctx.messageQueue) return c.json({ error: "消息队列模块未启用" }, 503);
     const id = c.req.param("id");
@@ -5004,14 +5029,16 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
-  // --- P3-1: GitHub PR & CI Loop (reusing host gh CLI) ---
+  // --- P3-1 / Wave P4: Multi-Platform Thread VCS Overview & PR/MR Loop ---
 
   app.get("/api/threads/:id/github/overview", async (c) => {
-    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    if (!ctx.vcsRouter && !ctx.github) return c.json({ error: "VCS 集成模块未启用" }, 503);
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const cwd = thread.worktreePath || thread.cwd;
-    const overview = await ctx.github.getOverview(cwd);
+    const overview = ctx.vcsRouter
+      ? await ctx.vcsRouter.getOverviewForDirectory(cwd)
+      : { ...(await ctx.github!.getOverview(cwd)), provider: "github" as const };
     return c.json(overview);
   });
 
@@ -5033,7 +5060,7 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.post("/api/threads/:id/github/prs", async (c) => {
-    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    if (!ctx.vcsRouter && !ctx.github) return c.json({ error: "VCS 集成模块未启用" }, 503);
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -5044,20 +5071,24 @@ export function createApiRouter(ctx: AppContext): Hono {
     };
     const cwd = thread.worktreePath || thread.cwd;
     try {
-      const res = await ctx.github.createPr(cwd, {
+      const input = {
         title: body.title,
         body: body.body,
         base: body.base,
         draft: body.draft === true,
-      });
+      };
+      const res = ctx.vcsRouter
+        ? await ctx.vcsRouter.createPrForDirectory(cwd, input)
+        : await ctx.github!.createPr(cwd, input);
+      ctx.pullRequests?.invalidateCache();
       return c.json(res, 201);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "创建 PR 失败" }, 400);
+      return c.json({ error: err instanceof Error ? err.message : "创建 PR / MR 失败" }, 400);
     }
   });
 
   app.post("/api/threads/:id/github/prs/:number/merge", async (c) => {
-    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    if (!ctx.vcsRouter && !ctx.github) return c.json({ error: "VCS 集成模块未启用" }, 503);
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const prNumber = Number(c.req.param("number"));
@@ -5070,10 +5101,13 @@ export function createApiRouter(ctx: AppContext): Hono {
     const method = body.method === "merge" || body.method === "rebase" ? body.method : "squash";
     const cwd = thread.worktreePath || thread.cwd;
     try {
-      const res = await ctx.github.mergePr(cwd, prNumber, method);
+      const res = ctx.vcsRouter
+        ? await ctx.vcsRouter.mergePrForDirectory(cwd, prNumber, method)
+        : await ctx.github!.mergePr(cwd, prNumber, method);
+      ctx.pullRequests?.invalidateCache();
       return c.json(res);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "合并 PR 失败" }, 400);
+      return c.json({ error: err instanceof Error ? err.message : "合并 PR / MR 失败" }, 400);
     }
   });
 

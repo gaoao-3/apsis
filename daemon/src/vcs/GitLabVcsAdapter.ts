@@ -1,20 +1,28 @@
 import type {
+  GitHubCreatePrResult,
   GitHubMergePrResult,
   GitHubPrChecksSummary,
   GitHubPrFileItem,
   GitHubPrFilesResponse,
   GitHubPrItem,
   GitHubRepoPullsResult,
+  GitHubWorkflowRunItem,
 } from "../github/GitHubService.ts";
-import { normalizeHostBaseUrl } from "./remoteUrlParser.ts";
+import {
+  normalizeHostBaseUrl,
+  readCurrentGitBranch,
+  readLatestCommitFallback,
+} from "./remoteUrlParser.ts";
 import type {
   VcsAdapterContext,
+  VcsCreatePrInput,
   VcsIssueCommentItem,
   VcsIssueDetailResult,
   VcsIssueItem,
   VcsPostCommentResult,
   VcsProviderAdapter,
   VcsRepoIssuesResult,
+  VcsThreadOverviewResponse,
 } from "./vcsAdapterTypes.ts";
 
 export type VcsFetchFn = typeof fetch;
@@ -23,6 +31,7 @@ export interface GitLabAdapterOptions {
   readonly resolveToken: () => string | null;
   readonly resolveHost: () => string | null;
   readonly fetchFn?: VcsFetchFn;
+  readonly readCurrentBranch?: (cwd: string) => Promise<string | null>;
 }
 
 function mapGitLabPipelineStatus(rawStatus: unknown): GitHubPrChecksSummary {
@@ -334,6 +343,118 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
       },
       comments,
       fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async getOverview(ctx: VcsAdapterContext): Promise<VcsThreadOverviewResponse> {
+    const fetchedAt = new Date().toISOString();
+    const readBranch = this.options.readCurrentBranch ?? readCurrentGitBranch;
+    const [currentBranch, pullsRes, pipelines] = await Promise.all([
+      readBranch(ctx.cwd),
+      this.listPullRequestsForRepo(ctx, "open", 15),
+      this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodeURIComponent(ctx.remote.repoPath)}/pipelines?per_page=10`,
+      ).catch(() => []),
+    ]);
+
+    if (!pullsRes.available) {
+      return {
+        provider: "gitlab",
+        available: false,
+        reason: pullsRes.reason,
+        repo: pullsRes.repo,
+        currentBranch,
+        currentBranchPr: null,
+        prs: [],
+        runs: [],
+        fetchedAt,
+      };
+    }
+
+    const runs: GitHubWorkflowRunItem[] = (Array.isArray(pipelines) ? pipelines : []).map((p) => {
+      const rawStatus = String(p.status ?? "").toLowerCase();
+      const conclusion =
+        rawStatus === "success"
+          ? "success"
+          : rawStatus === "failed"
+            ? "failure"
+            : rawStatus === "canceled" || rawStatus === "cancelled"
+              ? "cancelled"
+              : "";
+      const status =
+        rawStatus === "running" || rawStatus === "pending" || rawStatus === "created"
+          ? "in_progress"
+          : "completed";
+      const id = Number(p.id ?? 0);
+      return {
+        id,
+        displayTitle: `Pipeline #${id}`,
+        workflowName: "GitLab CI",
+        headBranch: String(p.ref ?? ""),
+        headSha: String(p.sha ?? "").slice(0, 12),
+        status,
+        conclusion,
+        event: String(p.source ?? "push"),
+        createdAt: String(p.created_at ?? ""),
+        updatedAt: String(p.updated_at ?? p.created_at ?? ""),
+        url: String(p.web_url ?? ""),
+      };
+    });
+
+    const currentBranchPr = currentBranch
+      ? pullsRes.prs.find((p) => p.headRefName === currentBranch) ?? null
+      : null;
+
+    return {
+      provider: "gitlab",
+      available: true,
+      reason: null,
+      repo: pullsRes.repo,
+      currentBranch,
+      currentBranchPr,
+      prs: pullsRes.prs,
+      runs,
+      fetchedAt,
+    };
+  }
+
+  async createPr(ctx: VcsAdapterContext, input: VcsCreatePrInput): Promise<GitHubCreatePrResult> {
+    const readBranch = this.options.readCurrentBranch ?? readCurrentGitBranch;
+    const sourceBranch = await readBranch(ctx.cwd);
+    if (!sourceBranch) {
+      throw new Error("当前处于游离 HEAD，请先切换到功能分支后再创建 Merge Request");
+    }
+    const fallback = await readLatestCommitFallback(ctx.cwd);
+    const rawTitle = (input.title ?? "").trim() || fallback.title;
+    if (!rawTitle) {
+      throw new Error("请填写 Merge Request 标题");
+    }
+    const title = input.draft && !/^draft:/i.test(rawTitle) ? `Draft: ${rawTitle}` : rawTitle;
+    const description = (input.body ?? "").trim() || fallback.body;
+    const targetBranch = (input.base ?? "").trim() || "main";
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const created = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          source_branch: sourceBranch,
+          target_branch: targetBranch,
+          title,
+          description,
+        }),
+      },
+    );
+    const iid = Number(created.iid ?? 0) || null;
+    const url = String(created.web_url ?? "");
+    return {
+      ok: true,
+      url,
+      number: iid,
+      title: String(created.title ?? title),
+      message: iid ? `GitLab MR !${iid} 已创建` : "GitLab MR 已创建",
     };
   }
 

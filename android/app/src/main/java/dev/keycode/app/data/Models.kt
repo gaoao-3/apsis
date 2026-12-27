@@ -1511,6 +1511,7 @@ data class GitHubRepoMeta(
 
 @Serializable
 data class GitHubOverviewResponse(
+    val provider: String = "github",
     val available: Boolean = false,
     val reason: String? = null,
     val repo: GitHubRepoMeta? = null,

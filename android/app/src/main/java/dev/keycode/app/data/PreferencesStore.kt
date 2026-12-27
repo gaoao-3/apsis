@@ -272,6 +272,7 @@ class PreferencesStore(
         val VOICE_CONTINUOUS = booleanPreferencesKey("voice_continuous")
         val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
         val OFFLINE_OUTBOX_JSON = stringPreferencesKey("offline_outbox_json")
+        val THREAD_DRAFTS_JSON = stringPreferencesKey("thread_drafts_json")
         val VOICE_WHISPER_ENDPOINT = stringPreferencesKey("voice_whisper_endpoint")
         val VOICE_WHISPER_API_KEY = stringPreferencesKey("voice_whisper_api_key")
         val VOICE_WHISPER_MODEL = stringPreferencesKey("voice_whisper_model")
@@ -1026,4 +1027,39 @@ class PreferencesStore(
             if (encoded.isEmpty()) it.remove(Keys.OFFLINE_OUTBOX_JSON) else it[Keys.OFFLINE_OUTBOX_JSON] = encoded
         }
     }
+
+    suspend fun loadThreadDrafts(): Map<String, String> {
+        val raw = context.keyCodeDataStore.data.first()[Keys.THREAD_DRAFTS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            normalizeThreadDraftsMap(outboxJson.decodeFromString<Map<String, String>>(raw))
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveThreadDrafts(drafts: Map<String, String>) {
+        val normalized = normalizeThreadDraftsMap(drafts)
+        val encoded = if (normalized.isEmpty()) "" else outboxJson.encodeToString(normalized)
+        context.keyCodeDataStore.edit {
+            if (encoded.isEmpty()) it.remove(Keys.THREAD_DRAFTS_JSON) else it[Keys.THREAD_DRAFTS_JSON] = encoded
+        }
+    }
+}
+
+internal fun normalizeThreadDraftsMap(
+    drafts: Map<String, String>,
+    maxThreads: Int = 50,
+    maxCharsPerDraft: Int = 16_000,
+): Map<String, String> {
+    if (drafts.isEmpty()) return emptyMap()
+    val cleaned = LinkedHashMap<String, String>()
+    for ((k, v) in drafts) {
+        val key = k.trim()
+        if (key.isEmpty() || v.isBlank()) continue
+        cleaned[key] = if (v.length > maxCharsPerDraft) v.take(maxCharsPerDraft) else v
+    }
+    if (cleaned.size <= maxThreads) return cleaned
+    val dropCount = cleaned.size - maxThreads
+    val trimmed = LinkedHashMap<String, String>(maxThreads)
+    cleaned.entries.drop(dropCount).forEach { (k, v) -> trimmed[k] = v }
+    return trimmed
 }

@@ -307,7 +307,8 @@ fun ChatScreen(
     )
 
     // Never read through `value` during composition: keystrokes must stay inside the composer.
-    val inputText = remember(threadId) { mutableStateOf("") }
+    // Wave P4-1: 从 KeyCodeStore 持久草稿恢复本会话未发内容，切会话/看 Diff/冷启不丢失。
+    val inputText = remember(threadId) { mutableStateOf(store.getThreadDraft(threadId)) }
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     val stagedImageBytes = remember(threadId) { androidx.compose.runtime.mutableStateMapOf<String, ByteArray>() }
     var annotatingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
@@ -348,16 +349,36 @@ fun ChatScreen(
     var quoteSourceMarkdown by remember { mutableStateOf<String?>(null) }
     var freshSessionArmed by remember(threadId) { mutableStateOf(false) }
     var compactBeforeSendArmed by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(threadId) {
-        store.markThreadVisited(threadId)
+    // Wave P4-1: 会话切入及正在观看期间回合刚结束时，即时清除未读完成标（对齐 t3code #66914）
+    val currentThreadStatus = state.threads.firstOrNull { it.id == threadId }?.status
+    LaunchedEffect(threadId, currentThreadStatus, state.unseenCompletedThreadIds) {
+        if (threadId in state.unseenCompletedThreadIds || currentThreadStatus == "idle") {
+            store.markThreadVisited(threadId)
+        }
     }
-    // 严格在 snapshotFlow 中观测草稿非空态，绝不在 ChatScreen 组合期直接读取 inputText.value（避免每敲一字重组全页）
-    LaunchedEffect(threadId) {
-        snapshotFlow { inputText.value.isNotBlank() }
-            .distinctUntilChanged()
-            .collect { hasDraft ->
-                store.setThreadHasDraft(threadId, hasDraft)
+    // 若冷启动磁盘草稿在首帧之后才载入且输入框仍空，仅补恢复一次草稿（不干扰后续手动清空）
+    var hydratedColdDraft by remember(threadId) { mutableStateOf(inputText.value.isNotEmpty()) }
+    LaunchedEffect(threadId, state.unsentDraftThreadIds) {
+        if (!hydratedColdDraft && inputText.value.isEmpty() && threadId in state.unsentDraftThreadIds) {
+            val saved = store.getThreadDraft(threadId)
+            if (saved.isNotEmpty()) {
+                inputText.value = saved
+                hydratedColdDraft = true
             }
+        }
+    }
+    // 严格在 snapshotFlow 中观测草稿变更并防抖落盘，绝不在 ChatScreen 组合期直接读取 inputText.value（避免每敲一字重组全页）
+    LaunchedEffect(threadId) {
+        snapshotFlow { inputText.value }
+            .distinctUntilChanged()
+            .collect { value ->
+                store.saveThreadDraft(threadId, value, immediatePersist = value.isEmpty())
+            }
+    }
+    androidx.compose.runtime.DisposableEffect(threadId) {
+        onDispose {
+            store.saveThreadDraft(threadId, inputText.value, immediatePersist = true)
+        }
     }
     val pendingCitations = remember(threadId) { mutableStateListOf<PendingCitation>() }
     val addCitationChip: (String) -> Unit = { rawExcerpt ->
@@ -1417,7 +1438,7 @@ fun ChatScreen(
             val hasVisibleCapsuleDrawer = when (expandedCapsuleDrawer) {
                 ExpandedCapsuleDrawer.TODO -> todos.isNotEmpty()
                 ExpandedCapsuleDrawer.SUBAGENTS -> subagentEntries.isNotEmpty()
-                ExpandedCapsuleDrawer.QUEUE -> queuedForThread.isNotEmpty()
+                ExpandedCapsuleDrawer.QUEUE -> queuedForThread.isNotEmpty() || daemonQueueItems.isNotEmpty()
                 ExpandedCapsuleDrawer.QUOTA -> agyAccountInfo != null
                 ExpandedCapsuleDrawer.NONE -> false
             }

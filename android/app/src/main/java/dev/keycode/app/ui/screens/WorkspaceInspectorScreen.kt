@@ -83,6 +83,7 @@ fun WorkspaceInspectorScreen(
     onBack: () -> Unit,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenPullRequestsInbox: (() -> Unit)? = null,
+    onOpenIssuesInbox: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -292,6 +293,7 @@ fun WorkspaceInspectorScreen(
                             activeTabKey = WorkspaceInspectorTab.FILES.routeKey
                         },
                         onOpenPullRequestsInbox = onOpenPullRequestsInbox,
+                        onOpenIssuesInbox = onOpenIssuesInbox,
                     )
                 }
                 WorkspaceInspectorTab.TERMINAL -> {

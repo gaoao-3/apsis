@@ -42,11 +42,14 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -1484,6 +1487,7 @@ internal fun ChatBottomDockContainer(
     queuedForThread: List<ComposerQueuedMessageItem>,
     daemonQueueItems: List<DaemonQueuedMessageItem>,
     onDaemonQueueItemsChange: (List<DaemonQueuedMessageItem>) -> Unit,
+    onEditDaemonQueuedItem: (DaemonQueuedMessageItem) -> Unit = {},
     expandedCapsuleDrawer: ExpandedCapsuleDrawer,
     onExpandedCapsuleDrawerChange: (ExpandedCapsuleDrawer) -> Unit,
     freshSessionArmed: Boolean,
@@ -1535,6 +1539,76 @@ internal fun ChatBottomDockContainer(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var editingQueuedTarget by remember(threadId) { mutableStateOf<EditingQueuedMessageTarget?>(null) }
+    var savingQueuedEdit by remember(threadId) { mutableStateOf(false) }
+
+    editingQueuedTarget?.let { target ->
+        QueuedMessageEditDialog(
+            initialText = target.text,
+            initialMode = target.mode,
+            busy = savingQueuedEdit,
+            onDismiss = { if (!savingQueuedEdit) editingQueuedTarget = null },
+            onPullToComposer = {
+                val pulled = target
+                if (pulled.isDaemon) {
+                    savingQueuedEdit = true
+                    scope.launch {
+                        val creds = store.currentCreds()
+                        if (creds != null) {
+                            runCatching { store.api.removeQueuedMessage(creds, threadId, pulled.id) }
+                                .onSuccess { updated ->
+                                    onDaemonQueueItemsChange(updated)
+                                    val existing = inputText.value.trim()
+                                    val restored = pulled.text.trim()
+                                    if (restored.isNotEmpty()) {
+                                        inputText.value = if (existing.isEmpty()) restored else "$existing\n$restored"
+                                    }
+                                    editingQueuedTarget = null
+                                    Toast.makeText(context, "已拉回输入框编辑", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "拉回编辑失败", Toast.LENGTH_SHORT).show() }
+                        }
+                        savingQueuedEdit = false
+                    }
+                } else {
+                    store.removeQueuedMessage(threadId, pulled.id)
+                    inputText.value = if (inputText.value.isBlank()) pulled.text else "${inputText.value}\n${pulled.text}"
+                    if (pulled.localAttachments.isNotEmpty()) {
+                        pendingAttachments.addAll(pulled.localAttachments)
+                    }
+                    editingQueuedTarget = null
+                    Toast.makeText(context, "已拉回输入框编辑", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSave = { nextText, nextMode ->
+                val edited = target
+                val cleanMode = dev.keycode.app.ui.components.normalizeQueuedEditMode(nextMode)
+                if (edited.isDaemon) {
+                    savingQueuedEdit = true
+                    scope.launch {
+                        val creds = store.currentCreds()
+                        if (creds != null) {
+                            runCatching {
+                                store.api.updateQueuedMessage(creds, threadId, edited.id, nextText, cleanMode)
+                            }.onSuccess { updated ->
+                                onDaemonQueueItemsChange(updated)
+                                editingQueuedTarget = null
+                                Toast.makeText(context, "已更新排队消息", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "更新排队消息失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        savingQueuedEdit = false
+                    }
+                } else {
+                    store.updateQueuedMessage(threadId, edited.id, nextText, cleanMode)
+                    editingQueuedTarget = null
+                    Toast.makeText(context, "已更新排队消息", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         // 悬浮液态玻璃抽屉（Todo / 子代理 / 待发队列 / 双组配额）：不参与 bottomBarHeightPx 测量。
         ComposerExpandedDrawerHost(
@@ -1551,11 +1625,13 @@ internal fun ChatBottomDockContainer(
                 }
             },
             onEditQueued = { item ->
-                store.removeQueuedMessage(threadId, item.id)
-                inputText.value = if (inputText.value.isBlank()) item.text else "${inputText.value}\n${item.text}"
-                if (item.attachments.isNotEmpty()) {
-                    pendingAttachments.addAll(item.attachments)
-                }
+                editingQueuedTarget = EditingQueuedMessageTarget(
+                    id = item.id,
+                    text = item.text,
+                    mode = item.mode,
+                    isDaemon = false,
+                    localAttachments = item.attachments,
+                )
             },
             onRemoveQueued = { item ->
                 store.removeQueuedMessage(threadId, item.id)
@@ -1602,6 +1678,14 @@ internal fun ChatBottomDockContainer(
             queuedForThread = queuedForThread,
             daemonQueueItems = daemonQueueItems,
             onDaemonQueueItemsChange = onDaemonQueueItemsChange,
+            onEditDaemonQueuedItem = { item ->
+                editingQueuedTarget = EditingQueuedMessageTarget(
+                    id = item.id,
+                    text = item.text,
+                    mode = item.mode,
+                    isDaemon = true,
+                )
+            },
             expandedCapsuleDrawer = expandedCapsuleDrawer,
             onExpandedCapsuleDrawerChange = onExpandedCapsuleDrawerChange,
             freshSessionArmed = freshSessionArmed,
@@ -1666,6 +1750,7 @@ private fun ChatComposerDockSection(
     queuedForThread: List<ComposerQueuedMessageItem>,
     daemonQueueItems: List<DaemonQueuedMessageItem>,
     onDaemonQueueItemsChange: (List<DaemonQueuedMessageItem>) -> Unit,
+    onEditDaemonQueuedItem: (DaemonQueuedMessageItem) -> Unit = {},
     expandedCapsuleDrawer: ExpandedCapsuleDrawer,
     onExpandedCapsuleDrawerChange: (ExpandedCapsuleDrawer) -> Unit,
     freshSessionArmed: Boolean,
@@ -1804,6 +1889,7 @@ private fun ChatComposerDockSection(
             onFreshSessionArmedChange = onFreshSessionArmedChange,
             daemonQueueItems = daemonQueueItems,
             onDaemonQueueItemsChange = onDaemonQueueItemsChange,
+            onEditDaemonQueuedItem = onEditDaemonQueuedItem,
             autoResumeBusy = autoResumeBusy,
             onAutoResumeBusyChange = { autoResumeBusy = it },
             onShowModelPicker = onShowModelPicker,
@@ -2086,6 +2172,7 @@ private fun buildChatAttachedDrawerEntries(
     onFreshSessionArmedChange: (Boolean) -> Unit,
     daemonQueueItems: List<DaemonQueuedMessageItem>,
     onDaemonQueueItemsChange: (List<DaemonQueuedMessageItem>) -> Unit,
+    onEditDaemonQueuedItem: (DaemonQueuedMessageItem) -> Unit = {},
     autoResumeBusy: Boolean = false,
     onAutoResumeBusyChange: (Boolean) -> Unit = {},
     onShowModelPicker: () -> Unit = {},
@@ -2152,22 +2239,7 @@ private fun buildChatAttachedDrawerEntries(
                 ) {
                     QueuedMessagesDrawerRow(
                         items = daemonQueueItems,
-                        onEdit = { item ->
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching { store.api.removeQueuedMessage(creds, threadId, item.id) }
-                                    .onSuccess { updated ->
-                                        onDaemonQueueItemsChange(updated)
-                                        val existing = inputText.value.trim()
-                                        val restored = item.text.trim()
-                                        if (restored.isNotEmpty()) {
-                                            inputText.value = if (existing.isEmpty()) restored else "$existing\n$restored"
-                                        }
-                                        Toast.makeText(context, "已拉回输入框编辑", Toast.LENGTH_SHORT).show()
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "拉回编辑失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
+                        onEdit = onEditDaemonQueuedItem,
                         onSendNow = { itemId ->
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch
@@ -3567,4 +3639,104 @@ private fun ChatWorkspaceAndAttachmentModals(
             },
         )
     }
+}
+
+private data class EditingQueuedMessageTarget(
+    val id: String,
+    val text: String,
+    val mode: String,
+    val isDaemon: Boolean,
+    val localAttachments: List<AttachmentRef> = emptyList(),
+)
+
+@Composable
+private fun QueuedMessageEditDialog(
+    initialText: String,
+    initialMode: String,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onPullToComposer: () -> Unit,
+    onSave: (text: String, mode: String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var mode by remember(initialMode) {
+        mutableStateOf(dev.keycode.app.ui.components.normalizeQueuedEditMode(initialMode))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = {
+            Text(
+                text = "编辑待发消息",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("修改这条排队指令…", style = MaterialTheme.typography.bodySmall) },
+                    minLines = 3,
+                    maxLines = 6,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        "follow_up" to "回合后顺发",
+                        "steer" to "插话引导",
+                    ).forEach { (key, label) ->
+                        val active = mode == key
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (active) palette.accent else palette.secondaryText,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) palette.accentSoft else palette.well)
+                                .border(
+                                    0.75.dp,
+                                    if (active) palette.accent.copy(alpha = 0.55f) else palette.hairline,
+                                    CircleShape,
+                                )
+                                .clickable(enabled = !busy) { mode = key }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = !busy, onClick = onPullToComposer) {
+                    Text("拉回输入框", color = palette.secondaryText)
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) {
+                    Text("取消", color = palette.mutedText)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && text.isNotBlank(),
+                onClick = { onSave(text.trim(), mode) },
+            ) {
+                Text(
+                    text = if (busy) "保存中…" else "保存修改",
+                    color = palette.accent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+    )
 }

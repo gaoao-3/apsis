@@ -107,6 +107,7 @@ data class SubagentCapsuleEntry(
 data class QueuedMessageItem(
     val id: String,
     val text: String,
+    val mode: String = "follow_up",
     val attachments: List<AttachmentRef> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
 )

@@ -211,3 +211,86 @@ test("ForgejoVcsAdapter maps PRs, Issues (excluding PRs), and comments over REST
   assert.equal(posted.ok, true);
   assert.equal(posted.comment.body, "On it!");
 });
+
+test("GitLab and Forgejo adapters support getOverview (pipelines/statuses) and createPr", async () => {
+  const glFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=15")) {
+      return jsonResponse([
+        {
+          iid: 19,
+          title: "feat: mobile inbox",
+          state: "opened",
+          source_branch: "feat/inbox",
+          target_branch: "main",
+          author: { username: "hina" },
+          web_url: "https://gitlab.example.com/team/app/-/merge_requests/19",
+          updated_at: "2026-12-27T13:00:00Z",
+        },
+      ]);
+    }
+    if (url.includes("/pipelines?per_page=10")) {
+      return jsonResponse([
+        { id: 901, status: "success", ref: "feat/inbox", sha: "abcdef1234567890", source: "push", web_url: "https://gitlab.example.com/p/901" },
+      ]);
+    }
+    if (url.endsWith("/merge_requests") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(payload.source_branch, "feat/inbox");
+      assert.equal(payload.title, "Draft: New MR");
+      return jsonResponse({ iid: 20, title: payload.title, web_url: "https://gitlab.example.com/team/app/-/merge_requests/20" });
+    }
+    throw new Error(`Unexpected GL URL: ${url}`);
+  };
+
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+    readCurrentBranch: async () => "feat/inbox",
+  });
+  const glCtx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+  const glOv = await gl.getOverview(glCtx);
+  assert.equal(glOv.provider, "gitlab");
+  assert.equal(glOv.available, true);
+  assert.equal(glOv.currentBranchPr?.number, 19);
+  assert.equal(glOv.runs.length, 1);
+  assert.equal(glOv.runs[0]!.conclusion, "success");
+
+  const glCreated = await gl.createPr(glCtx, { title: "New MR", body: "desc", base: "main", draft: true });
+  assert.equal(glCreated.ok, true);
+  assert.equal(glCreated.number, 20);
+
+  const fjFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.includes("/pulls?") && method === "GET") {
+      return jsonResponse([]);
+    }
+    if (url.includes("/statuses?limit=10")) {
+      return jsonResponse([{ id: 7, status: "success", context: "ci/build", description: "All checks passed", target_url: "https://codeberg.org/ci/7" }]);
+    }
+    if (url.endsWith("/pulls") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(payload.head, "fix/auth");
+      return jsonResponse({ number: 11, title: payload.title, html_url: "https://codeberg.org/hina/demo/pulls/11" });
+    }
+    throw new Error(`Unexpected FJ URL: ${url}`);
+  };
+  const fj = new ForgejoVcsAdapter({
+    resolveToken: () => "fj-tok",
+    resolveHost: () => "https://codeberg.org",
+    fetchFn: fjFetch,
+    readCurrentBranch: async () => "fix/auth",
+  });
+  const fjCtx = { cwd: "/tmp/fj", remote: parseGitRemoteUrl("https://codeberg.org/hina/demo.git")! };
+  const fjOv = await fj.getOverview(fjCtx);
+  assert.equal(fjOv.provider, "forgejo");
+  assert.equal(fjOv.runs.length, 1);
+  assert.equal(fjOv.runs[0]!.workflowName, "ci/build");
+
+  const fjCreated = await fj.createPr(fjCtx, { title: "Fix auth", body: "done", base: "main" });
+  assert.equal(fjCreated.ok, true);
+  assert.equal(fjCreated.number, 11);
+});

@@ -153,13 +153,36 @@ internal fun formatRelativeShort(iso: String?, nowMs: Long = System.currentTimeM
     }
 }
 
-// ── P3-1: GitHub PR & CI Panel inside GitScreen ───────────────────────────────
+internal fun normalizeQueuedEditMode(mode: String?): String = when (mode?.trim()?.lowercase()) {
+    "steer" -> "steer"
+    "auto" -> "auto"
+    else -> "follow_up"
+}
+
+internal fun formatVcsCreatePrLabel(provider: String?): String =
+    if (provider.equals("gitlab", ignoreCase = true)) "提 MR" else "提 PR"
+
+internal fun formatVcsCiHeaderLabel(provider: String?, runCount: Int): String = when (provider?.trim()?.lowercase()) {
+    "gitlab" -> "GitLab CI 流水线（最近 $runCount 次）"
+    "forgejo", "gitea" -> "Forgejo 状态检查（最近 $runCount 项）"
+    else -> "CI 构建流水线（最近 $runCount 次）"
+}
+
+internal fun formatVcsPrSectionLabel(provider: String?, prCount: Int): String =
+    if (provider.equals("gitlab", ignoreCase = true)) {
+        "开放中的 Merge Requests（$prCount）"
+    } else {
+        "开放中的 Pull Requests（$prCount）"
+    }
+
+// ── P3-1 / Wave P4: Multi-Platform VCS PR/MR & CI Panel inside GitScreen ──────
 
 @Composable
 fun GitHubPrCiPanel(
     threadId: String,
     store: KeyCodeStore,
     onSendPromptToChat: (String) -> Unit,
+    onOpenIssuesInbox: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -211,6 +234,7 @@ fun GitHubPrCiPanel(
             overview = overview,
             loading = loading,
             onCreatePr = { showCreatePr = true },
+            onOpenIssuesInbox = onOpenIssuesInbox,
             onRefresh = { reload() },
         )
 
@@ -235,6 +259,7 @@ fun GitHubPrCiPanel(
                 Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
             }
         } else if (overview != null && !overview!!.available) {
+            val providerName = dev.keycode.app.ui.screens.formatVcsProviderLabel(overview!!.provider)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -242,25 +267,27 @@ fun GitHubPrCiPanel(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("GitHub CLI 未就绪", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = palette.warning)
+                Text("$providerName 集成未就绪", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = palette.warning)
                 Text(
-                    text = overview!!.reason ?: "当前目录未绑定 GitHub 远程仓库或未登录 gh CLI",
+                    text = overview!!.reason ?: "当前目录未绑定 GitHub / GitLab / Forgejo 远端或未配置访问令牌",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
             }
         } else if (overview != null) {
             val ov = overview!!
+            val providerId = ov.provider
+            val providerLabel = dev.keycode.app.ui.screens.formatVcsProviderLabel(providerId)
 
             // ── Recent CI Runs ──────────────────────────────────────────────
             Text(
-                text = "CI 构建流水线（最近 ${ov.runs.size} 次）",
+                text = formatVcsCiHeaderLabel(providerId, ov.runs.size),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = palette.secondaryText,
             )
             if (ov.runs.isEmpty()) {
                 Text(
-                    text = "暂无 GitHub Actions 运行记录",
+                    text = "暂无 $providerLabel CI 运行记录",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -278,10 +305,10 @@ fun GitHubPrCiPanel(
                 }
             }
 
-            // ── Open Pull Requests ──────────────────────────────────────────
+            // ── Open Pull Requests / Merge Requests ─────────────────────────
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "开放中的 Pull Requests（${ov.prs.size}）",
+                text = formatVcsPrSectionLabel(providerId, ov.prs.size),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = palette.secondaryText,
             )
@@ -293,13 +320,22 @@ fun GitHubPrCiPanel(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("当前没有开放中的 PR", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                    Text("推送功能分支后，点右上角「提 PR」即可一键创建。", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                    Text(
+                        text = if (providerId.equals("gitlab", ignoreCase = true)) "当前没有开放中的 MR" else "当前没有开放中的 PR",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "推送功能分支后，点右上角「${formatVcsCreatePrLabel(providerId)}」即可一键创建。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
                 }
             } else {
                 ov.prs.forEach { pr ->
                     GitHubPrCard(
                         pr = pr,
+                        provider = providerId,
                         isCurrentBranchPr = pr.number == ov.currentBranchPr?.number,
                         onReviewPr = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -351,6 +387,7 @@ fun GitHubPrCiPanel(
     mergeTargetPr?.let { pr ->
         GitHubMergePrConfirmDialog(
             pr = pr,
+            provider = overview?.provider,
             merging = merging,
             onConfirmMerge = {
                 val creds = store.currentCreds() ?: return@GitHubMergePrConfirmDialog
@@ -379,62 +416,91 @@ private fun GitHubRepoHeaderDeck(
     overview: GitHubOverviewResponse?,
     loading: Boolean,
     onCreatePr: () -> Unit,
+    onOpenIssuesInbox: (() -> Unit)? = null,
     onRefresh: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
-    Row(
+    val providerId = overview?.provider
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .apsisSheetCard(glassCornerRadius = 16.dp)
             .padding(12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = overview?.repo?.nameWithOwner?.ifBlank { "GitHub PR & CI" } ?: "GitHub PR & CI",
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = mono,
-                ),
-                color = palette.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val branchLine = buildString {
-                overview?.currentBranch?.let { append("分支 $it") }
-                overview?.let { ov ->
-                    if (ov.available) {
-                        if (isNotEmpty()) append(" · ")
-                        append("${ov.prs.size} PR · ${ov.runs.size} CI")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (overview != null) {
+                        dev.keycode.app.ui.screens.VcsProviderChip(provider = providerId)
                     }
+                    Text(
+                        text = overview?.repo?.nameWithOwner?.ifBlank { "多平台 PR & CI" } ?: "多平台 PR & CI",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = mono,
+                        ),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            }.ifBlank { "复用宿主机 gh CLI · 零额外配置" }
-            Text(
-                text = branchLine,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                color = palette.secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (overview?.available == true) {
-                P3CompactActionBtn(
-                    label = "提 PR",
-                    icon = Icons.Rounded.Add,
-                    primary = true,
-                    onClick = onCreatePr,
+                val branchLine = buildString {
+                    overview?.currentBranch?.let { append("分支 $it") }
+                    overview?.let { ov ->
+                        if (ov.available) {
+                            if (isNotEmpty()) append(" · ")
+                            val prUnit = if (providerId.equals("gitlab", ignoreCase = true)) "MR" else "PR"
+                            append("${ov.prs.size} $prUnit · ${ov.runs.size} CI")
+                        }
+                    }
+                }.ifBlank { "自动识别 GitHub / GitLab / Forgejo 远端" }
+                Text(
+                    text = branchLine,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                    color = palette.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            P3CompactActionBtn(
-                label = if (loading) "…" else "刷新",
-                icon = Icons.Rounded.Refresh,
-                primary = false,
-                enabled = !loading,
-                onClick = onRefresh,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (overview?.available == true) {
+                    P3CompactActionBtn(
+                        label = formatVcsCreatePrLabel(providerId),
+                        icon = Icons.Rounded.Add,
+                        primary = true,
+                        onClick = onCreatePr,
+                    )
+                }
+                P3CompactActionBtn(
+                    label = if (loading) "…" else "刷新",
+                    icon = Icons.Rounded.Refresh,
+                    primary = false,
+                    enabled = !loading,
+                    onClick = onRefresh,
+                )
+            }
+        }
+        if (onOpenIssuesInbox != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                P3InlineChip(
+                    text = "查看跨平台 Issues",
+                    fg = palette.accent,
+                    bg = palette.accentSoft,
+                    onClick = onOpenIssuesInbox,
+                )
+            }
         }
     }
 }
@@ -542,6 +608,7 @@ private fun GitHubCiRunCard(
 @Composable
 private fun GitHubPrCard(
     pr: GitHubPrItem,
+    provider: String? = "github",
     isCurrentBranchPr: Boolean,
     onReviewPr: () -> Unit,
     onMergePr: () -> Unit,
@@ -577,7 +644,7 @@ private fun GitHubPrCard(
             verticalAlignment = Alignment.Top,
         ) {
             Text(
-                text = "#${pr.number}  ${pr.title}",
+                text = "${dev.keycode.app.ui.screens.formatPrRefNumber(provider, pr.number)}  ${pr.title}",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                 color = palette.foreground,
                 maxLines = 2,
@@ -614,7 +681,7 @@ private fun GitHubPrCard(
             }
             if (pr.url.isNotBlank()) {
                 P3InlineChip(
-                    text = "GitHub",
+                    text = dev.keycode.app.ui.screens.formatVcsProviderLabel(provider),
                     fg = palette.secondaryText,
                     bg = palette.cardAlt,
                     onClick = { onOpenUrl(pr.url) },
@@ -627,15 +694,18 @@ private fun GitHubPrCard(
 @Composable
 private fun GitHubMergePrConfirmDialog(
     pr: GitHubPrItem,
+    provider: String? = "github",
     merging: Boolean,
     onConfirmMerge: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val ref = dev.keycode.app.ui.screens.formatPrRefNumber(provider, pr.number)
+    val kind = if (provider.equals("gitlab", ignoreCase = true)) "MR" else "PR"
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.card,
-        title = { Text("确认 Squash 合并 PR #${pr.number}", color = palette.foreground) },
+        title = { Text("确认 Squash 合并 $kind $ref", color = palette.foreground) },
         text = {
             Text(
                 text = "将 ${pr.headRefName} 合并至 ${pr.baseRefName}：\n${pr.title}",

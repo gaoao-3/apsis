@@ -1,5 +1,7 @@
 import type {
+  GitHubCreatePrResult,
   GitHubMergePrResult,
+  GitHubOverviewResponse,
   GitHubPrFilesResponse,
   GitHubRepoPullsResult,
 } from "../github/GitHubService.ts";
@@ -55,18 +57,31 @@ export interface VcsPostCommentResult {
   readonly comment: VcsIssueCommentItem;
 }
 
+export interface VcsCreatePrInput {
+  readonly title?: string;
+  readonly body?: string;
+  readonly base?: string;
+  readonly draft?: boolean;
+}
+
+export interface VcsThreadOverviewResponse extends GitHubOverviewResponse {
+  readonly provider?: VcsProviderId;
+}
+
 export interface VcsAdapterContext {
   readonly cwd: string;
   readonly remote: ParsedGitRemote;
 }
 
 /**
- * 统一跨平台 VCS 适配器契约（Wave P3）：
+ * 统一跨平台 VCS 适配器契约（Wave P3 / P4）：
  * GitHub（gh CLI / GH_TOKEN）、GitLab（REST API v4）、Forgejo/Gitea（REST API v1）
- * 共享完全一致的 PR/MR 与 Issue 数据契约，向上屏蔽平台差异。
+ * 共享完全一致的 PR/MR、CI 概览与 Issue 数据契约，向上屏蔽平台差异。
  */
 export interface VcsProviderAdapter {
   readonly providerId: VcsProviderId;
+  getOverview?(ctx: VcsAdapterContext): Promise<VcsThreadOverviewResponse>;
+  createPr?(ctx: VcsAdapterContext, input: VcsCreatePrInput): Promise<GitHubCreatePrResult>;
   listPullRequestsForRepo(
     ctx: VcsAdapterContext,
     state: "open" | "all",

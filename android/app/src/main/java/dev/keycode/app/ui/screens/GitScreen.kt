@@ -157,6 +157,7 @@ fun GitScreen(
     onDiffCountChanged: ((Int, Set<String>) -> Unit)? = null,
     onOpenSourceFile: ((String) -> Unit)? = null,
     onOpenPullRequestsInbox: (() -> Unit)? = null,
+    onOpenIssuesInbox: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
@@ -520,7 +521,7 @@ fun GitScreen(
                     }
                     if (activeGitTab == "github" && onOpenPullRequestsInbox != null) {
                         Text(
-                            text = "跨项目 PR",
+                            text = "跨平台 PR·Issue",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.accent,
                             modifier = Modifier
@@ -611,6 +612,7 @@ fun GitScreen(
                             Toast.makeText(context, "已发送到当前会话", Toast.LENGTH_SHORT).show()
                             onBack()
                         },
+                        onOpenIssuesInbox = onOpenIssuesInbox,
                         modifier = Modifier.weight(1f),
                     )
                 }

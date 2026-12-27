@@ -494,6 +494,7 @@ class MainActivity : ComponentActivity() {
                                     initialTab = "files",
                                     onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
                                     onOpenPullRequestsInbox = { navigateSingle("pulls") },
+                                    onOpenIssuesInbox = { navigateSingle("pulls?tab=issues") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -516,6 +517,7 @@ class MainActivity : ComponentActivity() {
                                     initialGitTab = initialTab,
                                     onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
                                     onOpenPullRequestsInbox = { navigateSingle("pulls") },
+                                    onOpenIssuesInbox = { navigateSingle("pulls?tab=issues") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -543,6 +545,7 @@ class MainActivity : ComponentActivity() {
                                     initialGitTab = gitTab,
                                     onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
                                     onOpenPullRequestsInbox = { navigateSingle("pulls") },
+                                    onOpenIssuesInbox = { navigateSingle("pulls?tab=issues") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }

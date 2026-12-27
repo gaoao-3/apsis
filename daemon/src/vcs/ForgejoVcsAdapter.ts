@@ -1,19 +1,27 @@
 import type {
+  GitHubCreatePrResult,
   GitHubMergePrResult,
   GitHubPrFileItem,
   GitHubPrFilesResponse,
   GitHubPrItem,
   GitHubRepoPullsResult,
+  GitHubWorkflowRunItem,
 } from "../github/GitHubService.ts";
-import { normalizeHostBaseUrl } from "./remoteUrlParser.ts";
+import {
+  normalizeHostBaseUrl,
+  readCurrentGitBranch,
+  readLatestCommitFallback,
+} from "./remoteUrlParser.ts";
 import type {
   VcsAdapterContext,
+  VcsCreatePrInput,
   VcsIssueCommentItem,
   VcsIssueDetailResult,
   VcsIssueItem,
   VcsPostCommentResult,
   VcsProviderAdapter,
   VcsRepoIssuesResult,
+  VcsThreadOverviewResponse,
 } from "./vcsAdapterTypes.ts";
 import type { VcsFetchFn } from "./GitLabVcsAdapter.ts";
 
@@ -21,6 +29,7 @@ export interface ForgejoAdapterOptions {
   readonly resolveToken: () => string | null;
   readonly resolveHost: () => string | null;
   readonly fetchFn?: VcsFetchFn;
+  readonly readCurrentBranch?: (cwd: string) => Promise<string | null>;
 }
 
 function mapForgejoPr(raw: Record<string, unknown>): GitHubPrItem {
@@ -300,6 +309,104 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
       },
       comments,
       fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async getOverview(ctx: VcsAdapterContext): Promise<VcsThreadOverviewResponse> {
+    const fetchedAt = new Date().toISOString();
+    const readBranch = this.options.readCurrentBranch ?? readCurrentGitBranch;
+    const { owner, repo: repoSlug } = this.splitOwnerRepo(ctx);
+    const [currentBranch, pullsRes] = await Promise.all([
+      readBranch(ctx.cwd),
+      this.listPullRequestsForRepo(ctx, "open", 15),
+    ]);
+    if (!pullsRes.available) {
+      return {
+        provider: "forgejo",
+        available: false,
+        reason: pullsRes.reason,
+        repo: pullsRes.repo,
+        currentBranch,
+        currentBranchPr: null,
+        prs: [],
+        runs: [],
+        fetchedAt,
+      };
+    }
+
+    const refForStatus = currentBranch || pullsRes.repo?.defaultBranch || "main";
+    const statuses = await this.requestJson<Array<Record<string, unknown>>>(
+      ctx,
+      `/repos/${owner}/${repoSlug}/commits/${encodeURIComponent(refForStatus)}/statuses?limit=10`,
+    ).catch(() => []);
+
+    const runs: GitHubWorkflowRunItem[] = (Array.isArray(statuses) ? statuses : []).map((st, idx) => {
+      const state = String(st.status ?? st.state ?? "").toLowerCase();
+      const conclusion =
+        state === "success" ? "success" : state === "failure" || state === "error" ? "failure" : "";
+      return {
+        id: Number(st.id ?? idx + 1),
+        displayTitle: String(st.description ?? st.context ?? "Status Check"),
+        workflowName: String(st.context ?? "Forgejo CI"),
+        headBranch: refForStatus,
+        headSha: "",
+        status: state === "pending" ? "in_progress" : "completed",
+        conclusion,
+        event: "status",
+        createdAt: String(st.created_at ?? ""),
+        updatedAt: String(st.updated_at ?? st.created_at ?? ""),
+        url: String(st.target_url ?? ""),
+      };
+    });
+
+    const currentBranchPr = currentBranch
+      ? pullsRes.prs.find((p) => p.headRefName === currentBranch) ?? null
+      : null;
+
+    return {
+      provider: "forgejo",
+      available: true,
+      reason: null,
+      repo: pullsRes.repo,
+      currentBranch,
+      currentBranchPr,
+      prs: pullsRes.prs,
+      runs,
+      fetchedAt,
+    };
+  }
+
+  async createPr(ctx: VcsAdapterContext, input: VcsCreatePrInput): Promise<GitHubCreatePrResult> {
+    const readBranch = this.options.readCurrentBranch ?? readCurrentGitBranch;
+    const head = await readBranch(ctx.cwd);
+    if (!head) {
+      throw new Error("当前处于游离 HEAD，请先切换到功能分支后再创建 Pull Request");
+    }
+    const fallback = await readLatestCommitFallback(ctx.cwd);
+    const rawTitle = (input.title ?? "").trim() || fallback.title;
+    if (!rawTitle) {
+      throw new Error("请填写 Pull Request 标题");
+    }
+    const title = input.draft && !/^wip:/i.test(rawTitle) ? `WIP: ${rawTitle}` : rawTitle;
+    const body = (input.body ?? "").trim() || fallback.body;
+    const base = (input.base ?? "").trim() || "main";
+    const { owner, repo: repoSlug } = this.splitOwnerRepo(ctx);
+    const created = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/repos/${owner}/${repoSlug}/pulls`,
+      {
+        method: "POST",
+        body: JSON.stringify({ head, base, title, body }),
+      },
+    );
+    const num = Number(created.number ?? 0) || null;
+    const url = String(created.html_url ?? created.url ?? "");
+    return {
+      ok: true,
+      url,
+      number: num,
+      title: String(created.title ?? title),
+      message: num ? `Forgejo PR #${num} 已创建` : "Forgejo PR 已创建",
     };
   }
 

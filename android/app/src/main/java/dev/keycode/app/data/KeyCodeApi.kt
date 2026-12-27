@@ -1918,6 +1918,29 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun updateQueuedMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        itemId: String,
+        text: String,
+        mode: String? = null,
+    ): List<QueuedMessageItem> {
+        val body = buildJsonObject {
+            put("text", JsonPrimitive(text))
+            if (!mode.isNullOrBlank()) {
+                put("mode", JsonPrimitive(mode))
+            }
+        }
+        val res: QueuedMessagesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PATCH",
+            "/api/threads/$threadId/queue/$itemId",
+            body.toString(),
+        )
+        return res.items
+    }
+
     suspend fun removeQueuedMessage(
         creds: ConnectionCredentials,
         threadId: String,

@@ -155,3 +155,56 @@ export async function readOriginRemoteUrl(cwd: string): Promise<string | null> {
     return null;
   }
 }
+
+export async function readCurrentGitBranch(cwd: string): Promise<string | null> {
+  try {
+    const prepared = prepareCommandForSpawn("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const { stdout } = await execFileAsync(prepared.command, prepared.args, {
+      cwd,
+      timeout: 5_000,
+      maxBuffer: 32 * 1024,
+      encoding: "utf8",
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    const branch = String(stdout ?? "").trim();
+    return branch && branch !== "HEAD" ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readLatestCommitFallback(cwd: string): Promise<{ readonly title: string; readonly body: string }> {
+  let title = "";
+  let body = "";
+  try {
+    const p1 = prepareCommandForSpawn("git", ["log", "-1", "--format=%s"]);
+    const r1 = await execFileAsync(p1.command, p1.args, {
+      cwd,
+      timeout: 5_000,
+      maxBuffer: 32 * 1024,
+      encoding: "utf8",
+      windowsHide: p1.windowsHide,
+      ...(p1.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    title = String(r1.stdout ?? "").trim();
+  } catch {
+    title = "";
+  }
+  try {
+    const p2 = prepareCommandForSpawn("git", ["log", "--oneline", "-n", "8"]);
+    const r2 = await execFileAsync(p2.command, p2.args, {
+      cwd,
+      timeout: 5_000,
+      maxBuffer: 64 * 1024,
+      encoding: "utf8",
+      windowsHide: p2.windowsHide,
+      ...(p2.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    const commits = String(r2.stdout ?? "").trim();
+    body = commits ? `## 最近提交\n\n\`\`\`\n${commits}\n\`\`\`` : "Created via Apsis Mobile";
+  } catch {
+    body = "Created via Apsis Mobile";
+  }
+  return { title, body };
+}

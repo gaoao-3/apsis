@@ -628,6 +628,20 @@ fun QueuedMessagesDrawerRow(
                             ),
                             color = palette.mutedText,
                         )
+                        if (item.mode.equals("steer", ignoreCase = true)) {
+                            Text(
+                                text = "插话",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
                         Text(
                             text = summarizeQueuePreview(item.text, item.attachmentIds.size),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -652,7 +666,7 @@ fun QueuedMessagesDrawerRow(
                         if (onEdit != null) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
-                                contentDescription = "拉回输入框编辑",
+                                contentDescription = "编辑排队消息",
                                 tint = palette.secondaryText,
                                 modifier = Modifier
                                     .springPress(0.88f)

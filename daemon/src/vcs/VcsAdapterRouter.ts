@@ -1,13 +1,23 @@
-import type { GitHubService } from "../github/GitHubService.ts";
+import type {
+  GitHubCreatePrResult,
+  GitHubMergePrResult,
+  GitHubService,
+} from "../github/GitHubService.ts";
 import { ForgejoVcsAdapter } from "./ForgejoVcsAdapter.ts";
 import { GitLabVcsAdapter, type VcsFetchFn } from "./GitLabVcsAdapter.ts";
 import {
   parseGitRemoteUrl,
+  readCurrentGitBranch,
   readOriginRemoteUrl,
   resolveVcsProviderForRemote,
   type ParsedGitRemote,
 } from "./remoteUrlParser.ts";
-import type { VcsAdapterContext, VcsProviderAdapter } from "./vcsAdapterTypes.ts";
+import type {
+  VcsAdapterContext,
+  VcsCreatePrInput,
+  VcsProviderAdapter,
+  VcsThreadOverviewResponse,
+} from "./vcsAdapterTypes.ts";
 import type { VcsProviderId, VcsProvidersService, VcsProvidersStoredSettings } from "./VcsProvidersService.ts";
 
 export type ReadRemoteUrlFn = (cwd: string) => Promise<string | null>;
@@ -30,11 +40,20 @@ export type ResolvedAdapterResult = ResolvedAdapterMatch | ResolvedAdapterMiss;
 export function createGitHubVcsAdapter(
   github: Pick<
     GitHubService,
-    "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr" | "listIssuesForRepo" | "getIssueDetail" | "postIssueComment"
+    | "getOverview"
+    | "createPr"
+    | "listPullRequestsForRepo"
+    | "getPullRequestFiles"
+    | "mergePr"
+    | "listIssuesForRepo"
+    | "getIssueDetail"
+    | "postIssueComment"
   >,
 ): VcsProviderAdapter {
   return {
     providerId: "github",
+    getOverview: async (ctx) => ({ ...(await github.getOverview(ctx.cwd)), provider: "github" }),
+    createPr: (ctx, input) => github.createPr(ctx.cwd, input),
     listPullRequestsForRepo: (ctx, state, limit) => github.listPullRequestsForRepo(ctx.cwd, state, limit),
     getPullRequestFiles: (ctx, prNumber) => github.getPullRequestFiles(ctx.cwd, prNumber),
     mergePr: (ctx, prNumber, method) => github.mergePr(ctx.cwd, prNumber, method),
@@ -130,5 +149,60 @@ export class VcsAdapterRouter {
       adapter: this.adapters[providerId],
       ctx: { cwd, remote },
     };
+  }
+
+  async getOverviewForDirectory(cwd: string): Promise<VcsThreadOverviewResponse> {
+    const resolved = await this.resolveForDirectory(cwd);
+    if (!resolved.ok) {
+      const currentBranch = await readCurrentGitBranch(cwd);
+      return {
+        ...(resolved.providerId ? { provider: resolved.providerId } : {}),
+        available: false,
+        reason: resolved.reason,
+        repo: null,
+        currentBranch,
+        currentBranchPr: null,
+        prs: [],
+        runs: [],
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    if (!resolved.adapter.getOverview) {
+      return {
+        provider: resolved.providerId,
+        available: false,
+        reason: `${resolved.providerId} 暂不支持仓库概览`,
+        repo: null,
+        currentBranch: null,
+        currentBranchPr: null,
+        prs: [],
+        runs: [],
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    return resolved.adapter.getOverview(resolved.ctx);
+  }
+
+  async createPrForDirectory(cwd: string, input: VcsCreatePrInput): Promise<GitHubCreatePrResult> {
+    const resolved = await this.resolveForDirectory(cwd);
+    if (!resolved.ok) {
+      throw new Error(resolved.reason);
+    }
+    if (!resolved.adapter.createPr) {
+      throw new Error(`${resolved.providerId} 暂不支持创建 PR/MR`);
+    }
+    return resolved.adapter.createPr(resolved.ctx, input);
+  }
+
+  async mergePrForDirectory(
+    cwd: string,
+    prNumber: number,
+    method: "squash" | "merge" | "rebase" = "squash",
+  ): Promise<GitHubMergePrResult> {
+    const resolved = await this.resolveForDirectory(cwd);
+    if (!resolved.ok) {
+      throw new Error(resolved.reason);
+    }
+    return resolved.adapter.mergePr(resolved.ctx, prNumber, method);
   }
 }

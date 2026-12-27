@@ -3419,6 +3419,27 @@ export class KeyCodeDatabase {
     return res.changes > 0;
   }
 
+  updateQueuedMessage(
+    threadId: string,
+    itemId: string,
+    patch: {
+      readonly text?: string;
+      readonly mode?: "auto" | "steer" | "follow_up";
+    },
+  ): QueuedMessageRecord | null {
+    const existing = this.getQueuedMessage(itemId);
+    if (!existing || existing.threadId !== threadId) return null;
+    const nextText = patch.text !== undefined ? patch.text : existing.text;
+    const nextMode =
+      patch.mode === "auto" || patch.mode === "steer" || patch.mode === "follow_up"
+        ? patch.mode
+        : existing.mode;
+    this.sqlite
+      .prepare("UPDATE queued_messages SET text = ?, mode = ? WHERE thread_id = ? AND id = ?")
+      .run(nextText, nextMode, threadId, itemId);
+    return this.getQueuedMessage(itemId);
+  }
+
   clearQueuedMessages(threadId: string): number {
     const res = this.sqlite
       .prepare("DELETE FROM queued_messages WHERE thread_id = ?")

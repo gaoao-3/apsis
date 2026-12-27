@@ -198,6 +198,7 @@ fun GitHubPrCiPanel(
     var showCreatePr by remember { mutableStateOf(false) }
     var mergeTargetPr by remember { mutableStateOf<GitHubPrItem?>(null) }
     var merging by remember { mutableStateOf(false) }
+    var rerunningRunIds by remember(threadId) { mutableStateOf<Set<Long>>(emptySet()) }
 
     fun reload() {
         val creds = store.currentCreds() ?: run {
@@ -296,9 +297,27 @@ fun GitHubPrCiPanel(
                 ov.runs.forEach { run ->
                     GitHubCiRunCard(
                         run = run,
+                        rerunning = run.databaseId in rerunningRunIds,
                         onInspectFailedLog = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             inspectLogRun = run
+                        },
+                        onRerunFailed = {
+                            val creds = store.currentCreds() ?: return@GitHubCiRunCard
+                            if (run.databaseId in rerunningRunIds) return@GitHubCiRunCard
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            rerunningRunIds = rerunningRunIds + run.databaseId
+                            scope.launch {
+                                runCatching { store.api.rerunGitHubRun(creds, threadId, run.databaseId) }
+                                    .onSuccess { res ->
+                                        Toast.makeText(context, res.message.ifBlank { "已触发重跑 CI 任务" }, Toast.LENGTH_SHORT).show()
+                                        reload()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "重跑 CI 任务失败", Toast.LENGTH_LONG).show()
+                                    }
+                                rerunningRunIds = rerunningRunIds - run.databaseId
+                            }
                         },
                         onOpenUrl = { url -> openExternalUrl(context, url) },
                     )
@@ -508,7 +527,9 @@ private fun GitHubRepoHeaderDeck(
 @Composable
 private fun GitHubCiRunCard(
     run: GitHubWorkflowRunItem,
+    rerunning: Boolean = false,
     onInspectFailedLog: () -> Unit,
+    onRerunFailed: (() -> Unit)? = null,
     onOpenUrl: (String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -584,6 +605,14 @@ private fun GitHubCiRunCard(
                 modifier = Modifier.weight(1f),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isFailed && onRerunFailed != null) {
+                    P3InlineChip(
+                        text = if (rerunning) "重跑中…" else "重跑失败",
+                        fg = palette.warning,
+                        bg = palette.warning.copy(alpha = 0.14f),
+                        onClick = { if (!rerunning) onRerunFailed() },
+                    )
+                }
                 if (isFailed) {
                     P3InlineChip(
                         text = "日志 & 修复",

@@ -26,9 +26,11 @@ import type {
   VcsPrReviewEvent,
   VcsProviderAdapter,
   VcsRepoIssuesResult,
+  VcsRerunRunResult,
   VcsSubmitPrReviewResult,
   VcsThreadOverviewResponse,
   VcsUpdateIssueStateResult,
+  VcsUpdatePrDraftResult,
 } from "./vcsAdapterTypes.ts";
 import type { VcsFetchFn } from "./GitLabVcsAdapter.ts";
 
@@ -545,5 +547,37 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
       state: nextState,
       message: nextState === "CLOSED" ? `Issue #${issueNumber} 已关闭` : `Issue #${issueNumber} 已重新打开`,
     };
+  }
+
+  async setPrDraft(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    draft: boolean,
+  ): Promise<VcsUpdatePrDraftResult> {
+    const { owner, repo: repoSlug } = this.splitOwnerRepo(ctx);
+    const current = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/repos/${owner}/${repoSlug}/pulls/${prNumber}`,
+    );
+    const rawTitle = String(current.title ?? "").trim();
+    const baseTitle = rawTitle.replace(/^(?:wip|draft)\s*:\s*/i, "").trim() || rawTitle;
+    const nextTitle = draft ? `WIP: ${baseTitle}` : baseTitle;
+    await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/repos/${owner}/${repoSlug}/pulls/${prNumber}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ title: nextTitle }),
+      },
+    );
+    return {
+      ok: true,
+      isDraft: draft,
+      message: draft ? `PR #${prNumber} 已转为草稿` : `PR #${prNumber} 已标为就绪`,
+    };
+  }
+
+  async rerunRun(_ctx: VcsAdapterContext, _runId: number): Promise<VcsRerunRunResult> {
+    throw new Error("Forgejo 暂不支持通过 API 远程重跑 Actions 任务，请在网页端操作");
   }
 }

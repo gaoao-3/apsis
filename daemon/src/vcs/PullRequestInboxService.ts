@@ -10,7 +10,11 @@ import { hasProjectFavicon } from "../projects/projectFavicon.ts";
 import type { ProjectRecord, ThreadPrBadge, ThreadSummary } from "../types.ts";
 import type { VcsProviderId } from "./VcsProvidersService.ts";
 import type { VcsAdapterRouter } from "./VcsAdapterRouter.ts";
-import type { VcsPrReviewEvent, VcsSubmitPrReviewResult } from "./vcsAdapterTypes.ts";
+import type {
+  VcsPrReviewEvent,
+  VcsSubmitPrReviewResult,
+  VcsUpdatePrDraftResult,
+} from "./vcsAdapterTypes.ts";
 
 export interface PullRequestInboxItem {
   readonly provider: VcsProviderId;
@@ -118,7 +122,7 @@ export class PullRequestInboxService {
   private readonly fallbackGithub: Pick<
     GitHubService,
     "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr"
-  > & Partial<Pick<GitHubService, "postPrComment" | "submitPrReview">>;
+  > & Partial<Pick<GitHubService, "postPrComment" | "submitPrReview" | "setPrDraft">>;
   private readonly router: VcsAdapterRouter | null;
   private readonly cache = new Map<"open" | "all", InboxCacheEntry>();
   private readonly branchBadgeIndex = new Map<string, ThreadPrBadge>();
@@ -128,7 +132,7 @@ export class PullRequestInboxService {
   constructor(
     db: KeyCodeDatabase,
     github: Pick<GitHubService, "listPullRequestsForRepo" | "getPullRequestFiles" | "mergePr"> &
-      Partial<Pick<GitHubService, "postPrComment" | "submitPrReview">>,
+      Partial<Pick<GitHubService, "postPrComment" | "submitPrReview" | "setPrDraft">>,
     router?: VcsAdapterRouter,
   ) {
     this.db = db;
@@ -469,6 +473,34 @@ export class PullRequestInboxService {
         throw new Error("当前模式不支持提交 PR 审阅决策");
       }
       result = await this.fallbackGithub.submitPrReview(project.rootPath, prNumber, event, body);
+    }
+    this.invalidateCache();
+    return result;
+  }
+
+  /** Wave P12-1: 切换 PR / MR 的草稿（Draft）与就绪（Ready）状态。 */
+  async setPullRequestDraft(
+    projectId: string,
+    prNumber: number,
+    draft: boolean,
+  ): Promise<VcsUpdatePrDraftResult> {
+    const project = this.db.getProject(projectId);
+    if (!project) {
+      throw new Error("项目不存在");
+    }
+    let result: VcsUpdatePrDraftResult;
+    if (this.router) {
+      const match = await this.router.resolveForDirectory(project.rootPath);
+      if (!match.ok) throw new Error(match.reason);
+      if (!match.adapter.setPrDraft) {
+        throw new Error(`${match.providerId} 暂不支持切换草稿状态`);
+      }
+      result = await match.adapter.setPrDraft(match.ctx, prNumber, draft);
+    } else {
+      if (!this.fallbackGithub.setPrDraft) {
+        throw new Error("当前模式不支持切换 PR 草稿状态");
+      }
+      result = await this.fallbackGithub.setPrDraft(project.rootPath, prNumber, draft);
     }
     this.invalidateCache();
     return result;

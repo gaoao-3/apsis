@@ -164,6 +164,27 @@ internal fun filterPullRequestInboxItems(
     }
 }
 
+internal fun formatPrLineNoteTarget(
+    path: String,
+    lineNumber: Int?,
+    kind: DiffLineKind?,
+): String {
+    val cleanPath = path.trim()
+    if (lineNumber == null || lineNumber <= 0) return cleanPath
+    val tag = if (kind == DiffLineKind.DEL) "旧L$lineNumber" else "L$lineNumber"
+    return "$cleanPath:$tag"
+}
+
+internal fun doesPrNoteBelongToFile(noteTarget: String, filePath: String): Boolean =
+    noteTarget == filePath || noteTarget.startsWith("$filePath:")
+
+internal fun extractPrNoteLineTag(noteTarget: String, filePath: String): String? =
+    if (noteTarget.startsWith("$filePath:")) {
+        noteTarget.removePrefix("$filePath:").takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+
 internal fun buildPrReviewCommentMarkdown(
     detail: PullRequestFilesDetailResponse,
     notes: List<Pair<String, String>>,
@@ -261,9 +282,12 @@ fun PullRequestsScreen(
     val expandedFiles = remember { mutableStateMapOf<String, Boolean>() }
     val reviewNotes = remember { mutableStateListOf<Pair<String, String>>() }
     var draftingNotePath by remember { mutableStateOf<String?>(null) }
+    var draftingNoteLinePreview by remember { mutableStateOf<String?>(null) }
     var draftingNoteText by remember { mutableStateOf("") }
     var showMergeDialog by remember { mutableStateOf(false) }
     var merging by remember { mutableStateOf(false) }
+    var showToggleDraftDialog by remember { mutableStateOf(false) }
+    var togglingPrDraft by remember { mutableStateOf(false) }
     var sendingToAgent by remember { mutableStateOf(false) }
     var showPublishCommentDialog by remember { mutableStateOf(false) }
     var prCommentDraft by remember { mutableStateOf("") }
@@ -956,6 +980,17 @@ fun PullRequestsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                if (detail.pr.isDraft) {
+                                                    Text(
+                                                        text = "草稿",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                                        color = amberTint,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(amberTint.copy(alpha = 0.16f))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
                                                 PrChecksBadge(checksState = detail.pr.checks.state, pass = detail.pr.checks.pass, fail = detail.pr.checks.fail, pending = detail.pr.checks.pending)
                                                 Text("+${detail.pr.additions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold), color = emeraldTint)
                                                 Text("-${detail.pr.deletions}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold), color = coralTint)
@@ -1003,6 +1038,14 @@ fun PullRequestsScreen(
                                                         prReviewDecision = PrReviewDecision.APPROVE
                                                         prCommentDraft = buildPrReviewCommentMarkdown(detail, reviewNotes.toList())
                                                         showPublishCommentDialog = true
+                                                    },
+                                                )
+                                                PrCompactPillButton(
+                                                    label = if (detail.pr.isDraft) "标为就绪" else "转为草稿",
+                                                    accent = detail.pr.isDraft,
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        showToggleDraftDialog = true
                                                     },
                                                 )
                                                 PrCompactPillButton(
@@ -1180,7 +1223,7 @@ fun PullRequestsScreen(
                                     val parsedLines = remember(file.path, file.patch) {
                                         if (file.patch.isBlank()) emptyList() else UnifiedDiffParser.parse(file.patch)
                                     }
-                                    val fileNotes = reviewNotes.filter { it.first == file.path }
+                                    val fileNotes = reviewNotes.filter { doesPrNoteBelongToFile(it.first, file.path) }
                                     val cardBorder = when {
                                         file.staleSinceViewed -> amberTint.copy(alpha = 0.55f)
                                         file.viewed -> emeraldTint.copy(alpha = 0.35f)
@@ -1268,6 +1311,7 @@ fun PullRequestsScreen(
                                             IconButton(
                                                 onClick = {
                                                     draftingNotePath = file.path
+                                                    draftingNoteLinePreview = null
                                                     draftingNoteText = ""
                                                 },
                                                 modifier = Modifier.size(30.dp),
@@ -1293,6 +1337,7 @@ fun PullRequestsScreen(
                                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
                                                 fileNotes.forEach { note ->
+                                                    val lineTag = extractPrNoteLineTag(note.first, file.path)
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -1302,6 +1347,21 @@ fun PullRequestsScreen(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
+                                                        if (lineTag != null) {
+                                                            Text(
+                                                                text = lineTag,
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontFamily = codeFont,
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                ),
+                                                                color = violetTint,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(4.dp))
+                                                                    .background(violetTint.copy(alpha = 0.18f))
+                                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                            )
+                                                        }
                                                         Text(
                                                             text = note.second,
                                                             style = MaterialTheme.typography.bodySmall,
@@ -1331,6 +1391,7 @@ fun PullRequestsScreen(
                                                 )
                                             } else {
                                                 val lang = remember(file.path) { UnifiedDiffParser.guessLangFromPath(file.path) }
+                                                val notedTargets = fileNotes.mapTo(HashSet()) { it.first }
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1338,10 +1399,17 @@ fun PullRequestsScreen(
                                                         .padding(bottom = 8.dp),
                                                 ) {
                                                     parsedLines.take(160).forEach { line ->
-                                                        val lineBg = when (line.kind) {
-                                                            DiffLineKind.ADD -> emeraldTint.copy(alpha = if (dark) 0.14f else 0.10f)
-                                                            DiffLineKind.DEL -> coralTint.copy(alpha = if (dark) 0.14f else 0.10f)
-                                                            DiffLineKind.HUNK -> palette.accentSoft
+                                                        val lineTarget = if (line.kind != DiffLineKind.HUNK) {
+                                                            formatPrLineNoteTarget(file.path, line.anchorLineNumber, line.kind)
+                                                        } else {
+                                                            null
+                                                        }
+                                                        val hasLineNote = lineTarget != null && lineTarget in notedTargets
+                                                        val lineBg = when {
+                                                            hasLineNote -> violetTint.copy(alpha = if (dark) 0.22f else 0.14f)
+                                                            line.kind == DiffLineKind.ADD -> emeraldTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                            line.kind == DiffLineKind.DEL -> coralTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                            line.kind == DiffLineKind.HUNK -> palette.accentSoft
                                                             else -> Color.Transparent
                                                         }
                                                         val prefix = when (line.kind) {
@@ -1354,7 +1422,20 @@ fun PullRequestsScreen(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .background(lineBg)
-                                                                .padding(horizontal = 10.dp, vertical = 1.dp),
+                                                                .then(
+                                                                    if (lineTarget != null) {
+                                                                        Modifier.clickable {
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                            draftingNotePath = lineTarget
+                                                                            draftingNoteLinePreview = "${prefix}${line.content}".trim().take(120)
+                                                                            draftingNoteText = ""
+                                                                        }
+                                                                    } else {
+                                                                        Modifier
+                                                                    },
+                                                                )
+                                                                .padding(horizontal = 8.dp, vertical = 1.5.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
                                                         ) {
                                                             val rendered = if (line.kind == DiffLineKind.HUNK) {
                                                                 androidx.compose.ui.text.AnnotatedString(line.content)
@@ -1362,6 +1443,13 @@ fun PullRequestsScreen(
                                                                 highlightCode(line.content, lang, highlightColors)
                                                                     ?: androidx.compose.ui.text.AnnotatedString(line.content)
                                                             }
+                                                            Text(
+                                                                text = line.anchorLineNumber?.toString() ?: "",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                                                                color = if (hasLineNote) violetTint else palette.mutedText.copy(alpha = 0.65f),
+                                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                                                modifier = Modifier.width(26.dp).padding(end = 5.dp),
+                                                            )
                                                             Text(
                                                                 text = prefix,
                                                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
@@ -1802,18 +1890,37 @@ fun PullRequestsScreen(
         }
     }
 
-    // Add note dialog
+    // Add note dialog (supports both file-level and Wave P12-1 line-level diff notes)
     if (draftingNotePath != null) {
+        val isLineNote = draftingNoteLinePreview != null
         AlertDialog(
-            onDismissRequest = { draftingNotePath = null },
-            title = { Text("添加 PR 批注", style = MaterialTheme.typography.titleMedium) },
+            onDismissRequest = {
+                draftingNotePath = null
+                draftingNoteLinePreview = null
+            },
+            title = { Text(if (isLineNote) "添加行级 PR 批注" else "添加 PR 批注", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = draftingNotePath!!,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
-                        color = palette.mutedText,
+                        color = if (isLineNote) violetTint else palette.mutedText,
                     )
+                    draftingNoteLinePreview?.takeIf { it.isNotBlank() }?.let { snippet ->
+                        Text(
+                            text = snippet,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 11.sp),
+                            color = palette.secondaryText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.well)
+                                .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                     OutlinedTextField(
                         value = draftingNoteText,
                         onValueChange = { draftingNoteText = it },
@@ -1829,12 +1936,89 @@ fun PullRequestsScreen(
                     onClick = {
                         reviewNotes.add(draftingNotePath!! to draftingNoteText.trim())
                         draftingNotePath = null
+                        draftingNoteLinePreview = null
                         draftingNoteText = ""
                     },
                 ) { Text("添加") }
             },
             dismissButton = {
-                TextButton(onClick = { draftingNotePath = null }) { Text("取消") }
+                TextButton(onClick = {
+                    draftingNotePath = null
+                    draftingNoteLinePreview = null
+                }) { Text("取消") }
+            },
+        )
+    }
+
+    // Wave P12-1: Confirm Draft <-> Ready toggle dialog
+    if (showToggleDraftDialog && detailResp != null) {
+        val detail = detailResp!!
+        val targetDraft = !detail.pr.isDraft
+        val ref = formatPrRefNumber(detail.provider, detail.pr.number)
+        AlertDialog(
+            onDismissRequest = { if (!togglingPrDraft) showToggleDraftDialog = false },
+            title = {
+                Text(
+                    text = if (targetDraft) "将 $ref 转为草稿？" else "将 $ref 标为就绪？",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = if (targetDraft) {
+                        "转为草稿后该变更将标记为进行中（Draft / WIP），提示审阅者暂勿合并。"
+                    } else {
+                        "标为就绪（Ready for review）后，审阅者可开始正式代码审查并合并。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !togglingPrDraft,
+                    onClick = {
+                        val creds = store.currentCreds() ?: return@Button
+                        scope.launch {
+                            togglingPrDraft = true
+                            runCatching {
+                                store.api.updatePullRequestDraft(
+                                    creds = creds,
+                                    projectId = detail.projectId,
+                                    prNumber = detail.pr.number,
+                                    draft = targetDraft,
+                                )
+                            }.onSuccess { res ->
+                                detailResp = detail.copy(pr = detail.pr.copy(isDraft = res.isDraft))
+                                selectedPr = selectedPr?.copy(isDraft = res.isDraft)
+                                inbox = inbox?.let { cur ->
+                                    cur.copy(
+                                        pulls = cur.pulls.map { item ->
+                                            if (item.projectId == detail.projectId && item.number == detail.pr.number) {
+                                                item.copy(isDraft = res.isDraft)
+                                            } else {
+                                                item
+                                            }
+                                        },
+                                    )
+                                }
+                                showToggleDraftDialog = false
+                                Toast.makeText(context, res.message.ifBlank { "状态已更新" }, Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "切换草稿状态失败", Toast.LENGTH_LONG).show()
+                            }
+                            togglingPrDraft = false
+                        }
+                    },
+                ) {
+                    Text(if (togglingPrDraft) "处理中…" else if (targetDraft) "确认转草稿" else "标为就绪")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !togglingPrDraft,
+                    onClick = { showToggleDraftDialog = false },
+                ) { Text("取消") }
             },
         )
     }

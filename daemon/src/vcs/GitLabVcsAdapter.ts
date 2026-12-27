@@ -28,9 +28,11 @@ import type {
   VcsPrReviewEvent,
   VcsProviderAdapter,
   VcsRepoIssuesResult,
+  VcsRerunRunResult,
   VcsSubmitPrReviewResult,
   VcsThreadOverviewResponse,
   VcsUpdateIssueStateResult,
+  VcsUpdatePrDraftResult,
 } from "./vcsAdapterTypes.ts";
 
 export type VcsFetchFn = typeof fetch;
@@ -688,6 +690,52 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
       ok: true,
       state: nextState,
       message: nextState === "CLOSED" ? `Issue #${issueNumber} 已关闭` : `Issue #${issueNumber} 已重新打开`,
+    };
+  }
+
+  async setPrDraft(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    draft: boolean,
+  ): Promise<VcsUpdatePrDraftResult> {
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const current = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests/${prNumber}`,
+    );
+    const rawTitle = String(current.title ?? "").trim();
+    const baseTitle = rawTitle.replace(/^(?:draft|wip)\s*:\s*/i, "").trim() || rawTitle;
+    const nextTitle = draft ? `Draft: ${baseTitle}` : baseTitle;
+    const updated = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests/${prNumber}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ title: nextTitle }),
+      },
+    );
+    const isDraft = Boolean(updated.draft ?? updated.work_in_progress ?? draft);
+    return {
+      ok: true,
+      isDraft,
+      message: isDraft ? `MR !${prNumber} 已转为草稿` : `MR !${prNumber} 已标为就绪`,
+    };
+  }
+
+  async rerunRun(ctx: VcsAdapterContext, runId: number): Promise<VcsRerunRunResult> {
+    if (!Number.isInteger(runId) || runId <= 0) {
+      throw new Error("非法的 Pipeline ID");
+    }
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/pipelines/${runId}/retry`,
+      { method: "POST" },
+    );
+    return {
+      ok: true,
+      runId,
+      message: `已触发重跑 GitLab Pipeline #${runId}`,
     };
   }
 }

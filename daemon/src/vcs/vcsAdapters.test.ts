@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GitHubService } from "../github/GitHubService.ts";
 import { ForgejoVcsAdapter } from "./ForgejoVcsAdapter.ts";
 import { GitLabVcsAdapter, type VcsFetchFn } from "./GitLabVcsAdapter.ts";
 import { parseGitRemoteUrl } from "./remoteUrlParser.ts";
@@ -535,4 +536,103 @@ test("GitLab and Forgejo getPullRequestFiles include PR discussion comments filt
   const fjDetail = await fj.getPullRequestFiles(fjCtx, 11);
   assert.equal(fjDetail.comments?.length, 1);
   assert.equal(fjDetail.comments?.[0]?.author, "bob");
+});
+
+test("Wave P12-1: GitLab and Forgejo setPrDraft toggle Draft/WIP title prefix and rerunRun retries pipeline", async () => {
+  let glTitle = "feat: add mobile telemetry";
+  let glRetriedPipelineId: number | null = null;
+  const glFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/merge_requests/42") && method === "GET") {
+      return jsonResponse({ iid: 42, title: glTitle, draft: /^draft:/i.test(glTitle) });
+    }
+    if (url.endsWith("/merge_requests/42") && method === "PUT") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { title?: string };
+      glTitle = String(payload.title ?? glTitle);
+      return jsonResponse({ iid: 42, title: glTitle, draft: /^draft:/i.test(glTitle) });
+    }
+    if (url.endsWith("/pipelines/707/retry") && method === "POST") {
+      glRetriedPipelineId = 707;
+      return jsonResponse({ id: 707, status: "running" });
+    }
+    throw new Error(`Unexpected GL P12 URL: ${method} ${url}`);
+  };
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+  });
+  const glCtx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+
+  const glDraftOn = await gl.setPrDraft(glCtx, 42, true);
+  assert.equal(glDraftOn.ok, true);
+  assert.equal(glDraftOn.isDraft, true);
+  assert.equal(glTitle, "Draft: feat: add mobile telemetry");
+
+  const glDraftOff = await gl.setPrDraft(glCtx, 42, false);
+  assert.equal(glDraftOff.ok, true);
+  assert.equal(glDraftOff.isDraft, false);
+  assert.equal(glTitle, "feat: add mobile telemetry");
+
+  const glRetry = await gl.rerunRun(glCtx, 707);
+  assert.equal(glRetry.ok, true);
+  assert.equal(glRetry.runId, 707);
+  assert.equal(glRetriedPipelineId, 707);
+
+  let fjTitle = "WIP: fix dark mode borders";
+  const fjFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/pulls/8") && method === "GET") {
+      return jsonResponse({ number: 8, title: fjTitle });
+    }
+    if (url.endsWith("/pulls/8") && method === "PATCH") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { title?: string };
+      fjTitle = String(payload.title ?? fjTitle);
+      return jsonResponse({ number: 8, title: fjTitle });
+    }
+    throw new Error(`Unexpected FJ P12 URL: ${method} ${url}`);
+  };
+  const fj = new ForgejoVcsAdapter({
+    resolveToken: () => "fj-tok",
+    resolveHost: () => "https://codeberg.org",
+    fetchFn: fjFetch,
+  });
+  const fjCtx = { cwd: "/tmp/fj", remote: parseGitRemoteUrl("https://codeberg.org/hina/demo.git")! };
+
+  const fjReady = await fj.setPrDraft(fjCtx, 8, false);
+  assert.equal(fjReady.ok, true);
+  assert.equal(fjReady.isDraft, false);
+  assert.equal(fjTitle, "fix dark mode borders");
+
+  const fjDraft = await fj.setPrDraft(fjCtx, 8, true);
+  assert.equal(fjDraft.isDraft, true);
+  assert.equal(fjTitle, "WIP: fix dark mode borders");
+
+  await assert.rejects(() => fj.rerunRun(fjCtx, 99), /Forgejo 暂不支持/);
+
+  const ghCalls: string[][] = [];
+  let failOnceWithFlag = true;
+  const gh = new GitHubService(async (_file, args) => {
+    ghCalls.push([...args]);
+    if (args.includes("--failed") && failOnceWithFlag) {
+      failOnceWithFlag = false;
+      throw new Error("cannot be rerun with --failed");
+    }
+    return { stdout: "", stderr: "" };
+  });
+  const ghDraftOn = await gh.setPrDraft("/tmp/gh", 12, true);
+  assert.equal(ghDraftOn.isDraft, true);
+  const ghDraftOff = await gh.setPrDraft("/tmp/gh", 12, false);
+  assert.equal(ghDraftOff.isDraft, false);
+  const ghRerun = await gh.rerunRun("/tmp/gh", 9001);
+  assert.equal(ghRerun.ok, true);
+  assert.equal(ghRerun.runId, 9001);
+  assert.deepEqual(ghCalls, [
+    ["pr", "ready", "--undo", "12"],
+    ["pr", "ready", "12"],
+    ["run", "rerun", "9001", "--failed"],
+    ["run", "rerun", "9001"],
+  ]);
 });

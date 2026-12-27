@@ -5249,6 +5249,26 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  /** Wave P12-1: 切换 PR / MR 的草稿与就绪状态 */
+  app.patch("/api/vcs/pulls/:projectId/:number/draft", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { draft?: unknown };
+    if (typeof body.draft !== "boolean") {
+      return c.json({ error: "缺少布尔参数 draft" }, 400);
+    }
+    try {
+      const res = await ctx.pullRequests.setPullRequestDraft(projectId, prNumber, body.draft);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换 PR 草稿状态失败" }, 400);
+    }
+  });
+
   // --- Wave P3: Cross-Platform Issue Inbox & Comment Loop ---
 
   app.get("/api/vcs/issues", async (c) => {
@@ -5367,6 +5387,26 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(detail);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "读取 CI 日志失败" }, 400);
+    }
+  });
+
+  /** Wave P12-1: 一键重跑失败 CI 任务 / Pipeline */
+  app.post("/api/threads/:id/github/runs/:runId/rerun", async (c) => {
+    if (!ctx.vcsRouter && !ctx.github) return c.json({ error: "VCS 集成模块未启用" }, 503);
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const runId = Number(c.req.param("runId"));
+    if (!Number.isInteger(runId) || runId <= 0) {
+      return c.json({ error: "非法的 Workflow Run ID" }, 400);
+    }
+    const cwd = thread.worktreePath || thread.cwd;
+    try {
+      const res = ctx.vcsRouter
+        ? await ctx.vcsRouter.rerunRunForDirectory(cwd, runId)
+        : await ctx.github!.rerunRun(cwd, runId);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "重跑 CI 任务失败" }, 400);
     }
   });
 

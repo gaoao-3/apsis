@@ -695,10 +695,25 @@ private fun ChatTimelineList(
         }
     }
     val hubPlanHeading = thread?.title?.takeIf { it.isNotBlank() } ?: "执行方案"
+    val bookmarkedIds = remember(state.bookmarkedMessageIdsByThread, threadId) {
+        state.bookmarkedMessageIdsByThread[threadId].orEmpty().toSet()
+    }
+    val stableOnToggleBookmark = remember(threadId) {
+        { msgId: String ->
+            val added = store.toggleMessageBookmark(threadId, msgId)
+            Toast.makeText(
+                context,
+                if (added) "已收藏到会话书签" else "已取消书签收藏",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
+        dev.keycode.app.ui.components.LocalBookmarkedMessageIds provides bookmarkedIds,
+        dev.keycode.app.ui.components.LocalToggleMessageBookmark provides stableOnToggleBookmark,
         dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
         dev.keycode.app.ui.components.LocalHubPlanHeading provides hubPlanHeading,
         dev.keycode.app.ui.components.LocalSaveHubPlanToWorkspace provides stableOnSaveHubPlan,

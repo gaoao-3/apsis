@@ -85,6 +85,20 @@ export interface VcsUpdateIssueStateResult {
   readonly message: string;
 }
 
+/** Wave P12-1: 切换 PR / MR 的草稿（Draft）与就绪（Ready）状态结果。 */
+export interface VcsUpdatePrDraftResult {
+  readonly ok: boolean;
+  readonly isDraft: boolean;
+  readonly message: string;
+}
+
+/** Wave P12-1: 重跑失败 CI 工作流 / Pipeline 的响应结果。 */
+export interface VcsRerunRunResult {
+  readonly ok: boolean;
+  readonly runId: number;
+  readonly message: string;
+}
+
 export interface VcsCreatePrInput {
   readonly title?: string;
   readonly body?: string;
@@ -117,7 +131,13 @@ export interface VcsProviderAdapter {
     event: VcsPrReviewEvent,
     body?: string,
   ): Promise<VcsSubmitPrReviewResult>;
+  setPrDraft?(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    draft: boolean,
+  ): Promise<VcsUpdatePrDraftResult>;
   getRunFailedLog?(ctx: VcsAdapterContext, runId: number): Promise<GitHubRunFailedLogResponse>;
+  rerunRun?(ctx: VcsAdapterContext, runId: number): Promise<VcsRerunRunResult>;
   listPullRequestsForRepo(
     ctx: VcsAdapterContext,
     state: "open" | "all",

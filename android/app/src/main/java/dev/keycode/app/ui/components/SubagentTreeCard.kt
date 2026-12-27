@@ -51,6 +51,10 @@ val LocalSubagentTreeData = compositionLocalOf<List<AgySubagentSummary>> { empty
 /** 请求对指定消息执行步骤回退（messageId, previewText）；仅在 Hub 渠道会话中非空。 */
 val LocalRequestStepRevert = compositionLocalOf<((String, String) -> Unit)?> { null }
 
+/** Wave P12-3: 当前会话已收藏书签的消息 ID 集合与切换回调。 */
+val LocalBookmarkedMessageIds = compositionLocalOf<Set<String>> { emptySet() }
+val LocalToggleMessageBookmark = compositionLocalOf<((String) -> Unit)?> { null }
+
 data class SubagentTreeNode(
     val summary: AgySubagentSummary,
     val children: List<SubagentTreeNode>,

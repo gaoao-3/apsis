@@ -273,6 +273,7 @@ class PreferencesStore(
         val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
         val OFFLINE_OUTBOX_JSON = stringPreferencesKey("offline_outbox_json")
         val THREAD_DRAFTS_JSON = stringPreferencesKey("thread_drafts_json")
+        val THREAD_BOOKMARKS_JSON = stringPreferencesKey("thread_bookmarks_json")
         val VOICE_WHISPER_ENDPOINT = stringPreferencesKey("voice_whisper_endpoint")
         val VOICE_WHISPER_API_KEY = stringPreferencesKey("voice_whisper_api_key")
         val VOICE_WHISPER_MODEL = stringPreferencesKey("voice_whisper_model")
@@ -1043,6 +1044,45 @@ class PreferencesStore(
             if (encoded.isEmpty()) it.remove(Keys.THREAD_DRAFTS_JSON) else it[Keys.THREAD_DRAFTS_JSON] = encoded
         }
     }
+
+    /** Wave P12-3: 读取按会话 ID 存储的关键回复书签（消息 ID 列表）。 */
+    suspend fun loadThreadBookmarks(): Map<String, List<String>> {
+        val raw = context.keyCodeDataStore.data.first()[Keys.THREAD_BOOKMARKS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            normalizeThreadBookmarksMap(outboxJson.decodeFromString<Map<String, List<String>>>(raw))
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveThreadBookmarks(bookmarks: Map<String, List<String>>) {
+        val normalized = normalizeThreadBookmarksMap(bookmarks)
+        val encoded = if (normalized.isEmpty()) "" else outboxJson.encodeToString(normalized)
+        context.keyCodeDataStore.edit {
+            if (encoded.isEmpty()) it.remove(Keys.THREAD_BOOKMARKS_JSON) else it[Keys.THREAD_BOOKMARKS_JSON] = encoded
+        }
+    }
+}
+
+internal fun normalizeThreadBookmarksMap(
+    bookmarks: Map<String, List<String>>,
+    maxThreads: Int = 80,
+    maxPerThread: Int = 30,
+): Map<String, List<String>> {
+    if (bookmarks.isEmpty()) return emptyMap()
+    val cleaned = LinkedHashMap<String, List<String>>()
+    for ((k, ids) in bookmarks) {
+        val key = k.trim()
+        if (key.isEmpty()) continue
+        val dedup = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().takeLast(maxPerThread)
+        if (dedup.isNotEmpty()) {
+            cleaned[key] = dedup
+        }
+    }
+    if (cleaned.size <= maxThreads) return cleaned
+    val dropCount = cleaned.size - maxThreads
+    val trimmed = LinkedHashMap<String, List<String>>(maxThreads)
+    cleaned.entries.drop(dropCount).forEach { (k, v) -> trimmed[k] = v }
+    return trimmed
 }
 
 internal fun normalizeThreadDraftsMap(

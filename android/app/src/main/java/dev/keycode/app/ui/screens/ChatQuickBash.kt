@@ -418,8 +418,7 @@ internal fun QuickBashTerminalBody(
                     },
                     onRestartPty = ::restartPty,
                     onSendBufferToAgent = {
-                        val plain = stripAnsiCodes(ptyBuffer).takeLast(2400)
-                        onSendToAgent?.invoke("以下是我在流式 PTY 终端中的最新输出：\n```\n$plain\n```\n")
+                        onSendToAgent?.invoke(buildTerminalAgentHandoffPrompt(ptyBuffer, ptyExitCode))
                         onDismiss()
                     },
                     onOpenUrl = if (onOpenUrl != null) {
@@ -744,22 +743,27 @@ private fun QuickBashPtyToolbar(
             )
         }
         if (hasSendToAgent && !ptyBufferBlank) {
+            val isFailureExit = ptyExitCode != null && ptyExitCode != 0
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF282616))
-                    .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .background(if (isFailureExit) Color(0xFF471B1B) else Color(0xFF282616))
+                    .border(
+                        1.dp,
+                        if (isFailureExit) Color(0xFFFF6B6B) else termPrompt.copy(alpha = 0.55f),
+                        RoundedCornerShape(4.dp),
+                    )
                     .clickable(onClick = onSendBufferToAgent)
                     .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = "发给 Agent",
+                    text = if (isFailureExit) "交办报错" else "发给 Agent",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = codeFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
                     ),
-                    color = termPrompt,
+                    color = if (isFailureExit) Color(0xFFFF9B9B) else termPrompt,
                 )
             }
         }
@@ -1370,5 +1374,54 @@ private fun QuickBashPresetAndInputDock(
                 )
             }
         }
+    }
+}
+
+private val TERMINAL_ERROR_LINE_RE = Regex(
+    """(?i)(error\b|exception\b|failed\b|fatal\b|panic\b|traceback|caused by:|syntaxerror|typeerror|referenceerror|assertionerror|npm err!|eaddrinuse|enoent|exit code|non-zero|\bTS\d{4}\b|\bat\s+.+\.(?:ts|tsx|js|jsx|kt|java|py|go|rs):\d+)""",
+)
+
+/**
+ * Wave P12-2: 从终端原始 ANSI 输出中提取干净的报错聚焦窗口（若含错误/栈帧则围绕错误簇截取，否则取尾部），
+ * 避免大段构建进度条或重复日志撑爆 Agent 上下文。
+ */
+internal fun extractTerminalErrorExcerpt(
+    rawOutput: String,
+    maxLines: Int = 36,
+    maxChars: Int = 2200,
+): String {
+    val clean = stripAnsiCodes(rawOutput)
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+    val lines = clean.split('\n').dropLastWhile { it.isBlank() }
+    if (lines.isEmpty()) return ""
+
+    val errorIndices = lines.indices.filter { idx -> TERMINAL_ERROR_LINE_RE.containsMatchIn(lines[idx]) }
+    val selected = if (errorIndices.isNotEmpty()) {
+        val lastErr = errorIndices.last()
+        val windowStart = (lastErr - (maxLines - 8).coerceAtLeast(4)).coerceAtLeast(0)
+        val firstRelevantErr = errorIndices.firstOrNull { it >= windowStart } ?: lastErr
+        val start = (firstRelevantErr - 4).coerceAtLeast(0)
+        val endExclusive = (start + maxLines).coerceAtMost(lines.size)
+        lines.subList(start, endExclusive)
+    } else {
+        lines.takeLast(maxLines)
+    }
+
+    val joined = selected.joinToString("\n").trim()
+    return if (joined.length <= maxChars) joined else "…\n${joined.takeLast(maxChars - 2).trimStart()}"
+}
+
+internal fun buildTerminalAgentHandoffPrompt(
+    rawOutput: String,
+    exitCode: Int? = null,
+): String {
+    val excerpt = extractTerminalErrorExcerpt(rawOutput)
+    val looksLikeError = (exitCode != null && exitCode != 0) || TERMINAL_ERROR_LINE_RE.containsMatchIn(excerpt)
+    return if (looksLikeError) {
+        val codeSuffix = if (exitCode != null && exitCode != 0) "（退出码 $exitCode）" else ""
+        "以下是终端执行报错摘录$codeSuffix，请帮我定位原因并修复：\n```\n$excerpt\n```\n"
+    } else {
+        "以下是我在流式 PTY 终端中的最新输出，请结合当前工作区协助处理：\n```\n$excerpt\n```\n"
     }
 }

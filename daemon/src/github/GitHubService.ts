@@ -11,8 +11,10 @@ import type {
   VcsPostCommentResult,
   VcsPrReviewEvent,
   VcsRepoIssuesResult,
+  VcsRerunRunResult,
   VcsSubmitPrReviewResult,
   VcsUpdateIssueStateResult,
+  VcsUpdatePrDraftResult,
 } from "../vcs/vcsAdapterTypes.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1069,6 +1071,50 @@ export class GitHubService {
         message: state === "closed" ? `Issue #${issueNumber} 已关闭` : `Issue #${issueNumber} 已重新打开`,
       };
     } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P12-1: 切换 GitHub PR 草稿（Draft）与就绪（Ready for review）状态。 */
+  async setPrDraft(
+    cwd: string,
+    prNumber: number,
+    draft: boolean,
+  ): Promise<VcsUpdatePrDraftResult> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      throw new Error("非法的 PR 编号");
+    }
+    const args = draft ? ["pr", "ready", "--undo", String(prNumber)] : ["pr", "ready", String(prNumber)];
+    try {
+      await this.exec("gh", args, { cwd, timeout: 20_000 });
+      return {
+        ok: true,
+        isDraft: draft,
+        message: draft ? `PR #${prNumber} 已转为草稿` : `PR #${prNumber} 已标为就绪`,
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P12-1: 一键重跑失败的 GitHub Actions Workflow Run（优先仅重跑失败 Job）。 */
+  async rerunRun(cwd: string, runId: number): Promise<VcsRerunRunResult> {
+    if (!Number.isInteger(runId) || runId <= 0) {
+      throw new Error("非法的 Workflow Run ID");
+    }
+    try {
+      await this.exec("gh", ["run", "rerun", String(runId), "--failed"], { cwd, timeout: 22_000 });
+      return { ok: true, runId, message: `已触发重跑 CI 失败任务 (#${runId})` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/--failed|no failed|cannot be rerun/i.test(msg)) {
+        try {
+          await this.exec("gh", ["run", "rerun", String(runId)], { cwd, timeout: 22_000 });
+          return { ok: true, runId, message: `已触发完整重跑 CI 任务 (#${runId})` };
+        } catch (fallbackErr) {
+          throw new Error(friendlyGhError(fallbackErr));
+        }
+      }
       throw new Error(friendlyGhError(err));
     }
   }

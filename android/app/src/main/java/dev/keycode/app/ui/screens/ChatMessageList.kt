@@ -22,6 +22,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
@@ -1047,6 +1049,8 @@ private fun StandaloneAssistantMessageItem(
             }
         }
 
+        val bookmarkedIds = dev.keycode.app.ui.components.LocalBookmarkedMessageIds.current
+        val toggleBookmark = dev.keycode.app.ui.components.LocalToggleMessageBookmark.current
         AssistantReplyFooterRow(
             itemKey = message.id,
             copyableText = copyableText,
@@ -1055,6 +1059,8 @@ private fun StandaloneAssistantMessageItem(
             outputTokens = message.usage?.outputTokens,
             outputLabel = "输出",
             usageAnimDurationMs = 620,
+            isBookmarked = message.id in bookmarkedIds,
+            onToggleBookmark = toggleBookmark?.let { cb -> { cb(message.id) } },
             onOpenSegment = { segmentText = copyableText },
             onQuoteText = onQuoteText,
             onRevert = revertFromMsg?.let { cb -> { cb(message.id, copyableText.trim().take(80)) } },
@@ -1086,6 +1092,8 @@ private fun AssistantReplyFooterRow(
     outputTokens: Int?,
     outputLabel: String = "输出",
     usageAnimDurationMs: Int = 520,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
     onOpenSegment: () -> Unit,
     onQuoteText: ((String) -> Unit)?,
     onRevert: (() -> Unit)? = null,
@@ -1155,6 +1163,35 @@ private fun AssistantReplyFooterRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    if (onToggleBookmark != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(24.dp)
+                                .clip(chipShape)
+                                .background(if (isBookmarked) palette.warning.copy(alpha = 0.16f) else palette.cardAlt)
+                                .border(
+                                    1.dp,
+                                    if (isBookmarked) palette.warning.copy(alpha = 0.55f) else palette.border,
+                                    chipShape,
+                                )
+                                .clickable {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleBookmark()
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (isBookmarked) "已藏" else "收藏",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (isBookmarked) palette.warning else palette.foreground,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .height(24.dp)
@@ -1279,6 +1316,22 @@ private fun AssistantReplyFooterRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (onToggleBookmark != null) {
+                        IconButton(
+                            onClick = {
+                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleBookmark()
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = if (isBookmarked) "取消收藏" else "收藏回复",
+                                tint = if (isBookmarked) palette.warning else palette.mutedText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1850,6 +1903,9 @@ internal fun AssistantTurnItem(
 
         // 回合唯一聚合底栏：只在整轮完成后展示一次，避免每步重复统计与复制按钮
         if (!turn.isStreaming && (turn.aggregatedUsage != null || turn.finalAnswerText.isNotBlank())) {
+            val bookmarkedIds = dev.keycode.app.ui.components.LocalBookmarkedMessageIds.current
+            val toggleBookmark = dev.keycode.app.ui.components.LocalToggleMessageBookmark.current
+            val bookmarkTargetId = turn.finalAnswerMessageId ?: turn.id
             AssistantReplyFooterRow(
                 itemKey = turn.id,
                 copyableText = copyableAnswerText,
@@ -1858,6 +1914,8 @@ internal fun AssistantTurnItem(
                 outputTokens = turn.aggregatedUsage?.totalOutputTokens,
                 outputLabel = if ((turn.aggregatedUsage?.stepCountWithUsage ?: 0) > 1) "累计输出" else "输出",
                 usageAnimDurationMs = 520,
+                isBookmarked = bookmarkTargetId in bookmarkedIds,
+                onToggleBookmark = toggleBookmark?.let { cb -> { cb(bookmarkTargetId) } },
                 onOpenSegment = { segmentText = copyableAnswerText },
                 onQuoteText = onQuoteText,
                 onRevert = turn.finalAnswerMessageId?.let { mid -> revertFromMsg?.let { cb -> { cb(mid, copyableAnswerText.trim().take(80)) } } },

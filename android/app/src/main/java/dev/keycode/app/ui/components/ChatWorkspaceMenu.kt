@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -205,6 +206,8 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenCheckpoints: () -> Unit,
     onForkThread: () -> Unit,
     onOpenSearchInThread: (() -> Unit)? = null,
+    bookmarkCount: Int = 0,
+    onOpenBookmarks: (() -> Unit)? = null,
     onExportMarkdown: (() -> Unit)? = null,
     onOpenBattleMode: (() -> Unit)? = null,
     onOpenVoiceCall: (() -> Unit)? = null,
@@ -495,10 +498,14 @@ fun ChatWorkspaceExtensionOverlay(
                     }
                 }
 
-                // Secondary Utility Strip (In-Thread Search + Artifact Snapshots + Export + QuickBash fallback when on Hub)
+                // Secondary Utility Strip (In-Thread Search + Bookmarks + Artifact Snapshots + Export + QuickBash fallback when on Hub)
                 val utilityActions = buildList<Triple<String, ImageVector, () -> Unit>> {
                     if (onOpenSearchInThread != null) {
                         add(Triple("搜消息", Icons.Rounded.Search) { onDismiss(); onOpenSearchInThread() })
+                    }
+                    if (onOpenBookmarks != null) {
+                        val bmLabel = if (bookmarkCount > 0) "书签 ($bookmarkCount)" else "书签"
+                        add(Triple(bmLabel, Icons.Rounded.Bookmarks) { onDismiss(); onOpenBookmarks() })
                     }
                     if (onOpenArtifactSnapshots != null) {
                         add(Triple("产物快照", Icons.Rounded.History) { onDismiss(); onOpenArtifactSnapshots() })
@@ -511,35 +518,55 @@ fun ChatWorkspaceExtensionOverlay(
                     }
                 }
                 if (utilityActions.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        utilityActions.forEach { (label, icon, action) ->
-                            val chipShape = RoundedCornerShape(10.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        utilityActions.chunked(3).forEach { rowItems ->
                             Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(chipShape)
-                                    .background(palette.well.copy(alpha = if (dark) 0.72f else 0.85f))
-                                    .border(0.5.dp, palette.hairline, chipShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        action()
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(icon, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = palette.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                rowItems.forEach { (label, icon, action) ->
+                                    val isHighlightedBookmark = bookmarkCount > 0 && label.startsWith("书签")
+                                    val chipShape = RoundedCornerShape(10.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(chipShape)
+                                            .background(
+                                                if (isHighlightedBookmark) palette.warning.copy(alpha = if (dark) 0.16f else 0.12f)
+                                                else palette.well.copy(alpha = if (dark) 0.72f else 0.85f),
+                                            )
+                                            .border(
+                                                0.5.dp,
+                                                if (isHighlightedBookmark) palette.warning.copy(alpha = 0.5f) else palette.hairline,
+                                                chipShape,
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                action()
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = null,
+                                            tint = if (isHighlightedBookmark) palette.warning else palette.mutedText,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                fontWeight = if (isHighlightedBookmark) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = if (isHighlightedBookmark) palette.warning else palette.secondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

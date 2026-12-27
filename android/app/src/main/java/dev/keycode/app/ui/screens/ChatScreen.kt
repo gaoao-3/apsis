@@ -78,6 +78,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -333,6 +335,8 @@ fun ChatScreen(
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
     var showExportMarkdownDialog by remember(threadId) { mutableStateOf(false) }
+    var showBookmarksSheet by remember(threadId) { mutableStateOf(false) }
+    val threadBookmarkIds = state.bookmarkedMessageIdsByThread[threadId].orEmpty()
     var showBattleArenaSheet by remember(threadId) { mutableStateOf(false) }
     var battleInitialPrompt by remember(threadId) { mutableStateOf("") }
     var revertTarget by remember(threadId) { mutableStateOf<Pair<String, String>?>(null) }
@@ -1767,6 +1771,8 @@ fun ChatScreen(
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
                 onOpenSearchInThread = { showInThreadSearch = true },
+                bookmarkCount = threadBookmarkIds.size,
+                onOpenBookmarks = { showBookmarksSheet = true },
                 onExportMarkdown = { showExportMarkdownDialog = true },
                 onOpenBattleMode = if (thread?.channelId == "agy-hub") ({
                     battleInitialPrompt = inputText.value
@@ -2205,6 +2211,214 @@ fun ChatScreen(
             onDismiss = { showBattleArenaSheet = false },
         )
     }
+    if (showBookmarksSheet) {
+        val bookmarkEntries = remember(timelineItems, threadBookmarkIds) {
+            resolveBookmarkedTimelineEntries(timelineItems, threadBookmarkIds)
+        }
+        ChatBookmarksBottomSheet(
+            entries = bookmarkEntries,
+            onJump = { entry ->
+                showBookmarksSheet = false
+                val headerOffset = if (hasMoreHistory) 1 else 0
+                stickToBottom = false
+                scope.launch {
+                    programmaticScroll = true
+                    try {
+                        listState.animateScrollToItem(entry.timelineIndex + headerOffset)
+                    } finally {
+                        programmaticScroll = false
+                    }
+                }
+            },
+            onRemove = { msgId ->
+                store.toggleMessageBookmark(threadId, msgId)
+            },
+            onDismiss = { showBookmarksSheet = false },
+        )
+    }
+    }
+}
+
+internal data class BookmarkedReplyEntry(
+    val messageId: String,
+    val timelineIndex: Int,
+    val ordinalLabel: String,
+    val preview: String,
+)
+
+internal fun resolveBookmarkedTimelineEntries(
+    timelineItems: List<ChatTimelineItem>,
+    bookmarkedIds: List<String>,
+): List<BookmarkedReplyEntry> {
+    if (bookmarkedIds.isEmpty() || timelineItems.isEmpty()) return emptyList()
+    val result = ArrayList<BookmarkedReplyEntry>(bookmarkedIds.size)
+    for (id in bookmarkedIds.asReversed()) {
+        val idx = timelineItems.indexOfFirst { item ->
+            when (item) {
+                is ChatTimelineItem.AssistantTurn ->
+                    item.finalAnswerMessageId == id || item.id == id || item.steps.any { it.id == id }
+                is ChatTimelineItem.UserMessage -> item.message.id == id
+                is ChatTimelineItem.SystemMessage -> item.message.id == id
+            }
+        }
+        if (idx < 0) continue
+        val item = timelineItems[idx]
+        val rawText = when (item) {
+            is ChatTimelineItem.AssistantTurn -> item.finalAnswerText.ifBlank { item.steps.lastOrNull()?.commentaryText.orEmpty() }
+            is ChatTimelineItem.UserMessage -> item.message.text
+            is ChatTimelineItem.SystemMessage -> item.message.text
+        }
+        val cleanPreview = dev.keycode.app.ui.components.MarkdownPlainText
+            .convert(rawText)
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { "（无文本预览）" }
+            .take(140)
+        val ordinal = when (item) {
+            is ChatTimelineItem.AssistantTurn -> "回复 #${idx + 1}"
+            is ChatTimelineItem.UserMessage -> "提问 #${idx + 1}"
+            is ChatTimelineItem.SystemMessage -> "系统 #${idx + 1}"
+        }
+        result += BookmarkedReplyEntry(
+            messageId = id,
+            timelineIndex = idx,
+            ordinalLabel = ordinal,
+            preview = cleanPreview,
+        )
+    }
+    return result
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatBookmarksBottomSheet(
+    entries: List<BookmarkedReplyEntry>,
+    onJump: (BookmarkedReplyEntry) -> Unit,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmarks,
+                        contentDescription = null,
+                        tint = palette.warning,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (entries.isEmpty()) "会话书签" else "会话书签 (${entries.size})",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                    )
+                }
+                Text(
+                    text = "点击跳转",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+            }
+            if (entries.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.well)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "当前会话暂无收藏的回复",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "点击任意助手回复底部的书签图标，即可把关键结论固定到这里，随时一键回跳。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(entries, key = { it.messageId }) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.cardAlt)
+                                .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                .clickable { onJump(entry) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bookmark,
+                                contentDescription = null,
+                                tint = palette.warning,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(15.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = entry.ordinalLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.warning,
+                                )
+                                Text(
+                                    text = entry.preview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.foreground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemove(entry.messageId) },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移除书签",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

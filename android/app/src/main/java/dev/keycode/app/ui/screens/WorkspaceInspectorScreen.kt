@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +90,7 @@ fun WorkspaceInspectorScreen(
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val codeFont = LocalCodeFontFamily.current
     val thread = remember(state.threads, state.archivedThreads, threadId) {
         (state.threads + state.archivedThreads).firstOrNull { it.id == threadId }
@@ -329,6 +332,13 @@ fun WorkspaceInspectorScreen(
                                 store.api.clearTerminal(creds, threadId)
                             },
                         ),
+                        onSendToAgent = { snippet ->
+                            val existing = store.getThreadDraft(threadId)
+                            val combined = if (existing.isBlank()) snippet else "$existing\n\n$snippet"
+                            store.injectThreadDraft(threadId, combined)
+                            Toast.makeText(context, "已将终端摘录写入会话输入框", Toast.LENGTH_SHORT).show()
+                            onBack()
+                        },
                         embeddedInInspector = true,
                         modifier = Modifier
                             .fillMaxSize()

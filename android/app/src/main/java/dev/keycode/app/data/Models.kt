@@ -1742,6 +1742,22 @@ data class PullRequestViewedUpdateResponse(
     val viewedPaths: List<String> = emptyList(),
 )
 
+/** Wave P12-1: 切换 PR / MR 的草稿（Draft）与就绪（Ready）状态结果。 */
+@Serializable
+data class PullRequestDraftUpdateResponse(
+    val ok: Boolean = true,
+    val isDraft: Boolean = false,
+    val message: String = "",
+)
+
+/** Wave P12-1: 重跑失败 CI 工作流 / Pipeline 响应。 */
+@Serializable
+data class WorkflowRerunResponse(
+    val ok: Boolean = true,
+    val runId: Long = 0L,
+    val message: String = "",
+)
+
 // --- Wave P3: Cross-Platform Issue Inbox & Comments ---
 
 @Immutable

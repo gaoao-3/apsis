@@ -114,6 +114,8 @@ data class KeyCodeUiState(
     val unseenCompletedThreadIds: Set<String> = emptySet(),
     /** 输入框内留有未发送草稿文字的会话 ID 集合（对齐 t3code 草稿笔标）。 */
     val unsentDraftThreadIds: Set<String> = emptySet(),
+    /** Wave P12-3: 按会话 ID 持久化的关键回复书签（消息 ID 列表，按收藏顺序）。 */
+    val bookmarkedMessageIdsByThread: Map<String, List<String>> = emptyMap(),
 )
 
 internal fun computeUnseenCompletedThreads(
@@ -133,6 +135,20 @@ internal fun computeUnseenCompletedThreads(
         }
     }
     return updated
+}
+
+internal fun toggleBookmarkIdList(
+    current: List<String>,
+    messageId: String,
+    maxPerThread: Int = 30,
+): List<String> {
+    val cleanId = messageId.trim()
+    if (cleanId.isEmpty()) return current
+    return if (cleanId in current) {
+        current.filterNot { it == cleanId }
+    } else {
+        (current + cleanId).distinct().takeLast(maxPerThread)
+    }
 }
 
 class KeyCodeStore(private val appContext: Context) {
@@ -423,6 +439,20 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 _state.update { st ->
                     st.copy(unsentDraftThreadIds = st.unsentDraftThreadIds + mergedKeys)
+                }
+            }
+        }
+        scope.launch {
+            val savedBookmarks = runCatching { prefs.loadThreadBookmarks() }.getOrDefault(emptyMap())
+            if (savedBookmarks.isNotEmpty()) {
+                _state.update { st ->
+                    val merged = LinkedHashMap(savedBookmarks)
+                    for ((tid, ids) in st.bookmarkedMessageIdsByThread) {
+                        if (ids.isNotEmpty()) {
+                            merged[tid] = ((merged[tid].orEmpty()) + ids).distinct().takeLast(30)
+                        }
+                    }
+                    st.copy(bookmarkedMessageIdsByThread = merged)
                 }
             }
         }
@@ -854,6 +884,33 @@ class KeyCodeStore(private val appContext: Context) {
 
     fun clearThreadDraft(threadId: String) {
         saveThreadDraft(threadId, "", immediatePersist = true)
+    }
+
+    /** Wave P12-3: 切换某条回复的书签状态（返回切换后是否已收藏）。 */
+    fun toggleMessageBookmark(threadId: String, messageId: String): Boolean {
+        val cleanThread = threadId.trim()
+        val cleanMsg = messageId.trim()
+        if (cleanThread.isEmpty() || cleanMsg.isEmpty()) return false
+        var added = false
+        var snapshot: Map<String, List<String>> = emptyMap()
+        _state.update { st ->
+            val current = st.bookmarkedMessageIdsByThread[cleanThread].orEmpty()
+            val nextList = toggleBookmarkIdList(current, cleanMsg)
+            added = cleanMsg in nextList
+            val nextMap = LinkedHashMap(st.bookmarkedMessageIdsByThread)
+            if (nextList.isEmpty()) {
+                nextMap.remove(cleanThread)
+            } else {
+                nextMap.remove(cleanThread)
+                nextMap[cleanThread] = nextList
+            }
+            snapshot = nextMap
+            st.copy(bookmarkedMessageIdsByThread = nextMap)
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { prefs.saveThreadBookmarks(snapshot) }
+        }
+        return added
     }
 
     fun updateQueuedMessage(

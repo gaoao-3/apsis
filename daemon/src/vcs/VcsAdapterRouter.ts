@@ -17,6 +17,7 @@ import type {
   VcsAdapterContext,
   VcsCreatePrInput,
   VcsProviderAdapter,
+  VcsRerunRunResult,
   VcsThreadOverviewResponse,
 } from "./vcsAdapterTypes.ts";
 import type { VcsProviderId, VcsProvidersService, VcsProvidersStoredSettings } from "./VcsProvidersService.ts";
@@ -52,7 +53,7 @@ export function createGitHubVcsAdapter(
     | "getIssueDetail"
     | "postIssueComment"
   > &
-    Partial<Pick<GitHubService, "createIssue" | "submitPrReview" | "updateIssueState">>,
+    Partial<Pick<GitHubService, "createIssue" | "submitPrReview" | "updateIssueState" | "setPrDraft" | "rerunRun">>,
 ): VcsProviderAdapter {
   return {
     providerId: "github",
@@ -62,7 +63,13 @@ export function createGitHubVcsAdapter(
     submitPrReview: github.submitPrReview
       ? (ctx, prNumber, event, body) => github.submitPrReview!(ctx.cwd, prNumber, event, body)
       : undefined,
+    setPrDraft: github.setPrDraft
+      ? (ctx, prNumber, draft) => github.setPrDraft!(ctx.cwd, prNumber, draft)
+      : undefined,
     getRunFailedLog: (ctx, runId) => github.getRunFailedLog(ctx.cwd, runId),
+    rerunRun: github.rerunRun
+      ? (ctx, runId) => github.rerunRun!(ctx.cwd, runId)
+      : undefined,
     listPullRequestsForRepo: (ctx, state, limit) => github.listPullRequestsForRepo(ctx.cwd, state, limit),
     getPullRequestFiles: (ctx, prNumber) => github.getPullRequestFiles(ctx.cwd, prNumber),
     mergePr: (ctx, prNumber, method) => github.mergePr(ctx.cwd, prNumber, method),
@@ -228,5 +235,16 @@ export class VcsAdapterRouter {
       throw new Error(`${resolved.providerId} 暂不支持拉取 CI 失败日志`);
     }
     return resolved.adapter.getRunFailedLog(resolved.ctx, runId);
+  }
+
+  async rerunRunForDirectory(cwd: string, runId: number): Promise<VcsRerunRunResult> {
+    const resolved = await this.resolveForDirectory(cwd);
+    if (!resolved.ok) {
+      throw new Error(resolved.reason);
+    }
+    if (!resolved.adapter.rerunRun) {
+      throw new Error(`${resolved.providerId} 暂不支持远程重跑 CI 任务`);
+    }
+    return resolved.adapter.rerunRun(resolved.ctx, runId);
   }
 }

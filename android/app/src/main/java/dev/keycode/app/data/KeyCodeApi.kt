@@ -2361,6 +2361,14 @@ class KeyCodeApi {
     ): GitHubRunFailedLogResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/github/runs/$runId/logs")
 
+    /** Wave P12-1: 一键重跑失败的 CI Workflow Run / GitLab Pipeline。 */
+    suspend fun rerunGitHubRun(
+        creds: ConnectionCredentials,
+        threadId: String,
+        runId: Long,
+    ): WorkflowRerunResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/github/runs/$runId/rerun", "{}")
+
     suspend fun createGitHubPr(
         creds: ConnectionCredentials,
         threadId: String,
@@ -2583,6 +2591,25 @@ class KeyCodeApi {
             creds.accessToken,
             "POST",
             "/api/vcs/pulls/${enc(projectId)}/$prNumber/comments",
+            payload.toString(),
+        )
+    }
+
+    /** Wave P12-1: 切换 PR / MR 草稿与就绪状态。 */
+    suspend fun updatePullRequestDraft(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+        draft: Boolean,
+    ): PullRequestDraftUpdateResponse {
+        val payload = buildJsonObject {
+            put("draft", JsonPrimitive(draft))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PATCH",
+            "/api/vcs/pulls/${enc(projectId)}/$prNumber/draft",
             payload.toString(),
         )
     }

@@ -26,7 +26,31 @@ class ToolLabelsTest {
     @Test
     fun `unknown tool keeps its identifier and empty becomes a generic label`() {
         assertEquals("some_new_tool", toolDisplayName("some_new_tool"))
+        assertEquals("工具", toolDisplayName("generic"))
+        assertEquals("更新任务焦点", toolDisplayName("update_focus"))
         assertEquals("工具", toolDisplayName(null))
         assertEquals("工具", toolDisplayName("   "))
+    }
+
+    @Test
+    fun `semantic activity summary avoids duplicated generic target and issue preview strips markdown`() {
+        val summary = dev.keycode.app.ui.screens.buildSemanticActivitySummary(
+            steps = emptyList(),
+            thinkingCount = 0,
+            failedCount = 0,
+            isActive = true,
+            activeTool = dev.keycode.app.data.ToolCallRecord(
+                toolCallId = "tc1",
+                toolName = "generic",
+                argsSummary = "generic",
+                status = "running",
+            ),
+        )
+        assertEquals("正在调用 工具…", summary)
+
+        val cleanedIssue = dev.keycode.app.ui.screens.sanitizeIssuePreviewText(
+            "### Before submitting\n- [x] I searched `existing` issues and saw [link](https://example.com) **bold**",
+        )
+        assertEquals("Before submitting I searched existing issues and saw link bold", cleanedIssue)
     }
 }

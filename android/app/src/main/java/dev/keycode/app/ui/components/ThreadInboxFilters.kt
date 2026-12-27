@@ -129,14 +129,14 @@ fun computeSnoozeTarget(
     return targetZoned.toInstant().toString() to clockHint
 }
 
-/** 判定会话是否需要人工关注（待审批/提问、出错、或有未查看完成结果）。 */
+/** 判定会话是否需要人工关注（待审批/提问、出错、或有未查看完成结果；运行中会话不再计入未读完成）。 */
 fun isThreadAttention(
     thread: ThreadSummary,
     unseenCompletedIds: Set<String>,
 ): Boolean = thread.status == "waiting" ||
     thread.status == "error" ||
     thread.pendingRequest != null ||
-    thread.id in unseenCompletedIds
+    (!isThreadRunning(thread) && thread.id in unseenCompletedIds)
 
 /** 判定会话是否正处于活跃执行态（运行中或压缩中）。 */
 fun isThreadRunning(thread: ThreadSummary): Boolean =

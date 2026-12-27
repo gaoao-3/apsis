@@ -129,6 +129,10 @@ internal fun computeUnseenCompletedThreads(
     val updated = currentUnseen.filterTo(LinkedHashSet()) { it in aliveIds && it != activeThreadId }
     for (t in nextThreads) {
         if (t.id == activeThreadId) continue
+        if (t.status == "running" || t.isCompacting) {
+            updated.remove(t.id)
+            continue
+        }
         val prev = prevStatusById[t.id]
         if ((prev == "running" || prev == "waiting") && t.status == "idle") {
             updated.add(t.id)

@@ -51,7 +51,7 @@ class FluidCloudReducerTest {
         )
         assertNotNull(runningSnap)
         assertEquals(FluidCloudReducer.Kind.RUNNING, runningSnap!!.kind)
-        assertEquals("1/3 运行", runningSnap.shortChip)
+        assertEquals("1/3", runningSnap.shortChip)
         assertTrue(runningSnap.subtitle.contains("Todo 1/3"))
 
         val doneSnap = reducer.reduce(

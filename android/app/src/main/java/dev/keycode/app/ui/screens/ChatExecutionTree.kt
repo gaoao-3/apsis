@@ -890,6 +890,7 @@ internal fun buildSemanticActivitySummary(
     if (isActive) {
         if (activeTool != null) {
             val lower = activeTool.toolName.lowercase(Locale.ROOT)
+            val resolvedTitle = resolveToolTitle(activeTool)
             val verb =
                 when {
                     activeTool.taskKind == "subagent" -> "正在协作子代理"
@@ -899,9 +900,18 @@ internal fun buildSemanticActivitySummary(
                     lower in MODIFY_TOOL_NAMES -> "正在修改"
                     lower in EXPLORE_TOOL_NAMES -> "正在探索"
                     lower in WEB_TOOL_NAMES -> "正在检索网页"
-                    else -> "正在调用 ${resolveToolTitle(activeTool)}"
+                    else -> "正在调用 $resolvedTitle"
                 }
-            val target = shortenToolTargetPath(formatCompactArgsSummary(activeTool))
+            val rawTarget = shortenToolTargetPath(formatCompactArgsSummary(activeTool)).trim()
+            val target =
+                if (rawTarget.equals(activeTool.toolName, ignoreCase = true) ||
+                    rawTarget.equals(resolvedTitle, ignoreCase = true) ||
+                    rawTarget.equals("generic", ignoreCase = true)
+                ) {
+                    ""
+                } else {
+                    rawTarget
+                }
             return if (target.isNotBlank()) "$verb $target" else "$verb…"
         }
         return if (thinkingCount > 0) "正在思考…" else "执行中…"

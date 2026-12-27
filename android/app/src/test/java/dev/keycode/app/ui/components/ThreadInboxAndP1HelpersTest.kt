@@ -50,6 +50,11 @@ class ThreadInboxAndP1HelpersTest {
             filterDrawerInboxThreads(list, DrawerInboxFilter.RUNNING, unseen).map { it.id },
         )
         assertEquals(6, filterDrawerInboxThreads(list, DrawerInboxFilter.ALL, unseen).size)
+
+        // Running thread with stale unseenCompleted id must NOT be counted as attention
+        val staleRunningCounts = computeDrawerInboxFilterCounts(list, setOf("t_done", "t_run"))
+        assertEquals(3, staleRunningCounts.attention)
+        assertFalse(isThreadAttention(thread("t_run", status = "running"), setOf("t_run")))
     }
 
     @Test

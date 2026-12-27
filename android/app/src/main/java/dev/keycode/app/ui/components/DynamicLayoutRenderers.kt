@@ -187,6 +187,8 @@ data class DslRecentThreadItem(
     val subtitle: String,
     val relTime: String,
     val hasWorktree: Boolean,
+    val statusSpec: ThreadRowStatusSpec? = null,
+    val timerStartIso: String? = null,
 )
 
 @Immutable
@@ -755,16 +757,12 @@ private fun DslHomeRecentThreads(
                                         )
                                     }
                                 }
-                                if (item.relTime.isNotBlank()) {
-                                    Text(
-                                        text = item.relTime,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.sp,
-                                            fontFeatureSettings = "tnum",
-                                        ),
-                                        color = palette.mutedText.copy(alpha = 0.85f),
-                                    )
-                                }
+                                ThreadRowStatusSlot(
+                                    statusSpec = item.statusSpec,
+                                    fallbackTime = item.relTime,
+                                    isSelected = false,
+                                    startedAtIso = item.timerStartIso,
+                                )
                             }
                         }
                     }
@@ -811,16 +809,12 @@ private fun DslHomeRecentThreads(
                                         )
                                     }
                                 }
-                                if (item.relTime.isNotBlank()) {
-                                    Text(
-                                        text = item.relTime,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.sp,
-                                            fontFeatureSettings = "tnum",
-                                        ),
-                                        color = palette.mutedText,
-                                    )
-                                }
+                                ThreadRowStatusSlot(
+                                    statusSpec = item.statusSpec,
+                                    fallbackTime = item.relTime,
+                                    isSelected = false,
+                                    startedAtIso = item.timerStartIso,
+                                )
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,
@@ -860,12 +854,11 @@ private fun DslHomeRecentThreads(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    text = item.relTime.ifBlank { "最近" },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = palette.mutedText,
+                                ThreadRowStatusSlot(
+                                    statusSpec = item.statusSpec,
+                                    fallbackTime = item.relTime.ifBlank { "最近" },
+                                    isSelected = false,
+                                    startedAtIso = item.timerStartIso,
                                 )
                             }
                         }
@@ -895,12 +888,11 @@ private fun DslHomeRecentThreads(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text(
-                                    text = item.relTime.ifBlank { "最近" },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = palette.mutedText,
+                                ThreadRowStatusSlot(
+                                    statusSpec = item.statusSpec,
+                                    fallbackTime = item.relTime.ifBlank { "最近" },
+                                    isSelected = false,
+                                    startedAtIso = item.timerStartIso,
                                 )
                             }
                         }

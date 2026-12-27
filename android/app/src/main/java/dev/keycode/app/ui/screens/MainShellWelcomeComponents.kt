@@ -204,12 +204,28 @@ internal fun WelcomeDynamicHomeBranch(
             thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
             relTime.takeIf { it.isNotBlank() },
         ).joinToString(" · ").ifBlank { "最近更新" }
+        val statusSpec = remember(
+            thread.status,
+            thread.isCompacting,
+            thread.pendingRequest?.id,
+            thread.pendingRequest?.method,
+            thread.autoResume?.armed,
+        ) {
+            resolveThreadRowStatus(
+                thread = thread,
+                hasUnseenCompletion = false,
+                isSelected = false,
+                isArchived = false,
+            )
+        }
         DslRecentThreadItem(
             id = thread.id,
             title = thread.title.ifBlank { "未命名会话" },
             subtitle = sub,
             relTime = relTime,
             hasWorktree = !thread.worktreePath.isNullOrBlank(),
+            statusSpec = statusSpec,
+            timerStartIso = resolveThreadTimerStartIso(thread.runningStartedAt, thread.updatedAt),
         )
     }
     DslHomeTreeRenderer(

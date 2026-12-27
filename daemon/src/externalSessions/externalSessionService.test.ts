@@ -174,3 +174,81 @@ test("ExternalSessionService 扫描并导入 Claude Code / Codex 会话且同步
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("ExternalSessionService 扫描 Antigravity transcript 时剥离 apsis-context 并过滤 GENERIC 工具输出", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-ext-agy-"));
+  const brainDir = path.join(root, "brain");
+  const convId = "conv-agy-clean-001";
+  const logsDir = path.join(brainDir, convId, ".system_generated", "logs");
+  fs.mkdirSync(logsDir, { recursive: true });
+
+  const nowIso = new Date().toISOString();
+  fs.writeFileSync(
+    path.join(logsDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: nowIso,
+        truncated_fields: ["content"],
+        content:
+          "<USER_REQUEST>\n<apsis-context>\n客户端渲染、页面产物与快捷交互约定（Apsis 移动端）：被 compact 截断没有闭合标签...",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "USER",
+        type: "USER_INPUT",
+        created_at: nowIso,
+        content:
+          "Active Workspaces:\n- /home/hina/project\n<USER_REQUEST>\n<apsis-context>\n客户端渲染、页面产物与快捷交互约定...\n</apsis-context>\n\n继续做实机测试，看看其他地方有没有小漏洞\n</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: nowIso,
+        content: "Created At: 2026-12-28T01:10:33+08:00\nCompleted At: 2026-12-28T01:10:37+08:00\nOK",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        created_at: nowIso,
+        content: "已完成实机巡检并修复 `PreferencesStore.kt`。\n<!--apsis-next: 发布新版本-->",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: nowIso,
+        content: "Created At: 2026-12-28T01:15:59+08:00\nCompleted At: 2026-12-28T01:16:01+08:00\nShowing lines 1-50",
+      }),
+    ].join("\n"),
+  );
+
+  const cfg = makeTempConfig(root);
+  const db = new KeyCodeDatabase(cfg.dbPath);
+  const channels = new ChannelRegistry(cfg, db);
+  const svc = new ExternalSessionService(db, channels, {
+    claudeDir: path.join(root, "none-claude"),
+    codexDir: path.join(root, "none-codex"),
+    agyBrainDirs: [brainDir],
+  });
+
+  try {
+    const list = await svc.listSessions({ source: "agy" });
+    assert.equal(list.length, 1);
+    const item = list[0]!;
+    assert.equal(item.title, "继续做实机测试，看看其他地方有没有小漏洞");
+    assert.equal(item.preview, "已完成实机巡检并修复 PreferencesStore.kt。");
+    assert.equal(item.messageCount, 2);
+    assert.equal(item.cwd, "/home/hina/project");
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

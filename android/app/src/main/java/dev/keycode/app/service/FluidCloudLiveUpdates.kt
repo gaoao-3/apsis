@@ -574,8 +574,8 @@ internal class FluidCloudReducer {
             val liveAction = digest?.liveActionText?.takeIf { it.isNotBlank() }
             val liveChip = digest?.liveChip?.takeIf { it.isNotBlank() }
             val chip = when {
-                running.size > 1 -> "${running.size}运行中"
-                doneCount != null && totalCount != null -> "$doneCount/$totalCount 运行"
+                running.size > 1 -> "${running.size}进行"
+                doneCount != null && totalCount != null -> "$doneCount/$totalCount"
                 liveChip != null -> liveChip
                 else -> inferRunningShortChip(activeStep, digest?.latestReply ?: lead.latestAssistantPreview)
             }.take(7)

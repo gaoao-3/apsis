@@ -116,7 +116,7 @@ enum class ThreadRowPreset(
     ENGINEERING(
         key = "engineering",
         label = "工程全览",
-        subtitle = "两行 + 全部 5 项元信息",
+        subtitle = "两行 + 全部 6 项元信息",
         density = DrawerRowDensity.DETAILED,
         titleMaxLines = 2,
         slots = ThreadRowMetaSlot.ALL_KEYS,

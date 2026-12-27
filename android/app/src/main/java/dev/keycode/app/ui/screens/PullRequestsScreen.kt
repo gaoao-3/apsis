@@ -10,10 +10,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1006,6 +1009,8 @@ fun PullRequestsScreen(
                                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                                             color = emeraldTint,
                                             trackColor = palette.well,
+                                            gapSize = 0.dp,
+                                            drawStopIndicator = {},
                                         )
                                         Row(
                                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1392,51 +1397,58 @@ fun PullRequestsScreen(
                                             } else {
                                                 val lang = remember(file.path) { UnifiedDiffParser.guessLangFromPath(file.path) }
                                                 val notedTargets = fileNotes.mapTo(HashSet()) { it.first }
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .horizontalScroll(rememberScrollState())
-                                                        .padding(bottom = 8.dp),
-                                                ) {
-                                                    parsedLines.take(160).forEach { line ->
-                                                        val lineTarget = if (line.kind != DiffLineKind.HUNK) {
-                                                            formatPrLineNoteTarget(file.path, line.anchorLineNumber, line.kind)
-                                                        } else {
-                                                            null
-                                                        }
-                                                        val hasLineNote = lineTarget != null && lineTarget in notedTargets
-                                                        val lineBg = when {
-                                                            hasLineNote -> violetTint.copy(alpha = if (dark) 0.22f else 0.14f)
-                                                            line.kind == DiffLineKind.ADD -> emeraldTint.copy(alpha = if (dark) 0.14f else 0.10f)
-                                                            line.kind == DiffLineKind.DEL -> coralTint.copy(alpha = if (dark) 0.14f else 0.10f)
-                                                            line.kind == DiffLineKind.HUNK -> palette.accentSoft
-                                                            else -> Color.Transparent
-                                                        }
-                                                        val prefix = when (line.kind) {
-                                                            DiffLineKind.ADD -> "+"
-                                                            DiffLineKind.DEL -> "-"
-                                                            DiffLineKind.HUNK -> ""
-                                                            else -> " "
-                                                        }
-                                                        Row(
+                                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                                    val minDiffWidth = maxWidth
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .horizontalScroll(rememberScrollState()),
+                                                    ) {
+                                                        Column(
                                                             modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .background(lineBg)
-                                                                .then(
-                                                                    if (lineTarget != null) {
-                                                                        Modifier.clickable {
-                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                            draftingNotePath = lineTarget
-                                                                            draftingNoteLinePreview = "${prefix}${line.content}".trim().take(120)
-                                                                            draftingNoteText = ""
-                                                                        }
-                                                                    } else {
-                                                                        Modifier
-                                                                    },
-                                                                )
-                                                                .padding(horizontal = 8.dp, vertical = 1.5.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                .width(IntrinsicSize.Max)
+                                                                .defaultMinSize(minWidth = minDiffWidth)
+                                                                .padding(bottom = 8.dp),
                                                         ) {
+                                                            parsedLines.take(160).forEach { line ->
+                                                                val lineTarget = if (line.kind != DiffLineKind.HUNK) {
+                                                                    formatPrLineNoteTarget(file.path, line.anchorLineNumber, line.kind)
+                                                                } else {
+                                                                    null
+                                                                }
+                                                                val hasLineNote = lineTarget != null && lineTarget in notedTargets
+                                                                val lineBg = when {
+                                                                    hasLineNote -> violetTint.copy(alpha = if (dark) 0.22f else 0.14f)
+                                                                    line.kind == DiffLineKind.ADD -> emeraldTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                                    line.kind == DiffLineKind.DEL -> coralTint.copy(alpha = if (dark) 0.14f else 0.10f)
+                                                                    line.kind == DiffLineKind.HUNK -> palette.accentSoft
+                                                                    else -> Color.Transparent
+                                                                }
+                                                                val prefix = when (line.kind) {
+                                                                    DiffLineKind.ADD -> "+"
+                                                                    DiffLineKind.DEL -> "-"
+                                                                    DiffLineKind.HUNK -> ""
+                                                                    else -> " "
+                                                                }
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .background(lineBg)
+                                                                        .then(
+                                                                            if (lineTarget != null) {
+                                                                                Modifier.clickable {
+                                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                                    draftingNotePath = lineTarget
+                                                                                    draftingNoteLinePreview = "${prefix}${line.content}".trim().take(120)
+                                                                                    draftingNoteText = ""
+                                                                                }
+                                                                            } else {
+                                                                                Modifier
+                                                                            },
+                                                                        )
+                                                                        .padding(horizontal = 8.dp, vertical = 1.5.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
                                                             val rendered = if (line.kind == DiffLineKind.HUNK) {
                                                                 androidx.compose.ui.text.AnnotatedString(line.content)
                                                             } else {
@@ -1468,6 +1480,8 @@ fun PullRequestsScreen(
                                                             )
                                                         }
                                                     }
+                                                }
+                                                }
                                                 }
                                             }
                                         }

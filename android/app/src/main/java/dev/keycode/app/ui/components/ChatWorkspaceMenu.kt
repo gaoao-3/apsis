@@ -276,7 +276,6 @@ fun ChatWorkspaceExtensionOverlay(
                 ),
                 WorkspaceMenuTileSpec(
                     title = "Git",
-                    badge = shortBranch?.take(8),
                     iconRes = R.drawable.ic_kc_git_branch,
                     onClick = { onDismiss(); onOpenGit() },
                 ),

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
+import { normalizeHubUserInputText } from "../agyHub/HubTrajectoryReducer.ts";
 import type { ExternalUsageLedgerRowInput, KeyCodeDatabase } from "../db.ts";
 import type { ThreadSummary } from "../types.ts";
 
@@ -92,15 +93,45 @@ function extractTextContent(content: unknown): string {
 }
 
 function cleanSnippet(text: string, maxLen: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= maxLen) return oneLine;
-  return `${oneLine.slice(0, maxLen - 1)}…`;
+  const cleaned = text
+    .replace(/<!--\s*apsis-[a-z0-9_-]+:[\s\S]*?-->/gi, " ")
+    .replace(/\[([^\]]+)\]\((?:file|https?|apsis):\/\/[^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1)}…`;
+}
+
+function sanitizeAgyTranscriptUserText(rawContent: string): string {
+  const userReqMatch = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+  let text = (userReqMatch?.[1] ?? rawContent)
+    .replace(/^\s*<USER_REQUEST>\s*/i, "")
+    .replace(/\s*<\/USER_REQUEST>\s*$/i, "")
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gi, "")
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/gi, "")
+    .trim();
+  text = normalizeHubUserInputText(text).trim();
+  // compact transcript.jsonl 会截断超长首条消息导致 </apsis-context> 或 "---\n用户最新指令：" 丢失
+  if (text.includes("<apsis-context>")) {
+    text = text.replace(/\s*<apsis-context>[\s\S]*$/i, "").trim();
+  }
+  if (text.startsWith("以下是此前对话摘要（由 Antigravity Hub 会话整理）：")) {
+    text = "";
+  }
+  return text;
 }
 
 function isUsefulUserPrompt(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  if (t.startsWith("<SYSTEM_MESSAGE>") || t.startsWith("<CONTEXT_SUMMARY>")) return false;
+  if (
+    t.startsWith("<SYSTEM_MESSAGE>") ||
+    t.startsWith("<CONTEXT_SUMMARY>") ||
+    t === "[历史对话摘要]"
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -369,12 +400,12 @@ export function parseAgyTranscriptJsonl(
         const wsMatch = content.match(/Active Workspaces:\s*\n-\s*(\/[^\n]+)/);
         if (wsMatch?.[1]) cwd = wsMatch[1].trim();
       }
-      const userReqMatch = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
-      const clean = (userReqMatch?.[1] ?? content).trim();
+      const clean = sanitizeAgyTranscriptUserText(content);
       if (isUsefulUserPrompt(clean)) {
         messages.push({ role: "user", text: clean, createdAt: ts });
       }
-    } else if (type === "PLANNER_RESPONSE" || rec.source === "MODEL") {
+    } else if (type === "PLANNER_RESPONSE" || (!type && rec.source === "MODEL")) {
+      // 跳过工具执行输出（type === "GENERIC" 等）与空回复，避免把 "Created At: ... OK" 当作助手消息
       messages.push({ role: "assistant", text: content, createdAt: ts, modelId });
     }
   }
@@ -749,14 +780,21 @@ export class ExternalSessionService {
     if (!raw) return null;
     const parsed = parseAgyTranscriptJsonl(raw, externalId, st.mtime.toISOString());
     if (parsed.messages.length === 0) return null;
-    const firstUser = parsed.messages.find((m) => m.role === "user");
+    const firstUser = parsed.messages.find((m) => m.role === "user" && isUsefulUserPrompt(m.text));
     const lastMsg = parsed.messages[parsed.messages.length - 1]!;
     const imported = this.db.findThreadByExternalSession("agy", externalId);
+    const importedTitle = imported?.title?.trim();
+    const resolvedTitle =
+      importedTitle && importedTitle !== "新会话"
+        ? importedTitle
+        : firstUser
+          ? cleanSnippet(firstUser.text, 56)
+          : `Antigravity ${externalId.slice(0, 8)}`;
     return {
       externalId,
       source: "agy",
       engine: "agy",
-      title: firstUser ? cleanSnippet(firstUser.text, 56) : `Antigravity ${externalId.slice(0, 8)}`,
+      title: resolvedTitle,
       preview: cleanSnippet(lastMsg.text, 96),
       cwd: parsed.cwd || os.homedir(),
       modelId: parsed.modelId,

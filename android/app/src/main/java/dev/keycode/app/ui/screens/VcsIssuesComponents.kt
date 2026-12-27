@@ -606,9 +606,10 @@ private fun IssueInboxCard(
             overflow = TextOverflow.Ellipsis,
         )
 
-        if (issue.bodyPreview.isNotBlank()) {
+        val cleanPreview = remember(issue.bodyPreview) { sanitizeIssuePreviewText(issue.bodyPreview) }
+        if (cleanPreview.isNotBlank()) {
             Text(
-                text = issue.bodyPreview,
+                text = cleanPreview,
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
                 color = palette.mutedText,
                 maxLines = 2,
@@ -1170,4 +1171,23 @@ private fun VcsCompactPill(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )
+}
+
+/** 清理 Issue 列表卡片摘要里的原始 Markdown 标题、任务复选框、反引号与链接噪声。 */
+internal fun sanitizeIssuePreviewText(raw: String): String {
+    if (raw.isBlank()) return ""
+    return raw
+        .replace(Regex("""```[\s\S]*?```"""), " ")
+        .replace(Regex("""<!--[\s\S]*?-->"""), " ")
+        .replace(Regex("""!\[[^\]]*]\([^)]*\)"""), " ")
+        .replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1")
+        .replace(Regex("""(?m)^\s*#{1,6}\s+"""), "")
+        .replace(Regex("""(?m)^\s*[-*+]\s+\[[ xX]]\s*"""), "")
+        .replace(Regex("""(?m)^\s*[-*+>]\s+"""), "")
+        .replace(Regex("""\s+#{1,6}\s+"""), " ")
+        .replace(Regex("""\s+-\s+\[[ xX]]\s*"""), " ")
+        .replace("`", "")
+        .replace(Regex("""\*\*|__"""), "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
 }

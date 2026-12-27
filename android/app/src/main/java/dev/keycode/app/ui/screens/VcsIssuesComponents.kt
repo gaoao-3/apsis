@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -581,10 +583,12 @@ internal fun VcsIssueDetailPane(
     errorMsg: String?,
     postingComment: Boolean,
     sendingToAgent: Boolean,
+    togglingState: Boolean = false,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPostComment: (String, onCleared: () -> Unit) -> Unit,
     onHandOffToAgent: (IssueDetailResponse, useWorktree: Boolean, branchName: String) -> Unit,
+    onToggleIssueState: ((targetState: String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
@@ -592,9 +596,11 @@ internal fun VcsIssueDetailPane(
     val context = LocalContext.current
     val codeFont = LocalCodeFontFamily.current
     val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
+    val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
 
     var commentDraft by remember(activeIssue.projectId, activeIssue.number) { mutableStateOf("") }
     var useWorktree by remember(activeIssue.projectId, activeIssue.number) { mutableStateOf(true) }
+    var confirmCloseDialog by remember(activeIssue.projectId, activeIssue.number) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         // Detail Top Bar
@@ -722,6 +728,58 @@ internal fun VcsIssueDetailPane(
                                         color = palette.mutedText,
                                     )
                                 }
+                                if (onToggleIssueState != null) {
+                                    val actionTint = if (isOpen) coralTint else emeraldTint
+                                    Text(
+                                        text = when {
+                                            togglingState -> "处理中…"
+                                            isOpen -> "关闭 Issue"
+                                            else -> "重新打开"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = actionTint,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(actionTint.copy(alpha = if (dark) 0.14f else 0.10f))
+                                            .border(0.7.dp, actionTint.copy(alpha = 0.4f), CircleShape)
+                                            .clickable(enabled = !togglingState) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (isOpen) {
+                                                    confirmCloseDialog = true
+                                                } else {
+                                                    onToggleIssueState("open")
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                            if (confirmCloseDialog) {
+                                AlertDialog(
+                                    onDismissRequest = { confirmCloseDialog = false },
+                                    title = { Text("关闭 Issue #${issue.number}") },
+                                    text = {
+                                        Text(
+                                            text = "确认将「${issue.title}」在 ${formatVcsProviderLabel(detailResp.provider)} 上标记为已关闭？后续随时可以重新打开。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.secondaryText,
+                                        )
+                                    },
+                                    confirmButton = {
+                                        Button(
+                                            onClick = {
+                                                confirmCloseDialog = false
+                                                onToggleIssueState?.invoke("closed")
+                                            },
+                                        ) { Text("确认关闭") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { confirmCloseDialog = false }) { Text("取消") }
+                                    },
+                                )
                             }
                             Text(
                                 text = issue.title,

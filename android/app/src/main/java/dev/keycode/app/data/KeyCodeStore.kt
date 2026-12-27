@@ -810,9 +810,17 @@ class KeyCodeStore(private val appContext: Context) {
     private val threadDraftsLock = Any()
     private val threadDrafts = LinkedHashMap<String, String>()
     private var draftPersistJob: Job? = null
+    private val _draftExternalRevision = MutableStateFlow(0L)
+    val draftExternalRevision: StateFlow<Long> = _draftExternalRevision
 
     fun getThreadDraft(threadId: String): String =
         synchronized(threadDraftsLock) { threadDrafts[threadId].orEmpty() }
+
+    /** Wave P8-3: 从外部页面（如工作区文件/Grep 引用）写入草稿并主动通知聊天输入框刷新。 */
+    fun injectThreadDraft(threadId: String, text: String) {
+        saveThreadDraft(threadId, text, immediatePersist = true)
+        _draftExternalRevision.value = _draftExternalRevision.value + 1L
+    }
 
     fun saveThreadDraft(threadId: String, text: String, immediatePersist: Boolean = false) {
         if (threadId.isBlank()) return

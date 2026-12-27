@@ -22,10 +22,14 @@ import type {
   VcsIssueCommentItem,
   VcsIssueDetailResult,
   VcsIssueItem,
+  VcsIssueStateTarget,
   VcsPostCommentResult,
+  VcsPrReviewEvent,
   VcsProviderAdapter,
   VcsRepoIssuesResult,
+  VcsSubmitPrReviewResult,
   VcsThreadOverviewResponse,
+  VcsUpdateIssueStateResult,
 } from "./vcsAdapterTypes.ts";
 
 export type VcsFetchFn = typeof fetch;
@@ -607,6 +611,61 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
         createdAt: String(created.created_at ?? now),
         bodyPreview: String(created.description ?? cleanBody).slice(0, 220),
       },
+    };
+  }
+
+  async submitPrReview(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    event: VcsPrReviewEvent,
+    body?: string,
+  ): Promise<VcsSubmitPrReviewResult> {
+    const cleanBody = (body ?? "").trim();
+    if (event !== "approve" && !cleanBody) {
+      throw new Error("请求修改或评论时请填写审阅意见");
+    }
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    if (event === "approve") {
+      await this.requestJson<Record<string, unknown>>(
+        ctx,
+        `/projects/${encodedProject}/merge_requests/${prNumber}/approve`,
+        { method: "POST" },
+      );
+      if (cleanBody) {
+        await this.postPrComment(ctx, prNumber, cleanBody);
+      }
+      return { ok: true, event, message: `MR !${prNumber} 已批准通过` };
+    }
+    const noteBody = event === "request_changes" ? `⚠️ **请求修改**\n\n${cleanBody}` : cleanBody;
+    await this.postPrComment(ctx, prNumber, noteBody);
+    return {
+      ok: true,
+      event,
+      message: event === "request_changes" ? `MR !${prNumber} 已提交修改请求` : `MR !${prNumber} 已发表审阅评论`,
+    };
+  }
+
+  async updateIssueState(
+    ctx: VcsAdapterContext,
+    issueNumber: number,
+    state: VcsIssueStateTarget,
+  ): Promise<VcsUpdateIssueStateResult> {
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const updated = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/issues/${issueNumber}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ state_event: state === "closed" ? "close" : "reopen" }),
+      },
+    );
+    const nextState = String(updated.state ?? (state === "closed" ? "closed" : "opened")).toLowerCase() === "closed"
+      ? "CLOSED"
+      : "OPEN";
+    return {
+      ok: true,
+      state: nextState,
+      message: nextState === "CLOSED" ? `Issue #${issueNumber} 已关闭` : `Issue #${issueNumber} 已重新打开`,
     };
   }
 }

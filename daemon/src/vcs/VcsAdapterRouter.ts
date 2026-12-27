@@ -52,13 +52,16 @@ export function createGitHubVcsAdapter(
     | "getIssueDetail"
     | "postIssueComment"
   > &
-    Partial<Pick<GitHubService, "createIssue">>,
+    Partial<Pick<GitHubService, "createIssue" | "submitPrReview" | "updateIssueState">>,
 ): VcsProviderAdapter {
   return {
     providerId: "github",
     getOverview: async (ctx) => ({ ...(await github.getOverview(ctx.cwd)), provider: "github" }),
     createPr: (ctx, input) => github.createPr(ctx.cwd, input),
     postPrComment: (ctx, prNumber, body) => github.postPrComment(ctx.cwd, prNumber, body),
+    submitPrReview: github.submitPrReview
+      ? (ctx, prNumber, event, body) => github.submitPrReview!(ctx.cwd, prNumber, event, body)
+      : undefined,
     getRunFailedLog: (ctx, runId) => github.getRunFailedLog(ctx.cwd, runId),
     listPullRequestsForRepo: (ctx, state, limit) => github.listPullRequestsForRepo(ctx.cwd, state, limit),
     getPullRequestFiles: (ctx, prNumber) => github.getPullRequestFiles(ctx.cwd, prNumber),
@@ -67,6 +70,9 @@ export function createGitHubVcsAdapter(
     getIssueDetail: (ctx, issueNumber) => github.getIssueDetail(ctx.cwd, issueNumber),
     postIssueComment: (ctx, issueNumber, body) => github.postIssueComment(ctx.cwd, issueNumber, body),
     createIssue: github.createIssue ? (ctx, input) => github.createIssue!(ctx.cwd, input) : undefined,
+    updateIssueState: github.updateIssueState
+      ? (ctx, issueNumber, state) => github.updateIssueState!(ctx.cwd, issueNumber, state)
+      : undefined,
   };
 }
 

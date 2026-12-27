@@ -1816,6 +1816,20 @@ data class CreateIssueResponse(
 )
 
 @Serializable
+data class PrReviewSubmitResponse(
+    val ok: Boolean = true,
+    val event: String = "comment",
+    val message: String = "",
+)
+
+@Serializable
+data class IssueStateUpdateResponse(
+    val ok: Boolean = true,
+    val state: String = "OPEN",
+    val message: String = "",
+)
+
+@Serializable
 data class CloneProjectResponse(
     val project: ProjectRecord,
     val clonedPath: String = "",

@@ -5094,6 +5094,32 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  app.post("/api/vcs/pulls/:projectId/:number/review", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { event?: string; body?: string };
+    const rawEvent = typeof body.event === "string" ? body.event.trim().toLowerCase() : "comment";
+    const event =
+      rawEvent === "approve"
+        ? "approve"
+        : rawEvent === "request_changes"
+          ? "request_changes"
+          : rawEvent === "comment"
+            ? "comment"
+            : null;
+    if (!event) return c.json({ error: "非法的审阅动作（支持 approve / request_changes / comment）" }, 400);
+    try {
+      const res = await ctx.pullRequests.submitPullRequestReview(projectId, prNumber, event, body.body ?? "");
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "提交 PR 审阅失败" }, 400);
+    }
+  });
+
   // --- Wave P3: Cross-Platform Issue Inbox & Comment Loop ---
 
   app.get("/api/vcs/issues", async (c) => {
@@ -5143,6 +5169,25 @@ export function createApiRouter(ctx: AppContext): Hono {
       return c.json(detail);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "读取 Issue 详情失败" }, 400);
+    }
+  });
+
+  app.patch("/api/vcs/issues/:projectId/:number", async (c) => {
+    if (!ctx.issues) return c.json({ error: "Issue 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const issueNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      return c.json({ error: "非法的 Issue 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { state?: string };
+    const rawState = typeof body.state === "string" ? body.state.trim().toLowerCase() : "";
+    const state = rawState === "closed" ? "closed" : rawState === "open" ? "open" : null;
+    if (!state) return c.json({ error: "非法的 Issue 状态（支持 open / closed）" }, 400);
+    try {
+      const res = await ctx.issues.updateIssueState(projectId, issueNumber, state);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "更新 Issue 状态失败" }, 400);
     }
   });
 

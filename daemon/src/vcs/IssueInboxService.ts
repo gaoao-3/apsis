@@ -6,7 +6,9 @@ import type {
   VcsCreateIssueInput,
   VcsIssueCommentItem,
   VcsIssueItem,
+  VcsIssueStateTarget,
   VcsPostCommentResult,
+  VcsUpdateIssueStateResult,
 } from "./vcsAdapterTypes.ts";
 import type { VcsProviderId } from "./VcsProvidersService.ts";
 
@@ -246,5 +248,22 @@ export class IssueInboxService {
       repo: match.ctx.remote.repoPath,
       issue: res.issue,
     };
+  }
+
+  async updateIssueState(
+    projectId: string,
+    issueNumber: number,
+    state: VcsIssueStateTarget,
+  ): Promise<VcsUpdateIssueStateResult> {
+    const project = this.db.getProject(projectId);
+    if (!project) throw new Error("项目不存在");
+    const match = await this.router.resolveForDirectory(project.rootPath);
+    if (!match.ok) throw new Error(match.reason);
+    if (!match.adapter.updateIssueState) {
+      throw new Error(`${match.providerId} 暂不支持切换 Issue 状态`);
+    }
+    const res = await match.adapter.updateIssueState(match.ctx, issueNumber, state);
+    this.invalidateCache();
+    return res;
   }
 }

@@ -7,8 +7,12 @@ import type {
   VcsIssueCommentItem,
   VcsIssueDetailResult,
   VcsIssueItem,
+  VcsIssueStateTarget,
   VcsPostCommentResult,
+  VcsPrReviewEvent,
   VcsRepoIssuesResult,
+  VcsSubmitPrReviewResult,
+  VcsUpdateIssueStateResult,
 } from "../vcs/vcsAdapterTypes.ts";
 
 const execFileAsync = promisify(execFile);
@@ -965,6 +969,62 @@ export class GitHubService {
           createdAt: now,
           bodyPreview: cleanBody.slice(0, 220),
         },
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P8-1: 对 GitHub PR 提交正式审阅决策（Approve / Request Changes / Comment）。 */
+  async submitPrReview(
+    cwd: string,
+    prNumber: number,
+    event: VcsPrReviewEvent,
+    body?: string,
+  ): Promise<VcsSubmitPrReviewResult> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      throw new Error("非法的 PR 编号");
+    }
+    const cleanBody = (body ?? "").trim();
+    if (event !== "approve" && !cleanBody) {
+      throw new Error("请求修改或评论时请填写审阅意见");
+    }
+    const flag =
+      event === "approve"
+        ? "--approve"
+        : event === "request_changes"
+          ? "--request-changes"
+          : "--comment";
+    const args = ["pr", "review", String(prNumber), flag];
+    if (cleanBody) {
+      args.push("--body", cleanBody);
+    }
+    try {
+      await this.exec("gh", args, { cwd, timeout: 22_000 });
+      const label =
+        event === "approve" ? "已批准通过" : event === "request_changes" ? "已提交修改请求" : "已发表审阅评论";
+      return { ok: true, event, message: `PR #${prNumber} ${label}` };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  /** Wave P8-2: 关闭或重新打开 GitHub Issue。 */
+  async updateIssueState(
+    cwd: string,
+    issueNumber: number,
+    state: VcsIssueStateTarget,
+  ): Promise<VcsUpdateIssueStateResult> {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error("非法的 Issue 编号");
+    }
+    const sub = state === "closed" ? "close" : "reopen";
+    try {
+      await this.exec("gh", ["issue", sub, String(issueNumber)], { cwd, timeout: 18_000 });
+      return {
+        ok: true,
+        state: state === "closed" ? "CLOSED" : "OPEN",
+        message: state === "closed" ? `Issue #${issueNumber} 已关闭` : `Issue #${issueNumber} 已重新打开`,
       };
     } catch (err) {
       throw new Error(friendlyGhError(err));

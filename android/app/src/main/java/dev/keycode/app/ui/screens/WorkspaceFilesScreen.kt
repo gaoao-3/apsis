@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -98,6 +99,27 @@ private enum class WorkspaceFilesMode(val label: String) {
     GREP_CODE("搜代码"),
 }
 
+/**
+ * Wave P8-3：将工作区文件路径或 Grep 命中代码行无损拼接到当前会话输入框草稿中。
+ */
+internal fun buildFileReferenceDraft(
+    existingDraft: String,
+    relativePath: String,
+    lineNumber: Int? = null,
+    snippet: String? = null,
+): String {
+    val cleanPath = relativePath.trim().removePrefix("/")
+    val ref = if (lineNumber != null && lineNumber > 0) "@$cleanPath:L$lineNumber" else "@$cleanPath"
+    val cleanSnippet = snippet?.trim()?.takeIf { it.isNotEmpty() }?.take(140)
+    val addition = if (cleanSnippet != null) "$ref (`$cleanSnippet`)" else ref
+    val prev = existingDraft.trimEnd()
+    return when {
+        prev.isEmpty() -> "$addition "
+        prev.endsWith("\n") -> "$prev$addition "
+        else -> "$prev\n$addition "
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceFilesScreen(
@@ -118,6 +140,19 @@ fun WorkspaceFilesScreen(
     var currentPath by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var preview by remember { mutableStateOf<FilePreviewResponse?>(null) }
+
+    fun quoteFileToChat(relativePath: String, lineNumber: Int? = null, snippet: String? = null) {
+        val nextDraft = buildFileReferenceDraft(
+            existingDraft = store.getThreadDraft(threadId),
+            relativePath = relativePath,
+            lineNumber = lineNumber,
+            snippet = snippet,
+        )
+        store.injectThreadDraft(threadId, nextDraft)
+        val badge = if (lineNumber != null && lineNumber > 0) "@$relativePath:L$lineNumber" else "@$relativePath"
+        Toast.makeText(context, "已引用到对话输入框：$badge", Toast.LENGTH_SHORT).show()
+        onBack()
+    }
     var previewHighlightLine by remember { mutableStateOf<Int?>(null) }
     var editingPreviewFile by remember { mutableStateOf<FilePreviewResponse?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -353,6 +388,11 @@ fun WorkspaceFilesScreen(
                         if (preview != null) {
                             val curPreview = preview!!
                             IconButton(
+                                onClick = { quoteFileToChat(curPreview.relativePath, previewHighlightLine) },
+                            ) {
+                                Icon(Icons.Rounded.AddComment, contentDescription = "引用到对话", tint = palette.accent)
+                            }
+                            IconButton(
                                 enabled = !downloadingFile,
                                 onClick = { savePreviewFileToDownloads(curPreview) },
                             ) {
@@ -434,6 +474,27 @@ fun WorkspaceFilesScreen(
                     )
                     val curPreview = preview
                     if (curPreview != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.accentSoft)
+                                .clickable { quoteFileToChat(curPreview.relativePath, previewHighlightLine) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddComment,
+                                contentDescription = "引用到对话",
+                                tint = palette.accent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "引用",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                            )
+                        }
                         if (onJumpToDiff != null && curPreview.relativePath in modifiedPaths) {
                             Row(
                                 modifier = Modifier
@@ -577,6 +638,7 @@ fun WorkspaceFilesScreen(
                                     error = codeSearchError,
                                     resp = codeSearchResp,
                                     onOpenMatch = { hit -> openFile(hit.relativePath, highlightLine = hit.line) },
+                                    onQuoteMatch = { hit -> quoteFileToChat(hit.relativePath, hit.line, hit.lineText) },
                                     modifier = tabBodyMod,
                                 )
                             }
@@ -1009,6 +1071,7 @@ private fun WorkspaceGrepCodeTabContent(
     error: String?,
     resp: CodeSearchResponse?,
     onOpenMatch: (CodeSearchMatch) -> Unit,
+    onQuoteMatch: (CodeSearchMatch) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1074,6 +1137,7 @@ private fun WorkspaceGrepCodeTabContent(
                             relativePath = relPath,
                             hits = hits,
                             onClickMatch = onOpenMatch,
+                            onQuoteMatch = onQuoteMatch,
                         )
                     }
                 }
@@ -1087,6 +1151,7 @@ private fun GrepFileResultCard(
     relativePath: String,
     hits: List<CodeSearchMatch>,
     onClickMatch: (CodeSearchMatch) -> Unit,
+    onQuoteMatch: (CodeSearchMatch) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val codeFont = LocalCodeFontFamily.current
@@ -1178,6 +1243,17 @@ private fun GrepFileResultCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                    onClick = { onQuoteMatch(hit) },
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddComment,
+                        contentDescription = "引用该行到对话",
+                        tint = palette.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

@@ -69,6 +69,22 @@ export interface VcsCreateIssueResult {
   readonly issue: VcsIssueItem;
 }
 
+export type VcsPrReviewEvent = "approve" | "request_changes" | "comment";
+
+export interface VcsSubmitPrReviewResult {
+  readonly ok: boolean;
+  readonly event: VcsPrReviewEvent;
+  readonly message: string;
+}
+
+export type VcsIssueStateTarget = "open" | "closed";
+
+export interface VcsUpdateIssueStateResult {
+  readonly ok: boolean;
+  readonly state: "OPEN" | "CLOSED";
+  readonly message: string;
+}
+
 export interface VcsCreatePrInput {
   readonly title?: string;
   readonly body?: string;
@@ -95,6 +111,12 @@ export interface VcsProviderAdapter {
   getOverview?(ctx: VcsAdapterContext): Promise<VcsThreadOverviewResponse>;
   createPr?(ctx: VcsAdapterContext, input: VcsCreatePrInput): Promise<GitHubCreatePrResult>;
   postPrComment?(ctx: VcsAdapterContext, prNumber: number, body: string): Promise<VcsPostCommentResult>;
+  submitPrReview?(
+    ctx: VcsAdapterContext,
+    prNumber: number,
+    event: VcsPrReviewEvent,
+    body?: string,
+  ): Promise<VcsSubmitPrReviewResult>;
   getRunFailedLog?(ctx: VcsAdapterContext, runId: number): Promise<GitHubRunFailedLogResponse>;
   listPullRequestsForRepo(
     ctx: VcsAdapterContext,
@@ -115,4 +137,9 @@ export interface VcsProviderAdapter {
   getIssueDetail(ctx: VcsAdapterContext, issueNumber: number): Promise<VcsIssueDetailResult>;
   postIssueComment(ctx: VcsAdapterContext, issueNumber: number, body: string): Promise<VcsPostCommentResult>;
   createIssue?(ctx: VcsAdapterContext, input: VcsCreateIssueInput): Promise<VcsCreateIssueResult>;
+  updateIssueState?(
+    ctx: VcsAdapterContext,
+    issueNumber: number,
+    state: VcsIssueStateTarget,
+  ): Promise<VcsUpdateIssueStateResult>;
 }

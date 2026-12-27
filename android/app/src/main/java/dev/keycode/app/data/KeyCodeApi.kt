@@ -2400,6 +2400,44 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun updateProjectIssueState(
+        creds: ConnectionCredentials,
+        projectId: String,
+        issueNumber: Int,
+        state: String,
+    ): IssueStateUpdateResponse {
+        val payload = buildJsonObject {
+            put("state", JsonPrimitive(state.trim().lowercase()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PATCH",
+            "/api/vcs/issues/${enc(projectId)}/$issueNumber",
+            payload.toString(),
+        )
+    }
+
+    suspend fun submitPullRequestReview(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+        event: String,
+        body: String = "",
+    ): PrReviewSubmitResponse {
+        val payload = buildJsonObject {
+            put("event", JsonPrimitive(event.trim().lowercase()))
+            if (body.isNotBlank()) put("body", JsonPrimitive(body.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/vcs/pulls/${enc(projectId)}/$prNumber/review",
+            payload.toString(),
+        )
+    }
+
     suspend fun postPullRequestComment(
         creds: ConnectionCredentials,
         projectId: String,

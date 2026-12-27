@@ -377,6 +377,19 @@ fun ChatScreen(
             }
         }
     }
+    // Wave P8-3: 接收来自工作区文件/Grep 引用回填到当前会话输入框的外部草稿更新
+    var lastExternalDraftRev by remember(threadId) { mutableLongStateOf(store.draftExternalRevision.value) }
+    LaunchedEffect(threadId) {
+        store.draftExternalRevision.collect { rev ->
+            if (rev > lastExternalDraftRev) {
+                lastExternalDraftRev = rev
+                val latest = store.getThreadDraft(threadId)
+                if (latest != inputText.value) {
+                    inputText.value = latest
+                }
+            }
+        }
+    }
     // 严格在 snapshotFlow 中观测草稿变更并防抖落盘，绝不在 ChatScreen 组合期直接读取 inputText.value（避免每敲一字重组全页）
     LaunchedEffect(threadId) {
         snapshotFlow { inputText.value }

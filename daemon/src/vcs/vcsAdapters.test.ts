@@ -399,3 +399,71 @@ test("GitLab and Forgejo adapters support createIssue", async () => {
   assert.equal(fjCreated.issue.number, 15);
   assert.equal(fjCreated.issue.url, "https://codeberg.org/hina/demo/issues/15");
 });
+
+test("GitLab and Forgejo adapters support submitPrReview and updateIssueState", async () => {
+  const glCalls: string[] = [];
+  const glFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    glCalls.push(`${method} ${url}`);
+    if (url.endsWith("/merge_requests/19/approve") && method === "POST") {
+      return jsonResponse({ approved: true });
+    }
+    if (url.endsWith("/merge_requests/19/notes") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return jsonResponse({ id: 901, body: payload.body, author: { username: "hina" }, created_at: "2026-12-27T15:35:00Z" });
+    }
+    if (url.endsWith("/issues/42") && method === "PUT") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return jsonResponse({ iid: 42, state: payload.state_event === "close" ? "closed" : "opened" });
+    }
+    throw new Error(`Unexpected GL P8 URL: ${method} ${url}`);
+  };
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+  });
+  const glCtx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+
+  const glApproved = await gl.submitPrReview(glCtx, 19, "approve", "Ship it!");
+  assert.equal(glApproved.ok, true);
+  assert.equal(glApproved.event, "approve");
+  assert.equal(glCalls.length, 2);
+
+  const glClosed = await gl.updateIssueState(glCtx, 42, "closed");
+  assert.equal(glClosed.ok, true);
+  assert.equal(glClosed.state, "CLOSED");
+
+  const glReopened = await gl.updateIssueState(glCtx, 42, "open");
+  assert.equal(glReopened.state, "OPEN");
+
+  const fjFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/repos/hina/demo/pulls/11/reviews") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(payload.event, "REQUEST_CHANGES");
+      assert.equal(payload.body, "Please add unit tests");
+      return jsonResponse({ id: 55, state: "REQUEST_CHANGES" });
+    }
+    if (url.endsWith("/repos/hina/demo/issues/15") && method === "PATCH") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return jsonResponse({ number: 15, state: payload.state });
+    }
+    throw new Error(`Unexpected FJ P8 URL: ${method} ${url}`);
+  };
+  const fj = new ForgejoVcsAdapter({
+    resolveToken: () => "fj-tok",
+    resolveHost: () => "https://codeberg.org",
+    fetchFn: fjFetch,
+  });
+  const fjCtx = { cwd: "/tmp/fj", remote: parseGitRemoteUrl("https://codeberg.org/hina/demo.git")! };
+
+  const fjReq = await fj.submitPrReview(fjCtx, 11, "request_changes", "Please add unit tests");
+  assert.equal(fjReq.ok, true);
+  assert.equal(fjReq.event, "request_changes");
+
+  const fjClosed = await fj.updateIssueState(fjCtx, 15, "closed");
+  assert.equal(fjClosed.state, "CLOSED");
+});

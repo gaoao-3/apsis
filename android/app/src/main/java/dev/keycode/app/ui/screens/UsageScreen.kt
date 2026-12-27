@@ -203,7 +203,7 @@ internal fun computeUsagePeriodRecap(
             ?.let { dev.keycode.app.ui.components.formatCleanModelName(null, it) },
         topModelSharePercent = topSharePct,
         cacheSavedUsd = stats.cacheSavedUsd,
-        cacheHitRatePercent = (stats.overallCacheHitRate * 100.0).roundToInt().coerceIn(0, 100),
+        cacheHitRatePercent = stats.overallCacheHitRate.coerceIn(0.0, 100.0).roundToInt(),
     )
 }
 

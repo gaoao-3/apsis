@@ -35,7 +35,7 @@ class WaveP2HelpersTest {
             totalProcessed = 2_900_000L,
             totalCostUsd = 7.75,
             cacheSavedUsd = 3.12,
-            overallCacheHitRate = 0.72,
+            overallCacheHitRate = 72.0,
             activeDays = 2,
             avgDailyTokens = 1_450_000L,
             daily = daily,

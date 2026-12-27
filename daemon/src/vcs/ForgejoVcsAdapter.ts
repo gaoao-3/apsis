@@ -345,7 +345,7 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
       const conclusion =
         state === "success" ? "success" : state === "failure" || state === "error" ? "failure" : "";
       return {
-        id: Number(st.id ?? idx + 1),
+        databaseId: Number(st.id ?? idx + 1),
         displayTitle: String(st.description ?? st.context ?? "Status Check"),
         workflowName: String(st.context ?? "Forgejo CI"),
         headBranch: refForStatus,

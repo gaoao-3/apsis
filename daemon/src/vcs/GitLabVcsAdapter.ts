@@ -388,7 +388,7 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
           : "completed";
       const id = Number(p.id ?? 0);
       return {
-        id,
+        databaseId: id,
         displayTitle: `Pipeline #${id}`,
         workflowName: "GitLab CI",
         headBranch: String(p.ref ?? ""),

@@ -11,7 +11,7 @@ test("MessageQueueService.update edits queued text and delivery mode in place an
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-qedit-"));
   const db = new KeyCodeDatabase(path.join(dir, "db.sqlite"));
   try {
-    const thread = db.createThread({ title: "Queue Edit Test", cwd: dir, engine: "pi" });
+    const thread = db.createThread({ projectId: null, title: "Queue Edit Test", cwd: dir, engine: "pi" });
     db.updateThread(thread.id, { status: "running" });
 
     const queueEvents: unknown[] = [];

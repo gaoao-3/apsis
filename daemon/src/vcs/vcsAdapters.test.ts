@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ForgejoVcsAdapter } from "./ForgejoVcsAdapter.ts";
-import { GitLabVcsAdapter } from "./GitLabVcsAdapter.ts";
+import { GitLabVcsAdapter, type VcsFetchFn } from "./GitLabVcsAdapter.ts";
 import { parseGitRemoteUrl } from "./remoteUrlParser.ts";
 
 function jsonResponse(payload: unknown, status = 200): Response {

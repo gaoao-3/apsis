@@ -104,6 +104,21 @@ enum class PullRequestQuickFilter(val label: String) {
     DRAFT("草稿"),
 }
 
+enum class PrReviewFileFilter(val label: String) {
+    ALL("全部"),
+    UNVIEWED("未阅"),
+    STALE("新提交"),
+}
+
+internal fun filterPrReviewFiles(
+    files: List<PullRequestReviewFileItem>,
+    filter: PrReviewFileFilter,
+): List<PullRequestReviewFileItem> = when (filter) {
+    PrReviewFileFilter.ALL -> files
+    PrReviewFileFilter.UNVIEWED -> files.filter { !it.viewed || it.staleSinceViewed }
+    PrReviewFileFilter.STALE -> files.filter { it.staleSinceViewed }
+}
+
 internal fun filterPullRequestInboxItems(
     pulls: List<PullRequestInboxItem>,
     projectId: String?,
@@ -178,6 +193,7 @@ fun PullRequestsScreen(
     onOpenThread: (String) -> Unit,
     onBack: () -> Unit,
     initialSection: String = "pulls",
+    initialProjectId: String? = null,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -187,11 +203,12 @@ fun PullRequestsScreen(
     val context = LocalContext.current
     val codeFont = LocalCodeFontFamily.current
 
+    val normalizedInitialProjectId = initialProjectId?.takeIf { it.isNotBlank() }
     var activeSection by remember(initialSection) {
         mutableStateOf(if (initialSection.equals("issues", ignoreCase = true)) "issues" else "pulls")
     }
     var stateFilter by remember { mutableStateOf("open") } // "open" | "all"
-    var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var selectedProjectId by remember(normalizedInitialProjectId) { mutableStateOf(normalizedInitialProjectId) }
     var selectedProvider by remember { mutableStateOf<String?>(null) }
     var quickFilter by remember { mutableStateOf(PullRequestQuickFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
@@ -204,7 +221,7 @@ fun PullRequestsScreen(
     var issueInbox by remember { mutableStateOf<IssueInboxResponse?>(null) }
     var issueLoading by remember { mutableStateOf(false) }
     var issueError by remember { mutableStateOf<String?>(null) }
-    var issueProjectId by remember { mutableStateOf<String?>(null) }
+    var issueProjectId by remember(normalizedInitialProjectId) { mutableStateOf(normalizedInitialProjectId) }
     var issueProviderFilter by remember { mutableStateOf<String?>(null) }
     var issueSearchQuery by remember { mutableStateOf("") }
     var selectedIssue by remember { mutableStateOf<IssueInboxItem?>(null) }
@@ -229,6 +246,7 @@ fun PullRequestsScreen(
     var showPublishCommentDialog by remember { mutableStateOf(false) }
     var prCommentDraft by remember { mutableStateOf("") }
     var postingPrComment by remember { mutableStateOf(false) }
+    var reviewFileFilter by remember { mutableStateOf(PrReviewFileFilter.ALL) }
 
     val activeCreds = store.currentCreds()
     val faviconAuth = remember(activeCreds?.baseUrl, activeCreds?.accessToken) {
@@ -265,6 +283,7 @@ fun PullRequestsScreen(
         detailError = null
         expandedFiles.clear()
         reviewNotes.clear()
+        reviewFileFilter = PrReviewFileFilter.ALL
         scope.launch {
             detailLoading = true
             val creds = store.currentCreds()
@@ -613,6 +632,17 @@ fun PullRequestsScreen(
                             val totalFiles = detail.files.size.coerceAtLeast(1)
                             val viewedFraction = (detail.viewedCount.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
                             val allViewed = detail.files.isNotEmpty() && detail.viewedCount >= detail.files.size
+                            val unviewedCount = detail.files.count { !it.viewed || it.staleSinceViewed }
+                            val staleCount = detail.files.count { it.staleSinceViewed }
+                            val effectiveFilter = if (reviewFileFilter == PrReviewFileFilter.STALE && staleCount == 0) {
+                                PrReviewFileFilter.ALL
+                            } else {
+                                reviewFileFilter
+                            }
+                            val displayedFiles = remember(detail.files, effectiveFilter) {
+                                filterPrReviewFiles(detail.files, effectiveFilter)
+                            }
+                            val anyFileExpanded = displayedFiles.any { expandedFiles[it.path] == true }
                             val highlightColors = rememberHighlightColors(palette)
 
                             LazyColumn(
@@ -689,10 +719,107 @@ fun PullRequestsScreen(
                                                 )
                                             }
                                         }
+                                        // Wave P6-3: 变更文件过滤与批量折叠/展开
+                                        if (detail.files.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                PrCompactPillButton(
+                                                    label = "全部 (${detail.files.size})",
+                                                    accent = effectiveFilter == PrReviewFileFilter.ALL,
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        reviewFileFilter = PrReviewFileFilter.ALL
+                                                    },
+                                                )
+                                                PrCompactPillButton(
+                                                    label = "未阅 ($unviewedCount)",
+                                                    accent = effectiveFilter == PrReviewFileFilter.UNVIEWED,
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        reviewFileFilter = PrReviewFileFilter.UNVIEWED
+                                                    },
+                                                )
+                                                if (staleCount > 0) {
+                                                    PrCompactPillButton(
+                                                        label = "新提交 ($staleCount)",
+                                                        accent = effectiveFilter == PrReviewFileFilter.STALE,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            reviewFileFilter = PrReviewFileFilter.STALE
+                                                        },
+                                                    )
+                                                }
+                                                PrCompactPillButton(
+                                                    label = if (anyFileExpanded) "全部折叠" else "展开未阅",
+                                                    accent = false,
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        if (anyFileExpanded) {
+                                                            displayedFiles.forEach { expandedFiles[it.path] = false }
+                                                        } else {
+                                                            val targets = displayedFiles.filter { !it.viewed || it.staleSinceViewed }
+                                                                .ifEmpty { displayedFiles }
+                                                            targets.forEach { expandedFiles[it.path] = true }
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
-                                items(detail.files, key = { it.path }) { file ->
+                                if (allViewed || (effectiveFilter == PrReviewFileFilter.UNVIEWED && displayedFiles.isEmpty() && detail.files.isNotEmpty())) {
+                                    item(key = "pr-review-complete-banner") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(emeraldTint.copy(alpha = if (dark) 0.14f else 0.09f))
+                                                .border(0.75.dp, emeraldTint.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = emeraldTint,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = "所有变更文件已审阅完毕",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.foreground,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                PrCompactPillButton(
+                                                    label = "发表审阅评论",
+                                                    accent = true,
+                                                    onClick = {
+                                                        prCommentDraft = buildPrReviewCommentMarkdown(detail, reviewNotes.toList())
+                                                        showPublishCommentDialog = true
+                                                    },
+                                                )
+                                                if (detail.pr.state.uppercase() == "OPEN") {
+                                                    PrCompactPillButton(
+                                                        label = if (detail.provider.equals("gitlab", ignoreCase = true)) "合并 MR" else "合并 PR",
+                                                        accent = false,
+                                                        onClick = { showMergeDialog = true },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                items(displayedFiles, key = { it.path }) { file ->
                                     val expanded = expandedFiles[file.path] == true
                                     val parsedLines = remember(file.path, file.patch) {
                                         if (file.patch.isBlank()) emptyList() else UnifiedDiffParser.parse(file.patch)

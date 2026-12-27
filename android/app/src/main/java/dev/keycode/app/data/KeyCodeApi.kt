@@ -199,6 +199,19 @@ class KeyCodeApi {
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/projects/clone", body.toString())
     }
 
+    suspend fun updateProject(
+        creds: ConnectionCredentials,
+        projectId: String,
+        name: String,
+    ): ProjectRecord {
+        val body = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+        }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "PATCH", "/api/projects/${enc(projectId)}", body.toString())
+        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
+        return KeyCodeJson.instance.decodeFromJsonElement(ProjectRecord.serializer(), obj["project"]!!)
+    }
+
     suspend fun deleteProject(
         creds: ConnectionCredentials,
         projectId: String,

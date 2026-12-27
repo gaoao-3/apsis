@@ -303,3 +303,36 @@ internal fun aggregateTurnUsage(usages: List<MessageUsage>): TurnUsageSummary? {
         stepCountWithUsage = usages.size,
     )
 }
+
+/**
+ * Wave P6-2：在时间线项目（用户消息、系统消息、助手正文、思考、过渡说明及工具调用名称/参数/结果）中做大小写不敏感匹配，
+ * 返回命中的 [ChatTimelineItem] 索引列表。
+ */
+internal fun findTimelineSearchMatchIndices(
+    items: List<ChatTimelineItem>,
+    query: String,
+): List<Int> {
+    val q = query.trim()
+    if (q.isEmpty()) return emptyList()
+    val matches = ArrayList<Int>()
+    items.forEachIndexed { idx, item ->
+        val hit = when (item) {
+            is ChatTimelineItem.UserMessage -> item.message.text.contains(q, ignoreCase = true)
+            is ChatTimelineItem.SystemMessage -> item.message.text.contains(q, ignoreCase = true)
+            is ChatTimelineItem.AssistantTurn -> {
+                item.finalAnswerText.contains(q, ignoreCase = true) ||
+                    item.steps.any { step ->
+                        step.thinking?.contains(q, ignoreCase = true) == true ||
+                            step.commentaryText?.contains(q, ignoreCase = true) == true ||
+                            step.toolCalls.any { tc ->
+                                tc.toolName.contains(q, ignoreCase = true) ||
+                                    tc.argsSummary.contains(q, ignoreCase = true) ||
+                                    tc.resultText?.contains(q, ignoreCase = true) == true
+                            }
+                    }
+            }
+        }
+        if (hit) matches.add(idx)
+    }
+    return matches
+}

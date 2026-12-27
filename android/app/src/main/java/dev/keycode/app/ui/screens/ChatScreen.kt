@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -70,6 +71,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -81,6 +83,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Error
@@ -90,8 +93,10 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -133,12 +138,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -624,6 +632,11 @@ fun ChatScreen(
     var userScrolling by remember(threadId) { mutableStateOf(false) }
     // 右上角单行极简工作区拓展浮层开关
     var showWorkspaceMenu by remember(threadId) { mutableStateOf(false) }
+    // Wave P6-2: 长会话内搜索定位
+    var showInThreadSearch by remember(threadId) { mutableStateOf(false) }
+    var inThreadSearchQuery by remember(threadId) { mutableStateOf("") }
+    var inThreadSearchCursor by remember(threadId) { mutableIntStateOf(0) }
+    val inThreadSearchFocusRequester = remember { FocusRequester() }
 
     // Milestone 5: Hub Full-Duplex Live Voice Call (hosted in KeyCodeStore so leaving/rotating screen never hangs up)
     val voiceController = store.voiceCallController
@@ -1735,6 +1748,7 @@ fun ChatScreen(
                 },
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
+                onOpenSearchInThread = { showInThreadSearch = true },
                 onExportMarkdown = { showExportMarkdownDialog = true },
                 onOpenBattleMode = if (thread?.channelId == "agy-hub") ({
                     battleInitialPrompt = inputText.value
@@ -1763,6 +1777,167 @@ fun ChatScreen(
                 onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
+
+            // Wave P6-2: 会话内搜索定位浮条
+            val inThreadSearchMatches = remember(timelineItems, inThreadSearchQuery, showInThreadSearch) {
+                if (!showInThreadSearch) emptyList() else findTimelineSearchMatchIndices(timelineItems, inThreadSearchQuery)
+            }
+            fun jumpToSearchMatch(targetCursor: Int) {
+                if (inThreadSearchMatches.isEmpty()) return
+                val size = inThreadSearchMatches.size
+                val normalized = ((targetCursor % size) + size) % size
+                inThreadSearchCursor = normalized
+                val targetListIdx = inThreadSearchMatches[normalized] + if (hasMoreHistory) 1 else 0
+                stickToBottom = false
+                scope.launch {
+                    programmaticScroll = true
+                    try {
+                        listState.animateScrollToItem(targetListIdx)
+                    } finally {
+                        programmaticScroll = false
+                    }
+                }
+            }
+            BackHandler(enabled = showInThreadSearch) {
+                showInThreadSearch = false
+                inThreadSearchQuery = ""
+                inThreadSearchCursor = 0
+            }
+            LaunchedEffect(showInThreadSearch) {
+                if (showInThreadSearch) {
+                    runCatching { inThreadSearchFocusRequester.requestFocus() }
+                }
+            }
+            LaunchedEffect(showInThreadSearch, inThreadSearchQuery, inThreadSearchMatches.size) {
+                if (!showInThreadSearch) return@LaunchedEffect
+                if (inThreadSearchMatches.isEmpty()) {
+                    inThreadSearchCursor = 0
+                } else {
+                    val nextCursor = inThreadSearchCursor.coerceIn(0, inThreadSearchMatches.lastIndex)
+                    inThreadSearchCursor = nextCursor
+                    val targetListIdx = inThreadSearchMatches[nextCursor] + if (hasMoreHistory) 1 else 0
+                    stickToBottom = false
+                    programmaticScroll = true
+                    try {
+                        listState.animateScrollToItem(targetListIdx)
+                    } finally {
+                        programmaticScroll = false
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = showInThreadSearch,
+                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topBarHeightDp + 6.dp, start = 14.dp, end = 14.dp)
+                    .zIndex(6f),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.card.copy(alpha = 0.97f),
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(0.75.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (inThreadSearchQuery.isEmpty()) {
+                                Text(
+                                    text = "在当前会话内搜索消息、思考或工具输出…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = inThreadSearchQuery,
+                                onValueChange = {
+                                    inThreadSearchQuery = it
+                                    inThreadSearchCursor = 0
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                                cursorBrush = SolidColor(palette.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(inThreadSearchFocusRequester),
+                            )
+                        }
+                        if (inThreadSearchQuery.isNotBlank()) {
+                            val matchCount = inThreadSearchMatches.size
+                            val counterText = if (matchCount == 0) "0/0" else "${inThreadSearchCursor + 1}/$matchCount"
+                            Text(
+                                text = counterText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = if (matchCount > 0) palette.accent else palette.danger,
+                            )
+                        }
+                        IconButton(
+                            enabled = inThreadSearchMatches.isNotEmpty(),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                jumpToSearchMatch(inThreadSearchCursor - 1)
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "上一条匹配",
+                                tint = if (inThreadSearchMatches.isNotEmpty()) palette.foreground else palette.mutedText.copy(alpha = 0.4f),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        IconButton(
+                            enabled = inThreadSearchMatches.isNotEmpty(),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                jumpToSearchMatch(inThreadSearchCursor + 1)
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "下一条匹配",
+                                tint = if (inThreadSearchMatches.isNotEmpty()) palette.foreground else palette.mutedText.copy(alpha = 0.4f),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                showInThreadSearch = false
+                                inThreadSearchQuery = ""
+                                inThreadSearchCursor = 0
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭搜索",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
+            }
 
             // Milestone 5 + P2-3: 最小化语音通话胶囊 & 子代理/旁路问答实时伴随横条
             val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy) {

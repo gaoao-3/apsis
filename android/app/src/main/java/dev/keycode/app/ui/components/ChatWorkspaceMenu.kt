@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -203,6 +204,7 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenBrowser: () -> Unit,
     onOpenCheckpoints: () -> Unit,
     onForkThread: () -> Unit,
+    onOpenSearchInThread: (() -> Unit)? = null,
     onExportMarkdown: (() -> Unit)? = null,
     onOpenBattleMode: (() -> Unit)? = null,
     onOpenVoiceCall: (() -> Unit)? = null,
@@ -493,8 +495,11 @@ fun ChatWorkspaceExtensionOverlay(
                     }
                 }
 
-                // Secondary Utility Strip (Artifact Snapshots + Export + QuickBash fallback when on Hub)
+                // Secondary Utility Strip (In-Thread Search + Artifact Snapshots + Export + QuickBash fallback when on Hub)
                 val utilityActions = buildList<Triple<String, ImageVector, () -> Unit>> {
+                    if (onOpenSearchInThread != null) {
+                        add(Triple("搜消息", Icons.Rounded.Search) { onDismiss(); onOpenSearchInThread() })
+                    }
                     if (onOpenArtifactSnapshots != null) {
                         add(Triple("产物快照", Icons.Rounded.History) { onDismiss(); onOpenArtifactSnapshots() })
                     }

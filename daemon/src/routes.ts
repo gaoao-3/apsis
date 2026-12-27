@@ -2562,8 +2562,34 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  app.patch("/api/projects/:id", async (c) => {
+    const id = c.req.param("id");
+    const existing = ctx.db.getProject(id);
+    if (!existing) return c.json({ error: "项目不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      defaultProvider?: string | null;
+      defaultModelId?: string | null;
+    };
+    const nextName = typeof body.name === "string" ? body.name.trim() : undefined;
+    if (body.name !== undefined && !nextName) {
+      return c.json({ error: "项目名称不能为空" }, 400);
+    }
+    const updated = ctx.db.updateProject(id, {
+      ...(nextName !== undefined ? { name: nextName } : {}),
+      ...(body.defaultProvider !== undefined ? { defaultProvider: body.defaultProvider } : {}),
+      ...(body.defaultModelId !== undefined ? { defaultModelId: body.defaultModelId } : {}),
+    });
+    if (!updated) return c.json({ error: "更新项目失败" }, 400);
+    ctx.pullRequests?.invalidateCache();
+    ctx.issues?.invalidateCache();
+    return c.json({ project: { ...updated, hasFavicon: hasProjectFavicon(updated.rootPath) } });
+  });
+
   app.delete("/api/projects/:id", (c) => {
     ctx.db.deleteProject(c.req.param("id"));
+    ctx.pullRequests?.invalidateCache();
+    ctx.issues?.invalidateCache();
     return c.json({ ok: true });
   });
 

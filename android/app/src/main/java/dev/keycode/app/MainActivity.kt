@@ -430,6 +430,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenHost = { navigateSingle("host") },
                                     onOpenUsage = { navigateSingle("usage") },
                                     onOpenPullRequests = { navigateSingle("pulls") },
+                                    onOpenProjectVcs = { tab, pid ->
+                                        navigateSingle("pulls?tab=${Uri.encode(tab)}&projectId=${Uri.encode(pid)}")
+                                    },
                                     onOpenSettings = { navigateSingle("settings") },
                                     onOpenSettingsSubPage = { section -> navigateSingle("settings/${Uri.encode(section)}") },
                                     onNavigateToWorktrees = { navigateSingle("worktrees") },
@@ -443,20 +446,26 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             composable(
-                                route = "pulls?tab={tab}",
+                                route = "pulls?tab={tab}&projectId={projectId}",
                                 arguments = listOf(
                                     navArgument("tab") {
                                         type = NavType.StringType
                                         defaultValue = "pulls"
                                     },
+                                    navArgument("projectId") {
+                                        type = NavType.StringType
+                                        defaultValue = ""
+                                    },
                                 ),
                             ) { entry ->
                                 val initialSection = entry.arguments?.getString("tab") ?: "pulls"
+                                val initialProjectId = entry.arguments?.getString("projectId")?.takeIf { it.isNotBlank() }
                                 PullRequestsScreen(
                                     store = store,
                                     onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onBack = { navController.popBackStack() },
                                     initialSection = initialSection,
+                                    initialProjectId = initialProjectId,
                                 )
                             }
                             composable("host") {

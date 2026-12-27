@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.Dehaze
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
@@ -289,6 +290,7 @@ fun MainShellScreen(
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit = {},
     onOpenPullRequests: () -> Unit = {},
+    onOpenProjectVcs: (tab: String, projectId: String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenSettingsSubPage: (String) -> Unit,
     onNavigateToWorktrees: () -> Unit,
@@ -374,6 +376,10 @@ fun MainShellScreen(
     var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var showActivityInboxSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var projectMenuTarget by remember { mutableStateOf<ProjectRecord?>(null) }
+    var renamingProject by remember { mutableStateOf<ProjectRecord?>(null) }
+    var removingProject by remember { mutableStateOf<ProjectRecord?>(null) }
+    var projectMutating by remember { mutableStateOf(false) }
 
     // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
     LaunchedEffect(state.pendingShellThreadId) {
@@ -572,6 +578,7 @@ fun MainShellScreen(
                     showNewThreadSheet = true
                 },
                 onAddProject = { showAddProjectSheet = true },
+                onProjectLongPress = { projectMenuTarget = it },
                 onRenameThread = { renamingThread = it },
                 onOpenHost = {
                     scope.launch { drawerState.close() }
@@ -914,6 +921,210 @@ fun MainShellScreen(
             },
         )
     }
+
+    projectMenuTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { projectMenuTarget = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = target.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = target.rootPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProjectMenuActionRow(
+                        label = "查看该项目 PR",
+                        icon = Icons.Rounded.Merge,
+                        tint = palette.foreground,
+                        onClick = {
+                            projectMenuTarget = null
+                            scope.launch { drawerState.close() }
+                            onOpenProjectVcs("pulls", target.id)
+                        },
+                    )
+                    ProjectMenuActionRow(
+                        label = "查看该项目 Issues",
+                        icon = Icons.Rounded.Forum,
+                        tint = palette.foreground,
+                        onClick = {
+                            projectMenuTarget = null
+                            scope.launch { drawerState.close() }
+                            onOpenProjectVcs("issues", target.id)
+                        },
+                    )
+                    ProjectMenuActionRow(
+                        label = "重命名项目",
+                        icon = Icons.Rounded.Edit,
+                        tint = palette.foreground,
+                        onClick = {
+                            projectMenuTarget = null
+                            renamingProject = target
+                        },
+                    )
+                    ProjectMenuActionRow(
+                        label = "移出项目列表",
+                        icon = Icons.Rounded.DeleteOutline,
+                        tint = palette.danger,
+                        onClick = {
+                            projectMenuTarget = null
+                            removingProject = target
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { projectMenuTarget = null }) { Text("关闭") }
+            },
+        )
+    }
+
+    renamingProject?.let { target ->
+        var nextName by remember(target.id) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { if (!projectMutating) renamingProject = null },
+            title = { Text("重命名项目") },
+            text = {
+                OutlinedTextField(
+                    value = nextName,
+                    onValueChange = { nextName = it },
+                    singleLine = true,
+                    enabled = !projectMutating,
+                    label = { Text("项目名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !projectMutating && nextName.isNotBlank(),
+                    onClick = {
+                        val trimmed = nextName.trim()
+                        scope.launch {
+                            projectMutating = true
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                runCatching { store.api.updateProject(creds, target.id, trimmed) }
+                                    .onSuccess {
+                                        renamingProject = null
+                                        store.refreshBootstrap()
+                                        Toast.makeText(context, "已重命名项目：$trimmed", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "重命名项目失败", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                            projectMutating = false
+                        }
+                    },
+                ) {
+                    if (projectMutating) {
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !projectMutating,
+                    onClick = { renamingProject = null },
+                ) { Text("取消") }
+            },
+        )
+    }
+
+    removingProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!projectMutating) removingProject = null },
+            title = { Text("移出项目列表") },
+            text = {
+                Text(
+                    text = "仅从 Apsis 项目列表移除「${target.name}」，不会删除宿主机本地目录（${target.rootPath}）与代码文件。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !projectMutating,
+                    onClick = {
+                        scope.launch {
+                            projectMutating = true
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                runCatching { store.api.deleteProject(creds, target.id) }
+                                    .onSuccess {
+                                        removingProject = null
+                                        store.refreshBootstrap()
+                                        Toast.makeText(context, "已移出项目：${target.name}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "移出项目失败", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                            projectMutating = false
+                        }
+                    },
+                ) {
+                    if (projectMutating) {
+                        CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("确认移出")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !projectMutating,
+                    onClick = { removingProject = null },
+                ) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProjectMenuActionRow(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.well.copy(alpha = 0.72f))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = tint,
+        )
+    }
 }
 
 internal fun formatDrawerRelativeTime(iso: String): String {
@@ -936,6 +1147,7 @@ internal fun formatDrawerRelativeTime(iso: String): String {
     }.getOrDefault("")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GeminiFloatingDrawerContent(
     store: KeyCodeStore,
@@ -957,6 +1169,7 @@ private fun GeminiFloatingDrawerContent(
     onStartNewChat: () -> Unit,
     onNewThreadInProject: (String?) -> Unit,
     onAddProject: () -> Unit,
+    onProjectLongPress: (ProjectRecord) -> Unit = {},
     onRenameThread: (ThreadSummary) -> Unit,
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit,
@@ -1525,17 +1738,23 @@ private fun GeminiFloatingDrawerContent(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (hasThreads) {
-                                                scope.launch {
-                                                    val next = if (proj.id in collapsedProjects) collapsedProjects - proj.id else collapsedProjects + proj.id
-                                                    store.prefs.setCollapsedProjects(next)
+                                        .combinedClickable(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (hasThreads) {
+                                                    scope.launch {
+                                                        val next = if (proj.id in collapsedProjects) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                                        store.prefs.setCollapsedProjects(next)
+                                                    }
+                                                } else {
+                                                    onNewThreadInProject(proj.id)
                                                 }
-                                            } else {
-                                                onNewThreadInProject(proj.id)
-                                            }
-                                        }
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onProjectLongPress(proj)
+                                            },
+                                        )
                                         .padding(horizontal = 4.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,

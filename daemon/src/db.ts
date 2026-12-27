@@ -922,6 +922,29 @@ export class KeyCodeDatabase {
     return this.getProject(id)!;
   }
 
+  updateProject(
+    id: string,
+    patch: {
+      readonly name?: string;
+      readonly defaultProvider?: string | null;
+      readonly defaultModelId?: string | null;
+    },
+  ): ProjectRecord | null {
+    const existing = this.getProject(id);
+    if (!existing) return null;
+    const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+    if (!nextName) return null;
+    const nextProvider = patch.defaultProvider !== undefined ? patch.defaultProvider : existing.defaultProvider;
+    const nextModel = patch.defaultModelId !== undefined ? patch.defaultModelId : existing.defaultModelId;
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        "UPDATE projects SET name = ?, default_provider = ?, default_model_id = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(nextName, nextProvider ?? null, nextModel ?? null, now, id);
+    return this.getProject(id);
+  }
+
   deleteProject(id: string): void {
     this.sqlite.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }

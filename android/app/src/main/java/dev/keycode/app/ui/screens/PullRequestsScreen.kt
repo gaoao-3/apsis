@@ -125,10 +125,16 @@ internal fun canSubmitPrReview(decision: PrReviewDecision, body: String): Boolea
 internal fun filterPrReviewFiles(
     files: List<PullRequestReviewFileItem>,
     filter: PrReviewFileFilter,
-): List<PullRequestReviewFileItem> = when (filter) {
-    PrReviewFileFilter.ALL -> files
-    PrReviewFileFilter.UNVIEWED -> files.filter { !it.viewed || it.staleSinceViewed }
-    PrReviewFileFilter.STALE -> files.filter { it.staleSinceViewed }
+    pathQuery: String = "",
+): List<PullRequestReviewFileItem> {
+    val byStatus = when (filter) {
+        PrReviewFileFilter.ALL -> files
+        PrReviewFileFilter.UNVIEWED -> files.filter { !it.viewed || it.staleSinceViewed }
+        PrReviewFileFilter.STALE -> files.filter { it.staleSinceViewed }
+    }
+    val q = pathQuery.trim().lowercase()
+    if (q.isEmpty()) return byStatus
+    return byStatus.filter { it.path.lowercase().contains(q) }
 }
 
 internal fun filterPullRequestInboxItems(
@@ -685,8 +691,9 @@ fun PullRequestsScreen(
                             } else {
                                 reviewFileFilter
                             }
-                            val displayedFiles = remember(detail.files, effectiveFilter) {
-                                filterPrReviewFiles(detail.files, effectiveFilter)
+                            var prFileSearchQuery by remember(detail.pr.number) { mutableStateOf("") }
+                            val displayedFiles = remember(detail.files, effectiveFilter, prFileSearchQuery) {
+                                filterPrReviewFiles(detail.files, effectiveFilter, prFileSearchQuery)
                             }
                             val anyFileExpanded = displayedFiles.any { expandedFiles[it.path] == true }
                             val highlightColors = rememberHighlightColors(palette)
@@ -772,7 +779,7 @@ fun PullRequestsScreen(
                                                 }
                                             }
                                             if (detail.pr.body.isNotBlank()) {
-                                                MarkdownView(text = detail.pr.body)
+                                                MarkdownView(text = sanitizeVcsMarkdownForDisplay(detail.pr.body))
                                             } else {
                                                 Text(
                                                     text = "（该 PR 暂无正文说明）",
@@ -858,7 +865,10 @@ fun PullRequestsScreen(
                                                     }
                                                 }
                                                 if (comment.body.isNotBlank()) {
-                                                    MarkdownView(text = comment.body)
+                                                    val cleanBody = remember(comment.id, comment.body) {
+                                                        sanitizeVcsMarkdownForDisplay(comment.body)
+                                                    }
+                                                    MarkdownView(text = cleanBody.ifBlank { "_（仅含装饰性 HTML 内容）_" })
                                                 }
                                             }
                                         }
@@ -1056,6 +1066,50 @@ fun PullRequestsScreen(
                                                         }
                                                     },
                                                 )
+                                            }
+                                        }
+                                        // Wave P10-3: 多文件 PR 路径快搜
+                                        if (detail.files.size >= 4) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(palette.well)
+                                                    .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.mutedText, modifier = Modifier.size(14.dp))
+                                                BasicTextField(
+                                                    value = prFileSearchQuery,
+                                                    onValueChange = { prFileSearchQuery = it },
+                                                    singleLine = true,
+                                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                        color = palette.foreground,
+                                                        fontFamily = codeFont,
+                                                    ),
+                                                    cursorBrush = SolidColor(palette.accent),
+                                                    modifier = Modifier.weight(1f),
+                                                    decorationBox = { inner ->
+                                                        if (prFileSearchQuery.isEmpty()) {
+                                                            Text(
+                                                                text = "筛选变更文件路径 (${detail.files.size})…",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.mutedText,
+                                                            )
+                                                        }
+                                                        inner()
+                                                    },
+                                                )
+                                                if (prFileSearchQuery.isNotEmpty()) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "清空路径筛选",
+                                                        tint = palette.mutedText,
+                                                        modifier = Modifier.size(15.dp).clickable { prFileSearchQuery = "" },
+                                                    )
+                                                }
                                             }
                                         }
                                     }

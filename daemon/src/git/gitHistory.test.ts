@@ -4,7 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { deleteBranch, getGitCommitDiff, getGitCommitLog } from "./GitService.ts";
+import {
+  deleteBranch,
+  getGitCommitDiff,
+  getGitCommitLog,
+  getStashDiff,
+  listStashes,
+  stashApply,
+  stashDrop,
+  stashPush,
+} from "./GitService.ts";
 
 function git(cwd: string, args: string[]) {
   execFileSync("git", args, {
@@ -103,6 +112,46 @@ test("deleteBranch rejects current/remote/unsafe refs and enforces force flag on
 
     const forceOk = await deleteBranch({ cwd: dir, branch: "feat/unmerged", force: true });
     assert.equal(forceOk.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("getStashDiff, stashApply, and stashDrop manage stash lifecycle safely while rejecting invalid refs", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-git-stash-p10-"));
+  try {
+    git(dir, ["init", "-b", "main"]);
+    fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "init"]);
+
+    fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 2;\nexport const extra = true;\n");
+    fs.writeFileSync(path.join(dir, "scratch.txt"), "hello stash\n");
+    const pushed = await stashPush({ cwd: dir, message: "wip stash", includeUntracked: true });
+    assert.equal(pushed.ok, true);
+
+    const list1 = await listStashes(dir);
+    assert.equal(list1.length, 1);
+    assert.equal(list1[0]!.ref, "stash@{0}");
+
+    const diff = await getStashDiff(dir, "stash@{0}");
+    assert.equal(diff.ref, "stash@{0}");
+    assert.ok(diff.files.some((f) => f.path === "app.ts" && f.insertions >= 2));
+
+    await assert.rejects(() => getStashDiff(dir, "--all"), /Stash 引用格式无效/);
+
+    // Apply preserves the stash entry
+    const applied = await stashApply({ cwd: dir, stashRef: "stash@{0}" });
+    assert.equal(applied.ok, true);
+    assert.equal((await listStashes(dir)).length, 1);
+    assert.ok(fs.readFileSync(path.join(dir, "app.ts"), "utf8").includes("extra = true"));
+
+    // Invalid drop ref rejected; valid drop removes stash entry
+    const badDrop = await stashDrop({ cwd: dir, stashRef: "HEAD" });
+    assert.equal(badDrop.ok, false);
+    const dropped = await stashDrop({ cwd: dir, stashRef: "stash@{0}" });
+    assert.equal(dropped.ok, true);
+    assert.equal((await listStashes(dir)).length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

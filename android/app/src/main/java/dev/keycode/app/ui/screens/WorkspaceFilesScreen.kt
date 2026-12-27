@@ -31,11 +31,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -134,6 +136,27 @@ internal fun parseJumpLineNumber(raw: String, totalLines: Int): Int? {
     return parsed.takeIf { it in 1..totalLines }
 }
 
+/**
+ * Wave P10-2：校验新建文件/目录相对路径名（拦截空白、..、.git 与空字节）。
+ */
+internal fun validateWorkspaceEntryName(raw: String): String? {
+    val clean = raw.replace('\\', '/').trim().trim('/')
+    if (clean.isEmpty()) return null
+    val segs = clean.split('/').filter { it.isNotEmpty() }
+    if (segs.isEmpty()) return null
+    if (segs.any { it == "." || it == ".." || it == ".git" || it.contains('\u0000') }) return null
+    return segs.joinToString("/")
+}
+
+/**
+ * Wave P10-2：将当前目录与新建条目名安全拼接为工作区相对路径。
+ */
+internal fun joinWorkspacePath(parentDir: String, entryName: String): String {
+    val dir = parentDir.replace('\\', '/').trim().trim('/')
+    val name = entryName.replace('\\', '/').trim().trim('/')
+    return if (dir.isEmpty()) name else "$dir/$name"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceFilesScreen(
@@ -154,6 +177,12 @@ fun WorkspaceFilesScreen(
     var currentPath by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var preview by remember { mutableStateOf<FilePreviewResponse?>(null) }
+    var showCreateEntryDialog by remember { mutableStateOf(false) }
+    var createEntryKind by remember { mutableStateOf("file") }
+    var createEntryName by remember { mutableStateOf("") }
+    var creatingEntry by remember { mutableStateOf(false) }
+    var pendingDeletePath by remember { mutableStateOf<String?>(null) }
+    var deletingEntry by remember { mutableStateOf(false) }
 
     fun quoteFileToChat(relativePath: String, lineNumber: Int? = null, snippet: String? = null) {
         val nextDraft = buildFileReferenceDraft(
@@ -437,6 +466,11 @@ fun WorkspaceFilesScreen(
                                     }
                                 }
                             }
+                            IconButton(
+                                onClick = { pendingDeletePath = curPreview.relativePath },
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除文件", tint = palette.danger)
+                            }
                         } else if (mode == WorkspaceFilesMode.BROWSE) {
                             if (currentPath.isNotEmpty()) {
                                 IconButton(onClick = { loadTree(currentPath.substringBeforeLast('/', "")) }) {
@@ -548,6 +582,12 @@ fun WorkspaceFilesScreen(
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = palette.foreground, modifier = Modifier.size(16.dp))
                             }
                         }
+                        IconButton(
+                            onClick = { pendingDeletePath = curPreview.relativePath },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除文件", tint = palette.danger, modifier = Modifier.size(16.dp))
+                        }
                     } else {
                         IconButton(onClick = { loadTree(currentPath) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = palette.foreground, modifier = Modifier.size(16.dp))
@@ -636,6 +676,11 @@ fun WorkspaceFilesScreen(
                                     fileTint = fileTint,
                                     onLoadTree = ::loadTree,
                                     onOpenFile = { openFile(it) },
+                                    onOpenCreateEntry = {
+                                        createEntryKind = "file"
+                                        createEntryName = ""
+                                        showCreateEntryDialog = true
+                                    },
                                     modifier = tabBodyMod,
                                 )
                             }
@@ -696,6 +741,150 @@ fun WorkspaceFilesScreen(
                 }
             },
             onDismiss = { editingPreviewFile = null },
+        )
+    }
+
+    if (showCreateEntryDialog) {
+        val validName = validateWorkspaceEntryName(createEntryName)
+        AlertDialog(
+            onDismissRequest = { if (!creatingEntry) showCreateEntryDialog = false },
+            title = { Text(if (createEntryKind == "directory") "新建文件夹" else "新建文件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.well)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf("file" to "文件", "directory" to "文件夹").forEach { (k, lbl) ->
+                            val selected = createEntryKind == k
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.card else Color.Transparent)
+                                    .clickable(enabled = !creatingEntry) { createEntryKind = k }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) palette.accent else palette.secondaryText,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "所在目录：/${currentPath.ifEmpty { "（根目录）" }}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                        color = palette.mutedText,
+                    )
+                    OutlinedTextField(
+                        value = createEntryName,
+                        onValueChange = { createEntryName = it },
+                        enabled = !creatingEntry,
+                        singleLine = true,
+                        label = { Text(if (createEntryKind == "directory") "目录名（支持多级）" else "文件名（支持子路径）") },
+                        placeholder = { Text(if (createEntryKind == "directory") "例如 notes/drafts" else "例如 notes.md") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !creatingEntry && validName != null,
+                    onClick = {
+                        val safeName = validName ?: return@Button
+                        val creds = store.currentCreds() ?: return@Button
+                        val fullRel = joinWorkspacePath(currentPath, safeName)
+                        creatingEntry = true
+                        scope.launch {
+                            runCatching {
+                                store.api.createWorkspaceEntry(
+                                    creds = creds,
+                                    threadId = threadId,
+                                    relPath = fullRel,
+                                    kind = createEntryKind,
+                                )
+                            }.onSuccess { res ->
+                                showCreateEntryDialog = false
+                                Toast.makeText(
+                                    context,
+                                    if (res.kind == "directory") "已创建目录 ${res.relativePath}" else "已创建文件 ${res.relativePath}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                loadTree(currentPath)
+                                if (res.kind == "file") {
+                                    openFile(res.relativePath)
+                                }
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "创建失败", Toast.LENGTH_LONG).show()
+                            }
+                            creatingEntry = false
+                        }
+                    },
+                ) {
+                    Text(if (creatingEntry) "创建中…" else "创建")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !creatingEntry, onClick = { showCreateEntryDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    pendingDeletePath?.let { targetPath ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingEntry) pendingDeletePath = null },
+            title = { Text("删除工作区文件") },
+            text = {
+                Text(
+                    text = "确认永久删除「$targetPath」？此操作会直接移除宿主机工作区内的该文件且不可撤销。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !deletingEntry,
+                    onClick = {
+                        val creds = store.currentCreds() ?: return@Button
+                        deletingEntry = true
+                        scope.launch {
+                            runCatching {
+                                store.api.deleteWorkspaceEntry(creds, threadId, targetPath)
+                            }.onSuccess {
+                                pendingDeletePath = null
+                                if (preview?.relativePath == targetPath) {
+                                    preview = null
+                                    previewHighlightLine = null
+                                }
+                                Toast.makeText(context, "已删除 $targetPath", Toast.LENGTH_SHORT).show()
+                                loadTree(currentPath)
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_LONG).show()
+                            }
+                            deletingEntry = false
+                        }
+                    },
+                ) {
+                    Text(if (deletingEntry) "删除中…" else "确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deletingEntry, onClick = { pendingDeletePath = null }) {
+                    Text("取消")
+                }
+            },
         )
     }
 }
@@ -859,6 +1048,7 @@ private fun WorkspaceBrowseTabContent(
     fileTint: Color,
     onLoadTree: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    onOpenCreateEntry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -873,41 +1063,67 @@ private fun WorkspaceBrowseTabContent(
     }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Breadcrumb strip
+        // Breadcrumb strip + pinned "+ 新建" action
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            @Composable
-            fun CrumbChip(label: String, selected: Boolean, onClick: () -> Unit) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (selected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
-                        .border(
-                            0.75.dp,
-                            if (selected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
-                            CircleShape,
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                @Composable
+                fun CrumbChip(label: String, selected: Boolean, onClick: () -> Unit) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
+                            .border(
+                                0.75.dp,
+                                if (selected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
+                                CircleShape,
+                            )
+                            .clickable(onClick = onClick)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) palette.accent else palette.secondaryText,
                         )
-                        .clickable(onClick = onClick)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        color = if (selected) palette.accent else palette.secondaryText,
-                    )
+                    }
+                }
+                CrumbChip("根目录", crumbs.isEmpty()) { onLoadTree("") }
+                crumbs.forEachIndexed { idx, seg ->
+                    val targetPath = crumbs.take(idx + 1).joinToString("/")
+                    CrumbChip(seg, idx == crumbs.lastIndex) { onLoadTree(targetPath) }
                 }
             }
-            CrumbChip("根目录", crumbs.isEmpty()) { onLoadTree("") }
-            crumbs.forEachIndexed { idx, seg ->
-                val targetPath = crumbs.take(idx + 1).joinToString("/")
-                CrumbChip(seg, idx == crumbs.lastIndex) { onLoadTree(targetPath) }
+            if (onOpenCreateEntry != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
+                        .border(0.75.dp, palette.accent.copy(alpha = 0.45f), CircleShape)
+                        .clickable(onClick = onOpenCreateEntry)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "新建文件或文件夹", tint = palette.accent, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "新建",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 

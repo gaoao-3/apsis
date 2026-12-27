@@ -1499,12 +1499,44 @@ fun GitScreen(
                         .onSuccess { res ->
                             stashes = res.stashes
                             showStashSheet = false
-                            Toast.makeText(context, "已恢复 $ref", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已弹出并恢复 $ref", Toast.LENGTH_SHORT).show()
                             refresh()
                         }
                         .onFailure { Toast.makeText(context, it.message ?: "恢复 Stash 失败", Toast.LENGTH_LONG).show() }
                     syncBusyAction = null
                 }
+            },
+            onApplyStash = { ref ->
+                val creds = store.currentCreds() ?: return@GitStashSheet
+                syncBusyAction = "stash"
+                scope.launch {
+                    runCatching { store.api.gitStashApply(creds, threadId, stashRef = ref) }
+                        .onSuccess { res ->
+                            stashes = res.stashes
+                            showStashSheet = false
+                            Toast.makeText(context, "已应用 $ref（暂存记录已保留）", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "应用 Stash 失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onDropStash = { ref ->
+                val creds = store.currentCreds() ?: return@GitStashSheet
+                syncBusyAction = "stash"
+                scope.launch {
+                    runCatching { store.api.gitStashDrop(creds, threadId, stashRef = ref) }
+                        .onSuccess { res ->
+                            stashes = res.stashes
+                            Toast.makeText(context, "已删除 $ref", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "删除 Stash 失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onLoadStashDiff = { ref ->
+                val creds = store.currentCreds() ?: throw IllegalStateException("未连接宿主机")
+                store.api.getGitStashDiff(creds, threadId, ref).files
             },
             onDismiss = { showStashSheet = false },
         )

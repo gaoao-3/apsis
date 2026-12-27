@@ -395,6 +395,132 @@ export function writeWorkspaceFile(input: {
   };
 }
 
+function resolveNearestExistingAncestorInsideRoot(root: string, target: string): string | null {
+  try {
+    const realRoot = fs.realpathSync(path.resolve(root));
+    let cur = path.dirname(target);
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+    const realAncestor = fs.realpathSync(cur);
+    const rel = path.relative(realRoot, realAncestor);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    return realAncestor;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wave P10-2：在工作区内安全新建文件或文件夹（禁止越界、.git、覆盖既有条目或软链接逃逸）。
+ */
+export function createWorkspaceEntry(input: {
+  readonly root: string;
+  readonly relPath: string;
+  readonly kind: "file" | "directory";
+  readonly content?: string;
+}):
+  | { readonly ok: true; readonly relativePath: string; readonly kind: "file" | "directory" }
+  | { readonly ok: false; readonly error: string } {
+  const cleanRel = input.relPath.replace(/\\/g, "/").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!cleanRel) {
+    return { ok: false, error: "请输入有效的文件或目录路径" };
+  }
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => s === "." || s === ".." || s === ".git" || s.includes("\u0000"))) {
+    return { ok: false, error: "禁止创建受保护目录或非法路径" };
+  }
+  const content = input.content ?? "";
+  if (input.kind === "file" && content.includes("\u0000")) {
+    return { ok: false, error: "不支持写入包含二进制空字节的内容" };
+  }
+  const target = resolveInsideRoot(input.root, cleanRel);
+  if (!target) {
+    return { ok: false, error: "目标路径越界或命中非法软链接" };
+  }
+  if (!resolveNearestExistingAncestorInsideRoot(input.root, target)) {
+    return { ok: false, error: "父目录路径越界或命中非法软链接" };
+  }
+  if (fs.existsSync(target)) {
+    return { ok: false, error: "同名文件或目录已存在" };
+  }
+  try {
+    if (input.kind === "directory") {
+      fs.mkdirSync(target, { recursive: true });
+    } else {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, "utf8");
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "创建失败" };
+  }
+  return {
+    ok: true,
+    relativePath: path.relative(path.resolve(input.root), target).replace(/\\/g, "/"),
+    kind: input.kind,
+  };
+}
+
+/**
+ * Wave P10-2：安全删除工作区内的单个文件或空目录（拒绝根目录、.git、非空目录与越界软链接）。
+ */
+export function deleteWorkspaceEntry(input: {
+  readonly root: string;
+  readonly relPath: string;
+}):
+  | { readonly ok: true; readonly relativePath: string; readonly kind: "file" | "directory" }
+  | { readonly ok: false; readonly error: string } {
+  const cleanRel = input.relPath.replace(/\\/g, "/").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!cleanRel) {
+    return { ok: false, error: "缺少目标路径" };
+  }
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => s === "." || s === ".." || s === ".git" || s.includes("\u0000"))) {
+    return { ok: false, error: "禁止删除受保护目录或非法路径" };
+  }
+  const resolvedRoot = path.resolve(input.root);
+  const rawTarget = path.resolve(resolvedRoot, cleanRel);
+  const rawRel = path.relative(resolvedRoot, rawTarget);
+  if (!rawRel || rawRel.startsWith("..") || path.isAbsolute(rawRel)) {
+    return { ok: false, error: "目标路径越界" };
+  }
+  if (!fs.existsSync(rawTarget)) {
+    return { ok: false, error: "文件或目录不存在" };
+  }
+  const stat = fs.lstatSync(rawTarget);
+  if (stat.isSymbolicLink()) {
+    return { ok: false, error: "为防误操作，暂不支持直接删除符号链接" };
+  }
+  const safeTarget = resolveInsideRoot(input.root, cleanRel);
+  if (!safeTarget || safeTarget === fs.realpathSync(resolvedRoot)) {
+    return { ok: false, error: "目标路径越界或不可删除" };
+  }
+  try {
+    if (stat.isDirectory()) {
+      const children = fs.readdirSync(safeTarget);
+      if (children.length > 0) {
+        return { ok: false, error: "为防误删，仅支持删除文件或空目录" };
+      }
+      fs.rmdirSync(safeTarget);
+      return {
+        ok: true,
+        relativePath: path.relative(resolvedRoot, rawTarget).replace(/\\/g, "/"),
+        kind: "directory",
+      };
+    }
+    fs.unlinkSync(safeTarget);
+    return {
+      ok: true,
+      relativePath: path.relative(resolvedRoot, rawTarget).replace(/\\/g, "/"),
+      kind: "file",
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "删除失败" };
+  }
+}
+
 export function searchWorkspaceFiles(root: string, query: string, limit = 50): string[] {
   const needle = query.trim().toLowerCase();
   const resolvedRoot = path.resolve(root);

@@ -104,6 +104,7 @@ import dev.keycode.app.data.CheckpointDiffSummary
 import dev.keycode.app.data.CheckpointRestoreResponse
 import dev.keycode.app.data.DoctorCheckItem
 import dev.keycode.app.data.DoctorReport
+import dev.keycode.app.data.GitDiffFile
 import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.QueuedMessageItem
 import dev.keycode.app.data.TurnCheckpointItem
@@ -1428,12 +1429,39 @@ fun GitStashSheet(
     busy: Boolean,
     onPushStash: (message: String?) -> Unit,
     onPopStash: (stashRef: String) -> Unit,
+    onApplyStash: ((stashRef: String) -> Unit)? = null,
+    onDropStash: ((stashRef: String) -> Unit)? = null,
+    onLoadStashDiff: (suspend (stashRef: String) -> List<GitDiffFile>)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val scope = rememberCoroutineScope()
     var memo by remember { mutableStateOf("") }
+    var expandedRef by remember { mutableStateOf<String?>(null) }
+    var diffCache by remember { mutableStateOf<Map<String, List<GitDiffFile>>>(emptyMap()) }
+    var diffLoadingRef by remember { mutableStateOf<String?>(null) }
+    var diffErrorByRef by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var pendingDropEntry by remember { mutableStateOf<GitStashEntry?>(null) }
+
+    fun toggleStashPreview(ref: String) {
+        if (expandedRef == ref) {
+            expandedRef = null
+            return
+        }
+        expandedRef = ref
+        if (onLoadStashDiff == null || diffCache.containsKey(ref) || diffLoadingRef == ref) return
+        diffLoadingRef = ref
+        diffErrorByRef = diffErrorByRef - ref
+        scope.launch {
+            runCatching { onLoadStashDiff(ref) }
+                .onSuccess { files -> diffCache = diffCache + (ref to files) }
+                .onFailure { err -> diffErrorByRef = diffErrorByRef + (ref to (err.message ?: "读取 Stash 差异失败")) }
+            if (diffLoadingRef == ref) diffLoadingRef = null
+        }
+    }
 
     ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -1491,46 +1519,237 @@ fun GitStashSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(stashes, key = { _, it -> it.ref }) { idx, entry ->
                         val rowReveal = rememberRevealProgress(key = entry.ref, delayMs = idx.coerceAtMost(5) * 24)
-                        Row(
+                        val isExpanded = expandedRef == entry.ref
+                        val cachedFiles = diffCache[entry.ref]
+                        val isDiffLoading = diffLoadingRef == entry.ref
+                        val diffErr = diffErrorByRef[entry.ref]
+                        Column(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .revealProgress(rowReveal, riseDp = 6)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(palette.cardAlt)
+                                    .border(
+                                        0.75.dp,
+                                        if (isExpanded) palette.accent.copy(alpha = 0.45f) else palette.hairline,
+                                        RoundedCornerShape(12.dp),
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "${entry.ref} · ${entry.relativeTime}",
-                                    style =
-                                        MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = LocalCodeFontFamily.current,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                    color = palette.accent,
-                                )
-                                Text(
-                                    text = entry.summary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = onLoadStashDiff != null) { toggleStashPreview(entry.ref) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${entry.ref} · ${entry.relativeTime}",
+                                        style =
+                                            MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = codeFont,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                        color = palette.accent,
+                                    )
+                                    Text(
+                                        text = entry.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (onLoadStashDiff != null) {
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = if (isExpanded) "收起预览" else "预览改动",
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
-                            TextButton(enabled = !busy, onClick = { onPopStash(entry.ref) }) {
-                                Text("恢复")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (onLoadStashDiff != null) {
+                                    Text(
+                                        text = if (isExpanded) "收起" else "预览",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isExpanded) palette.accent else palette.secondaryText,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (isExpanded) palette.accentSoft else palette.well)
+                                            .clickable { toggleStashPreview(entry.ref) }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (onApplyStash != null) {
+                                    Text(
+                                        text = "应用",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.well)
+                                            .border(0.75.dp, palette.hairline, CircleShape)
+                                            .clickable(enabled = !busy) { onApplyStash(entry.ref) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "弹出",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft)
+                                        .clickable(enabled = !busy) { onPopStash(entry.ref) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                                if (onDropStash != null) {
+                                    IconButton(
+                                        enabled = !busy,
+                                        onClick = { pendingDropEntry = entry },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "删除 ${entry.ref}",
+                                            tint = palette.danger,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            if (isExpanded) {
+                                HorizontalDivider(color = palette.hairline, thickness = 0.6.dp)
+                                when {
+                                    isDiffLoading -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        ) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
+                                            Text("正在加载差异预览…", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                                        }
+                                    }
+                                    diffErr != null -> {
+                                        Text(diffErr, style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                                    }
+                                    cachedFiles.isNullOrEmpty() -> {
+                                        Text("（该暂存记录无可展示文本差异）", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                                    }
+                                    else -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            cachedFiles.take(8).forEach { file ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(palette.well.copy(alpha = 0.65f))
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                    ) {
+                                                        Text(
+                                                            text = file.path,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontWeight = FontWeight.SemiBold),
+                                                            color = palette.foreground,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Text(
+                                                            text = "+${file.insertions} -${file.deletions}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                                                            color = palette.secondaryText,
+                                                        )
+                                                    }
+                                                    val previewSnippet = remember(file.patch) {
+                                                        file.patch
+                                                            .lineSequence()
+                                                            .filter { it.startsWith("+") || it.startsWith("-") || it.startsWith("@@") }
+                                                            .filterNot { it.startsWith("+++") || it.startsWith("---") }
+                                                            .take(6)
+                                                            .joinToString("\n")
+                                                    }
+                                                    if (previewSnippet.isNotBlank()) {
+                                                        Text(
+                                                            text = previewSnippet,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontFamily = codeFont,
+                                                                fontSize = 10.sp,
+                                                                lineHeight = 14.sp,
+                                                            ),
+                                                            color = palette.secondaryText,
+                                                            maxLines = 6,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (cachedFiles.size > 8) {
+                                                Text(
+                                                    text = "…以及其余 ${cachedFiles.size - 8} 个变更文件",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedText,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingDropEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDropEntry = null },
+            title = { Text("删除暂存记录") },
+            text = {
+                Text(
+                    text = "确认删除「${target.ref}」（${target.summary}）？删除后将无法通过 Stash 找回。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ref = target.ref
+                        pendingDropEntry = null
+                        if (expandedRef == ref) expandedRef = null
+                        onDropStash?.invoke(ref)
+                    },
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDropEntry = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

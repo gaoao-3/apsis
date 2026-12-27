@@ -1158,6 +1158,35 @@ class KeyCodeApi {
         return request(creds.baseUrl, creds.accessToken, "PUT", "/api/threads/$threadId/files/content", body.toString())
     }
 
+    suspend fun createWorkspaceEntry(
+        creds: ConnectionCredentials,
+        threadId: String,
+        relPath: String,
+        kind: String = "file",
+        content: String = "",
+    ): WorkspaceEntryActionResponse {
+        val body = buildJsonObject {
+            put("path", JsonPrimitive(relPath))
+            put("kind", JsonPrimitive(kind))
+            if (kind == "file" && content.isNotEmpty()) {
+                put("content", JsonPrimitive(content))
+            }
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/files/entry", body.toString())
+    }
+
+    suspend fun deleteWorkspaceEntry(
+        creds: ConnectionCredentials,
+        threadId: String,
+        relPath: String,
+    ): WorkspaceEntryActionResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/threads/$threadId/files/entry?path=${enc(relPath)}",
+        )
+
     suspend fun searchWorkspaceFiles(
         creds: ConnectionCredentials,
         threadId: String,
@@ -2218,6 +2247,54 @@ class KeyCodeApi {
             body.toString(),
         )
     }
+
+    suspend fun gitStashApply(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stashRef: String? = null,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("apply"))
+            if (!stashRef.isNullOrBlank()) put("stashRef", JsonPrimitive(stashRef.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/stash",
+            body.toString(),
+        )
+    }
+
+    suspend fun gitStashDrop(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stashRef: String,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("drop"))
+            put("stashRef", JsonPrimitive(stashRef.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/stash",
+            body.toString(),
+        )
+    }
+
+    suspend fun getGitStashDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stashRef: String,
+    ): GitStashDiffResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/git/stashes/diff?ref=${enc(stashRef.trim())}",
+        )
 
     suspend fun gitDiscardFile(
         creds: ConnectionCredentials,

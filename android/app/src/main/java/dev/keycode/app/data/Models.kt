@@ -918,6 +918,13 @@ data class FileWriteResponse(
 )
 
 @Serializable
+data class WorkspaceEntryActionResponse(
+    val ok: Boolean = true,
+    val relativePath: String = "",
+    val kind: String = "file",
+)
+
+@Serializable
 data class GitStageResponse(
     val ok: Boolean = true,
     val path: String? = null,
@@ -1467,6 +1474,12 @@ data class GitStashEntry(
 @Serializable
 data class GitStashesResponse(
     val stashes: List<GitStashEntry> = emptyList(),
+)
+
+@Serializable
+data class GitStashDiffResponse(
+    val ref: String = "",
+    val files: List<GitDiffFile> = emptyList(),
 )
 
 @Serializable

@@ -892,6 +892,67 @@ export async function stashPop(input: {
   return { ok: true, output: (res.stdout || res.stderr).trim() || "已恢复暂存改动" };
 }
 
+/**
+ * Wave P10-1：应用指定 Stash 到当前工作区但保留该暂存记录。
+ */
+export async function stashApply(input: {
+  readonly cwd: string;
+  readonly stashRef?: string;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const ref = input.stashRef?.trim();
+  if (ref && !STASH_REF_RE.test(ref)) {
+    return { ok: false, error: "Stash 引用格式无效" };
+  }
+  const args = ref ? ["stash", "apply", ref] : ["stash", "apply"];
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git stash apply 失败" };
+  }
+  return { ok: true, output: (res.stdout || res.stderr).trim() || "已应用暂存改动（保留记录）" };
+}
+
+/**
+ * Wave P10-1：删除指定 Stash 记录（要求显式传入合法 stash@{n} 引用）。
+ */
+export async function stashDrop(input: {
+  readonly cwd: string;
+  readonly stashRef: string;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const ref = input.stashRef.trim();
+  if (!STASH_REF_RE.test(ref)) {
+    return { ok: false, error: "Stash 引用格式无效" };
+  }
+  const res = await runGit(input.cwd, ["stash", "drop", ref]);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git stash drop 失败" };
+  }
+  return { ok: true, output: (res.stdout || res.stderr).trim() || `已删除 ${ref}` };
+}
+
+/**
+ * Wave P10-1：预览指定 Stash 的逐文件 Unified Diff（兼容含未跟踪文件的 stash）。
+ */
+export async function getStashDiff(
+  cwd: string,
+  stashRef: string,
+): Promise<{ readonly ref: string; readonly files: GitDiffFile[] }> {
+  const ref = stashRef.trim();
+  if (!STASH_REF_RE.test(ref)) {
+    throw new Error("Stash 引用格式无效");
+  }
+  let res = await runGit(cwd, ["stash", "show", "--include-untracked", "--patch", "--no-color", "--unified=3", ref]);
+  if (!res.ok) {
+    res = await runGit(cwd, ["stash", "show", "--patch", "--no-color", "--unified=3", ref]);
+  }
+  if (!res.ok) {
+    throw new Error(res.stderr.trim() || res.stdout.trim() || "读取 Stash 差异失败");
+  }
+  return {
+    ref,
+    files: parseGitPatchSections(res.stdout),
+  };
+}
+
 export async function discardFileChanges(input: {
   readonly cwd: string;
   readonly filePath: string;

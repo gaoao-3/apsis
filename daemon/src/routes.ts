@@ -13,6 +13,8 @@ import { detectAdvertiseUrls, type DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase, UsageScope } from "./db.ts";
 import {
   browseHostFolders,
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
   listWorkspaceDirectory,
   readWorkspaceFilePreview,
   resolveWorkspaceRawFile,
@@ -31,6 +33,7 @@ import {
   getGitCommitDiff,
   getGitCommitLog,
   getGitStatus,
+  getStashDiff,
   getWorkingTreeDiff,
   isManagedWorktreePath,
   listBranches,
@@ -44,6 +47,8 @@ import {
   sameResolvedPath,
   stageFileChanges,
   stageHunkPatch,
+  stashApply,
+  stashDrop,
   stashPop,
   stashPush,
 } from "./git/GitService.ts";
@@ -4304,11 +4309,24 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({ stashes });
   });
 
+  app.get("/api/threads/:id/git/stashes/diff", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const ref = c.req.query("ref") ?? "";
+    const cwd = thread.worktreePath || thread.cwd;
+    try {
+      const res = await getStashDiff(cwd, ref);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取 Stash 差异失败" }, 400);
+    }
+  });
+
   app.post("/api/threads/:id/git/stash", async (c) => {
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as {
-      action?: "push" | "pop";
+      action?: "push" | "pop" | "apply" | "drop";
       message?: string;
       stashRef?: string;
       includeUntracked?: boolean;
@@ -4317,11 +4335,15 @@ export function createApiRouter(ctx: AppContext): Hono {
     const res =
       body.action === "pop"
         ? await stashPop({ cwd, stashRef: body.stashRef })
-        : await stashPush({
-            cwd,
-            message: body.message,
-            includeUntracked: body.includeUntracked !== false,
-          });
+        : body.action === "apply"
+          ? await stashApply({ cwd, stashRef: body.stashRef })
+          : body.action === "drop"
+            ? await stashDrop({ cwd, stashRef: body.stashRef ?? "" })
+            : await stashPush({
+                cwd,
+                message: body.message,
+                includeUntracked: body.includeUntracked !== false,
+              });
     if (!res.ok) return c.json({ error: res.error }, 400);
     const stashes = await listStashes(cwd);
     return c.json({ ...res, stashes });
@@ -4477,6 +4499,42 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!res.ok) {
       return c.json({ error: res.error, conflict: res.conflict === true }, res.conflict ? 409 : 400);
     }
+    return c.json(res);
+  });
+
+  // --- Wave P10-2: Workspace File / Folder Create & Safe Delete ---
+
+  app.post("/api/threads/:id/files/entry", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      kind?: "file" | "directory";
+      content?: string;
+    };
+    if (typeof body.path !== "string" || !body.path.trim()) {
+      return c.json({ error: "缺少 path 参数" }, 400);
+    }
+    const kind = body.kind === "directory" ? "directory" : "file";
+    const root = thread.worktreePath || thread.cwd;
+    const res = createWorkspaceEntry({
+      root,
+      relPath: body.path,
+      kind,
+      content: typeof body.content === "string" ? body.content : "",
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  app.delete("/api/threads/:id/files/entry", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const relPath = c.req.query("path") ?? "";
+    if (!relPath.trim()) return c.json({ error: "缺少 path 参数" }, 400);
+    const root = thread.worktreePath || thread.cwd;
+    const res = deleteWorkspaceEntry({ root, relPath });
+    if (!res.ok) return c.json({ error: res.error }, 400);
     return c.json(res);
   });
 

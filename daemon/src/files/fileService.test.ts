@@ -6,6 +6,8 @@ import test from "node:test";
 import { createDirectoryLinkSync } from "../platform.ts";
 import { canCreateFileSymlink } from "../testUtils.ts";
 import {
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
   inferMimeTypeFromFileName,
   resolveWorkspaceRawFile,
   searchWorkspaceContent,
@@ -164,5 +166,51 @@ test("inferMimeTypeFromFileName 与 resolveWorkspaceRawFile 支持二进制下�
     if (!tooLargeRes.ok) assert.equal(tooLargeRes.status, 413);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createWorkspaceEntry 与 deleteWorkspaceEntry 安全创建和删除文件/空目录，拦截越界与非空目录", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-entry-p10-"));
+  try {
+    // Reject unsafe paths
+    assert.equal(createWorkspaceEntry({ root, relPath: "../escape.txt", kind: "file" }).ok, false);
+    assert.equal(createWorkspaceEntry({ root, relPath: ".git/hooks/evil", kind: "file" }).ok, false);
+    assert.equal(createWorkspaceEntry({ root, relPath: "   ", kind: "file" }).ok, false);
+
+    // Create nested file & directory
+    const dirRes = createWorkspaceEntry({ root, relPath: "notes/empty-dir", kind: "directory" });
+    assert.equal(dirRes.ok, true);
+    const fileRes = createWorkspaceEntry({
+      root,
+      relPath: "notes/todo.md",
+      kind: "file",
+      content: "# Hello P10\n",
+    });
+    assert.equal(fileRes.ok, true);
+    assert.equal(fs.readFileSync(path.join(root, "notes/todo.md"), "utf8"), "# Hello P10\n");
+
+    // Duplicate refused
+    assert.equal(createWorkspaceEntry({ root, relPath: "notes/todo.md", kind: "file" }).ok, false);
+
+    // Non-empty directory delete refused
+    const nonEmpty = deleteWorkspaceEntry({ root, relPath: "notes" });
+    assert.equal(nonEmpty.ok, false);
+
+    // Empty directory and single file delete succeed
+    const delEmpty = deleteWorkspaceEntry({ root, relPath: "notes/empty-dir" });
+    assert.equal(delEmpty.ok, true);
+    const delFile = deleteWorkspaceEntry({ root, relPath: "notes/todo.md" });
+    assert.equal(delFile.ok, true);
+    assert.equal(fs.existsSync(path.join(root, "notes/todo.md")), false);
+
+    // Now notes is empty and can be deleted cleanly
+    const delNotes = deleteWorkspaceEntry({ root, relPath: "notes" });
+    assert.equal(delNotes.ok, true);
+
+    // Protected/traversal delete refused
+    assert.equal(deleteWorkspaceEntry({ root, relPath: "../outside" }).ok, false);
+    assert.equal(deleteWorkspaceEntry({ root, relPath: ".git" }).ok, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -87,6 +87,110 @@ internal fun formatPrRefNumber(provider: String?, number: Int): String =
     if (provider.equals("gitlab", ignoreCase = true)) "!$number" else "#$number"
 
 /**
+ * Wave P10-3：清洗 GitHub / GitLab / Forgejo 富 HTML 评论（如 CodeRabbit、Copilot、Bot 报告）
+ * 使其在原生 MarkdownView 中清晰可读，同时严格保护围栏代码块（```）与行内代码（`）原样不变。
+ */
+internal fun sanitizeVcsMarkdownForDisplay(raw: String): String {
+    if (raw.isBlank()) return raw
+    val fencedRegex = Regex("```[\\s\\S]*?```")
+    val out = StringBuilder(raw.length)
+    var last = 0
+    for (match in fencedRegex.findAll(raw)) {
+        if (match.range.first > last) {
+            out.append(sanitizeVcsMarkdownSegment(raw.substring(last, match.range.first)))
+        }
+        out.append(match.value)
+        last = match.range.last + 1
+    }
+    if (last < raw.length) {
+        out.append(sanitizeVcsMarkdownSegment(raw.substring(last)))
+    }
+    return out.toString()
+        .replace(Regex("[ \\t]+\n"), "\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+}
+
+private fun sanitizeVcsMarkdownSegment(segment: String): String {
+    // Protect inline code spans (`...`) before cleaning HTML tags
+    val inlineCodes = ArrayList<String>()
+    var text = Regex("`[^`\\n]+`").replace(segment) { m ->
+        val idx = inlineCodes.size
+        inlineCodes.add(m.value)
+        "\u0000CODE_${idx}\u0000"
+    }
+
+    // 1. Strip HTML comments
+    text = Regex("<!--[\\s\\S]*?-->").replace(text, "")
+    // 2. Strip <picture>...</picture> (dark/light SVG badge wrappers) & <source ...>
+    text = Regex("<picture\\b[^>]*>[\\s\\S]*?</picture>", RegexOption.IGNORE_CASE).replace(text, "")
+    text = Regex("<source\\b[^>]*/?>", RegexOption.IGNORE_CASE).replace(text, "")
+    // 3. Convert <a href="URL">inner</a> -> [label](URL) or drop icon-only badge links
+    text = Regex(
+        "<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>",
+        RegexOption.IGNORE_CASE,
+    ).replace(text) { m ->
+        val url = decodeBasicHtmlEntities(m.groupValues[1]).trim()
+        val label = decodeBasicHtmlEntities(
+            Regex("<[^>]+>").replace(m.groupValues[2], " "),
+        ).replace(Regex("\\s+"), " ").trim()
+        if (label.isEmpty()) "" else "[$label]($url)"
+    }
+    // 4. Clean <img ...>: drop decorative/badge images, keep meaningful alt text if present
+    text = Regex("<img\\b[^>]*/?>", RegexOption.IGNORE_CASE).replace(text) { m ->
+        val tag = m.value
+        val alt = Regex("alt=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE)
+            .find(tag)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val lower = tag.lowercase()
+        val isBadge = lower.contains("badge") || lower.contains("icon") || lower.contains("button") ||
+            lower.contains("shields.io") || lower.contains("width=\"16\"") || lower.contains("width=\"18\"")
+        if (alt.isEmpty() || isBadge) "" else "[$alt]"
+    }
+    // 5. Convert <summary>...</summary> into readable blockquote headings
+    text = Regex("<summary\\b[^>]*>([\\s\\S]*?)</summary>", RegexOption.IGNORE_CASE).replace(text) { m ->
+        val title = decodeBasicHtmlEntities(
+            Regex("<[^>]+>").replace(m.groupValues[1], " "),
+        ).replace(Regex("\\s+"), " ").trim()
+        if (title.isEmpty()) "\n" else "\n\n> **▾ $title**\n\n"
+    }
+    // 6. Headings, line breaks, lists, inline formatting
+    text = Regex("<h[1-6]\\b[^>]*>([\\s\\S]*?)</h[1-6]>", RegexOption.IGNORE_CASE).replace(text) { m ->
+        val heading = Regex("<[^>]+>").replace(m.groupValues[1], "").trim()
+        if (heading.isEmpty()) "\n" else "\n\n### $heading\n\n"
+    }
+    text = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE).replace(text, "\n")
+    text = Regex("<hr\\s*/?>", RegexOption.IGNORE_CASE).replace(text, "\n---\n")
+    text = Regex("<li\\b[^>]*>", RegexOption.IGNORE_CASE).replace(text, "\n- ")
+    text = Regex("</?(?:strong|b)\\b[^>]*>", RegexOption.IGNORE_CASE).replace(text, "**")
+    text = Regex("</?(?:em|i)\\b[^>]*>", RegexOption.IGNORE_CASE).replace(text, "*")
+    text = Regex("</?code\\b[^>]*>", RegexOption.IGNORE_CASE).replace(text, "`")
+    text = Regex("</(?:p|div|dd|dt|details|blockquote|tr)>", RegexOption.IGNORE_CASE).replace(text, "\n")
+    // 7. Strip remaining structural HTML wrapper tags
+    text = Regex(
+        "</?(?:details|dl|dt|dd|ul|ol|li|div|p|span|sub|sup|kbd|blockquote|table|thead|tbody|tr|td|th|center|section|article|font)\\b[^>]*>",
+        RegexOption.IGNORE_CASE,
+    ).replace(text, "")
+
+    text = decodeBasicHtmlEntities(text)
+
+    // Restore inline code spans
+    inlineCodes.forEachIndexed { idx, original ->
+        text = text.replace("\u0000CODE_${idx}\u0000", original)
+    }
+    return text
+}
+
+private fun decodeBasicHtmlEntities(input: String): String =
+    input
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+
+/**
  * Wave P7-2：将逗号/中文逗号/分号分隔的标签输入规范化为去重列表（最多 8 个）。
  */
 internal fun parseIssueLabelsInput(raw: String): List<String> {
@@ -831,7 +935,7 @@ internal fun VcsIssueDetailPane(
                                 )
                             } else {
                                 MarkdownView(
-                                    text = issue.body,
+                                    text = sanitizeVcsMarkdownForDisplay(issue.body),
                                     fontSize = 14.sp,
                                     selectable = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -1037,7 +1141,7 @@ private fun IssueCommentCard(
             }
         }
         MarkdownView(
-            text = comment.body.ifBlank { "_（空评论）_" },
+            text = sanitizeVcsMarkdownForDisplay(comment.body).ifBlank { "_（空评论）_" },
             fontSize = 13.5.sp,
             selectable = true,
             modifier = Modifier.fillMaxWidth(),

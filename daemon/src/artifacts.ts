@@ -202,10 +202,12 @@ export function extractInlineArtifactsFromMessage(input: {
 }
 
 const BRAIN_LINK_PATTERN =
-  /\[([^\]]{1,160})\]\(file:\/\/(\/[^\s)#?]*?\.gemini\/antigravity-cli\/brain\/([A-Za-z0-9_-]{4,80})\/([^)\s#?]+\.(?:md|markdown|html|htm|svg)))(?:[#?][^)]*)?\)/gi;
+  /\[([^\]]{1,160})\]\(file:\/\/(\/[^\s)#?]*?\.gemini\/antigravity-cli\/brain\/([A-Za-z0-9_-]{4,80})\/([^)\s#?]+\.(?:md|markdown|html|htm|svg|png|jpe?g|webp|gif)))(?:[#?][^)]*)?\)/gi;
 
 const BRAIN_IMAGE_PATTERN = /!\[([^\]]*)\]\((\/[^)\s]+?\.(?:png|jpe?g|webp|gif))\)/gi;
 const MAX_BRAIN_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const MAX_BRAIN_STANDALONE_IMAGE_BYTES = 3.5 * 1024 * 1024;
+const BRAIN_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 
 function escapeHtml(raw: string): string {
   return raw
@@ -374,8 +376,95 @@ function renderBrainMarkdownAsHtml(title: string, markdown: string): string {
 </html>`;
 }
 
+function formatImageBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function renderBrainImageAsHtml(
+  title: string,
+  dataUri: string,
+  mime: string,
+  relPath: string,
+  sizeBytes: number,
+): string {
+  const fileName = path.basename(relPath) || "image.png";
+  const extBadge = (path.extname(fileName).replace(/^\./, "") || "IMG").toUpperCase();
+  const safeFileJson = JSON.stringify(fileName);
+  const safeMimeJson = JSON.stringify(mime);
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>${escapeHtml(title)}</title>
+<style>
+  :root { --bg:#0b0d12; --card:#151822; --text:#eef1f8; --muted:#959db3; --border:rgba(255,255,255,.11); --accent:#7aa2ff; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f3f5fa; --card:#ffffff; --text:#161922; --muted:#636b80; --border:rgba(15,23,42,.10); --accent:#2f6bff; }
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; padding:0; min-height:100%; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  .bar { position:sticky; top:0; z-index:10; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; background:var(--card); border-bottom:1px solid var(--border); }
+  .meta { min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .title { font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sub { font-size:11px; color:var(--muted); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .actions { display:flex; gap:6px; flex-shrink:0; }
+  button { appearance:none; border:1px solid var(--border); background:transparent; color:var(--text); border-radius:999px; padding:6px 11px; font-size:12px; font-weight:600; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:transparent; color:#fff; }
+  .stage { padding:12px; display:flex; justify-content:center; align-items:flex-start; overflow:auto; -webkit-overflow-scrolling:touch; }
+  .stage img { display:block; max-width:100%; height:auto; border-radius:14px; border:1px solid var(--border); box-shadow:0 10px 30px rgba(0,0,0,.28); cursor:zoom-in; transition:transform .18s ease; }
+  .stage.zoomed { justify-content:flex-start; }
+  .stage.zoomed img { max-width:none; width:auto; cursor:zoom-out; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="meta">
+    <div class="title">${escapeHtml(title)}</div>
+    <div class="sub">${escapeHtml(extBadge)} · ${escapeHtml(formatImageBytes(sizeBytes))} · <span id="dim">加载中…</span></div>
+  </div>
+  <div class="actions">
+    <button type="button" id="zoomBtn" class="apsis-press" onclick="toggleZoom()">1:1 放大</button>
+    <button type="button" class="primary apsis-press" onclick="saveImg()">保存</button>
+  </div>
+</header>
+<main class="stage" id="stage" onclick="toggleZoom()">
+  <img id="pic" src="${dataUri}" alt="${escapeHtml(title)}" />
+</main>
+<script>
+  const pic = document.getElementById('pic');
+  const stage = document.getElementById('stage');
+  const zoomBtn = document.getElementById('zoomBtn');
+  const dim = document.getElementById('dim');
+  pic.addEventListener('load', () => { dim.textContent = pic.naturalWidth + ' × ' + pic.naturalHeight; });
+  if (pic.complete && pic.naturalWidth) { dim.textContent = pic.naturalWidth + ' × ' + pic.naturalHeight; }
+  function toggleZoom() {
+    const z = stage.classList.toggle('zoomed');
+    zoomBtn.textContent = z ? '适应屏幕' : '1:1 放大';
+    if (window.apsis && window.apsis.haptic) window.apsis.haptic('light');
+  }
+  function saveImg() {
+    const name = ${safeFileJson};
+    const mime = ${safeMimeJson};
+    if (window.apsis && window.apsis.downloadFile) {
+      window.apsis.downloadFile(name, pic.src, mime);
+      if (window.apsis.toast) window.apsis.toast('已保存 ' + name);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = pic.src;
+    a.download = name;
+    a.click();
+  }
+</script>
+</body>
+</html>`;
+}
+
 /**
- * 扫描助手回复中引用的 Antigravity `write_file` 本地脑目录产物链接（`file:///.../.gemini/antigravity-cli/brain/<id>/*.md|html|svg`），
+ * 扫描助手回复中引用的 Antigravity `write_file` 本地脑目录产物链接（`file:///.../.gemini/antigravity-cli/brain/<id>/*.md|html|svg|png|jpg|webp|gif`），
  * 自动读取并入库为 Apsis 版本化产物（含内联本地截图 Base64 + HTML 渲染），
  * 并将链接改写为 `apsis://artifact/art_xxx`，同时通过 `[brain:<id>/<rel>]` 标记实现重放去重与内容变更升版。
  */
@@ -419,30 +508,42 @@ export function extractBrainArtifactsFromMessage(input: {
     const brainConvDir = absPath.slice(0, brainRootIdx + `/.gemini/antigravity-cli/brain/${convId}`.length);
     if (!isSafePathInside(brainConvDir, absPath)) return fullMatch;
 
-    let rawContent: string;
+    const ext = path.extname(absPath).toLowerCase();
+    const isImage = BRAIN_IMAGE_EXTS.has(ext);
+    let kind: ArtifactKind = "markdown";
+    let title = (label.trim() || path.basename(absPath)).slice(0, 120);
+    let content = "";
+
     try {
       const stat = fs.statSync(absPath);
-      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_ARTIFACT_BYTES) return fullMatch;
-      rawContent = fs.readFileSync(absPath, "utf8");
-    } catch {
-      return fullMatch;
-    }
+      if (!stat.isFile() || stat.size === 0) return fullMatch;
+      if (isImage) {
+        if (stat.size > MAX_BRAIN_STANDALONE_IMAGE_BYTES) return fullMatch;
+        const mime = imageMimeForExt(ext);
+        const b64 = fs.readFileSync(absPath).toString("base64");
+        kind = "html";
+        content = renderBrainImageAsHtml(title, `data:${mime};base64,${b64}`, mime, relPath, stat.size);
+      } else {
+        if (stat.size > MAX_ARTIFACT_BYTES) return fullMatch;
+        const rawContent = fs.readFileSync(absPath, "utf8");
+        kind = ext === ".html" || ext === ".htm" ? "html" : ext === ".svg" ? "svg" : "markdown";
+        const baseTitle = label.trim() || inferTitleFromContent(kind, rawContent) || path.basename(absPath);
+        title = baseTitle.slice(0, 120);
+        content = rawContent;
 
-    const ext = path.extname(absPath).toLowerCase();
-    let kind: ArtifactKind = ext === ".html" || ext === ".htm" ? "html" : ext === ".svg" ? "svg" : "markdown";
-    const baseTitle = label.trim() || inferTitleFromContent(kind, rawContent) || path.basename(absPath);
-    const title = baseTitle.slice(0, 120);
-    let content = rawContent;
-
-    if (kind === "markdown") {
-      const inlined = inlineBrainImagesInMarkdown(rawContent, brainConvDir);
-      if (inlined.embeddedCount > 0) {
-        const html = renderBrainMarkdownAsHtml(title, inlined.markdown);
-        if (Buffer.byteLength(html, "utf8") <= MAX_ARTIFACT_BYTES) {
-          kind = "html";
-          content = html;
+        if (kind === "markdown") {
+          const inlined = inlineBrainImagesInMarkdown(rawContent, brainConvDir);
+          if (inlined.embeddedCount > 0) {
+            const html = renderBrainMarkdownAsHtml(title, inlined.markdown);
+            if (Buffer.byteLength(html, "utf8") <= MAX_ARTIFACT_BYTES) {
+              kind = "html";
+              content = html;
+            }
+          }
         }
       }
+    } catch {
+      return fullMatch;
     }
 
     if (!content.trim() || Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {

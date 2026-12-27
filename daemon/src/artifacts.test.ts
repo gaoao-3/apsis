@@ -323,6 +323,36 @@ test("extractBrainArtifactsFromMessage 自动将 write_file 脑目录产物入�
     assert.equal(resUpdate.artifacts.length, 1);
     assert.equal(resUpdate.artifacts[0]!.id, plainArt.id);
     assert.equal(resUpdate.artifacts[0]!.currentVersion, 2);
+
+    // 独立脑目录 PNG/WebP 截图链接自动入库为可缩放 HTML 图片预览卡片（并过滤 .system_generated）
+    const sysPngPath = path.join(sysDir, "internal.png");
+    fs.writeFileSync(sysPngPath, tinyPng);
+    const imgMsg = `实机截图：[cmp.png](file://${imgPath}) 与忽略：[internal.png](file://${sysPngPath})`;
+    const resImg = extractBrainArtifactsFromMessage({
+      text: imgMsg,
+      db,
+      threadId: "thr_b",
+      workspaceCwd: dir,
+    });
+    assert.equal(resImg.artifacts.length, 1);
+    const imgArt = resImg.artifacts[0]!;
+    assert.equal(imgArt.kind, "html");
+    assert.equal(imgArt.title, "cmp.png");
+    const imgDetail = db.getArtifact(imgArt.id)!;
+    assert.ok(imgDetail.content.includes("data:image/png;base64,"));
+    assert.ok(imgDetail.content.includes("toggleZoom"));
+    assert.ok(resImg.text.includes(`[cmp.png](apsis://artifact/${imgArt.id})`));
+    assert.ok(resImg.text.includes(`[internal.png](file://${sysPngPath})`));
+
+    // 重放不重复创建
+    const resImgReplay = extractBrainArtifactsFromMessage({
+      text: imgMsg,
+      db,
+      threadId: "thr_b",
+      workspaceCwd: dir,
+    });
+    assert.equal(resImgReplay.artifacts.length, 0);
+    assert.equal(resImgReplay.text, resImg.text);
   } finally {
     db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });

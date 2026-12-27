@@ -100,15 +100,15 @@ fun ThreadRowCustomizationSheet(
     val samples = remember(runningStartIso) {
         listOf(
             PreviewRowSample(
-                projectName = "keycode",
-                projectPath = "/projects/keycode",
+                projectName = "apsis",
+                projectPath = "/projects/apsis",
                 title = "实施侧栏多并行收件箱筛选与元信息槽自定义编辑器",
                 engine = "agy",
                 provider = "google",
                 modelId = "gemini-4-neon",
                 modelLabel = "Gemini 4 Neon",
-                branch = "kc/wt-689e",
-                worktreePath = "/wt/keycode-689e",
+                branch = "feat/inbox-p12",
+                worktreePath = "/wt/apsis-689e",
                 todoDone = 4,
                 todoTotal = 6,
                 contextPct = 38.0,
@@ -128,8 +128,8 @@ fun ThreadRowCustomizationSheet(
                 ),
             ),
             PreviewRowSample(
-                projectName = "keycode",
-                projectPath = "/projects/keycode",
+                projectName = "apsis",
+                projectPath = "/projects/apsis",
                 title = "确认数据库索引迁移脚本并回主仓库",
                 engine = "claude",
                 provider = "anthropic",
@@ -254,7 +254,7 @@ fun ThreadRowCustomizationSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(horizontal = 2.dp),
                 ) {
-                    ProjectAvatarBadge(name = "keycode", rootPath = "/projects/keycode", size = 16.dp, emphasize = true)
+                    ProjectAvatarBadge(name = "apsis", rootPath = "/projects/apsis", size = 16.dp, emphasize = true)
                     Text(
                         text = "实时预览",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),

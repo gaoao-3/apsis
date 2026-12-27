@@ -130,17 +130,20 @@ function parsePositiveDurationMs(envValue: string | undefined, fallbackMs: numbe
 }
 
 // 对齐上游 #57252：过早回收空闲 `agy` 进程会破坏 prompt cache 粘性并在恢复时注出误导性的重连提示，默认保留 30 分钟。
-const IDLE_REAP_MS = parsePositiveDurationMs(process.env.KEYCODE_IDLE_REAP_MS, 30 * 60_000);
+const IDLE_REAP_MS = parsePositiveDurationMs(
+  process.env.APSIS_IDLE_REAP_MS ?? process.env.KEYCODE_IDLE_REAP_MS,
+  30 * 60_000,
+);
 /** 运行过子代理/swarm 的会话常驻内存显著更高，无运行中子代理且空闲 3 分钟后优先回收整棵进程树。 */
 const SUBAGENT_IDLE_REAP_MS = parsePositiveDurationMs(
-  process.env.KEYCODE_SUBAGENT_IDLE_REAP_MS,
+  process.env.APSIS_SUBAGENT_IDLE_REAP_MS ?? process.env.KEYCODE_SUBAGENT_IDLE_REAP_MS,
   3 * 60_000,
 );
 /** 超过该时间未更新的 "running" 子代理记录视为已崩溃/失联，不再永久阻断空闲进程回收。 */
 const LIVE_SUBAGENT_STALE_MS = 30 * 60_000;
 /** 常驻温热空闲 agy acp 会话上限（LRU 淘汰最久未用的空闲进程，防止切会话累积数 GB 内存）。 */
 const MAX_IDLE_AGY_SESSIONS = (() => {
-  const rawStr = process.env.KEYCODE_MAX_IDLE_AGY_SESSIONS?.trim();
+  const rawStr = (process.env.APSIS_MAX_IDLE_AGY_SESSIONS ?? process.env.KEYCODE_MAX_IDLE_AGY_SESSIONS)?.trim();
   if (!rawStr) return 2;
   const raw = Number(rawStr);
   return Number.isFinite(raw) && raw >= 0 ? Math.min(16, Math.floor(raw)) : 2;
@@ -150,7 +153,7 @@ const TOOL_TEXT_LIMIT = 8_000;
 const TOOL_ARGS_LIMIT = 2_000;
 /** 单个回合的硬超时：冷构建 + 单元测试 + lint 可能跑很久，允许用环境变量放宽。 */
 const PROMPT_TIMEOUT_MS =
-  Number(process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
+  Number(process.env.APSIS_AGY_PROMPT_TIMEOUT_MS ?? process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
 /** ACP 原生 `/compact` 指令超时（实测 agy 1.6.3 约 5s 完成，留 3 分钟余量后回落摘要压缩）。 */
 const NATIVE_COMPACT_TIMEOUT_MS = 180_000;
@@ -182,7 +185,7 @@ const AGY_TURN_STALL_TIMEOUT_MS = 16 * 60_000;
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 /** `session/cancel` 后下一轮 prompt 发起前的最大等待窗口：避免上一轮未收口时并发撞车。 */
 const CANCEL_WAIT_TIMEOUT_MS = parsePositiveDurationMs(
-  process.env.KEYCODE_AGY_CANCEL_WAIT_MS,
+  process.env.APSIS_AGY_CANCEL_WAIT_MS ?? process.env.KEYCODE_AGY_CANCEL_WAIT_MS,
   3_000,
 );
 /** agy 1.5.1 起对所有客户端开放非 Gemini 模型，早于此版本才需要伪装成 Zed。 */
@@ -190,7 +193,7 @@ const AGY_OPEN_MODEL_ACCESS_VERSION = "1.5.1";
 /** 探测 `agy --version` 的超时：只用于决定 clientInfo，探测失败按最新版本处理。 */
 const AGY_VERSION_PROBE_TIMEOUT_MS = 5_000;
 /** 冒充 Zed 时使用其公开版本号；正常路径上报自己的客户端名与版本。 */
-const KEYCODE_ACP_CLIENT_VERSION = "0.9.16";
+const APSIS_ACP_CLIENT_VERSION = "0.10.0";
 const STREAM_FLUSH_INTERVAL_MS = 50;
 /** 16 路并发 tool_call 突发时的短微合并窗口：首工具立推，后续 16ms 合批广播。 */
 const TOOL_BURST_FLUSH_INTERVAL_MS = 16;
@@ -1115,13 +1118,13 @@ const EXT_TO_MEDIA_MIME: Readonly<Record<string, string>> = {
  */
 export function buildAgyClientInfo(
   agyVersion: string | null,
-  keycodeVersion: string = KEYCODE_ACP_CLIENT_VERSION,
+  apsisVersion: string = APSIS_ACP_CLIENT_VERSION,
 ): { readonly name: string; readonly title?: string; readonly version: string } {
   // 参考 T3 Code：版本未知（null）或早于 1.5.1 时一律保守上报 zed，防止老二进制把模型锁死成仅 Gemini。
   if (!agyVersion || compareVersions(agyVersion, AGY_OPEN_MODEL_ACCESS_VERSION) < 0) {
     return { name: "zed", version: "0.0.0" };
   }
-  return { name: "apsis", title: "Apsis", version: keycodeVersion };
+  return { name: "apsis", title: "Apsis", version: apsisVersion };
 }
 
 /** 从 `initialize` 响应解析 `agentCapabilities.promptCapabilities`（兼容驼峰与蛇形键）。 */
@@ -3060,7 +3063,7 @@ export class AgySessionManager {
         const effectiveVersion = initResult?.agentInfo?.version ?? agyVersion;
         const eagerMcpServers = (mcpServers ?? [])
           .map((server) => (typeof server.name === "string" ? server.name.trim() : ""))
-          .filter((name) => name === "keycode");
+          .filter((name) => name === "apsis" || name === "keycode");
         return buildAntigravitySessionMeta({
           version: effectiveVersion,
           systemPromptAppend: buildAgySystemPromptAppend(contextSeed),

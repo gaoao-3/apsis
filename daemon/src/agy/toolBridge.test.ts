@@ -74,7 +74,7 @@ test("工具桥：未启动时不发 spec，启动后按线程发独立 token", 
 
     const spec = bridge.serverSpecFor("t1")!;
     assert.equal(spec.type, "http");
-    assert.equal(spec.name, "keycode");
+    assert.equal(spec.name, "apsis");
     assert.equal(spec.url, `http://127.0.0.1:${port}/mcp`);
     // 同线程复用 token
     assert.deepEqual(bridge.serverSpecFor("t1"), spec);
@@ -133,7 +133,7 @@ test("工具桥：鉴权、initialize、tools/list 与 tools/call 全链路", as
     const initResult = (init.json as { result: { protocolVersion: string; serverInfo: { name: string } } })
       .result;
     assert.equal(initResult.protocolVersion, "2025-06-18");
-    assert.equal(initResult.serverInfo.name, "keycode");
+    assert.equal(initResult.serverInfo.name, "apsis");
 
     // 通知回 202 且无响应体
     const notified = await post(
@@ -147,23 +147,31 @@ test("工具桥：鉴权、initialize、tools/list 与 tools/call 全链路", as
     const list = await post(port, { jsonrpc: "2.0", id: 2, method: "tools/list" }, token);
     const tools = (list.json as { result: { tools: Array<{ name: string }> } }).result.tools;
     assert.deepEqual(tools.map((tool) => tool.name), [
-      "keycode_thread_info",
-      "keycode_host_info",
-      "keycode_create_artifact",
-      "keycode_list_artifacts",
-      "keycode_send_to_user",
-      "keycode_update_artifact",
+      "apsis_thread_info",
+      "apsis_host_info",
+      "apsis_create_artifact",
+      "apsis_list_artifacts",
+      "apsis_send_to_user",
+      "apsis_update_artifact",
     ]);
 
-    // 调用会把线程 ID 传进 handler
+    // 调用会把线程 ID 传进 handler（同时验证旧 keycode_* 别名兼容）
     const called = await post(
       port,
-      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "keycode_thread_info", arguments: {} } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "apsis_thread_info", arguments: {} } },
       token,
     );
     const content = (called.json as { result: { content: Array<{ text: string }> } }).result.content;
     assert.equal(JSON.parse(content[0]!.text).threadId, "thread-1");
     assert.deepEqual(calls, ["thread:thread-1"]);
+
+    const legacyCalled = await post(
+      port,
+      { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "keycode_thread_info", arguments: {} } },
+      token,
+    );
+    const legacyContent = (legacyCalled.json as { result: { content: Array<{ text: string }> } }).result.content;
+    assert.equal(JSON.parse(legacyContent[0]!.text).threadId, "thread-1");
 
     const artifact = await post(
       port,
@@ -172,14 +180,14 @@ test("工具桥：鉴权、initialize、tools/list 与 tools/call 全链路", as
         id: 4,
         method: "tools/call",
         params: {
-          name: "keycode_create_artifact",
+          name: "apsis_create_artifact",
           arguments: { title: "对比页", html: "<html><body>hi</body></html>" },
         },
       },
       token,
     );
     assert.match(artifact.text, /apsis:\/\/artifact\/art_test/);
-    assert.deepEqual(calls.slice(1), ["artifact:thread-1:对比页"]);
+    assert.deepEqual(calls.slice(2), ["artifact:thread-1:对比页"]);
 
     // 未知工具是 JSON-RPC 错误，而不是崩溃
     const unknown = await post(

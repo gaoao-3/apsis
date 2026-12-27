@@ -451,6 +451,7 @@ export async function defaultRunCommand(
 
 export function resolveNpmRegistryBaseUrl(): string {
   const configured =
+    process.env.APSIS_NPM_REGISTRY?.trim() ||
     process.env.KEYCODE_NPM_REGISTRY?.trim() ||
     process.env.NPM_CONFIG_REGISTRY?.trim() ||
     process.env.npm_config_registry?.trim() ||

@@ -40,10 +40,16 @@ export interface DaemonConfig {
   readonly artifactBinDir?: string;
 }
 
+function readEnvCompat(apsisKey: string, legacyKey: string): string | undefined {
+  const primary = process.env[apsisKey]?.trim();
+  if (primary) return primary;
+  const legacy = process.env[legacyKey]?.trim();
+  return legacy || undefined;
+}
+
 export function loadConfig(): DaemonConfig {
-  const dataDir = process.env.KEYCODE_HOME
-    ? path.resolve(process.env.KEYCODE_HOME)
-    : path.join(os.homedir(), ".keycode");
+  const envHome = readEnvCompat("APSIS_HOME", "KEYCODE_HOME");
+  const dataDir = envHome ? path.resolve(envHome) : path.join(os.homedir(), ".keycode");
 
   const dbPath = path.join(dataDir, "keycode.sqlite");
   const sessionsDir = path.join(dataDir, "sessions");
@@ -54,22 +60,22 @@ export function loadConfig(): DaemonConfig {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  const portRaw = Number.parseInt(process.env.KEYCODE_PORT ?? "3888", 10);
+  const portRaw = Number.parseInt(readEnvCompat("APSIS_PORT", "KEYCODE_PORT") ?? "3888", 10);
   const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw < 65536 ? portRaw : 3888;
-  const host = process.env.KEYCODE_HOST?.trim() || "0.0.0.0";
-  const piBin = process.env.KEYCODE_PI_BIN?.trim() || "pi";
-  const agyBin = process.env.KEYCODE_AGY_BIN?.trim() || "agy";
-  const claudeBin = process.env.KEYCODE_CLAUDE_BIN?.trim() || "claude";
-  const codexBin = process.env.KEYCODE_CODEX_BIN?.trim() || "codex";
+  const host = readEnvCompat("APSIS_HOST", "KEYCODE_HOST") || "0.0.0.0";
+  const piBin = readEnvCompat("APSIS_PI_BIN", "KEYCODE_PI_BIN") || "pi";
+  const agyBin = readEnvCompat("APSIS_AGY_BIN", "KEYCODE_AGY_BIN") || "agy";
+  const claudeBin = readEnvCompat("APSIS_CLAUDE_BIN", "KEYCODE_CLAUDE_BIN") || "claude";
+  const codexBin = readEnvCompat("APSIS_CODEX_BIN", "KEYCODE_CODEX_BIN") || "codex";
   const agyAccountsDir =
-    process.env.KEYCODE_AGY_ACCOUNTS_DIR?.trim() ||
+    readEnvCompat("APSIS_AGY_ACCOUNTS_DIR", "KEYCODE_AGY_ACCOUNTS_DIR") ||
     path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
   const agyDisabledAccountsDir =
-    process.env.KEYCODE_AGY_DISABLED_ACCOUNTS_DIR?.trim() ||
+    readEnvCompat("APSIS_AGY_DISABLED_ACCOUNTS_DIR", "KEYCODE_AGY_DISABLED_ACCOUNTS_DIR") ||
     path.join(dataDir, "disabled-agy-accounts");
-  const agyDefaultAccount = process.env.KEYCODE_AGY_ACCOUNT?.trim() || "";
-  const agyAutoApprove = process.env.KEYCODE_AGY_AUTO_APPROVE === "1";
-  const turnStallMs = Number(process.env.KEYCODE_TURN_STALL_MS ?? "") || 120_000;
+  const agyDefaultAccount = readEnvCompat("APSIS_AGY_ACCOUNT", "KEYCODE_AGY_ACCOUNT") || "";
+  const agyAutoApprove = readEnvCompat("APSIS_AGY_AUTO_APPROVE", "KEYCODE_AGY_AUTO_APPROVE") === "1";
+  const turnStallMs = Number(readEnvCompat("APSIS_TURN_STALL_MS", "KEYCODE_TURN_STALL_MS") ?? "") || 120_000;
 
   return {
     dataDir,
@@ -87,7 +93,8 @@ export function loadConfig(): DaemonConfig {
     agyDisabledAccountsDir,
     agyDefaultAccount,
     agyAutoApprove,
-    agyProcessPerSession: process.env.KEYCODE_AGY_PROCESS_PER_SESSION === "1",
+    agyProcessPerSession:
+      readEnvCompat("APSIS_AGY_PROCESS_PER_SESSION", "KEYCODE_AGY_PROCESS_PER_SESSION") === "1",
     turnStallMs,
   };
 }

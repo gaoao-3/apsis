@@ -174,7 +174,7 @@ async function detectLocalVersion(repoRoot: string): Promise<{
 }
 
 export async function fetchLatestGitHubRelease(
-  repo: string = process.env.KEYCODE_UPDATE_REPO || DEFAULT_GITHUB_REPO,
+  repo: string = process.env.APSIS_UPDATE_REPO?.trim() || process.env.KEYCODE_UPDATE_REPO?.trim() || DEFAULT_GITHUB_REPO,
 ): Promise<GitHubReleaseSummary | null> {
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
   const resp = await fetch(url, {
@@ -288,10 +288,14 @@ export async function applyDaemonUpdate(repoRoot: string = resolveRepoRoot()): P
   let restarting = false;
   if (updated && process.platform === "linux") {
     restarting = true;
-    const child = spawn("sh", ["-c", "sleep 0.8 && systemctl --user restart keycode"], {
-      detached: true,
-      stdio: "ignore",
-    });
+    const child = spawn(
+      "sh",
+      ["-c", "sleep 0.8 && if systemctl --user is-active --quiet apsis; then systemctl --user restart apsis; else systemctl --user restart keycode; fi"],
+      {
+        detached: true,
+        stdio: "ignore",
+      },
+    );
     child.unref();
   }
 

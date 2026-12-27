@@ -56,7 +56,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="false"
-        android:theme="@style/Theme.KeyCode">
+        android:theme="@style/Theme.Apsis">
 
         <activity
             android:name=".MainActivity"
@@ -81,7 +81,7 @@
             android:name=".share.ShareActivity"
             android:exported="true"
             android:label="分享到 Apsis"
-            android:theme="@style/Theme.KeyCode"
+            android:theme="@style/Theme.Apsis"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

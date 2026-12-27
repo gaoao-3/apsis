@@ -171,7 +171,7 @@ internal fun VcsSettingsTab(
                             color = palette.danger,
                         )
                         Text(
-                            text = "若刚升级客户端，请重启宿主机 keycode.service 以启用 /api/vcs/providers 接口。",
+                            text = "若刚升级客户端，请重启宿主机 Apsis 守护进程以启用 /api/vcs/providers 接口。",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mutedText,
                         )

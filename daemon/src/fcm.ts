@@ -257,6 +257,7 @@ export class FcmPushService {
     this.db = options.db;
     this.serviceAccountPath =
       options.serviceAccountPath?.trim() ||
+      process.env.APSIS_FCM_SERVICE_ACCOUNT?.trim() ||
       process.env.KEYCODE_FCM_SERVICE_ACCOUNT?.trim() ||
       path.join(options.dataDir, "fcm-service-account.json");
     this.requester = options.requester ?? defaultFcmHttpPost;

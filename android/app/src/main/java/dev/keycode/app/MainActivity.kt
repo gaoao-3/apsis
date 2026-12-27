@@ -833,7 +833,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attachFrameMetricsMonitor() {
-        val thread = HandlerThread("keycode-frame-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        val thread = HandlerThread("apsis-frame-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         frameMetricsThread = thread
         val peakHz = DisplayFrameRateController.detectMaxRefreshRateHz(this).coerceAtLeast(60f)
         currentTargetFrameBudgetNs = (1_000_000_000.0 / peakHz.toDouble()).toLong()

@@ -63,7 +63,11 @@ function isGitAuthShared(
   explicit?: boolean,
 ): boolean {
   if (explicit !== undefined) return explicit;
-  const flag = extraEnv?.KEYCODE_AGY_SHARE_GIT_AUTH ?? baseEnv.KEYCODE_AGY_SHARE_GIT_AUTH;
+  const flag =
+    extraEnv?.APSIS_AGY_SHARE_GIT_AUTH ??
+    baseEnv.APSIS_AGY_SHARE_GIT_AUTH ??
+    extraEnv?.KEYCODE_AGY_SHARE_GIT_AUTH ??
+    baseEnv.KEYCODE_AGY_SHARE_GIT_AUTH;
   return flag !== "0";
 }
 

@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object TsnetTunnel {
     private const val TAG = "TsnetTunnel"
-    private const val NODE_NAME = "keycode-phone"
+    private const val NODE_NAME = "apsis-phone"
 
     /** 数据通路建好前 Dial 会超时，实测需要 30–60s，这里给足预算。 */
     private const val READY_TIMEOUT_MS = 60_000L

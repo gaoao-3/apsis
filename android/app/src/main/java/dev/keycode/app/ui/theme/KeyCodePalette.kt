@@ -45,7 +45,7 @@ data class KeyCodePalette(
 )
 
 val LocalKeyCodePalette = staticCompositionLocalOf<KeyCodePalette> {
-    error("KeyCodeTheme has not been applied")
+    error("ApsisTheme has not been applied")
 }
 
 private val T3CodeLight = deriveMinimalPalette(

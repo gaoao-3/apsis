@@ -45,7 +45,7 @@ import {
 } from "./modelCatalog.ts";
 
 const MAX_IDLE_PI_SESSIONS = (() => {
-  const rawStr = process.env.KEYCODE_MAX_IDLE_PI_SESSIONS?.trim();
+  const rawStr = (process.env.APSIS_MAX_IDLE_PI_SESSIONS ?? process.env.KEYCODE_MAX_IDLE_PI_SESSIONS)?.trim();
   if (!rawStr) return 3;
   const raw = Number(rawStr);
   return Number.isFinite(raw) && raw >= 0 ? Math.min(16, Math.floor(raw)) : 3;

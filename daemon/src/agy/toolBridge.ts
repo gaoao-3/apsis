@@ -70,7 +70,7 @@ export class AgyToolBridge {
 
   constructor(
     handlers: AgyToolBridgeHandlers,
-    serverInfo: { readonly name: string; readonly version: string } = { name: "keycode", version: "0.1.0" },
+    serverInfo: { readonly name: string; readonly version: string } = { name: "apsis", version: "0.10.0" },
   ) {
     this.handlers = handlers;
     this.serverInfo = serverInfo;
@@ -129,7 +129,7 @@ export class AgyToolBridge {
     }
     return {
       type: "http",
-      name: "keycode",
+      name: "apsis",
       url: `http://127.0.0.1:${this.port}/mcp`,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
     };
@@ -228,7 +228,8 @@ export class AgyToolBridge {
           };
         case "tools/call": {
           const name = String(request.params?.name ?? "");
-          const tool = this.tools.find((candidate) => candidate.name === name);
+          const normalizedName = name.startsWith("keycode_") ? `apsis_${name.slice("keycode_".length)}` : name;
+          const tool = this.tools.find((candidate) => candidate.name === normalizedName);
           if (!tool) {
             return jsonRpcError(request.id ?? null, -32602, `Unknown tool: ${name}`);
           }
@@ -265,7 +266,7 @@ export class AgyToolBridge {
 function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] {
   return [
     {
-      name: "keycode_thread_info",
+      name: "apsis_thread_info",
       title: "Apsis 会话信息",
       description:
         "读取当前 Apsis 会话的工程路径、分支、引擎、模型与权限策略。需要确认自己在哪个工作区/哪个引擎时调用。",
@@ -273,7 +274,7 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
       run: (threadId) => handlers.threadInfo(threadId),
     },
     {
-      name: "keycode_host_info",
+      name: "apsis_host_info",
       title: "Apsis 主机与账号概览",
       description:
         "读取 Apsis 宿主机信息：环境、Antigravity 账号列表（邮箱/是否默认/是否停用）与最近额度摘要。避免自己去翻 ~/.gemini 目录。",
@@ -281,7 +282,7 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
       run: () => handlers.hostInfo(),
     },
     {
-      name: "keycode_create_artifact",
+      name: "apsis_create_artifact",
       title: "创建页面产物",
       description:
         "把一段自包含 HTML 存成 Apsis 页面产物，返回 id 与 apsis://artifact/<id> 深链，手机端可直接打开互动。适合报告、对比页、可视化。",
@@ -303,14 +304,14 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
         }),
     },
     {
-      name: "keycode_list_artifacts",
+      name: "apsis_list_artifacts",
       title: "列出页面产物",
       description: "列出当前会话最近创建的页面产物（id / 标题 / 类型 / 更新时间）。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       run: (threadId) => handlers.listArtifacts(threadId),
     },
     {
-      name: "keycode_send_to_user",
+      name: "apsis_send_to_user",
       title: "给用户发消息",
       description:
         "主动给用户发一条消息：写进当前会话并推送通知到手机。适合长任务中途汇报进度、需要用户回来确认、或任务完成时提醒。不要在正常回复里重复调用。",
@@ -330,7 +331,7 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
         }),
     },
     {
-      name: "keycode_update_artifact",
+      name: "apsis_update_artifact",
       title: "更新页面产物",
       description:
         "就地迭代一个已存在的页面产物：同一个 id 递增版本（保留历史版本），而不是再造一个新产物。改 HTML 时建议带上 baseVersion，版本对不上会报冲突，避免覆盖别人的修改。",

@@ -1339,7 +1339,7 @@ internal object EmbeddedWebWarmer {
             pool.addLast(webView)
         }
         android.util.Log.d(
-            "KeyCodePerf",
+            "ApsisPerf",
             "webview warm-up took " + (SystemClock.uptimeMillis() - startedAt) + "ms",
         )
     }
@@ -1432,6 +1432,7 @@ private fun createConfiguredWebView(context: Context): KeyCodePreviewWebView {
         isHorizontalScrollBarEnabled = true
 
         tag = slot
+        addJavascriptInterface(slot.bridge, "ApsisPreview")
         addJavascriptInterface(slot.bridge, "KeyCodePreview")
 
         webChromeClient =
@@ -1514,7 +1515,7 @@ private fun launchExternalBrowser(
     html: String,
 ) {
     runCatching {
-        val tempFile = File(context.cacheDir, "keycode_preview.html")
+        val tempFile = File(context.cacheDir, "apsis_preview.html")
         tempFile.writeText(html)
         val uri =
             androidx.core.content.FileProvider.getUriForFile(

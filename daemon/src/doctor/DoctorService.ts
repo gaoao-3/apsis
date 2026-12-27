@@ -231,7 +231,7 @@ export class DoctorService {
         fixCommand:
           process.platform === "win32"
             ? "where.exe agy"
-            : "which agy || echo '请安装 Antigravity CLI 并配置 KEYCODE_AGY_BIN'",
+            : "which agy || echo '请安装 Antigravity CLI 并配置 APSIS_AGY_BIN'",
       };
     }
     const version = await readCommandVersion(resolved);

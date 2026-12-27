@@ -206,19 +206,26 @@ jobs:
 
       - name: Configure Release Signing
         env:
+          APSIS_KEYSTORE_BASE64: ${{ secrets.APSIS_KEYSTORE_BASE64 }}
+          APSIS_KEYSTORE_PASSWORD: ${{ secrets.APSIS_KEYSTORE_PASSWORD }}
+          APSIS_KEY_ALIAS: ${{ secrets.APSIS_KEY_ALIAS }}
+          APSIS_KEY_PASSWORD: ${{ secrets.APSIS_KEY_PASSWORD }}
           KEYCODE_KEYSTORE_BASE64: ${{ secrets.KEYCODE_KEYSTORE_BASE64 }}
           KEYCODE_KEYSTORE_PASSWORD: ${{ secrets.KEYCODE_KEYSTORE_PASSWORD }}
           KEYCODE_KEY_ALIAS: ${{ secrets.KEYCODE_KEY_ALIAS }}
           KEYCODE_KEY_PASSWORD: ${{ secrets.KEYCODE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYCODE_KEYSTORE_BASE64" ]; then
-            KEYSTORE_FILE="$RUNNER_TEMP/keycode-release.jks"
-            printf '%s' "$KEYCODE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
-            echo "KEYCODE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "KEYCODE_KEYSTORE_PASSWORD=$KEYCODE_KEYSTORE_PASSWORD" \
-              >> "$GITHUB_ENV"
-            echo "KEYCODE_KEY_ALIAS=$KEYCODE_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "KEYCODE_KEY_PASSWORD=$KEYCODE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          STORE_B64="${APSIS_KEYSTORE_BASE64:-$KEYCODE_KEYSTORE_BASE64}"
+          STORE_PWD="${APSIS_KEYSTORE_PASSWORD:-$KEYCODE_KEYSTORE_PASSWORD}"
+          ALIAS="${APSIS_KEY_ALIAS:-$KEYCODE_KEY_ALIAS}"
+          KEY_PWD="${APSIS_KEY_PASSWORD:-$KEYCODE_KEY_PASSWORD}"
+          if [ -n "$STORE_B64" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/apsis-release.jks"
+            printf '%s' "$STORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            echo "APSIS_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "APSIS_KEYSTORE_PASSWORD=$STORE_PWD" >> "$GITHUB_ENV"
+            echo "APSIS_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+            echo "APSIS_KEY_PASSWORD=$KEY_PWD" >> "$GITHUB_ENV"
             echo "Configured release signing keystore."
           else
             echo "No release keystore secret found; using debug signing."
@@ -328,7 +335,11 @@ jobs:
           {
             echo "## 更新项"
             echo ""
-            TAG_MSG=$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" 2>/dev/null || true)
+            TAG_OBJ_TYPE=$(git for-each-ref --format='%(objecttype)' "refs/tags/${TAG}" 2>/dev/null || true)
+            TAG_MSG=""
+            if [ "$TAG_OBJ_TYPE" = "tag" ]; then
+              TAG_MSG=$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" 2>/dev/null | sed '/^[[:space:]]*$/d' || true)
+            fi
             if [ -n "$TAG_MSG" ]; then
               echo "$TAG_MSG"
             elif [ -n "$PREV_TAG" ]; then

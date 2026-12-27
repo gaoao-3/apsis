@@ -274,7 +274,7 @@ function resolveClientIp(c: {
   readonly req: { header(name: string): string | undefined };
   readonly env?: unknown;
 }): string {
-  const trustProxy = process.env.KEYCODE_TRUST_PROXY === "1";
+  const trustProxy = process.env.APSIS_TRUST_PROXY === "1" || process.env.KEYCODE_TRUST_PROXY === "1";
   if (trustProxy) {
     const fwd = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip")?.trim();
     if (fwd) return fwd;

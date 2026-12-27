@@ -1,6 +1,7 @@
 package dev.keycode.app.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -291,6 +292,57 @@ class PreferencesStore(
         val RESIZE_IMAGE_ATTACHMENTS = booleanPreferencesKey("resize_image_attachments")
     }
 
+    internal companion object {
+        fun applyAccentOverrideArgb(prefs: MutablePreferences, argb: Long?) {
+            if (argb == null) prefs -= Keys.ACCENT_OVERRIDE_ARGB else prefs[Keys.ACCENT_OVERRIDE_ARGB] = argb
+        }
+
+        fun applyMinimalThemePreset(prefs: MutablePreferences, isDark: Boolean, presetId: String) {
+            prefs[Keys.DYNAMIC_COLORS] = false
+            if (isDark) {
+                prefs[Keys.DARK_THEME_PRESET_ID] = presetId
+                prefs -= Keys.DARK_SEED_BG_ARGB
+                prefs -= Keys.DARK_SEED_FG_ARGB
+                prefs -= Keys.DARK_SEED_PRIMARY_ARGB
+            } else {
+                prefs[Keys.LIGHT_THEME_PRESET_ID] = presetId
+                prefs -= Keys.LIGHT_SEED_BG_ARGB
+                prefs -= Keys.LIGHT_SEED_FG_ARGB
+                prefs -= Keys.LIGHT_SEED_PRIMARY_ARGB
+            }
+        }
+
+        fun applyMinimalThemeSeed(
+            prefs: MutablePreferences,
+            isDark: Boolean,
+            slot: String,
+            argb: Long?,
+        ) {
+            if (argb != null) prefs[Keys.DYNAMIC_COLORS] = false
+            val key = when {
+                isDark && slot == "bg" -> Keys.DARK_SEED_BG_ARGB
+                isDark && slot == "fg" -> Keys.DARK_SEED_FG_ARGB
+                isDark && slot == "primary" -> Keys.DARK_SEED_PRIMARY_ARGB
+                !isDark && slot == "bg" -> Keys.LIGHT_SEED_BG_ARGB
+                !isDark && slot == "fg" -> Keys.LIGHT_SEED_FG_ARGB
+                else -> Keys.LIGHT_SEED_PRIMARY_ARGB
+            }
+            if (argb == null) prefs -= key else prefs[key] = argb
+        }
+
+        fun applyResetMinimalThemeSeeds(prefs: MutablePreferences, isDark: Boolean) {
+            if (isDark) {
+                prefs -= Keys.DARK_SEED_BG_ARGB
+                prefs -= Keys.DARK_SEED_FG_ARGB
+                prefs -= Keys.DARK_SEED_PRIMARY_ARGB
+            } else {
+                prefs -= Keys.LIGHT_SEED_BG_ARGB
+                prefs -= Keys.LIGHT_SEED_FG_ARGB
+                prefs -= Keys.LIGHT_SEED_PRIMARY_ARGB
+            }
+        }
+    }
+
     val flow: Flow<AppPreferences> =
         context.keyCodeDataStore.data.map { prefs ->
             val url = prefs[Keys.BASE_URL]?.trim().orEmpty()
@@ -489,7 +541,7 @@ class PreferencesStore(
             val merged = EndpointProber.normalize((current[envId].orEmpty()) + urls).takeLast(12)
             val updated = current.toMutableMap().apply { put(envId, merged) }
             prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST] = outboxJson.encodeToString(updated)
-            prefs.remove(Keys.ENDPOINT_CANDIDATES)
+            prefs -= Keys.ENDPOINT_CANDIDATES
         }
     }
 
@@ -625,10 +677,10 @@ class PreferencesStore(
                     prefs[Keys.ENV_ID] = next.environmentId
                     prefs[Keys.HOSTNAME] = next.hostname
                 } else {
-                    prefs.remove(Keys.BASE_URL)
-                    prefs.remove(Keys.ACCESS_TOKEN)
-                    prefs.remove(Keys.ENV_ID)
-                    prefs.remove(Keys.HOSTNAME)
+                    prefs -= Keys.BASE_URL
+                    prefs -= Keys.ACCESS_TOKEN
+                    prefs -= Keys.ENV_ID
+                    prefs -= Keys.HOSTNAME
                 }
             }
         }
@@ -636,10 +688,10 @@ class PreferencesStore(
 
     suspend fun clearCredentials() {
         context.keyCodeDataStore.edit { prefs ->
-            prefs.remove(Keys.BASE_URL)
-            prefs.remove(Keys.ACCESS_TOKEN)
-            prefs.remove(Keys.ENV_ID)
-            prefs.remove(Keys.HOSTNAME)
+            prefs -= Keys.BASE_URL
+            prefs -= Keys.ACCESS_TOKEN
+            prefs -= Keys.ENV_ID
+            prefs -= Keys.HOSTNAME
         }
     }
 
@@ -726,7 +778,7 @@ class PreferencesStore(
             when (normalized) {
                 "origin" -> it[Keys.WORKTREE_START_FROM_ORIGIN] = true
                 "local" -> it[Keys.WORKTREE_START_FROM_ORIGIN] = false
-                else -> it.remove(Keys.WORKTREE_START_FROM_ORIGIN)
+                else -> it -= Keys.WORKTREE_START_FROM_ORIGIN
             }
         }
     }
@@ -756,9 +808,7 @@ class PreferencesStore(
     }
 
     suspend fun setAccentOverrideArgb(argb: Long?) {
-        context.keyCodeDataStore.edit {
-            if (argb == null) it.remove(Keys.ACCENT_OVERRIDE_ARGB) else it[Keys.ACCENT_OVERRIDE_ARGB] = argb
-        }
+        context.keyCodeDataStore.edit { applyAccentOverrideArgb(it, argb) }
     }
 
     suspend fun setContrastBoost(boost: Float) {
@@ -770,20 +820,7 @@ class PreferencesStore(
     }
 
     suspend fun setMinimalThemePreset(isDark: Boolean, presetId: String) {
-        context.keyCodeDataStore.edit {
-            it[Keys.DYNAMIC_COLORS] = false
-            if (isDark) {
-                it[Keys.DARK_THEME_PRESET_ID] = presetId
-                it.remove(Keys.DARK_SEED_BG_ARGB)
-                it.remove(Keys.DARK_SEED_FG_ARGB)
-                it.remove(Keys.DARK_SEED_PRIMARY_ARGB)
-            } else {
-                it[Keys.LIGHT_THEME_PRESET_ID] = presetId
-                it.remove(Keys.LIGHT_SEED_BG_ARGB)
-                it.remove(Keys.LIGHT_SEED_FG_ARGB)
-                it.remove(Keys.LIGHT_SEED_PRIMARY_ARGB)
-            }
-        }
+        context.keyCodeDataStore.edit { applyMinimalThemePreset(it, isDark, presetId) }
     }
 
     suspend fun setMinimalThemeSeed(
@@ -792,30 +829,13 @@ class PreferencesStore(
         argb: Long?,
     ) {
         context.keyCodeDataStore.edit { prefs ->
-            if (argb != null) prefs[Keys.DYNAMIC_COLORS] = false
-            val key = when {
-                isDark && slot == "bg" -> Keys.DARK_SEED_BG_ARGB
-                isDark && slot == "fg" -> Keys.DARK_SEED_FG_ARGB
-                isDark && slot == "primary" -> Keys.DARK_SEED_PRIMARY_ARGB
-                !isDark && slot == "bg" -> Keys.LIGHT_SEED_BG_ARGB
-                !isDark && slot == "fg" -> Keys.LIGHT_SEED_FG_ARGB
-                else -> Keys.LIGHT_SEED_PRIMARY_ARGB
-            }
-            if (argb == null) prefs.remove(key) else prefs[key] = argb
+            applyMinimalThemeSeed(prefs, isDark, slot, argb)
         }
     }
 
     suspend fun resetMinimalThemeSeeds(isDark: Boolean) {
         context.keyCodeDataStore.edit { prefs ->
-            if (isDark) {
-                prefs.remove(Keys.DARK_SEED_BG_ARGB)
-                prefs.remove(Keys.DARK_SEED_FG_ARGB)
-                prefs.remove(Keys.DARK_SEED_PRIMARY_ARGB)
-            } else {
-                prefs.remove(Keys.LIGHT_SEED_BG_ARGB)
-                prefs.remove(Keys.LIGHT_SEED_FG_ARGB)
-                prefs.remove(Keys.LIGHT_SEED_PRIMARY_ARGB)
-            }
+            applyResetMinimalThemeSeeds(prefs, isDark)
         }
     }
 
@@ -1025,7 +1045,7 @@ class PreferencesStore(
             outboxJson.encodeToString(items.take(30))
         }
         context.keyCodeDataStore.edit {
-            if (encoded.isEmpty()) it.remove(Keys.OFFLINE_OUTBOX_JSON) else it[Keys.OFFLINE_OUTBOX_JSON] = encoded
+            if (encoded.isEmpty()) it -= Keys.OFFLINE_OUTBOX_JSON else it[Keys.OFFLINE_OUTBOX_JSON] = encoded
         }
     }
 
@@ -1041,7 +1061,7 @@ class PreferencesStore(
         val normalized = normalizeThreadDraftsMap(drafts)
         val encoded = if (normalized.isEmpty()) "" else outboxJson.encodeToString(normalized)
         context.keyCodeDataStore.edit {
-            if (encoded.isEmpty()) it.remove(Keys.THREAD_DRAFTS_JSON) else it[Keys.THREAD_DRAFTS_JSON] = encoded
+            if (encoded.isEmpty()) it -= Keys.THREAD_DRAFTS_JSON else it[Keys.THREAD_DRAFTS_JSON] = encoded
         }
     }
 
@@ -1058,7 +1078,7 @@ class PreferencesStore(
         val normalized = normalizeThreadBookmarksMap(bookmarks)
         val encoded = if (normalized.isEmpty()) "" else outboxJson.encodeToString(normalized)
         context.keyCodeDataStore.edit {
-            if (encoded.isEmpty()) it.remove(Keys.THREAD_BOOKMARKS_JSON) else it[Keys.THREAD_BOOKMARKS_JSON] = encoded
+            if (encoded.isEmpty()) it -= Keys.THREAD_BOOKMARKS_JSON else it[Keys.THREAD_BOOKMARKS_JSON] = encoded
         }
     }
 }

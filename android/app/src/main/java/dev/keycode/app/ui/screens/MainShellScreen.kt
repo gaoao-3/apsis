@@ -76,6 +76,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Tune
@@ -271,7 +272,12 @@ private data class MainShellUiSlice(
     val threadRowTitleMaxLines: Int = 1,
     val threadRowMetaSlots: Set<String> = ThreadRowMetaSlot.DEFAULT_KEYS,
     val threadRowShowElapsedTimer: Boolean = true,
+    val activityAttentionCount: Int = 0,
+    val offlineOutboxCount: Int = 0,
 )
+
+internal fun computeActivityInboxBadgeCount(attentionCount: Int, offlineOutboxCount: Int): Int =
+    (attentionCount.coerceAtLeast(0) + offlineOutboxCount.coerceAtLeast(0))
 
 @Composable
 fun MainShellScreen(
@@ -310,6 +316,8 @@ fun MainShellScreen(
                     threadRowTitleMaxLines = s.preferences.threadRowTitleMaxLines,
                     threadRowMetaSlots = s.preferences.threadRowMetaSlots,
                     threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
+                    activityAttentionCount = s.activityFeed?.attentionCount ?: 0,
+                    offlineOutboxCount = s.offlineOutbox.size,
                 )
             }
             .distinctUntilChanged()
@@ -334,6 +342,8 @@ fun MainShellScreen(
             threadRowTitleMaxLines = s.preferences.threadRowTitleMaxLines,
             threadRowMetaSlots = s.preferences.threadRowMetaSlots,
             threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
+            activityAttentionCount = s.activityFeed?.attentionCount ?: 0,
+            offlineOutboxCount = s.offlineOutbox.size,
         )
     }
     val state by shellSliceFlow.collectAsState(initial = initialShellSlice)
@@ -362,6 +372,7 @@ fun MainShellScreen(
     var showExternalSessionsSheet by remember { mutableStateOf(false) }
     var showScheduledTasksSheet by remember { mutableStateOf(false) }
     var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
+    var showActivityInboxSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
 
     // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
@@ -573,6 +584,14 @@ fun MainShellScreen(
                 onOpenPullRequests = {
                     scope.launch { drawerState.close() }
                     onOpenPullRequests()
+                },
+                activityBadgeCount = computeActivityInboxBadgeCount(
+                    attentionCount = state.activityAttentionCount,
+                    offlineOutboxCount = state.offlineOutboxCount,
+                ),
+                onOpenActivityInbox = {
+                    scope.launch { drawerState.close() }
+                    showActivityInboxSheet = true
                 },
                 onOpenBrowser = {
                     scope.launch { drawerState.close() }
@@ -806,6 +825,25 @@ fun MainShellScreen(
         )
     }
 
+    if (showActivityInboxSheet) {
+        val fullState by store.state.collectAsState()
+        dev.keycode.app.ui.components.ActivityInboxSheet(
+            feed = fullState.activityFeed,
+            loading = fullState.activityLoading,
+            offlineOutbox = fullState.offlineOutbox,
+            onRefresh = { store.refreshActivity() },
+            onOpenThread = { tid ->
+                showActivityInboxSheet = false
+                activeThreadId = tid
+                lastVisitedThreadId = tid
+                allowHomeExit = false
+            },
+            onRetryOutbox = { store.drainOfflineOutbox() },
+            onClearOutbox = { store.clearOfflineOutbox() },
+            onDismiss = { showActivityInboxSheet = false },
+        )
+    }
+
     renamingThread?.let { target ->
         var nextTitle by remember(target.id) { mutableStateOf(target.title) }
         var summarizing by remember(target.id) { mutableStateOf(false) }
@@ -923,6 +961,8 @@ private fun GeminiFloatingDrawerContent(
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenPullRequests: () -> Unit = {},
+    activityBadgeCount: Int = 0,
+    onOpenActivityInbox: () -> Unit = {},
     onOpenBrowser: () -> Unit,
     onOpenExternalSessions: () -> Unit,
     onOpenScheduledTasks: () -> Unit,
@@ -1390,6 +1430,60 @@ private fun GeminiFloatingDrawerContent(
                                         fontFeatureSettings = "tnum",
                                     ),
                                     color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        // Wave P5-3: 全局活动中心（待审批 / 告警 / 运行中 / 排队 / 离线待发箱）轻入口胶囊
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        activityBadgeCount > 0 -> palette.warning.copy(alpha = if (dark) 0.20f else 0.14f)
+                                        showDrawerWallpaper -> palette.card.copy(alpha = if (dark) 0.48f else 0.72f)
+                                        else -> palette.well
+                                    },
+                                )
+                                .border(
+                                    width = 0.7.dp,
+                                    color = if (activityBadgeCount > 0) palette.warning.copy(alpha = 0.55f) else palette.hairline.copy(alpha = 0.55f),
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenActivityInbox()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Notifications,
+                                contentDescription = "全局活动中心",
+                                tint = if (activityBadgeCount > 0) palette.warning else palette.secondaryText,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "活动",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (activityBadgeCount > 0) palette.warning else palette.secondaryText,
+                                maxLines = 1,
+                            )
+                            if (activityBadgeCount > 0) {
+                                Text(
+                                    text = "$activityBadgeCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = palette.warning,
                                     maxLines = 1,
                                 )
                             }

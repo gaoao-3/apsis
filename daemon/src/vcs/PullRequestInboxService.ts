@@ -421,4 +421,20 @@ export class PullRequestInboxService {
     this.invalidateCache();
     return result;
   }
+
+  async postPullRequestComment(projectId: string, prNumber: number, body: string) {
+    const project = this.db.getProject(projectId);
+    if (!project) {
+      throw new Error("项目不存在");
+    }
+    if (this.router) {
+      const match = await this.router.resolveForDirectory(project.rootPath);
+      if (!match.ok) throw new Error(match.reason);
+      if (!match.adapter.postPrComment) {
+        throw new Error(`${match.providerId} 暂不支持发表 PR 评论`);
+      }
+      return match.adapter.postPrComment(match.ctx, prNumber, body);
+    }
+    return this.fallbackGithub.postPrComment(project.rootPath, prNumber, body);
+  }
 }

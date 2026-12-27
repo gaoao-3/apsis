@@ -98,6 +98,7 @@ import {
   hasProjectFavicon,
   resolveProjectFavicon,
 } from "./projects/projectFavicon.ts";
+import { cloneRepositoryIntoWorkspace } from "./projects/repoClone.ts";
 import { DEFAULT_AUTO_RESUME_PROMPT } from "./threads/threadAutomation.ts";
 import type { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
@@ -2496,6 +2497,51 @@ export function createApiRouter(ctx: AppContext): Hono {
       defaultModelId: body.defaultModelId,
     });
     return c.json({ project: { ...project, hasFavicon: hasProjectFavicon(project.rootPath) } });
+  });
+
+  app.post("/api/projects/clone", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repoUrl?: string;
+      parentDir?: string | null;
+      folderName?: string | null;
+      branch?: string | null;
+      shallow?: boolean;
+      name?: string | null;
+    };
+    try {
+      const cloned = await cloneRepositoryIntoWorkspace(
+        {
+          repoUrl: body.repoUrl ?? "",
+          parentDir: body.parentDir ?? null,
+          folderName: body.folderName ?? null,
+          branch: body.branch ?? null,
+          shallow: body.shallow === true,
+        },
+        {
+          vcsProviders: ctx.vcsProviders,
+        },
+      );
+      const name = body.name?.trim() || cloned.repoSlug;
+      const project = ctx.db.upsertProject({
+        name,
+        rootPath: cloned.clonedPath,
+      });
+      ctx.pullRequests?.invalidateCache();
+      ctx.issues?.invalidateCache();
+      return c.json(
+        {
+          project: { ...project, hasFavicon: hasProjectFavicon(project.rootPath) },
+          clonedPath: cloned.clonedPath,
+          repoSlug: cloned.repoSlug,
+          cloneUrl: cloned.cloneUrl,
+          provider: cloned.providerId,
+          alreadyExisted: cloned.alreadyExisted,
+        },
+        cloned.alreadyExisted ? 200 : 201,
+      );
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "克隆仓库失败" }, 400);
+    }
   });
 
   app.get("/api/projects/:id/favicon", (c) => {
@@ -4981,6 +5027,22 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  app.post("/api/vcs/pulls/:projectId/:number/comments", async (c) => {
+    if (!ctx.pullRequests) return c.json({ error: "PR 收件箱模块未启用" }, 503);
+    const projectId = c.req.param("projectId");
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+    try {
+      const res = await ctx.pullRequests.postPullRequestComment(projectId, prNumber, body.body ?? "");
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "发表 PR 评论失败" }, 400);
+    }
+  });
+
   // --- Wave P3: Cross-Platform Issue Inbox & Comment Loop ---
 
   app.get("/api/vcs/issues", async (c) => {
@@ -5043,7 +5105,7 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.get("/api/threads/:id/github/runs/:runId/logs", async (c) => {
-    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    if (!ctx.vcsRouter && !ctx.github) return c.json({ error: "VCS 集成模块未启用" }, 503);
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const runId = Number(c.req.param("runId"));
@@ -5052,7 +5114,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
     const cwd = thread.worktreePath || thread.cwd;
     try {
-      const detail = await ctx.github.getRunFailedLog(cwd, runId);
+      const detail = ctx.vcsRouter
+        ? await ctx.vcsRouter.getRunFailedLogForDirectory(cwd, runId)
+        : await ctx.github!.getRunFailedLog(cwd, runId);
       return c.json(detail);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "读取 CI 日志失败" }, 400);

@@ -294,3 +294,39 @@ test("GitLab and Forgejo adapters support getOverview (pipelines/statuses) and c
   assert.equal(fjCreated.ok, true);
   assert.equal(fjCreated.number, 11);
 });
+
+test("GitLab postPrComment and getRunFailedLog fetch MR notes and strip ANSI from failed job trace", async () => {
+  const glFetch: VcsFetchFn = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/merge_requests/19/notes") && method === "POST") {
+      return jsonResponse({ id: 701, body: "LGTM with 1 nit", author: { username: "hina" }, created_at: "2026-12-27T14:00:00Z" });
+    }
+    if (url.endsWith("/pipelines/901")) {
+      return jsonResponse({ id: 901, ref: "feat/inbox", sha: "deadbeef123456", status: "failed", web_url: "https://gitlab.example.com/p/901" });
+    }
+    if (url.includes("/pipelines/901/jobs?scope[]=failed")) {
+      return jsonResponse([{ id: 8801, name: "unit-tests", status: "failed", failure_reason: "script_failure" }]);
+    }
+    if (url.endsWith("/jobs/8801/trace")) {
+      return new Response("\x1b[31mFAIL\x1b[0m src/auth.test.ts\nAssertionError: 401", { status: 200 });
+    }
+    throw new Error(`Unexpected GL P5 URL: ${url}`);
+  };
+  const gl = new GitLabVcsAdapter({
+    resolveToken: () => "gl-tok",
+    resolveHost: () => "https://gitlab.example.com",
+    fetchFn: glFetch,
+  });
+  const ctx = { cwd: "/tmp/gl", remote: parseGitRemoteUrl("https://gitlab.example.com/team/app.git")! };
+
+  const comment = await gl.postPrComment(ctx, 19, "LGTM with 1 nit");
+  assert.equal(comment.ok, true);
+  assert.equal(comment.comment.body, "LGTM with 1 nit");
+
+  const log = await gl.getRunFailedLog(ctx, 901);
+  assert.equal(log.runId, 901);
+  assert.equal(log.failedJobs[0]!.name, "unit-tests");
+  assert.ok(log.logTail.includes("FAIL src/auth.test.ts"));
+  assert.ok(!log.logTail.includes("\x1b["), "ANSI codes should be stripped");
+});

@@ -179,6 +179,26 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromJsonElement(ProjectRecord.serializer(), obj["project"]!!)
     }
 
+    suspend fun cloneProject(
+        creds: ConnectionCredentials,
+        repoUrl: String,
+        parentDir: String? = null,
+        folderName: String? = null,
+        branch: String? = null,
+        shallow: Boolean = false,
+        name: String? = null,
+    ): CloneProjectResponse {
+        val body = buildJsonObject {
+            put("repoUrl", JsonPrimitive(repoUrl.trim()))
+            if (!parentDir.isNullOrBlank()) put("parentDir", JsonPrimitive(parentDir.trim()))
+            if (!folderName.isNullOrBlank()) put("folderName", JsonPrimitive(folderName.trim()))
+            if (!branch.isNullOrBlank()) put("branch", JsonPrimitive(branch.trim()))
+            put("shallow", JsonPrimitive(shallow))
+            if (!name.isNullOrBlank()) put("name", JsonPrimitive(name.trim()))
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/projects/clone", body.toString())
+    }
+
     suspend fun deleteProject(
         creds: ConnectionCredentials,
         projectId: String,
@@ -2326,6 +2346,24 @@ class KeyCodeApi {
             creds.accessToken,
             "POST",
             "/api/vcs/issues/${enc(projectId)}/$issueNumber/comments",
+            payload.toString(),
+        )
+    }
+
+    suspend fun postPullRequestComment(
+        creds: ConnectionCredentials,
+        projectId: String,
+        prNumber: Int,
+        body: String,
+    ): IssuePostCommentResponse {
+        val payload = buildJsonObject {
+            put("body", JsonPrimitive(body.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/vcs/pulls/${enc(projectId)}/$prNumber/comments",
             payload.toString(),
         )
     }

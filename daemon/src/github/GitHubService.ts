@@ -902,4 +902,32 @@ export class GitHubService {
       throw new Error(friendlyGhError(err));
     }
   }
+
+  /** Wave P5: 给指定 GitHub PR 发表审阅评论。 */
+  async postPrComment(cwd: string, prNumber: number, body: string): Promise<VcsPostCommentResult> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      throw new Error("非法的 PR 编号");
+    }
+    const cleanBody = body.trim();
+    if (!cleanBody) throw new Error("评论内容不能为空");
+    try {
+      const out = await this.exec("gh", ["pr", "comment", String(prNumber), "--body", cleanBody], {
+        cwd,
+        timeout: 18_000,
+      });
+      const urlMatch = /https:\/\/github\.com\/[^\s]+/.exec(`${out.stdout}\n${out.stderr}`);
+      return {
+        ok: true,
+        comment: {
+          id: `gh-pr-c-${Date.now()}`,
+          author: "me",
+          body: cleanBody,
+          createdAt: new Date().toISOString(),
+          url: urlMatch?.[0] ?? null,
+        },
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
 }

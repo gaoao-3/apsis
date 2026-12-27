@@ -1764,6 +1764,16 @@ data class IssuePostCommentResponse(
     val comment: IssueCommentItem = IssueCommentItem(),
 )
 
+@Serializable
+data class CloneProjectResponse(
+    val project: ProjectRecord,
+    val clonedPath: String = "",
+    val repoSlug: String = "",
+    val cloneUrl: String = "",
+    val provider: String? = null,
+    val alreadyExisted: Boolean = false,
+)
+
 // --- P3-2: Global Activity Inbox & Local Offline Outbox ---
 
 @Immutable

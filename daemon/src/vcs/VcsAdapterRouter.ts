@@ -1,6 +1,7 @@
 import type {
   GitHubCreatePrResult,
   GitHubMergePrResult,
+  GitHubRunFailedLogResponse,
   GitHubService,
 } from "../github/GitHubService.ts";
 import { ForgejoVcsAdapter } from "./ForgejoVcsAdapter.ts";
@@ -42,6 +43,8 @@ export function createGitHubVcsAdapter(
     GitHubService,
     | "getOverview"
     | "createPr"
+    | "postPrComment"
+    | "getRunFailedLog"
     | "listPullRequestsForRepo"
     | "getPullRequestFiles"
     | "mergePr"
@@ -54,6 +57,8 @@ export function createGitHubVcsAdapter(
     providerId: "github",
     getOverview: async (ctx) => ({ ...(await github.getOverview(ctx.cwd)), provider: "github" }),
     createPr: (ctx, input) => github.createPr(ctx.cwd, input),
+    postPrComment: (ctx, prNumber, body) => github.postPrComment(ctx.cwd, prNumber, body),
+    getRunFailedLog: (ctx, runId) => github.getRunFailedLog(ctx.cwd, runId),
     listPullRequestsForRepo: (ctx, state, limit) => github.listPullRequestsForRepo(ctx.cwd, state, limit),
     getPullRequestFiles: (ctx, prNumber) => github.getPullRequestFiles(ctx.cwd, prNumber),
     mergePr: (ctx, prNumber, method) => github.mergePr(ctx.cwd, prNumber, method),
@@ -204,5 +209,16 @@ export class VcsAdapterRouter {
       throw new Error(resolved.reason);
     }
     return resolved.adapter.mergePr(resolved.ctx, prNumber, method);
+  }
+
+  async getRunFailedLogForDirectory(cwd: string, runId: number): Promise<GitHubRunFailedLogResponse> {
+    const resolved = await this.resolveForDirectory(cwd);
+    if (!resolved.ok) {
+      throw new Error(resolved.reason);
+    }
+    if (!resolved.adapter.getRunFailedLog) {
+      throw new Error(`${resolved.providerId} 暂不支持拉取 CI 失败日志`);
+    }
+    return resolved.adapter.getRunFailedLog(resolved.ctx, runId);
   }
 }

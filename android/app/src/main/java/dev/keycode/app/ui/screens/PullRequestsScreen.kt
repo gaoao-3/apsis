@@ -131,6 +131,18 @@ internal fun filterPullRequestInboxItems(
     }
 }
 
+internal fun buildPrReviewCommentMarkdown(
+    detail: PullRequestFilesDetailResponse,
+    notes: List<Pair<String, String>>,
+): String = buildString {
+    if (notes.isEmpty()) return ""
+    val ref = formatPrRefNumber(detail.provider, detail.pr.number)
+    append("### 审阅批注（").append(ref).append("）\n\n")
+    notes.forEachIndexed { idx, (path, note) ->
+        append(idx + 1).append(". **`").append(path).append("`**：").append(note.trim()).append('\n')
+    }
+}.trim()
+
 internal fun buildPrAgentFixPrompt(
     detail: PullRequestFilesDetailResponse,
     notes: List<Pair<String, String>>,
@@ -214,6 +226,9 @@ fun PullRequestsScreen(
     var showMergeDialog by remember { mutableStateOf(false) }
     var merging by remember { mutableStateOf(false) }
     var sendingToAgent by remember { mutableStateOf(false) }
+    var showPublishCommentDialog by remember { mutableStateOf(false) }
+    var prCommentDraft by remember { mutableStateOf("") }
+    var postingPrComment by remember { mutableStateOf(false) }
 
     val activeCreds = store.currentCreds()
     val faviconAuth = remember(activeCreds?.baseUrl, activeCreds?.accessToken) {
@@ -650,9 +665,18 @@ fun PullRequestsScreen(
                                                     setAllFilesViewed(!allViewed)
                                                 },
                                             )
+                                            PrCompactPillButton(
+                                                label = if (reviewNotes.isNotEmpty()) "发布 ${reviewNotes.size} 条批注" else "发表评论",
+                                                accent = reviewNotes.isNotEmpty(),
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    prCommentDraft = buildPrReviewCommentMarkdown(detail, reviewNotes.toList())
+                                                    showPublishCommentDialog = true
+                                                },
+                                            )
                                             if (detail.pr.state.uppercase() == "OPEN") {
                                                 PrCompactPillButton(
-                                                    label = "合并 PR",
+                                                    label = if (detail.provider.equals("gitlab", ignoreCase = true)) "合并 MR" else "合并 PR",
                                                     accent = false,
                                                     onClick = { showMergeDialog = true },
                                                 )
@@ -1324,6 +1348,66 @@ fun PullRequestsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { draftingNotePath = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Wave P5-2: Publish PR/MR Review Comment Dialog
+    if (showPublishCommentDialog && detailResp != null) {
+        val detail = detailResp!!
+        val providerLabel = formatVcsProviderLabel(detail.provider)
+        val ref = formatPrRefNumber(detail.provider, detail.pr.number)
+        AlertDialog(
+            onDismissRequest = { if (!postingPrComment) showPublishCommentDialog = false },
+            title = { Text("发表审阅评论到 $providerLabel ($ref)", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${detail.repo.nameWithOwner} · 支持 Markdown",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                        color = palette.mutedText,
+                    )
+                    OutlinedTextField(
+                        value = prCommentDraft,
+                        onValueChange = { prCommentDraft = it },
+                        placeholder = { Text("输入要发布到 $providerLabel 的审阅意见…") },
+                        minLines = 4,
+                        maxLines = 8,
+                        enabled = !postingPrComment,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !postingPrComment && prCommentDraft.isNotBlank(),
+                    onClick = {
+                        postingPrComment = true
+                        scope.launch {
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                runCatching {
+                                    store.api.postPullRequestComment(
+                                        creds = creds,
+                                        projectId = detail.projectId,
+                                        prNumber = detail.pr.number,
+                                        body = prCommentDraft.trim(),
+                                    )
+                                }.onSuccess {
+                                    Toast.makeText(context, "审阅评论已发布到 $providerLabel", Toast.LENGTH_SHORT).show()
+                                    showPublishCommentDialog = false
+                                    prCommentDraft = ""
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "发布评论失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            postingPrComment = false
+                        }
+                    },
+                ) { Text(if (postingPrComment) "发布中…" else "发布到 $providerLabel") }
+            },
+            dismissButton = {
+                TextButton(enabled = !postingPrComment, onClick = { showPublishCommentDialog = false }) { Text("取消") }
             },
         )
     }

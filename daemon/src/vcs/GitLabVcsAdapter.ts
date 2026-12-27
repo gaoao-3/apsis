@@ -6,6 +6,7 @@ import type {
   GitHubPrFilesResponse,
   GitHubPrItem,
   GitHubRepoPullsResult,
+  GitHubRunFailedLogResponse,
   GitHubWorkflowRunItem,
 } from "../github/GitHubService.ts";
 import {
@@ -455,6 +456,94 @@ export class GitLabVcsAdapter implements VcsProviderAdapter {
       number: iid,
       title: String(created.title ?? title),
       message: iid ? `GitLab MR !${iid} 已创建` : "GitLab MR 已创建",
+    };
+  }
+
+  async postPrComment(ctx: VcsAdapterContext, prNumber: number, body: string): Promise<VcsPostCommentResult> {
+    const cleanBody = body.trim();
+    if (!cleanBody) throw new Error("评论内容不能为空");
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const created = await this.requestJson<Record<string, unknown>>(
+      ctx,
+      `/projects/${encodedProject}/merge_requests/${prNumber}/notes`,
+      {
+        method: "POST",
+        body: JSON.stringify({ body: cleanBody }),
+      },
+    );
+    const authorObj = created.author && typeof created.author === "object" ? (created.author as Record<string, unknown>) : null;
+    return {
+      ok: true,
+      comment: {
+        id: String(created.id ?? `gl-mr-c-${Date.now()}`),
+        author: String(authorObj?.username ?? authorObj?.name ?? "me"),
+        body: String(created.body ?? cleanBody),
+        createdAt: String(created.created_at ?? new Date().toISOString()),
+        url: null,
+      },
+    };
+  }
+
+  async getRunFailedLog(ctx: VcsAdapterContext, runId: number): Promise<GitHubRunFailedLogResponse> {
+    if (!Number.isInteger(runId) || runId <= 0) {
+      throw new Error("非法的 Pipeline ID");
+    }
+    const encodedProject = encodeURIComponent(ctx.remote.repoPath);
+    const [pipeline, jobs] = await Promise.all([
+      this.requestJson<Record<string, unknown>>(ctx, `/projects/${encodedProject}/pipelines/${runId}`).catch(
+        () => ({} as Record<string, unknown>),
+      ),
+      this.requestJson<Array<Record<string, unknown>>>(
+        ctx,
+        `/projects/${encodedProject}/pipelines/${runId}/jobs?scope[]=failed&per_page=10`,
+      ).catch(() => []),
+    ]);
+    const failedJobsList = Array.isArray(jobs) ? jobs : [];
+    const failedJobs = failedJobsList.map((j) => ({
+      name: String(j.name ?? `Job #${j.id ?? ""}`),
+      status: String(j.status ?? "failed"),
+      conclusion: String(j.failure_reason ?? j.status ?? "failure"),
+    }));
+
+    let logTail = "";
+    const firstJobId = Number(failedJobsList[0]?.id ?? 0);
+    if (firstJobId > 0) {
+      const base = this.resolveBaseUrl(ctx);
+      const token = this.options.resolveToken()?.trim();
+      const headers: Record<string, string> = {};
+      if (token) headers["PRIVATE-TOKEN"] = token;
+      const fetchFn = this.options.fetchFn ?? fetch;
+      try {
+        const res = await fetchFn(`${base}/api/v4/projects/${encodedProject}/jobs/${firstJobId}/trace`, {
+          headers,
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (res.ok) {
+          const rawTrace = await res.text();
+          // eslint-disable-next-line no-control-regex
+          logTail = rawTrace.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim();
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    const MAX_LOG = 12_000;
+    let truncated = false;
+    if (logTail.length > MAX_LOG) {
+      logTail = logTail.slice(-MAX_LOG);
+      truncated = true;
+    }
+    return {
+      runId,
+      displayTitle: `Pipeline #${runId}`,
+      workflowName: "GitLab CI",
+      headBranch: String(pipeline.ref ?? ""),
+      headSha: String(pipeline.sha ?? "").slice(0, 12),
+      conclusion: String(pipeline.status ?? "failed"),
+      url: String(pipeline.web_url ?? ""),
+      failedJobs,
+      logTail: logTail || "暂无失败 Job 日志输出（请确认 Token 具备 read_api 权限）",
+      truncated,
     };
   }
 

@@ -1834,6 +1834,61 @@ internal fun NewThreadSheet(
     }
 }
 
+private val CLONE_SHORTHAND_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+private val CLONE_SCP_REGEX = Regex("^([A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([^/].+)$")
+private val CLONE_WEB_SUBPATHS = setOf(
+    "tree", "blob", "src", "raw", "issues", "pull", "pulls", "commits", "commit",
+    "releases", "wiki", "actions", "settings", "compare", "discussions", "branches", "tags",
+)
+
+internal fun previewNormalizedCloneTarget(raw: String): Pair<String, String>? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.any { it.isWhitespace() }) return null
+    val low = trimmed.lowercase()
+    if (low.startsWith("file:") || low.startsWith("ext:") || low.startsWith("javascript:")) return null
+
+    if (!trimmed.contains("://") && !trimmed.contains(":") && CLONE_SHORTHAND_REGEX.matches(trimmed)) {
+        val clean = trimmed.removeSuffix(".git")
+        val slug = clean.substringAfter('/').takeIf { it.isNotBlank() && it != "." && it != ".." } ?: return null
+        return "https://github.com/$clean.git" to slug
+    }
+    if (low.startsWith("https://") || low.startsWith("http://")) {
+        val scheme = if (low.startsWith("http://")) "http://" else "https://"
+        val withoutScheme = trimmed.substring(scheme.length)
+        val noFragOrQuery = withoutScheme.substringBefore('#').substringBefore('?')
+        val slashIdx = noFragOrQuery.indexOf('/')
+        if (slashIdx <= 0) return null
+        val hostPort = noFragOrQuery.substring(0, slashIdx)
+        var segments = noFragOrQuery.substring(slashIdx + 1).split('/').filter { it.isNotBlank() }
+        val dashIdx = segments.indexOf("-")
+        if (dashIdx >= 2) {
+            segments = segments.take(dashIdx)
+        } else if (segments.size >= 3 && segments[2].lowercase() in CLONE_WEB_SUBPATHS) {
+            segments = segments.take(2)
+        }
+        if (segments.size < 2 || segments.any { it == "." || it == ".." }) return null
+        val repoPath = segments.joinToString("/").removeSuffix(".git")
+        val slug = repoPath.substringAfterLast('/').takeIf { it.isNotBlank() } ?: return null
+        return "$scheme$hostPort/$repoPath.git" to slug
+    }
+    val noFrag = trimmed.substringBefore('#').substringBefore('?')
+    if (low.startsWith("ssh://")) {
+        val pathPart = noFrag.substringAfter("ssh://").substringAfter('/', "")
+        val segments = pathPart.split('/').filter { it.isNotBlank() }
+        if (segments.size < 2 || segments.any { it == "." || it == ".." }) return null
+        val slug = segments.last().removeSuffix(".git").takeIf { it.isNotBlank() } ?: return null
+        return noFrag to slug
+    }
+    val scp = CLONE_SCP_REGEX.matchEntire(noFrag)
+    if (scp != null) {
+        val segments = scp.groupValues[3].trimStart('/').split('/').filter { it.isNotBlank() }
+        if (segments.size < 2 || segments.any { it == "." || it == ".." }) return null
+        val slug = segments.last().removeSuffix(".git").takeIf { it.isNotBlank() } ?: return null
+        return noFrag to slug
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddProjectSheet(
@@ -1845,10 +1900,19 @@ internal fun AddProjectSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
 
+    var mode by remember { mutableStateOf("browse") } // "browse" | "clone"
     var folderData by remember { mutableStateOf<BrowseFoldersResponse?>(null) }
     var customName by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+
+    // Wave P5-1: Clone from Git URL state
+    var cloneUrlInput by remember { mutableStateOf("") }
+    var cloneBranchInput by remember { mutableStateOf("") }
+    var cloneShallow by remember { mutableStateOf(true) }
+    var cloning by remember { mutableStateOf(false) }
+    var cloneError by remember { mutableStateOf<String?>(null) }
 
     fun loadDir(path: String?) {
         scope.launch {
@@ -1870,7 +1934,7 @@ internal fun AddProjectSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .sheetReveal(sheetReveal)
-                .heightIn(max = 580.dp)
+                .heightIn(max = 600.dp)
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 20.dp),
@@ -1880,68 +1944,262 @@ internal fun AddProjectSheet(
                 text = "添加电脑主机项目",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             )
-            Text(
-                text = folderData?.currentPath ?: "正在浏览主机目录…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
 
-            OutlinedTextField(
-                value = customName,
-                onValueChange = { customName = it },
-                label = { Text("项目名称（可留空自动取目录名）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val parent = folderData?.parentPath
-                OutlinedButton(
-                    onClick = { if (parent != null) loadDir(parent) },
-                    enabled = parent != null && !loading,
-                ) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("上一级")
-                }
-                Button(
-                    onClick = {
-                        val currentPath = folderData?.currentPath ?: return@Button
-                        scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
-                            runCatching {
-                                store.api.createProject(creds, currentPath, customName.trim().ifBlank { null })
-                            }.onSuccess { onAdded(it) }
-                                .onFailure { Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                    enabled = folderData != null,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("使用当前目录")
+            // Wave P5-1: 2-segment switcher (本地目录 | 克隆仓库)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.well)
+                    .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf("browse" to "本地目录", "clone" to "克隆仓库").forEach { (key, label) ->
+                    val active = mode == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (active) palette.card else Color.Transparent)
+                            .border(
+                                width = if (active) 0.75.dp else 0.dp,
+                                color = if (active) palette.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                shape = RoundedCornerShape(9.dp),
+                            )
+                            .clickable(enabled = !cloning) { mode = key }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (active) palette.foreground else palette.mutedText,
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider()
+            if (mode == "clone") {
+                val targetParent = folderData?.currentPath?.ifBlank { initialPath } ?: initialPath
+                val preview = remember(cloneUrlInput) { previewNormalizedCloneTarget(cloneUrlInput) }
+                val effectiveFolder = customName.trim().ifBlank { preview?.second.orEmpty() }
 
-            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-                items(folderData?.entries.orEmpty(), key = { it.fullPath }) { entry ->
-                    ListItem(
-                        headlineContent = { Text(entry.name) },
-                        supportingContent = if (entry.isGitRepo) {
-                            { Text("Git 仓库", color = MaterialTheme.colorScheme.secondary) }
-                        } else null,
-                        leadingContent = {
-                            Icon(
-                                if (entry.isGitRepo) Icons.Rounded.Source else Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = if (entry.isGitRepo) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
+                Text(
+                    text = "目标父目录：${targetParent.ifBlank { "宿主机默认目录" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                OutlinedTextField(
+                    value = cloneUrlInput,
+                    onValueChange = {
+                        cloneUrlInput = it
+                        cloneError = null
+                    },
+                    label = { Text("仓库链接或 owner/repo") },
+                    placeholder = { Text("如 pingdotgg/t3code 或 GitHub / GitLab / Forgejo 链接") },
+                    singleLine = true,
+                    enabled = !cloning,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (preview != null) {
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { loadDir(entry.fullPath) },
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "归一化地址：${preview.first}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (effectiveFolder.isNotBlank() && targetParent.isNotBlank()) {
+                            Text(
+                                text = "本地路径：${targetParent.trimEnd('/')}/$effectiveFolder",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = customName,
+                        onValueChange = { customName = it },
+                        label = { Text("目录/项目名（可选）") },
+                        singleLine = true,
+                        enabled = !cloning,
+                        modifier = Modifier.weight(1f),
                     )
+                    OutlinedTextField(
+                        value = cloneBranchInput,
+                        onValueChange = { cloneBranchInput = it },
+                        label = { Text("分支（可选）") },
+                        singleLine = true,
+                        enabled = !cloning,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (cloneShallow) "浅克隆 (--depth 1)：开启" else "浅克隆 (--depth 1)：关闭",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (cloneShallow) palette.accent else palette.secondaryText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (cloneShallow) palette.accentSoft else palette.well)
+                            .border(
+                                0.75.dp,
+                                if (cloneShallow) palette.accent.copy(alpha = 0.5f) else palette.hairline,
+                                CircleShape,
+                            )
+                            .clickable(enabled = !cloning) { cloneShallow = !cloneShallow }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "修改父目录 → 切回「本地目录」浏览",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                }
+
+                if (!cloneError.isNullOrBlank()) {
+                    Text(
+                        text = cloneError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val creds = store.currentCreds() ?: return@Button
+                        cloning = true
+                        cloneError = null
+                        scope.launch {
+                            runCatching {
+                                store.api.cloneProject(
+                                    creds = creds,
+                                    repoUrl = cloneUrlInput.trim(),
+                                    parentDir = targetParent.ifBlank { null },
+                                    folderName = customName.trim().ifBlank { null },
+                                    branch = cloneBranchInput.trim().ifBlank { null },
+                                    shallow = cloneShallow,
+                                    name = customName.trim().ifBlank { null },
+                                )
+                            }.onSuccess { res ->
+                                cloning = false
+                                store.refreshBootstrap()
+                                val msg = if (res.alreadyExisted) {
+                                    "目录已是 Git 仓库，已直接注册：${res.project.name}"
+                                } else {
+                                    "已克隆并添加项目：${res.project.name}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                onAdded(res.project)
+                            }.onFailure { err ->
+                                cloning = false
+                                cloneError = err.message ?: "克隆仓库失败"
+                            }
+                        }
+                    },
+                    enabled = !cloning && cloneUrlInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (cloning) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp), color = palette.onAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在宿主机克隆仓库…")
+                    } else {
+                        Text("克隆并添加项目")
+                    }
+                }
+            } else {
+                Text(
+                    text = folderData?.currentPath ?: "正在浏览主机目录…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("项目名称（可留空自动取目录名）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val parent = folderData?.parentPath
+                    OutlinedButton(
+                        onClick = { if (parent != null) loadDir(parent) },
+                        enabled = parent != null && !loading,
+                    ) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("上一级")
+                    }
+                    Button(
+                        onClick = {
+                            val currentPath = folderData?.currentPath ?: return@Button
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching {
+                                    store.api.createProject(creds, currentPath, customName.trim().ifBlank { null })
+                                }.onSuccess { onAdded(it) }
+                                    .onFailure { Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        enabled = folderData != null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("使用当前目录")
+                    }
+                }
+
+                HorizontalDivider()
+
+                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                    items(folderData?.entries.orEmpty(), key = { it.fullPath }) { entry ->
+                        ListItem(
+                            headlineContent = { Text(entry.name) },
+                            supportingContent = if (entry.isGitRepo) {
+                                { Text("Git 仓库", color = MaterialTheme.colorScheme.secondary) }
+                            } else null,
+                            leadingContent = {
+                                Icon(
+                                    if (entry.isGitRepo) Icons.Rounded.Source else Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = if (entry.isGitRepo) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { loadDir(entry.fullPath) },
+                        )
+                    }
                 }
             }
         }

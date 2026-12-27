@@ -4,6 +4,7 @@ import type {
   GitHubOverviewResponse,
   GitHubPrFilesResponse,
   GitHubRepoPullsResult,
+  GitHubRunFailedLogResponse,
 } from "../github/GitHubService.ts";
 import type { ParsedGitRemote } from "./remoteUrlParser.ts";
 import type { VcsProviderId } from "./VcsProvidersService.ts";
@@ -82,6 +83,8 @@ export interface VcsProviderAdapter {
   readonly providerId: VcsProviderId;
   getOverview?(ctx: VcsAdapterContext): Promise<VcsThreadOverviewResponse>;
   createPr?(ctx: VcsAdapterContext, input: VcsCreatePrInput): Promise<GitHubCreatePrResult>;
+  postPrComment?(ctx: VcsAdapterContext, prNumber: number, body: string): Promise<VcsPostCommentResult>;
+  getRunFailedLog?(ctx: VcsAdapterContext, runId: number): Promise<GitHubRunFailedLogResponse>;
   listPullRequestsForRepo(
     ctx: VcsAdapterContext,
     state: "open" | "all",

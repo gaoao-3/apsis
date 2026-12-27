@@ -410,6 +410,11 @@ export class ForgejoVcsAdapter implements VcsProviderAdapter {
     };
   }
 
+  async postPrComment(ctx: VcsAdapterContext, prNumber: number, body: string): Promise<VcsPostCommentResult> {
+    // Forgejo/Gitea PR comments share the issue comments endpoint
+    return this.postIssueComment(ctx, prNumber, body);
+  }
+
   async postIssueComment(ctx: VcsAdapterContext, issueNumber: number, body: string): Promise<VcsPostCommentResult> {
     const cleanBody = body.trim();
     if (!cleanBody) throw new Error("评论内容不能为空");

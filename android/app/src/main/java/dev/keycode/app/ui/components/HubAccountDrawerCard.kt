@@ -69,7 +69,6 @@ import dev.keycode.app.data.HubAccountsStateResponse
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 private val AccountAvatarColors = listOf(
     Color(0xFFE66A1F), // Warm Orange (matches screenshot)
@@ -82,7 +81,7 @@ private val AccountAvatarColors = listOf(
 
 private fun avatarColorFor(seed: String): Color {
     if (seed.isBlank()) return AccountAvatarColors[0]
-    val idx = abs(seed.lowercase().hashCode()) % AccountAvatarColors.size
+    val idx = (seed.lowercase().hashCode() and 0x7fffffff) % AccountAvatarColors.size
     return AccountAvatarColors[idx]
 }
 
@@ -252,6 +251,7 @@ fun HubAccountSwitcherSheet(
     var newLabelInput by remember { mutableStateOf("") }
     var authCodeInput by remember { mutableStateOf("") }
     var editingAccount by remember { mutableStateOf<HubAccountItemDto?>(null) }
+    var deletingAccount by remember { mutableStateOf<HubAccountItemDto?>(null) }
     var editLabelDraft by remember { mutableStateOf("") }
 
     fun showToast(text: String) {
@@ -398,7 +398,28 @@ fun HubAccountSwitcherSheet(
 
             // Accounts list
             val accounts = state?.accounts.orEmpty()
-            if (accounts.isEmpty()) {
+            if (state == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "正在加载账号列表…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+            } else if (accounts.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -527,14 +548,7 @@ fun HubAccountSwitcherSheet(
                             if (!acc.isActive) {
                                 IconButton(
                                     enabled = busyMessage == null,
-                                    onClick = {
-                                        runAction("正在移除 ${acc.email}…") {
-                                            val creds = store.currentCreds() ?: error("未连接宿主机")
-                                            val updated = store.api.removeHubAccount(creds, acc.id)
-                                            showToast("已移除 ${acc.email}")
-                                            updated
-                                        }
-                                    },
+                                    onClick = { deletingAccount = acc },
                                     modifier = Modifier.size(30.dp),
                                 ) {
                                     Icon(
@@ -666,8 +680,9 @@ fun HubAccountSwitcherSheet(
                             onClick = {
                                 runAction("正在取消并恢复原账号…") {
                                     val creds = store.currentCreds() ?: error("未连接宿主机")
+                                    val updated = store.api.cancelHubAccountLogin(creds)
                                     authCodeInput = ""
-                                    store.api.cancelHubAccountLogin(creds)
+                                    updated
                                 }
                             },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
@@ -738,6 +753,42 @@ fun HubAccountSwitcherSheet(
             },
             dismissButton = {
                 TextButton(onClick = { editingAccount = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    val targetDelete = deletingAccount
+    if (targetDelete != null) {
+        AlertDialog(
+            onDismissRequest = { deletingAccount = null },
+            title = { Text("移除 Hub 账号") },
+            text = {
+                Text(
+                    text = "将从本地账号池移除 ${targetDelete.email}，不会注销该 Google 账号本身。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val acc = targetDelete
+                        deletingAccount = null
+                        runAction("正在移除 ${acc.email}…") {
+                            val creds = store.currentCreds() ?: error("未连接宿主机")
+                            val updated = store.api.removeHubAccount(creds, acc.id)
+                            showToast("已移除 ${acc.email}")
+                            updated
+                        }
+                    },
+                ) {
+                    Text("移除", color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingAccount = null }) {
                     Text("取消")
                 }
             },

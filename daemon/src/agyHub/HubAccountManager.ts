@@ -40,6 +40,20 @@ export interface HubAccountManagerOptions {
   readonly onSwitched?: (account: HubAccountView) => Promise<void> | void;
 }
 
+interface PendingLoginState {
+  authUrl: string;
+  label: string | null;
+  previousAccountId: string | null;
+  startedAt: number;
+  loginPromise: Promise<Record<string, unknown>>;
+  done: boolean;
+  error: string | null;
+  accepted: boolean;
+  /** Set once authUrl has been surfaced and the state is publicly visible. */
+  ready: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 const HOST_TOKEN_REL = path.join(".gemini", "jetski-standalone-oauth-token");
 const HOST_SCOPE_REL = path.join(".config", "antigravity", "credential-user-scope");
 const SLOT_TOKEN_NAME = "jetski-standalone-oauth-token";
@@ -48,6 +62,23 @@ const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 function classifyAccount(email: string, hd: string | null): "gmail" | "workspace" {
@@ -131,6 +162,26 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Best-effort guard against killing an unrelated process whose PID got reused
+ * after the old hub descriptor became stale. On Linux we can inspect cmdline;
+ * other platforms keep the previous behavior.
+ */
+function processLooksLikeHub(pid: number): boolean {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    const cmd = raw.split("\u0000").filter(Boolean).join(" ");
+    if (!cmd) return true;
+    return /(^|\/)(agy|antigravity)(\s|$)/i.test(cmd) && /--hub(\s|$)/.test(cmd);
+  } catch {
+    return true;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 export class HubAccountManager {
   private readonly accountsRoot: string;
   private readonly statePath: string;
@@ -142,15 +193,7 @@ export class HubAccountManager {
   private readonly onSwitched?: (account: HubAccountView) => Promise<void> | void;
 
   private opLock: Promise<void> = Promise.resolve();
-  private pendingLogin: {
-    authUrl: string;
-    label: string | null;
-    previousAccountId: string | null;
-    startedAt: number;
-    loginPromise: Promise<Record<string, unknown>>;
-    done: boolean;
-    error: string | null;
-  } | null = null;
+  private pendingLogin: PendingLoginState | null = null;
 
   constructor(options: HubAccountManagerOptions) {
     this.hostHome = options.hostHome ?? os.homedir();
@@ -184,9 +227,35 @@ export class HubAccountManager {
     try {
       const raw = fs.readFileSync(this.statePath, "utf8");
       const parsed = JSON.parse(raw) as Partial<HubAccountStoreState>;
+      const accounts: Record<string, HubAccountMeta> = {};
+      const rawAccounts = isRecord(parsed.accounts) ? parsed.accounts : {};
+      for (const [key, value] of Object.entries(rawAccounts)) {
+        if (!isRecord(value)) continue;
+        const email = typeof value.email === "string" ? value.email.trim() : "";
+        const id = key.trim() || (typeof value.id === "string" ? value.id.trim() : "");
+        if (!id || !email) continue;
+        const hd = typeof value.hd === "string" && value.hd.trim() ? value.hd.trim() : null;
+        const label = typeof value.label === "string" && value.label.trim() ? value.label.trim() : null;
+        const accountType =
+          value.accountType === "gmail" || value.accountType === "workspace"
+            ? value.accountType
+            : classifyAccount(email, hd);
+        const addedAt =
+          typeof value.addedAt === "string" && value.addedAt.trim()
+            ? value.addedAt
+            : new Date(0).toISOString();
+        const lastUsedAt =
+          typeof value.lastUsedAt === "string" && value.lastUsedAt.trim()
+            ? value.lastUsedAt
+            : addedAt;
+        accounts[id] = { id, email, hd, accountType, label, addedAt, lastUsedAt };
+      }
       return {
-        activeAccountId: typeof parsed.activeAccountId === "string" ? parsed.activeAccountId : null,
-        accounts: parsed.accounts && typeof parsed.accounts === "object" ? { ...parsed.accounts } : {},
+        activeAccountId:
+          typeof parsed.activeAccountId === "string" && accounts[parsed.activeAccountId]
+            ? parsed.activeAccountId
+            : null,
+        accounts,
       };
     } catch {
       return { activeAccountId: null, accounts: {} };
@@ -195,13 +264,22 @@ export class HubAccountManager {
 
   private writeState(state: HubAccountStoreState): void {
     fs.mkdirSync(this.accountsRoot, { recursive: true });
-    const tmp = `${this.statePath}.tmp.${process.pid}`;
+    const tmp = `${this.statePath}.tmp.${process.pid}.${crypto.randomUUID().slice(0, 8)}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, this.statePath);
   }
 
   private slotDir(id: string): string {
     return path.join(this.accountsRoot, id);
+  }
+
+  private slotTokenPath(id: string): string {
+    return path.join(this.slotDir(id), SLOT_TOKEN_NAME);
+  }
+
+  private slotScopePath(id: string): string {
+    return path.join(this.slotDir(id), SLOT_SCOPE_NAME);
   }
 
   /** Capture currently logged-in host Hub credentials into the pool if not already present. */
@@ -216,21 +294,22 @@ export class HubAccountManager {
     const id = existing?.id ?? makeAccountId(info.email);
     const dir = this.slotDir(id);
     fs.mkdirSync(dir, { recursive: true });
-    copyFileIfExists(this.hostTokenPath, path.join(dir, SLOT_TOKEN_NAME));
-    copyFileIfExists(this.hostScopePath, path.join(dir, SLOT_SCOPE_NAME));
+    copyFileIfExists(this.hostTokenPath, this.slotTokenPath(id));
+    copyFileIfExists(this.hostScopePath, this.slotScopePath(id));
 
+    const hd = info.hd ?? existing?.hd ?? null;
     const meta: HubAccountMeta = existing
       ? {
           ...existing,
-          hd: info.hd ?? existing.hd,
-          accountType: classifyAccount(info.email, info.hd ?? existing.hd),
+          hd,
+          accountType: classifyAccount(info.email, hd),
           lastUsedAt: now,
         }
       : {
           id,
           email: info.email,
-          hd: info.hd,
-          accountType: classifyAccount(info.email, info.hd),
+          hd,
+          accountType: classifyAccount(info.email, hd),
           label: null,
           addedAt: now,
           lastUsedAt: now,
@@ -251,8 +330,8 @@ export class HubAccountManager {
     if (matched.email.toLowerCase() !== hostInfo.email.toLowerCase()) return;
     const dir = this.slotDir(matched.id);
     fs.mkdirSync(dir, { recursive: true });
-    copyFileIfExists(this.hostTokenPath, path.join(dir, SLOT_TOKEN_NAME));
-    copyFileIfExists(this.hostScopePath, path.join(dir, SLOT_SCOPE_NAME));
+    copyFileIfExists(this.hostTokenPath, this.slotTokenPath(matched.id));
+    copyFileIfExists(this.hostScopePath, this.slotScopePath(matched.id));
   }
 
   listAccounts(): HubAccountView[] {
@@ -269,7 +348,7 @@ export class HubAccountManager {
       .map((a) => ({
         ...a,
         isActive: a.id === activeId,
-        hasToken: fs.existsSync(path.join(this.slotDir(a.id), SLOT_TOKEN_NAME)),
+        hasToken: fs.existsSync(this.slotTokenPath(a.id)),
       }))
       .sort((a, b) => a.addedAt.localeCompare(b.addedAt));
   }
@@ -278,18 +357,47 @@ export class HubAccountManager {
     return this.listAccounts().find((a) => a.isActive) ?? null;
   }
 
+  private clearPendingTimer(pending: PendingLoginState): void {
+    if (!pending.timer) return;
+    clearTimeout(pending.timer);
+    pending.timer = undefined;
+  }
+
+  private schedulePendingTimer(pending: PendingLoginState): void {
+    this.clearPendingTimer(pending);
+    const delay = Math.max(0, pending.startedAt + LOGIN_TIMEOUT_MS - Date.now()) + 200;
+    const timer = setTimeout(() => {
+      if (this.pendingLogin !== pending) return;
+      pending.timer = undefined;
+      if (pending.done) return;
+      pending.done = true;
+      pending.error = "登录已超时";
+      void this.withLock(async () => {
+        await this.cleanupFailedPendingLocked(pending);
+      }).catch(() => undefined);
+    }, delay);
+    timer.unref?.();
+    pending.timer = timer;
+  }
+
   getPendingLogin(): PendingHubLoginInfo | null {
-    if (!this.pendingLogin || this.pendingLogin.done) return null;
-    if (Date.now() - this.pendingLogin.startedAt > LOGIN_TIMEOUT_MS) {
-      this.pendingLogin = null;
+    const pending = this.pendingLogin;
+    if (!pending || pending.done) return null;
+    if (Date.now() - pending.startedAt > LOGIN_TIMEOUT_MS) {
+      this.clearPendingTimer(pending);
+      pending.done = true;
+      pending.error = "登录已超时";
+      void this.withLock(async () => {
+        await this.cleanupFailedPendingLocked(pending);
+      }).catch(() => undefined);
       return null;
     }
     return {
       active: true,
-      authUrl: this.pendingLogin.authUrl,
-      label: this.pendingLogin.label,
-      startedAt: new Date(this.pendingLogin.startedAt).toISOString(),
-      expiresAt: new Date(this.pendingLogin.startedAt + LOGIN_TIMEOUT_MS).toISOString(),
+      authUrl: pending.authUrl,
+      label: pending.label,
+      startedAt: new Date(pending.startedAt).toISOString(),
+      expiresAt: new Date(pending.startedAt + LOGIN_TIMEOUT_MS).toISOString(),
     };
   }
 
@@ -323,7 +431,7 @@ export class HubAccountManager {
       pid = null;
     }
 
-    if (pid && isPidAlive(pid)) {
+    if (pid && isPidAlive(pid) && processLooksLikeHub(pid)) {
       try {
         process.kill(pid, "SIGTERM");
       } catch {
@@ -351,16 +459,12 @@ export class HubAccountManager {
     this.client.invalidateConnection();
   }
 
-  private async applySlotAndRestartHub(id: string): Promise<void> {
-    const dir = this.slotDir(id);
-    const tokenSrc = path.join(dir, SLOT_TOKEN_NAME);
-    const scopeSrc = path.join(dir, SLOT_SCOPE_NAME);
+  private writeSlotToHost(id: string): void {
+    const tokenSrc = this.slotTokenPath(id);
+    const scopeSrc = this.slotScopePath(id);
     if (!fs.existsSync(tokenSrc)) {
       throw new Error(`账号槽位 ${id} 缺少凭据文件，请重新登录`);
     }
-
-    await this.stopHubProcess();
-
     writeSecretFile(this.hostTokenPath, fs.readFileSync(tokenSrc));
     if (fs.existsSync(scopeSrc)) {
       writeSecretFile(this.hostScopePath, fs.readFileSync(scopeSrc));
@@ -371,39 +475,178 @@ export class HubAccountManager {
         // ignore
       }
     }
+  }
 
-    this.client.invalidateConnection();
-    await this.client.ensureHubRunning();
-    // Wait briefly for Hub post-auth initialization to finish loading token and models.
-    const authDeadline = Date.now() + 12_000;
-    while (Date.now() < authDeadline) {
+  private async waitForHubAuth(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
       try {
         const res = await this.client.unary<{ hasToken?: boolean }>("HasAuthToken", {}, { timeoutMs: 3000 });
-        if (res.hasToken) break;
+        if (res.hasToken) return true;
       } catch {
-        // keep waiting
+        // keep waiting until deadline
       }
+      if (Date.now() >= deadline) return false;
       await sleep(400);
     }
   }
 
+  private async restartHubAndWaitAuth(): Promise<void> {
+    this.client.invalidateConnection();
+    await this.client.ensureHubRunning();
+    const ready = await this.waitForHubAuth(12_000);
+    if (!ready) {
+      throw new Error("切换账号后 Hub 未完成认证，请检查该账号凭据是否有效或重新登录");
+    }
+  }
+
+  private async applySlotAndRestartHub(id: string): Promise<void> {
+    if (!fs.existsSync(this.slotTokenPath(id))) {
+      throw new Error(`账号槽位 ${id} 缺少凭据文件，请重新登录`);
+    }
+    await this.stopHubProcess();
+    this.writeSlotToHost(id);
+    await this.restartHubAndWaitAuth();
+  }
+
+  private async waitForHostToken(timeoutMs: number): Promise<{ email: string; hd: string | null } | null> {
+    const deadline = Date.now() + timeoutMs;
+    let info = readTokenFileInfo(this.hostTokenPath);
+    while (!info && Date.now() < deadline) {
+      await sleep(250);
+      info = readTokenFileInfo(this.hostTokenPath);
+    }
+    return info;
+  }
+
+  private async finalizeResolvedPendingLocked(pending: PendingLoginState): Promise<HubAccountView> {
+    if (this.pendingLogin !== pending) {
+      throw new Error("Hub 登录会话已失效，请重新发起添加账号");
+    }
+    const info = await this.waitForHostToken(5000);
+    if (!info) {
+      throw new Error("登录已返回成功，但未在宿主机找到新写入的凭据文件");
+    }
+    const state = this.readState();
+    const existing = Object.values(state.accounts).find(
+      (a) => a.email.toLowerCase() === info.email.toLowerCase(),
+    );
+    const now = new Date().toISOString();
+    const id = existing?.id ?? makeAccountId(info.email);
+    const dir = this.slotDir(id);
+    fs.mkdirSync(dir, { recursive: true });
+    copyFileIfExists(this.hostTokenPath, this.slotTokenPath(id));
+    copyFileIfExists(this.hostScopePath, this.slotScopePath(id));
+
+    const hd = info.hd ?? existing?.hd ?? null;
+    const meta: HubAccountMeta = {
+      id,
+      email: info.email,
+      hd,
+      accountType: classifyAccount(info.email, hd),
+      label: pending.label ?? existing?.label ?? null,
+      addedAt: existing?.addedAt ?? now,
+      lastUsedAt: now,
+    };
+    state.accounts[id] = meta;
+    state.activeAccountId = id;
+    this.writeState(state);
+    this.clearPendingTimer(pending);
+    this.pendingLogin = null;
+    return { ...meta, isActive: true, hasToken: true };
+  }
+
+  private async cleanupFailedPendingLocked(pending: PendingLoginState): Promise<void> {
+    if (this.pendingLogin !== pending) return;
+    this.clearPendingTimer(pending);
+    this.pendingLogin = null;
+    await this.client.unary("CancelLogin", {}, { timeoutMs: 3000 }).catch(() => undefined);
+    const prevId = pending.previousAccountId;
+    if (prevId && fs.existsSync(this.slotTokenPath(prevId))) {
+      try {
+        await this.applySlotAndRestartHub(prevId);
+        const active = this.getActiveAccount();
+        if (active && this.onSwitched) await this.onSwitched(active);
+      } catch {
+        // Best-effort restore; the original failure / pending state is cleared.
+      }
+    }
+  }
+
+  private attachLoginHandlers(pending: PendingLoginState): void {
+    pending.loginPromise.then(
+      () => {
+        pending.done = true;
+        if (!pending.ready) return;
+        void this.withLock(async () => {
+          if (this.pendingLogin !== pending || pending.error) return;
+          try {
+            const view = await this.finalizeResolvedPendingLocked(pending);
+            if (this.onSwitched) await this.onSwitched(view);
+          } catch (err) {
+            pending.error = err instanceof Error ? err.message : String(err);
+            await this.cleanupFailedPendingLocked(pending);
+          }
+        }).catch(() => undefined);
+      },
+      (err: unknown) => {
+        pending.done = true;
+        pending.error = err instanceof Error ? err.message : String(err);
+        if (!pending.ready) return;
+        void this.withLock(async () => {
+          await this.cleanupFailedPendingLocked(pending);
+        }).catch(() => undefined);
+      },
+    );
+  }
+
   async switchAccount(query: string): Promise<HubAccountView> {
     return this.withLock(async () => {
-      if (this.pendingLogin && !this.pendingLogin.done) {
-        throw new Error("当前有正在进行的新账号登录流程，请先完成或取消登录");
+      const stalePending = this.pendingLogin;
+      if (stalePending) {
+        if (!stalePending.done) {
+          throw new Error("当前有正在进行的新账号登录流程，请先完成或取消登录");
+        }
+        this.clearPendingTimer(stalePending);
+        if (stalePending.error) {
+          await this.cleanupFailedPendingLocked(stalePending);
+        } else {
+          const view = await this.finalizeResolvedPendingLocked(stalePending);
+          if (this.onSwitched) await this.onSwitched(view);
+        }
       }
+
+      // Capture whichever account is currently live on the host before switching away.
+      this.bootstrapFromHost();
+      const state = this.readState();
+      this.syncActiveToSlot(state);
       const target = this.resolveAccount(query);
       if (!target) {
         throw new Error(`未找到匹配的 Hub 账号：「${query}」`);
       }
-      const state = this.readState();
-      this.syncActiveToSlot(state);
+      const previousAccountId = state.activeAccountId;
 
-      await this.applySlotAndRestartHub(target.id);
+      try {
+        await this.applySlotAndRestartHub(target.id);
+      } catch (err) {
+        if (previousAccountId && previousAccountId !== target.id) {
+          await this.applySlotAndRestartHub(previousAccountId).catch(() => undefined);
+        }
+        throw err;
+      }
 
       const now = new Date().toISOString();
+      const currentMeta = state.accounts[target.id] ?? {
+        id: target.id,
+        email: target.email,
+        hd: target.hd,
+        accountType: target.accountType,
+        label: target.label,
+        addedAt: target.addedAt,
+        lastUsedAt: target.lastUsedAt,
+      };
       const updatedMeta: HubAccountMeta = {
-        ...state.accounts[target.id]!,
+        ...currentMeta,
         lastUsedAt: now,
       };
       state.accounts[target.id] = updatedMeta;
@@ -420,9 +663,26 @@ export class HubAccountManager {
 
   async startAddAccountLogin(label?: string | null): Promise<PendingHubLoginInfo> {
     return this.withLock(async () => {
+      const existingPending = this.pendingLogin;
+      if (existingPending && !existingPending.done) {
+        throw new Error("当前已有进行中的新账号登录流程，请先完成或取消登录");
+      }
+      if (existingPending) {
+        this.clearPendingTimer(existingPending);
+        this.pendingLogin = null;
+      }
+
+      // Capture current host credentials before logging out so we can always restore them.
+      this.bootstrapFromHost();
       const state = this.readState();
       this.syncActiveToSlot(state);
-      const previousAccountId = state.activeAccountId;
+      let previousAccountId = state.activeAccountId;
+      if (previousAccountId && !fs.existsSync(this.slotTokenPath(previousAccountId))) {
+        if (readTokenFileInfo(this.hostTokenPath)) {
+          throw new Error("当前 Hub 账号凭据备份失败，无法安全开始新账号登录");
+        }
+        previousAccountId = null;
+      }
 
       // Cancel any stale login session first
       await this.client.ensureHubRunning();
@@ -432,18 +692,34 @@ export class HubAccountManager {
       await this.client.unary("AuthLogout", {}, { timeoutMs: 5000 }).catch(() => undefined);
       await sleep(300);
 
-      // Kick off Login RPC in background (blocks until auth completes or times out)
+      // Kick off Login RPC in background (blocks until auth completes or times out).
+      const startedAt = Date.now();
+      const pending: PendingLoginState = {
+        authUrl: "",
+        label: label?.trim() || null,
+        previousAccountId,
+        startedAt,
+        loginPromise: Promise.resolve({}),
+        done: false,
+        error: null,
+        accepted: false,
+        ready: false,
+      };
       const loginPromise = this.client.unary<Record<string, unknown>>(
         "Login",
         {},
         { timeoutMs: LOGIN_TIMEOUT_MS + 15_000, idempotent: false },
       );
+      pending.loginPromise = loginPromise;
+      // Attach failure handlers immediately so an early Login rejection never becomes unhandled.
+      this.attachLoginHandlers(pending);
 
       // Poll briefly until Login session becomes active, then switch to auth-code mode
       let authUrl = "";
       const readyDeadline = Date.now() + 8000;
       while (Date.now() < readyDeadline) {
         await sleep(350);
+        if (pending.done) break;
         try {
           const switched = await this.client.unary<{ active?: boolean; authUrl?: string; mode?: string }>(
             "SwitchLoginToAuthCode",
@@ -460,34 +736,37 @@ export class HubAccountManager {
       }
 
       if (!authUrl) {
+        if (pending.done && !pending.error) {
+          // Login completed through another path (e.g. browser callback) before we got an auth URL.
+          this.pendingLogin = pending;
+          pending.ready = true;
+          try {
+            const view = await this.finalizeResolvedPendingLocked(pending);
+            if (this.onSwitched) await this.onSwitched(view);
+            throw new Error(`浏览器已完成授权，账号 ${view.email} 已添加并激活`);
+          } catch (err) {
+            if (this.pendingLogin === pending) this.pendingLogin = null;
+            throw err;
+          }
+        }
+        pending.done = true;
+        pending.error = pending.error ?? "无法获取无头登录链接";
+        this.pendingLogin = null;
         await this.client.unary("CancelLogin", {}, { timeoutMs: 3000 }).catch(() => undefined);
-        if (previousAccountId) {
+        if (previousAccountId && fs.existsSync(this.slotTokenPath(previousAccountId))) {
           await this.applySlotAndRestartHub(previousAccountId).catch(() => undefined);
         }
-        throw new Error("无法从 Hub 获取无头登录链接，请稍后重试");
+        throw new Error(
+          pending.error && pending.error !== "无法获取无头登录链接"
+            ? `Hub 登录失败：${pending.error}`
+            : "无法从 Hub 获取无头登录链接，请稍后重试",
+        );
       }
 
-      const startedAt = Date.now();
-      const pending = {
-        authUrl,
-        label: label?.trim() || null,
-        previousAccountId,
-        startedAt,
-        loginPromise,
-        done: false,
-        error: null as string | null,
-      };
+      pending.authUrl = authUrl;
+      pending.ready = true;
       this.pendingLogin = pending;
-
-      loginPromise.then(
-        () => {
-          pending.done = true;
-        },
-        (err: unknown) => {
-          pending.done = true;
-          pending.error = err instanceof Error ? err.message : String(err);
-        },
-      );
+      this.schedulePendingTimer(pending);
 
       return {
         active: true,
@@ -502,69 +781,38 @@ export class HubAccountManager {
   async submitAddAccountCode(rawInput: string): Promise<HubAccountView> {
     return this.withLock(async () => {
       const pending = this.pendingLogin;
-      if (!pending || pending.done) {
+      if (!pending) {
         throw new Error("当前没有等待中的 Hub 登录会话，请先发起添加账号");
       }
-      const code = extractAuthCode(rawInput);
-      if (!code) {
-        throw new Error("授权码不能为空");
+      if (pending.error) {
+        throw new Error(`Hub 登录失败：${pending.error}`);
       }
 
-      const submitRes = await this.client.unary<{ accepted?: boolean; retryError?: string }>(
-        "SubmitLoginAuthCode",
-        { code },
-        { timeoutMs: 15_000, idempotent: false },
-      );
-      if (!submitRes.accepted) {
-        throw new Error(submitRes.retryError || "Hub 拒绝了该授权码，请检查是否复制完整");
+      if (!pending.done) {
+        if (!pending.accepted) {
+          const code = extractAuthCode(rawInput);
+          if (!code) {
+            throw new Error("授权码不能为空");
+          }
+          const submitRes = await this.client.unary<{ accepted?: boolean; retryError?: string }>(
+            "SubmitLoginAuthCode",
+            { code },
+            { timeoutMs: 15_000, idempotent: false },
+          );
+          if (!submitRes.accepted) {
+            throw new Error(submitRes.retryError || "Hub 拒绝了该授权码，请检查是否复制完整");
+          }
+          pending.accepted = true;
+        }
+        // Wait for background Login RPC to finish exchanging token & persisting credentials.
+        await withTimeout(
+          pending.loginPromise,
+          60_000,
+          "等待 Hub 完成 OAuth 令牌交换超时，请稍后重试或取消",
+        );
       }
 
-      // Wait for background Login RPC to finish exchanging token & persisting credentials
-      await Promise.race([
-        pending.loginPromise,
-        sleep(30_000).then(() => {
-          throw new Error("等待 Hub 完成 OAuth 令牌交换超时");
-        }),
-      ]);
-
-      // Wait briefly for token file to flush to disk
-      let info: { email: string; hd: string | null } | null = null;
-      const diskDeadline = Date.now() + 5000;
-      while (Date.now() < diskDeadline) {
-        info = readTokenFileInfo(this.hostTokenPath);
-        if (info) break;
-        await sleep(250);
-      }
-      if (!info) {
-        throw new Error("登录已返回成功，但未在宿主机找到新写入的凭据文件");
-      }
-
-      const state = this.readState();
-      const existing = Object.values(state.accounts).find(
-        (a) => a.email.toLowerCase() === info!.email.toLowerCase(),
-      );
-      const now = new Date().toISOString();
-      const id = existing?.id ?? makeAccountId(info.email);
-      const dir = this.slotDir(id);
-      fs.mkdirSync(dir, { recursive: true });
-      copyFileIfExists(this.hostTokenPath, path.join(dir, SLOT_TOKEN_NAME));
-      copyFileIfExists(this.hostScopePath, path.join(dir, SLOT_SCOPE_NAME));
-
-      const meta: HubAccountMeta = {
-        id,
-        email: info.email,
-        hd: info.hd,
-        accountType: classifyAccount(info.email, info.hd),
-        label: pending.label ?? existing?.label ?? null,
-        addedAt: existing?.addedAt ?? now,
-        lastUsedAt: now,
-      };
-      state.accounts[id] = meta;
-      state.activeAccountId = id;
-      this.writeState(state);
-      this.pendingLogin = null;
-
-      const view: HubAccountView = { ...meta, isActive: true, hasToken: true };
+      const view = await this.finalizeResolvedPendingLocked(pending);
       if (this.onSwitched) {
         await this.onSwitched(view);
       }
@@ -574,10 +822,15 @@ export class HubAccountManager {
 
   async cancelAddAccountLogin(): Promise<{ restored: HubAccountView | null }> {
     return this.withLock(async () => {
-      const prevId = this.pendingLogin?.previousAccountId ?? this.readState().activeAccountId;
+      const pending = this.pendingLogin;
+      if (!pending) {
+        return { restored: null };
+      }
+      this.clearPendingTimer(pending);
       this.pendingLogin = null;
       await this.client.unary("CancelLogin", {}, { timeoutMs: 3000 }).catch(() => undefined);
-      if (prevId && fs.existsSync(path.join(this.slotDir(prevId), SLOT_TOKEN_NAME))) {
+      const prevId = pending.previousAccountId ?? this.readState().activeAccountId;
+      if (prevId && fs.existsSync(this.slotTokenPath(prevId))) {
         await this.applySlotAndRestartHub(prevId);
         const active = this.getActiveAccount();
         if (active && this.onSwitched) {
@@ -589,29 +842,36 @@ export class HubAccountManager {
     });
   }
 
-  updateAccountLabel(query: string, label: string | null): HubAccountView {
-    const target = this.resolveAccount(query);
-    if (!target) throw new Error(`未找到 Hub 账号：「${query}」`);
-    const state = this.readState();
-    const cleanLabel = label?.trim() || null;
-    state.accounts[target.id] = {
-      ...state.accounts[target.id]!,
-      label: cleanLabel,
-    };
-    this.writeState(state);
-    return { ...target, label: cleanLabel };
+  async updateAccountLabel(query: string, label: string | null): Promise<HubAccountView> {
+    return this.withLock(async () => {
+      const target = this.resolveAccount(query);
+      if (!target) throw new Error(`未找到 Hub 账号：「${query}」`);
+      const state = this.readState();
+      if (!state.accounts[target.id]) {
+        throw new Error(`未找到 Hub 账号：「${query}」`);
+      }
+      const cleanLabel = label?.trim() || null;
+      state.accounts[target.id] = {
+        ...state.accounts[target.id]!,
+        label: cleanLabel,
+      };
+      this.writeState(state);
+      return { ...target, label: cleanLabel };
+    });
   }
 
-  removeAccount(query: string): { removed: HubAccountView } {
-    const target = this.resolveAccount(query);
-    if (!target) throw new Error(`未找到 Hub 账号：「${query}」`);
-    if (target.isActive) {
-      throw new Error("不能删除当前正在使用的账号，请先切换到其他账号后再删除");
-    }
-    const state = this.readState();
-    delete state.accounts[target.id];
-    this.writeState(state);
-    fs.rmSync(this.slotDir(target.id), { recursive: true, force: true });
-    return { removed: target };
+  async removeAccount(query: string): Promise<{ removed: HubAccountView }> {
+    return this.withLock(async () => {
+      const target = this.resolveAccount(query);
+      if (!target) throw new Error(`未找到 Hub 账号：「${query}」`);
+      if (target.isActive) {
+        throw new Error("不能删除当前正在使用的账号，请先切换到其他账号后再删除");
+      }
+      const state = this.readState();
+      delete state.accounts[target.id];
+      this.writeState(state);
+      fs.rmSync(this.slotDir(target.id), { recursive: true, force: true });
+      return { removed: target };
+    });
   }
 }

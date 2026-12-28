@@ -188,10 +188,12 @@ export class AgyHubSessionManager {
   private summarySyncStarted = false;
   private modelCatalogPromise: Promise<void> | null = null;
   private modelCatalogLoadedAt = 0;
+  private modelCatalogEpoch = 0;
   private orchestratorRolesCache: { readonly roles: HubOrchestratorRoles; readonly at: number } | null = null;
   private lastUserStatusRaw: Record<string, unknown> | null = null;
   private slashCommandsPromise: Promise<readonly SlashCommandDescriptor[]> | null = null;
   private slashCommandsLoadedAt = 0;
+  private slashCommandsEpoch = 0;
   private cachedSlashCommands: readonly SlashCommandDescriptor[] = [];
   private slashCommandInfoByName = new Map<string, Record<string, unknown>>();
   private defaultModelIdHint: string | null = null;
@@ -257,9 +259,34 @@ export class AgyHubSessionManager {
       .map((e) => e.modelId);
   }
 
+  private isModelAvailableInCatalog(modelId: string | null | undefined, usable: readonly string[]): boolean {
+    const trimmed = modelId?.trim() ?? "";
+    if (!trimmed) return false;
+    if (usable.includes(trimmed)) return true;
+    const family = this.translator.familyModelId(trimmed);
+    if (!family) return false;
+    return usable.some((id) => this.translator.familyModelId(id) === family);
+  }
+
+  private pickFallbackModelId(usable: readonly string[]): string {
+    return (
+      usable.find((id) => id === "gemini-4-neon-medium") ??
+      usable.find((id) => id === "gemini-helium-high") ??
+      usable[0]!
+    );
+  }
+
+  private async reconcileThreadModelAfterAccountChange(threadId: string): Promise<void> {
+    const usable = this.getAvailableModelIds();
+    if (usable.length === 0) return;
+    const curThread = this.db.getThreadSummary(threadId);
+    if (!curThread || !this.isModelAvailableInCatalog(curThread.modelId, usable)) {
+      await this.updateModel(threadId, this.pickFallbackModelId(usable)).catch(() => undefined);
+    }
+  }
+
   private async handleHubAccountSwitched(): Promise<void> {
     this.modelCatalogLoadedAt = 0;
-    this.modelCatalogPromise = null;
     this.lastUserStatusRaw = null;
     this.orchestratorRolesCache = null;
     this.invalidateSlashCommandsCache();
@@ -270,11 +297,8 @@ export class AgyHubSessionManager {
     if (usable.length > 0 && this.channels) {
       const ch = this.channels.getChannel(this.channelId);
       const currentDefault = ch?.config.defaultModelId?.trim() ?? "";
-      if (!currentDefault || !usable.includes(currentDefault)) {
-        const nextDefault =
-          usable.find((id) => id === "gemini-4-neon-medium") ??
-          usable.find((id) => id === "gemini-helium-high") ??
-          usable[0]!;
+      if (!this.isModelAvailableInCatalog(currentDefault, usable)) {
+        const nextDefault = this.pickFallbackModelId(usable);
         try {
           this.channels.updateChannel(this.channelId, {
             config: { ...(ch?.config ?? {}), defaultModelId: nextDefault },
@@ -284,6 +308,7 @@ export class AgyHubSessionManager {
         }
       }
     }
+    this.broadcastShellSnapshot();
   }
 
   isHubChannelId(channelId: string | null | undefined): boolean {
@@ -1307,6 +1332,7 @@ export class AgyHubSessionManager {
 
   invalidateSlashCommandsCache(): void {
     this.slashCommandsLoadedAt = 0;
+    this.slashCommandsEpoch += 1;
   }
 
   async refreshSlashCommands(force = false): Promise<readonly SlashCommandDescriptor[]> {
@@ -1319,7 +1345,9 @@ export class AgyHubSessionManager {
       return this.cachedSlashCommands;
     }
 
-    this.slashCommandsPromise = (async () => {
+    const epoch = ++this.slashCommandsEpoch;
+    let promise!: Promise<readonly SlashCommandDescriptor[]>;
+    promise = (async () => {
       try {
         await this.refreshModelCatalog(false).catch(() => undefined);
         const planModel = this.translator.resolvePlanModel(
@@ -1364,6 +1392,9 @@ export class AgyHubSessionManager {
           }
         }
 
+        if (epoch !== this.slashCommandsEpoch) {
+          return this.cachedSlashCommands;
+        }
         if (nextList.length > 0) {
           this.cachedSlashCommands = nextList;
           this.slashCommandInfoByName = nextInfo;
@@ -1374,10 +1405,11 @@ export class AgyHubSessionManager {
         return this.cachedSlashCommands;
       }
     })().finally(() => {
-      this.slashCommandsPromise = null;
+      if (this.slashCommandsPromise === promise) this.slashCommandsPromise = null;
     });
+    this.slashCommandsPromise = promise;
 
-    return this.slashCommandsPromise;
+    return promise;
   }
 
   /**
@@ -1735,13 +1767,8 @@ export class AgyHubSessionManager {
         const codeInput = parts.slice(2).join(" ").trim();
         if (!codeInput) return "用法：`/acc code <授权码或完整回调URL>`";
         const acc = await mgr.submitAddAccountCode(codeInput);
+        await this.reconcileThreadModelAfterAccountChange(threadId);
         const usable = this.getAvailableModelIds();
-        if (usable.length > 0) {
-          const curThread = this.db.getThreadSummary(threadId);
-          if (curThread && (!curThread.modelId || !usable.some((m) => m.startsWith(curThread.modelId!)))) {
-            await this.updateModel(threadId, usable[0]!).catch(() => undefined);
-          }
-        }
         return [
           `✅ 新账号已入池并激活：**${acc.email}**（${acc.accountType === "gmail" ? "Gmail" : "企业/域名"}${acc.label ? ` · ${acc.label}` : ""}）`,
           usable.length > 0 ? `当前可用模型 (${usable.length})：\`${usable.join("`, `")}\`` : "模型目录加载中，请稍后刷新。",
@@ -1757,26 +1784,21 @@ export class AgyHubSessionManager {
         const target = parts[2] ?? "";
         const label = parts.slice(3).join(" ").trim() || null;
         if (!target) return "用法：`/acc label <编号或邮箱> <新备注>`";
-        const updated = mgr.updateAccountLabel(target, label);
+        const updated = await mgr.updateAccountLabel(target, label);
         return `已更新 **${updated.email}** 的备注为：${updated.label ?? "（空）"}`;
       }
       if (subLower === "rm" || subLower === "remove" || subLower === "del" || subLower === "delete") {
         const target = parts[2] ?? "";
         if (!target) return "用法：`/acc rm <编号或邮箱>`";
-        const res = mgr.removeAccount(target);
+        const res = await mgr.removeAccount(target);
         return `已从 Hub 账号池移除：**${res.removed.email}**`;
       }
 
       // Default: treat argument as switch target
       const targetQuery = parts.slice(1).join(" ").trim();
       const switched = await mgr.switchAccount(targetQuery);
+      await this.reconcileThreadModelAfterAccountChange(threadId);
       const usable = this.getAvailableModelIds();
-      if (usable.length > 0) {
-        const curThread = this.db.getThreadSummary(threadId);
-        if (curThread && (!curThread.modelId || !usable.some((m) => m.startsWith(curThread.modelId!)))) {
-          await this.updateModel(threadId, usable[0]!).catch(() => undefined);
-        }
-      }
       return [
         `✅ 已切换 Hub 账号：**${switched.email}**（${switched.accountType === "gmail" ? "Gmail" : "企业/域名"}${switched.label ? ` · ${switched.label}` : ""}）`,
         usable.length > 0 ? `当前可用模型 (${usable.length})：\`${usable.join("`, `")}\`` : "模型目录加载中，请稍后刷新。",
@@ -1790,16 +1812,20 @@ export class AgyHubSessionManager {
     if (this.modelCatalogPromise && !force) return this.modelCatalogPromise;
     if (!force && Date.now() - this.modelCatalogLoadedAt < 60_000 && this.translator.catalogSize > 0) return;
 
-    this.modelCatalogPromise = (async () => {
+    const epoch = ++this.modelCatalogEpoch;
+    let promise!: Promise<void>;
+    promise = (async () => {
       const data = await this.client.getCascadeModelConfigData();
+      if (epoch !== this.modelCatalogEpoch) return;
       this.translator.updateFromConfigData(data);
       this.modelCatalogLoadedAt = Date.now();
       // Also grab default model from appState? Hub default is M537; leave defaultPlanModel unset if catalog non-empty
       // unless explicit default is known valid (keep first catalog entry deterministic).
     })().finally(() => {
-      this.modelCatalogPromise = null;
+      if (this.modelCatalogPromise === promise) this.modelCatalogPromise = null;
     });
-    return this.modelCatalogPromise;
+    this.modelCatalogPromise = promise;
+    return promise;
   }
 
   private startSummarySyncLoop(): void {

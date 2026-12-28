@@ -1494,7 +1494,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
     const body = (await c.req.json().catch(() => ({}))) as { account?: string; label?: string | null };
     try {
-      const account = mgr.updateAccountLabel(body.account ?? "", body.label ?? null);
+      const account = await mgr.updateAccountLabel(body.account ?? "", body.label ?? null);
       return c.json({ account, ...buildHubAccountsState() });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -1506,7 +1506,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
     const body = (await c.req.json().catch(() => ({}))) as { account?: string };
     try {
-      const res = mgr.removeAccount(body.account ?? "");
+      const res = await mgr.removeAccount(body.account ?? "");
       return c.json({ ...res, ...buildHubAccountsState() });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);

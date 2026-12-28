@@ -4001,5 +4001,109 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchHubAccounts(creds: ConnectionCredentials): HubAccountsStateResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/hub/accounts",
+            fastRead = true,
+        )
+
+    suspend fun switchHubAccount(
+        creds: ConnectionCredentials,
+        account: String,
+    ): HubAccountsStateResponse {
+        val payload = buildJsonObject {
+            put("account", JsonPrimitive(account))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/switch",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun startHubAccountLogin(
+        creds: ConnectionCredentials,
+        label: String? = null,
+    ): HubAccountsStateResponse {
+        val payload = buildJsonObject {
+            if (!label.isNullOrBlank()) put("label", JsonPrimitive(label.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/login/start",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun submitHubAccountLoginCode(
+        creds: ConnectionCredentials,
+        code: String,
+    ): HubAccountsStateResponse {
+        val payload = buildJsonObject {
+            put("code", JsonPrimitive(code.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/login/submit",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun cancelHubAccountLogin(creds: ConnectionCredentials): HubAccountsStateResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/login/cancel",
+            "{}",
+            longOp = true,
+        )
+
+    suspend fun updateHubAccountLabel(
+        creds: ConnectionCredentials,
+        account: String,
+        label: String?,
+    ): HubAccountsStateResponse {
+        val payload = buildJsonObject {
+            put("account", JsonPrimitive(account))
+            if (label != null) put("label", JsonPrimitive(label))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/label",
+            payload.toString(),
+        )
+    }
+
+    suspend fun removeHubAccount(
+        creds: ConnectionCredentials,
+        account: String,
+    ): HubAccountsStateResponse {
+        val payload = buildJsonObject {
+            put("account", JsonPrimitive(account))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/hub/accounts/remove",
+            payload.toString(),
+        )
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

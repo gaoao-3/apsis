@@ -15,6 +15,7 @@ import {
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
 import type { HubConnectClient } from "./agyHub/HubConnectClient.ts";
+import type { HubAccountManager } from "./agyHub/HubAccountManager.ts";
 import {
   parseHubQuotaResponse,
   type AgyAccountQuota,
@@ -148,6 +149,14 @@ export class EngineRouter {
 
   getHubClient(): HubConnectClient | null {
     return this.agyHub?.getClient() ?? null;
+  }
+
+  getHubAccountManager(): HubAccountManager | null {
+    return this.agyHub?.getAccountManager() ?? null;
+  }
+
+  getHubAvailableModelIds(): string[] {
+    return this.agyHub?.getAvailableModelIds() ?? [];
   }
 
   async queryHubDirectQuota(): Promise<AgyAccountQuota | null> {

@@ -14,7 +14,11 @@ import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
 import { createHubTerminalWsSession, type HubTerminalWsSession } from "./agyHub/HubTerminalBridge.ts";
-import { createHubVoiceProxySession, type HubVoiceProxySession } from "./agyHub/HubVoiceBridge.ts";
+import {
+  HubVoiceSessionRegistry,
+  createHubVoiceProxySession,
+  type HubVoiceProxySession,
+} from "./agyHub/HubVoiceBridge.ts";
 import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { buildAgyToolHandlers } from "./agy/toolHandlers.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
@@ -297,6 +301,7 @@ function main(): void {
   );
 
   // Milestone 5: Full-Duplex Hub Voice Call WebSocket Bridge (16kHz PCM up / 24kHz PCM + JSON down)
+  const voiceSessionRegistry = new HubVoiceSessionRegistry();
   app.get(
     "/api/hub/voice/ws",
     upgradeWebSocket((c) => {
@@ -310,10 +315,23 @@ function main(): void {
       const sampleRate = Number(c.req.query("sampleRate") ?? "16000");
       const playbackSpeed = Number(c.req.query("playbackSpeed") ?? "1.0");
       const planModel = Number(c.req.query("planModel") ?? "0");
+      const acceptLanguage = c.req.header("accept-language") ?? null;
 
       let voiceSession: HubVoiceProxySession | null = null;
+      let boundCascadeId: string | null = null;
       let closedEarly = false;
       const pendingMessages: unknown[] = [];
+
+      const cleanupClientSocket = (reason: string) => {
+        if (closedEarly) return;
+        closedEarly = true;
+        pendingMessages.length = 0;
+        if (voiceSession && boundCascadeId) {
+          voiceSessionRegistry.unregister(boundCascadeId, voiceSession);
+        }
+        voiceSession?.close(1000, reason);
+        voiceSession = null;
+      };
 
       return {
         onOpen(_evt, ws) {
@@ -328,18 +346,28 @@ function main(): void {
           }
           void engines
             .ensureHubCascadeForVoice(threadId)
-            .then(({ cascadeId, hubBaseUrl }) => {
+            .then(async ({ cascadeId, hubBaseUrl }) => {
               if (closedEarly) return;
-              voiceSession = createHubVoiceProxySession(ws, {
+              const evicted = await voiceSessionRegistry.evictIfActive(cascadeId);
+              if (closedEarly) return;
+              boundCascadeId = cascadeId;
+              const created = createHubVoiceProxySession(ws, {
                 hubBaseUrl,
                 conversationId: cascadeId,
                 voice,
                 sampleRate: Number.isFinite(sampleRate) ? sampleRate : 16000,
                 playbackSpeed: Number.isFinite(playbackSpeed) ? playbackSpeed : 1.0,
                 planModel: Number.isFinite(planModel) ? planModel : 0,
+                acceptLanguage,
+                initialConnectDelayMs: evicted ? 120 : 0,
+                onSessionClosed: () => {
+                  voiceSessionRegistry.unregister(cascadeId, created);
+                },
               });
+              voiceSession = created;
+              voiceSessionRegistry.register(cascadeId, created, ws);
               for (const queued of pendingMessages) {
-                voiceSession.handleClientMessage(queued);
+                created.handleClientMessage(queued);
               }
               pendingMessages.length = 0;
             })
@@ -362,11 +390,11 @@ function main(): void {
             pendingMessages.push(evt.data);
           }
         },
+        onError() {
+          cleanupClientSocket("Client socket error");
+        },
         onClose() {
-          closedEarly = true;
-          pendingMessages.length = 0;
-          voiceSession?.close(1000, "Client disconnected");
-          voiceSession = null;
+          cleanupClientSocket("Client disconnected");
         },
       };
     }),

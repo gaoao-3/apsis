@@ -8,7 +8,13 @@ import {
   encodeVoiceSettingsUpdate,
   encodeVoiceUserTranscript,
 } from "./VoiceProtoCodec.ts";
-import { createHubVoiceProxySession } from "./HubVoiceBridge.ts";
+import {
+  HubVoiceSessionRegistry,
+  createHubVoiceProxySession,
+  normalizeAcceptLanguageHeader,
+  sanitizeWsCloseCode,
+  truncateWsCloseReason,
+} from "./HubVoiceBridge.ts";
 
 // Helper to construct protobuf server frames directly for codec decoder verification
 function varint(n: number): number[] {
@@ -361,5 +367,160 @@ describe("VoiceProtoCodec (M5)", () => {
     assert.equal(recovered.state, "listening");
 
     session.close();
+  });
+
+  it("sanitizes RFC 6455 close codes, truncates UTF-8 close reasons, and forwards Accept-Language", () => {
+    assert.equal(sanitizeWsCloseCode(1000), 1000);
+    assert.equal(sanitizeWsCloseCode(1001), 1001);
+    assert.equal(sanitizeWsCloseCode(1005), 1011);
+    assert.equal(sanitizeWsCloseCode(1006), 1011);
+    assert.equal(sanitizeWsCloseCode(1015), 1011);
+    assert.equal(sanitizeWsCloseCode(4401), 4401);
+    assert.equal(sanitizeWsCloseCode(99999), 1011);
+
+    const longChineseReason = "语音连接异常：".repeat(30);
+    const truncated = truncateWsCloseReason(longChineseReason, 120);
+    assert.ok(new TextEncoder().encode(truncated).length <= 120);
+    assert.ok(truncated.length > 0);
+
+    assert.equal(normalizeAcceptLanguageHeader(null), "zh-CN,zh;q=0.9,en;q=0.8");
+    assert.equal(normalizeAcceptLanguageHeader("zh-Hans-CN\r\nX-Injected: 1"), "zh-Hans-CNX-Injected: 1");
+
+    let capturedHeaders: Readonly<Record<string, string>> | undefined;
+    let closedCode: number | undefined;
+    let upstreamInstance: Record<string, unknown> = {};
+    const mockClientWs = {
+      send() {},
+      close(code?: number) {
+        closedCode = code;
+      },
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    createHubVoiceProxySession(mockClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-lang-close",
+      voice: "Fola",
+      acceptLanguage: "zh-CN,zh;q=0.9",
+      maxUpstreamReconnects: 0,
+      clientIdleTimeoutMs: 0,
+      createUpstreamSocket: (_url, _protos, headers) => {
+        capturedHeaders = headers;
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          send() {},
+          close() {
+            this.readyState = WebSocket.CLOSED;
+          },
+        };
+        upstreamInstance = fake;
+        return fake as unknown as WebSocket;
+      },
+    });
+
+    assert.equal(capturedHeaders?.["Accept-Language"], "zh-CN,zh;q=0.9");
+    (upstreamInstance.onopen as () => void)();
+    (upstreamInstance.onclose as (ev: { code: number; reason: string }) => void)({
+      code: 1006,
+      reason: "",
+    });
+    // Must map 1006 -> 1011 so Node ws never throws RangeError and leaves client half-open
+    assert.equal(closedCode, 1011);
+  });
+
+  it("evicts an existing active voice session on the same conversationId and skips retry on access_denied", async () => {
+    const registry = new HubVoiceSessionRegistry();
+    const firstClientClosed: number[] = [];
+    let firstUpstreamClosed = false;
+    let firstUpstreamInstance: Record<string, unknown> = {};
+
+    const firstClientWs = {
+      send() {},
+      close(code?: number) {
+        firstClientClosed.push(code ?? 1000);
+      },
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    const firstSession = createHubVoiceProxySession(firstClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-evict-1",
+      maxUpstreamReconnects: 2,
+      clientIdleTimeoutMs: 0,
+      createUpstreamSocket: () => {
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          send() {},
+          close(code?: number, reason?: string) {
+            firstUpstreamClosed = true;
+            this.readyState = WebSocket.CLOSED;
+            setTimeout(() => this.onclose?.({ code: code ?? 1000, reason: reason ?? "" }), 10);
+          },
+        };
+        firstUpstreamInstance = fake;
+        return fake as unknown as WebSocket;
+      },
+    });
+    registry.register("conv-evict-1", firstSession, firstClientWs);
+    (firstUpstreamInstance.onopen as () => void)();
+
+    const evicted = await registry.evictIfActive("conv-evict-1", 100);
+    assert.equal(evicted, true);
+    assert.equal(firstUpstreamClosed, true);
+    assert.deepEqual(firstClientClosed, [1000]);
+    assert.equal(registry.size(), 0);
+
+    // Non-retryable access_denied failure should NOT schedule upstream retries
+    let createdCount = 0;
+    let secondClosedCode: number | undefined;
+    let secondUpstream: Record<string, unknown> = {};
+    const secondClientWs = {
+      send() {},
+      close(code?: number) {
+        secondClosedCode = code;
+      },
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    createHubVoiceProxySession(secondClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-fatal-1",
+      maxUpstreamReconnects: 3,
+      reconnectBaseDelayMs: 5,
+      clientIdleTimeoutMs: 0,
+      createUpstreamSocket: () => {
+        createdCount += 1;
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          send() {},
+          close() {
+            this.readyState = WebSocket.CLOSED;
+          },
+        };
+        secondUpstream = fake;
+        return fake as unknown as WebSocket;
+      },
+    });
+
+    (secondUpstream.onopen as () => void)();
+    // SessionStatus: state=5 (failed), failure_reason=5 (access_denied)
+    const fatalStatus = new Uint8Array(lenField(2, [...intField(1, 5), ...intField(2, 5), ...strField(3, "denied")]));
+    (secondUpstream.onmessage as (ev: { data: unknown }) => void)({ data: fatalStatus.buffer });
+    (secondUpstream.onclose as (ev: { code: number; reason: string }) => void)({ code: 1006, reason: "" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(createdCount, 1);
+    assert.equal(secondClosedCode, 1011);
   });
 });

@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.keycode.app.MainActivity
 import dev.keycode.app.R
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 语音通话前台保活服务：
@@ -59,6 +60,10 @@ class VoiceCallForegroundService : Service() {
             return START_NOT_STICKY
         }
         isRunning = true
+        if (!wantRunning.get()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_NOT_STICKY
     }
 
@@ -155,12 +160,15 @@ class VoiceCallForegroundService : Service() {
         var isRunning: Boolean = false
             private set
 
+        private val wantRunning = AtomicBoolean(false)
+
         fun startOrUpdate(
             context: Context,
             voiceName: String,
             threadTitle: String,
             muted: Boolean,
         ) {
+            wantRunning.set(true)
             val intent = Intent(context, VoiceCallForegroundService::class.java).apply {
                 putExtra(EXTRA_VOICE_NAME, voiceName)
                 putExtra(EXTRA_THREAD_TITLE, threadTitle)
@@ -172,7 +180,8 @@ class VoiceCallForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!isRunning) return
+            val wasWanted = wantRunning.getAndSet(false)
+            if (!isRunning && !wasWanted) return
             runCatching {
                 context.stopService(Intent(context, VoiceCallForegroundService::class.java))
             }

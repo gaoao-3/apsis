@@ -507,10 +507,10 @@ fun HubVoiceCallSheet(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Speaker / Earpiece
+                // Speaker / Earpiece / Headset
                 VoiceRoundControlButton(
                     icon = if (uiState.speakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
-                    label = if (uiState.speakerOn) "扬声器" else "听筒",
+                    label = uiState.audioRouteLabel.ifBlank { if (uiState.speakerOn) "扬声器" else "听筒" },
                     active = uiState.speakerOn,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

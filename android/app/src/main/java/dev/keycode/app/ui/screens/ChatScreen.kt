@@ -2025,7 +2025,11 @@ fun ChatScreen(
 
     if (showVoiceCallSheet && thread?.channelId == "agy-hub") {
         dev.keycode.app.ui.components.HubVoiceCallSheet(
-            threadTitle = thread.title,
+            threadTitle = if (voiceCallUiState.isLive && voiceCallUiState.activeThreadTitle.isNotBlank()) {
+                voiceCallUiState.activeThreadTitle
+            } else {
+                thread.title
+            },
             uiState = voiceCallUiState,
             voices = voiceHealth?.voices.orEmpty(),
             hubVoiceReady = voiceHealth?.ready ?: true,

@@ -138,4 +138,36 @@ class HubVoiceCallHelpersTest {
         assertEquals(false to false, resolveMuteForAudioFocus(true, true, android.media.AudioManager.AUDIOFOCUS_GAIN))
         assertEquals(true to false, resolveMuteForAudioFocus(true, false, android.media.AudioManager.AUDIOFOCUS_GAIN))
     }
+
+    @Test
+    fun `network change reconnects only during RETRYING and never redials ENDED or ERROR calls`() {
+        assertEquals(true, shouldReconnectOnNetworkChange(userStopped = false, phase = HubVoiceCallPhase.RETRYING, running = false))
+        assertEquals(false, shouldReconnectOnNetworkChange(userStopped = true, phase = HubVoiceCallPhase.RETRYING, running = false))
+        assertEquals(false, shouldReconnectOnNetworkChange(userStopped = false, phase = HubVoiceCallPhase.ENDED, running = false))
+        assertEquals(false, shouldReconnectOnNetworkChange(userStopped = false, phase = HubVoiceCallPhase.ERROR, running = false))
+        assertEquals(false, shouldReconnectOnNetworkChange(userStopped = false, phase = HubVoiceCallPhase.IDLE, running = false))
+        assertEquals(false, shouldReconnectOnNetworkChange(userStopped = false, phase = HubVoiceCallPhase.LISTENING, running = true))
+    }
+
+    @Test
+    fun `headset detection, route labels, retryable failure reasons, and Accept-Language header behave accurately`() {
+        assertEquals(false, hasExternalCommunicationHeadset(listOf(1, 2)))
+        assertEquals(true, hasExternalCommunicationHeadset(listOf(1, 2, 7)))
+        assertEquals(true, hasExternalCommunicationHeadset(listOf(2, 26)))
+        assertEquals(true, hasExternalCommunicationHeadset(listOf(2, 3)))
+
+        assertEquals("扬声器", resolveAudioRouteLabel(activeDeviceType = 2, speakerOn = true))
+        assertEquals("蓝牙耳机", resolveAudioRouteLabel(activeDeviceType = 7, speakerOn = false))
+        assertEquals("蓝牙耳机", resolveAudioRouteLabel(activeDeviceType = 26, speakerOn = false))
+        assertEquals("有线耳机", resolveAudioRouteLabel(activeDeviceType = 22, speakerOn = false))
+        assertEquals("听筒", resolveAudioRouteLabel(activeDeviceType = 1, speakerOn = false))
+
+        assertEquals(true, isRetryableVoiceFailureReason("connection_failed"))
+        assertEquals(true, isRetryableVoiceFailureReason("voice_stalled"))
+        assertEquals(false, isRetryableVoiceFailureReason("access_denied"))
+        assertEquals(false, isRetryableVoiceFailureReason("conversation_gone"))
+
+        assertTrue(buildAcceptLanguageHeader(java.util.Locale.SIMPLIFIED_CHINESE).startsWith("zh-CN"))
+        assertTrue(buildAcceptLanguageHeader(java.util.Locale.US).contains("zh-CN"))
+    }
 }

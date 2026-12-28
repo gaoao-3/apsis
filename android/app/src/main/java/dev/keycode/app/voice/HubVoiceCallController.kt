@@ -50,10 +50,12 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.min
@@ -98,6 +100,7 @@ data class HubVoiceCallUiState(
     val playbackSpeed: Float = 1.0f,
     val muted: Boolean = false,
     val speakerOn: Boolean = true,
+    val audioRouteLabel: String = "扬声器",
     val elapsedSeconds: Long = 0L,
     val micLevel: Float = 0f,
     val agentLevel: Float = 0f,
@@ -222,6 +225,73 @@ internal fun selectPreferredCommunicationDeviceType(
     return preferredOrder.firstOrNull { it in availableTypes }
 }
 
+internal fun hasExternalCommunicationHeadset(
+    availableTypes: List<Int>,
+    bleHeadsetType: Int = 26, // AudioDeviceInfo.TYPE_BLE_HEADSET (API 31+)
+    btScoType: Int = 7,       // AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    wiredHeadsetType: Int = 3,// AudioDeviceInfo.TYPE_WIRED_HEADSET
+    wiredHeadphonesType: Int = 4, // AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+    usbHeadsetType: Int = 22, // AudioDeviceInfo.TYPE_USB_HEADSET
+): Boolean {
+    return availableTypes.any {
+        it == bleHeadsetType ||
+            it == btScoType ||
+            it == usbHeadsetType ||
+            it == wiredHeadsetType ||
+            it == wiredHeadphonesType
+    }
+}
+
+internal fun resolveAudioRouteLabel(
+    activeDeviceType: Int?,
+    speakerOn: Boolean,
+    bleHeadsetType: Int = 26,
+    btScoType: Int = 7,
+    wiredHeadsetType: Int = 3,
+    wiredHeadphonesType: Int = 4,
+    usbHeadsetType: Int = 22,
+    speakerType: Int = 2,
+): String {
+    if (speakerOn || activeDeviceType == speakerType) return "扬声器"
+    return when (activeDeviceType) {
+        bleHeadsetType, btScoType -> "蓝牙耳机"
+        usbHeadsetType, wiredHeadsetType, wiredHeadphonesType -> "有线耳机"
+        else -> "听筒"
+    }
+}
+
+internal fun buildAcceptLanguageHeader(locale: Locale = Locale.getDefault()): String {
+    val tag = runCatching { locale.toLanguageTag() }.getOrDefault("").trim()
+    if (tag.isBlank() || tag.equals("und", ignoreCase = true)) {
+        return "zh-CN,zh;q=0.9,en;q=0.8"
+    }
+    val lower = tag.lowercase(Locale.ROOT)
+    return when {
+        lower.startsWith("zh") -> "$tag,zh;q=0.9,en;q=0.7"
+        else -> "$tag,zh-CN;q=0.8,en;q=0.7"
+    }
+}
+
+internal fun shouldReconnectOnNetworkChange(
+    userStopped: Boolean,
+    phase: HubVoiceCallPhase,
+    running: Boolean,
+): Boolean {
+    if (userStopped) return false
+    return phase == HubVoiceCallPhase.RETRYING
+}
+
+internal fun isRetryableVoiceFailureReason(failureReason: String): Boolean {
+    return when (failureReason.trim().lowercase(Locale.ROOT)) {
+        "connection_failed",
+        "server_unavailable",
+        "voice_stalled",
+        "setup_stalled",
+        "timeout" -> true
+        else -> false
+    }
+}
+
 internal fun shouldSendMutedKeepalive(skippedFrames: Int, intervalFrames: Int = 10): Boolean {
     return intervalFrames > 0 && skippedFrames > 0 && skippedFrames % intervalFrames == 0
 }
@@ -333,12 +403,16 @@ class HubVoiceCallController(
     private val autoMutedByFocus = AtomicBoolean(false)
     private val playbackPrimed = AtomicBoolean(false)
     private val timerStarted = AtomicBoolean(false)
+    private val micStarted = AtomicBoolean(false)
+    private val bridgeReady = AtomicBoolean(false)
+    private val callSessionId = AtomicLong(0L)
     private val activeWs = AtomicReference<WebSocket?>(null)
     private val playbackQueue = LinkedBlockingQueue<ByteArray>(96)
     private val playbackLock = Any()
     private val playbackEpoch = AtomicInteger(0)
     private val syntheticSeqCounter = AtomicInteger(0)
     private val reconnectAttempt = AtomicInteger(0)
+    @Volatile private var userToggledSpeaker = false
     @Volatile private var lastPlayedSample: Short = 0
     @Volatile private var lastAgentAudioAtMs: Long = 0L
     @Volatile private var lastMicEmitAtMs: Long = 0L
@@ -410,10 +484,10 @@ class HubVoiceCallController(
     }
 
     fun onNetworkChanged() {
-        if (userStopped.get()) return
         val creds = activeCreds ?: return
         val tid = activeThreadId ?: return
-        if (_state.value.phase == HubVoiceCallPhase.RETRYING || !running.get()) {
+        val curPhase = _state.value.phase
+        if (shouldReconnectOnNetworkChange(userStopped.get(), curPhase, running.get())) {
             reconnectJob?.cancel()
             reconnectJob = null
             startCall(
@@ -425,7 +499,12 @@ class HubVoiceCallController(
                 resetElapsed = false,
                 isReconnect = true,
             )
-        } else {
+        } else if (!userStopped.get() && running.get() && curPhase.let {
+                it == HubVoiceCallPhase.CONNECTING ||
+                    it == HubVoiceCallPhase.LISTENING ||
+                    it == HubVoiceCallPhase.SPEAKING
+            }
+        ) {
             sendControlJson(
                 buildJsonObject {
                     put("type", JsonPrimitive("ping"))
@@ -476,7 +555,13 @@ class HubVoiceCallController(
 
     fun toggleSpeaker() {
         val next = !_state.value.speakerOn
-        _state.update { it.copy(speakerOn = next) }
+        userToggledSpeaker = true
+        _state.update {
+            it.copy(
+                speakerOn = next,
+                audioRouteLabel = resolveAudioRouteLabel(activeDeviceType = null, speakerOn = next),
+            )
+        }
         if (running.get()) {
             applyAudioRouting(speakerOn = next)
         }
@@ -535,7 +620,12 @@ class HubVoiceCallController(
     ) {
         reconnectJob?.cancel()
         reconnectJob = null
-        teardownAudioAndWs(clearPhase = false, keepTranscript = keepTranscript)
+        val sessionId = callSessionId.incrementAndGet()
+        teardownAudioAndWs(
+            clearPhase = false,
+            keepTranscript = keepTranscript,
+            stopForegroundService = false,
+        )
         activeCreds = creds
         activeThreadId = threadId
         if (threadTitle.isNotBlank()) activeThreadTitle = threadTitle
@@ -543,9 +633,14 @@ class HubVoiceCallController(
         userStopped.set(false)
         running.set(true)
         playbackPrimed.set(false)
+        micStarted.set(false)
+        bridgeReady.set(false)
         if (!isReconnect) {
             reconnectAttempt.set(0)
             autoMutedByFocus.set(false)
+            if (!keepTranscript) {
+                userToggledSpeaker = false
+            }
         }
         timerStarted.set(false)
         if (!isReconnect) {
@@ -560,10 +655,17 @@ class HubVoiceCallController(
         playbackEpoch.incrementAndGet()
 
         val current = _state.value
+        val effectiveSpeakerOn = if (!userToggledSpeaker && isExternalHeadsetAvailable()) {
+            false
+        } else {
+            current.speakerOn
+        }
         _state.update {
             it.copy(
                 phase = if (isReconnect) HubVoiceCallPhase.RETRYING else HubVoiceCallPhase.CONNECTING,
                 muted = if (isReconnect) it.muted else !hasMicPermission,
+                speakerOn = effectiveSpeakerOn,
+                audioRouteLabel = resolveAudioRouteLabel(activeDeviceType = null, speakerOn = effectiveSpeakerOn),
                 hasMicPermission = hasMicPermission,
                 activeThreadId = threadId,
                 activeThreadTitle = activeThreadTitle,
@@ -583,7 +685,7 @@ class HubVoiceCallController(
         }
 
         syncForegroundNotification()
-        acquireAudioFocusAndRouting(speakerOn = current.speakerOn)
+        acquireAudioFocusAndRouting(speakerOn = effectiveSpeakerOn)
         startPlaybackPipeline()
 
         val wsUrl = buildHubVoiceWsUrl(
@@ -596,24 +698,29 @@ class HubVoiceCallController(
         val req = Request.Builder()
             .url(wsUrl)
             .header("Authorization", "Bearer ${creds.accessToken}")
+            .header("Accept-Language", buildAcceptLanguageHeader())
             .build()
 
-        lateinit var wsRef: WebSocket
-        wsRef = wsClient.newWebSocket(
+        val wsRef = wsClient.newWebSocket(
             req,
             object : WebSocketListener() {
+                private fun isCurrentSession(webSocket: WebSocket): Boolean {
+                    if (callSessionId.get() != sessionId || !running.get()) return false
+                    val bound = activeWs.get()
+                    return bound == null || bound === webSocket
+                }
+
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!running.get() || activeWs.get() !== webSocket) {
+                    if (callSessionId.get() != sessionId || !running.get()) {
                         webSocket.close(1000, "Stale")
                         return
                     }
-                    if (hasMicPermission) {
-                        startMicCapturePipeline()
-                    }
+                    activeWs.compareAndSet(null, webSocket)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (!running.get() || activeWs.get() !== webSocket) return
+                    if (!isCurrentSession(webSocket)) return
+                    activeWs.compareAndSet(null, webSocket)
                     val pcm = bytes.toByteArray()
                     if (pcm.isEmpty()) return
                     val nowMs = monotonicNowMs()
@@ -645,12 +752,13 @@ class HubVoiceCallController(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!running.get() || activeWs.get() !== webSocket) return
+                    if (!isCurrentSession(webSocket)) return
+                    activeWs.compareAndSet(null, webSocket)
                     handleServerJson(text)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (!running.get() || activeWs.get() !== webSocket) return
+                    if (!isCurrentSession(webSocket)) return
                     val statusCode = response?.code
                     val closeLikeCode = when (statusCode) {
                         401 -> 4401
@@ -664,17 +772,9 @@ class HubVoiceCallController(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (!running.get() || activeWs.get() !== webSocket) return
+                    if (!isCurrentSession(webSocket)) return
                     if (code == 1000 || code == 1001) {
-                        _state.update { st ->
-                            st.copy(
-                                phase = if (st.phase == HubVoiceCallPhase.ERROR) HubVoiceCallPhase.ERROR else HubVoiceCallPhase.ENDED,
-                                statusMessage = reason.ifBlank { "通话已结束" },
-                                micLevel = 0f,
-                                agentLevel = 0f,
-                            )
-                        }
-                        teardownAudioAndWs(clearPhase = false)
+                        finishCallCleanly(reason.ifBlank { "通话已结束" })
                     } else {
                         handleDisconnect(
                             reason = reason.ifBlank { "语音连接异常断开 (code=$code)" },
@@ -684,7 +784,44 @@ class HubVoiceCallController(
                 }
             },
         )
-        activeWs.set(wsRef)
+        if (callSessionId.get() == sessionId && running.get()) {
+            activeWs.set(wsRef)
+        } else {
+            runCatching { wsRef.close(1000, "Stale") }
+        }
+    }
+
+    private fun finishCallCleanly(message: String) {
+        userStopped.set(true)
+        reconnectAttempt.set(0)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _state.update { st ->
+            st.copy(
+                phase = if (st.phase == HubVoiceCallPhase.ERROR) HubVoiceCallPhase.ERROR else HubVoiceCallPhase.ENDED,
+                statusMessage = message,
+                micLevel = 0f,
+                agentLevel = 0f,
+            )
+        }
+        teardownAudioAndWs(clearPhase = false, stopForegroundService = true)
+    }
+
+    private fun finishCallWithError(message: String) {
+        userStopped.set(true)
+        reconnectAttempt.set(0)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _state.update {
+            it.copy(
+                phase = HubVoiceCallPhase.ERROR,
+                errorMessage = message,
+                statusMessage = message,
+                micLevel = 0f,
+                agentLevel = 0f,
+            )
+        }
+        teardownAudioAndWs(clearPhase = false, stopForegroundService = true)
     }
 
     private fun handleDisconnect(reason: String, closeCode: Int?) {
@@ -703,7 +840,7 @@ class HubVoiceCallController(
         ) {
             val nextAttempt = reconnectAttempt.incrementAndGet()
             val delayMs = voiceReconnectBackoffMs(nextAttempt - 1)
-            teardownAudioAndWs(clearPhase = false)
+            teardownAudioAndWs(clearPhase = false, stopForegroundService = false)
             _state.update {
                 it.copy(
                     phase = HubVoiceCallPhase.RETRYING,
@@ -730,24 +867,20 @@ class HubVoiceCallController(
             return
         }
 
-        _state.update {
-            it.copy(
-                phase = HubVoiceCallPhase.ERROR,
-                errorMessage = reason,
-                statusMessage = reason,
-                micLevel = 0f,
-                agentLevel = 0f,
-            )
-        }
-        teardownAudioAndWs(clearPhase = false)
+        finishCallWithError(reason)
     }
 
     fun stopCall(keepTranscript: Boolean = true) {
+        callSessionId.incrementAndGet()
         userStopped.set(true)
         reconnectAttempt.set(0)
         reconnectJob?.cancel()
         reconnectJob = null
-        teardownAudioAndWs(clearPhase = true, keepTranscript = keepTranscript)
+        teardownAudioAndWs(
+            clearPhase = true,
+            keepTranscript = keepTranscript,
+            stopForegroundService = true,
+        )
     }
 
     fun dispose() {
@@ -757,8 +890,14 @@ class HubVoiceCallController(
         }
     }
 
-    private fun teardownAudioAndWs(clearPhase: Boolean, keepTranscript: Boolean = true) {
+    private fun teardownAudioAndWs(
+        clearPhase: Boolean,
+        keepTranscript: Boolean = true,
+        stopForegroundService: Boolean = clearPhase || userStopped.get(),
+    ) {
         running.set(false)
+        bridgeReady.set(false)
+        micStarted.set(false)
         timerStarted.set(false)
         timerJob?.cancel()
         timerJob = null
@@ -789,12 +928,13 @@ class HubVoiceCallController(
         nsRef = null
         agcRef = null
 
-        // Stop playback thread before releasing native AudioTrack
+        // Stop playback thread before releasing native AudioTrack (never blocks behind WRITE_BLOCKING)
         playbackQueue.clear()
         val pThread = playThread
         playThread = null
         pThread?.interrupt()
         synchronized(playbackLock) {
+            runCatching { audioTrackRef?.setVolume(0f) }
             runCatching { audioTrackRef?.pause() }
             runCatching { audioTrackRef?.flush() }
             runCatching { audioTrackRef?.stop() }
@@ -808,7 +948,7 @@ class HubVoiceCallController(
         }
 
         releaseAudioFocusAndRouting()
-        if (clearPhase || userStopped.get()) {
+        if (stopForegroundService) {
             VoiceCallForegroundService.stop(appContext)
         }
 
@@ -839,9 +979,19 @@ class HubVoiceCallController(
                 _state.update { it.copy(phase = HubVoiceCallPhase.CONNECTING, statusMessage = "正在接入 Hub 语音…") }
             }
             "bridge_open" -> {
+                bridgeReady.set(true)
                 reconnectAttempt.set(0)
-                startElapsedTimerIfNeeded()
-                _state.update { it.copy(phase = HubVoiceCallPhase.LISTENING, statusMessage = "已连接，请直接开口说话") }
+                ensureMicCaptureStarted()
+                _state.update { st ->
+                    if (st.phase == HubVoiceCallPhase.LISTENING || st.phase == HubVoiceCallPhase.SPEAKING) {
+                        st
+                    } else {
+                        st.copy(
+                            phase = HubVoiceCallPhase.CONNECTING,
+                            statusMessage = "通道已连，正在唤醒语音模型…",
+                        )
+                    }
+                }
                 sendControlJson(
                     buildJsonObject {
                         put("type", JsonPrimitive("ping"))
@@ -865,6 +1015,8 @@ class HubVoiceCallController(
                         reason = reason.ifBlank { "Hub 语音连接异常断开" },
                         closeCode = code,
                     )
+                } else {
+                    finishCallCleanly(reason.ifBlank { "通话已结束" })
                 }
             }
             "status" -> {
@@ -872,29 +1024,40 @@ class HubVoiceCallController(
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val reason = obj["failureReason"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (stName == "listening") {
+                    bridgeReady.set(true)
                     reconnectAttempt.set(0)
                     startElapsedTimerIfNeeded()
+                    ensureMicCaptureStarted()
+                }
+                if (stName == "stopping") {
+                    finishCallCleanly(msg.ifBlank { "通话已结束" })
+                    return
+                }
+                if (stName == "failed") {
+                    val label = msg.ifBlank { "语音通话失败 ($reason)" }
+                    if (isRetryableVoiceFailureReason(reason)) {
+                        handleDisconnect(reason = label, closeCode = 1011)
+                    } else {
+                        finishCallWithError(label)
+                    }
+                    return
                 }
                 val nextPhase = when (stName) {
                     "starting" -> HubVoiceCallPhase.CONNECTING
                     "listening" -> HubVoiceCallPhase.LISTENING
                     "retrying" -> HubVoiceCallPhase.RETRYING
-                    "stopping" -> HubVoiceCallPhase.ENDED
-                    "failed" -> HubVoiceCallPhase.ERROR
                     else -> _state.value.phase
                 }
                 val label = when (stName) {
                     "starting" -> "正在建立语音会话…"
                     "listening" -> "正在聆听…"
                     "retrying" -> msg.ifBlank { "网络波动，正在重连…" }
-                    "failed" -> msg.ifBlank { "语音通话失败 ($reason)" }
                     else -> msg.ifBlank { _state.value.statusMessage }
                 }
                 _state.update {
                     it.copy(
                         phase = nextPhase,
                         statusMessage = label,
-                        errorMessage = if (nextPhase == HubVoiceCallPhase.ERROR) label else it.errorMessage,
                     )
                 }
             }
@@ -940,13 +1103,7 @@ class HubVoiceCallController(
             }
             "error" -> {
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "语音通道错误"
-                _state.update {
-                    it.copy(
-                        phase = HubVoiceCallPhase.ERROR,
-                        errorMessage = msg,
-                        statusMessage = msg,
-                    )
-                }
+                finishCallWithError(msg)
             }
         }
     }
@@ -960,13 +1117,12 @@ class HubVoiceCallController(
         synchronized(playbackLock) {
             val track = audioTrackRef ?: return
             runCatching {
-                val ramp = buildLinearFadeOutPcm16(lastPlayedSample, 360)
-                if (ramp.isNotEmpty() && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.write(ramp, 0, ramp.size, AudioTrack.WRITE_NON_BLOCKING)
-                }
+                // Soft-mute before pause/flush avoids audible click and never blocks behind WRITE_BLOCKING
+                track.setVolume(0f)
                 track.pause()
                 track.flush()
                 track.play()
+                track.setVolume(1f)
             }
             lastPlayedSample = 0
         }
@@ -987,7 +1143,7 @@ class HubVoiceCallController(
                 val nowMs = monotonicNowMs()
                 // Single lightweight monitor replaces per-packet speakingDecay coroutines
                 val lastAudio = lastAgentAudioAtMs
-                if (lastAudio > 0L && nowMs - lastAudio >= 420L) {
+                if (lastAudio > 0L && playbackQueue.isEmpty() && nowMs - lastAudio >= 420L) {
                     lastAgentAudioAtMs = 0L
                     smoothedAgentLevel = 0f
                     _state.update { st ->
@@ -1014,8 +1170,27 @@ class HubVoiceCallController(
         }
     }
 
+    private fun ensureMicCaptureStarted() {
+        if (!activeHasMicPermission || !running.get()) return
+        if (!micStarted.compareAndSet(false, true)) return
+        if (!startMicCapturePipeline()) {
+            // Retry once briefly in case Bluetooth SCO / AudioManager mode transition just locked the mic
+            scope.launch(Dispatchers.Default) {
+                delay(250L)
+                if (running.get() && activeHasMicPermission && audioRecordRef == null) {
+                    if (!startMicCapturePipeline()) {
+                        micStarted.set(false)
+                        _state.update {
+                            it.copy(statusMessage = "麦克风初始化受阻，可切静音/文字输入或重连")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    private fun startMicCapturePipeline() {
+    private fun startMicCapturePipeline(): Boolean {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -1030,11 +1205,11 @@ class HubVoiceCallController(
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuf * 2,
             )
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { record.release() }
-            return
+            return false
         }
         audioRecordRef = record
 
@@ -1050,7 +1225,21 @@ class HubVoiceCallController(
             }
         }
 
-        record.startRecording()
+        val started = runCatching {
+            record.startRecording()
+            record.recordingState == AudioRecord.RECORDSTATE_RECORDING
+        }.getOrDefault(false)
+        if (!started) {
+            runCatching { aecRef?.release() }
+            runCatching { nsRef?.release() }
+            runCatching { agcRef?.release() }
+            runCatching { record.release() }
+            aecRef = null
+            nsRef = null
+            agcRef = null
+            audioRecordRef = null
+            return false
+        }
         recordThread = Thread({
             // 20ms @ 16kHz mono 16-bit PCM = 640 bytes
             val frame = ByteArray(640)
@@ -1058,6 +1247,7 @@ class HubVoiceCallController(
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 val read = runCatching { record.read(frame, 0, frame.size) }.getOrDefault(-1)
                 if (read <= 0) continue
+                if (!bridgeReady.get()) continue
                 if (mutedFlag.get()) {
                     if (smoothedMicLevel > 0f) {
                         smoothedMicLevel = 0f
@@ -1088,6 +1278,7 @@ class HubVoiceCallController(
             isDaemon = true
             start()
         }
+        return true
     }
 
     private fun startPlaybackPipeline() {
@@ -1108,13 +1299,14 @@ class HubVoiceCallController(
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
 
+        // Stay on standard voice-communication mixer (avoid PERFORMANCE_MODE_LOW_LATENCY at 24kHz)
+        // so Android HAL AcousticEchoCanceler keeps a locked speaker echo reference in full-duplex calls.
         val track = runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(minBuf * 2)
+                .setBufferSizeInBytes(maxOf(minBuf * 2, 7680))
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
         }.getOrNull() ?: return
 
@@ -1126,6 +1318,7 @@ class HubVoiceCallController(
         track.play()
 
         playThread = Thread({
+            val sliceBytes = 960 // 20ms @ 24kHz mono 16-bit PCM
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 val epochBeforePoll = playbackEpoch.get()
                 if (!playbackPrimed.get()) {
@@ -1154,16 +1347,34 @@ class HubVoiceCallController(
                     continue
                 }
                 if (epochBeforePoll != playbackEpoch.get()) continue
-                synchronized(playbackLock) {
-                    if (!running.get() || epochBeforePoll != playbackEpoch.get()) return@synchronized
-                    val activeTrack = audioTrackRef ?: return@synchronized
-                    if (chunk.size >= 2) {
-                        val lastLo = chunk[chunk.size - 2].toInt() and 0xFF
-                        val lastHi = chunk[chunk.size - 1].toInt()
-                        lastPlayedSample = ((lastHi shl 8) or lastLo).toShort()
+                if (chunk.size >= 2) {
+                    val lastLo = chunk[chunk.size - 2].toInt() and 0xFF
+                    val lastHi = chunk[chunk.size - 1].toInt()
+                    lastPlayedSample = ((lastHi shl 8) or lastLo).toShort()
+                }
+                var offset = 0
+                while (offset < chunk.size && running.get() && epochBeforePoll == playbackEpoch.get()) {
+                    val toWrite = min(sliceBytes, chunk.size - offset)
+                    val written = synchronized(playbackLock) {
+                        if (!running.get() || epochBeforePoll != playbackEpoch.get()) {
+                            -1
+                        } else {
+                            val activeTrack = audioTrackRef ?: return@synchronized -1
+                            runCatching {
+                                activeTrack.write(chunk, offset, toWrite, AudioTrack.WRITE_NON_BLOCKING)
+                            }.getOrDefault(-1)
+                        }
                     }
-                    runCatching {
-                        activeTrack.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                    if (written > 0) {
+                        offset += written
+                    } else if (written == 0) {
+                        try {
+                            Thread.sleep(5L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    } else {
+                        break
                     }
                 }
             }
@@ -1172,6 +1383,19 @@ class HubVoiceCallController(
             isDaemon = true
             start()
         }
+    }
+
+    private fun isExternalHeadsetAvailable(): Boolean {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                hasExternalCommunicationHeadset(am.availableCommunicationDevices.map { it.type })
+            } else {
+                hasExternalCommunicationHeadset(
+                    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type },
+                )
+            }
+        }.getOrDefault(false)
     }
 
     private fun acquireAudioFocusAndRouting(speakerOn: Boolean) {
@@ -1198,15 +1422,20 @@ class HubVoiceCallController(
         if (deviceCallback != null) return
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                if (running.get()) {
+                if (!running.get()) return
+                val addedTypes = addedDevices?.map { it.type }.orEmpty()
+                if (hasExternalCommunicationHeadset(addedTypes)) {
+                    userToggledSpeaker = false
+                    _state.update { it.copy(speakerOn = false) }
+                    applyAudioRouting(speakerOn = false)
+                } else {
                     applyAudioRouting(_state.value.speakerOn)
                 }
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (running.get()) {
-                    applyAudioRouting(_state.value.speakerOn)
-                }
+                if (!running.get()) return
+                applyAudioRouting(_state.value.speakerOn)
             }
         }
         runCatching {
@@ -1219,8 +1448,6 @@ class HubVoiceCallController(
     private fun applyAudioRouting(speakerOn: Boolean) {
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
-            deviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
-            deviceCallback = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
                 val chosenType = selectPreferredCommunicationDeviceType(
@@ -1229,12 +1456,18 @@ class HubVoiceCallController(
                 )
                 val device = chosenType?.let { target -> devices.firstOrNull { it.type == target } }
                 if (device != null) {
-                    am.setCommunicationDevice(device)
+                    if (am.communicationDevice?.id != device.id) {
+                        am.setCommunicationDevice(device)
+                    }
                 } else if (!speakerOn) {
                     am.clearCommunicationDevice()
                 }
+                val routeLabel = resolveAudioRouteLabel(chosenType, speakerOn)
+                _state.update { if (it.audioRouteLabel != routeLabel) it.copy(audioRouteLabel = routeLabel) else it }
             } else {
                 am.isSpeakerphoneOn = speakerOn
+                val routeLabel = resolveAudioRouteLabel(null, speakerOn)
+                _state.update { if (it.audioRouteLabel != routeLabel) it.copy(audioRouteLabel = routeLabel) else it }
             }
         }
     }

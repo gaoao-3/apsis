@@ -75,17 +75,153 @@ export interface HubVoiceSessionOptions {
   readonly sampleRate?: number;
   readonly planModel?: number;
   readonly playbackSpeed?: number;
+  /** Preferred Accept-Language header forwarded to Hub `/voice/ws` for ASR & Talker language hints. */
+  readonly acceptLanguage?: string | null;
   /** Optional custom WebSocket factory (used in unit tests). */
-  readonly createUpstreamSocket?: (url: string, protocols: string[]) => WebSocket;
+  readonly createUpstreamSocket?: (
+    url: string,
+    protocols: string[],
+    headers?: Readonly<Record<string, string>>,
+  ) => WebSocket;
   /** Max transparent local Hub upstream reconnect attempts on abnormal drops (default 3). */
   readonly maxUpstreamReconnects?: number;
   /** Base backoff delay in ms for upstream reconnects (default 1000). */
   readonly reconnectBaseDelayMs?: number;
+  /** Client inactivity timeout in ms before closing zombie sockets (default 75_000, 0 disables). */
+  readonly clientIdleTimeoutMs?: number;
+  /** Optional delay in ms before dialing upstream (e.g. after evicting a previous session on the same conversation). */
+  readonly initialConnectDelayMs?: number;
+  /** Optional callback fired once when the proxy session terminates. */
+  readonly onSessionClosed?: () => void;
 }
 
 export interface HubVoiceProxySession {
   handleClientMessage(data: unknown): void;
   close(code?: number, reason?: string): void;
+  /** Resolves once the underlying upstream socket has closed (or immediately if already closed). */
+  waitForUpstreamClosed?(timeoutMs?: number): Promise<void>;
+}
+
+const DEFAULT_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8";
+const DEFAULT_CLIENT_IDLE_TIMEOUT_MS = 75_000;
+const NON_RETRYABLE_FAILURE_REASONS = new Set<string>([
+  "access_denied",
+  "conversation_gone",
+  "throttled",
+]);
+
+/**
+ * RFC 6455 forbids sending pseudo status codes 1005 (No Status), 1006 (Abnormal Closure),
+ * and 1015 (TLS Handshake) in a Close frame; Node `ws` throws RangeError on them.
+ */
+export function sanitizeWsCloseCode(code: number | undefined): number {
+  if (typeof code !== "number" || !Number.isFinite(code)) return 1000;
+  const n = Math.trunc(code);
+  if (n === 1005 || n === 1006 || n === 1015) return 1011;
+  if (n === 1000 || n === 1001 || (n >= 1002 && n <= 1014) || (n >= 3000 && n <= 4999)) {
+    return n;
+  }
+  return 1011;
+}
+
+/** RFC 6455 close reason payload must not exceed 123 UTF-8 bytes. */
+export function truncateWsCloseReason(reason: string, maxBytes = 120): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return "";
+  const enc = new TextEncoder();
+  if (enc.encode(trimmed).length <= maxBytes) return trimmed;
+  let out = "";
+  let used = 0;
+  for (const ch of trimmed) {
+    const bytes = enc.encode(ch).length;
+    if (used + bytes > maxBytes) break;
+    out += ch;
+    used += bytes;
+  }
+  return out;
+}
+
+export function normalizeAcceptLanguageHeader(raw: string | null | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_ACCEPT_LANGUAGE;
+  // Reject header injection characters and clamp overly long values
+  const safe = trimmed.replace(/[\r\n]/g, "").slice(0, 128).trim();
+  return safe || DEFAULT_ACCEPT_LANGUAGE;
+}
+
+function safeCloseClientWs(ws: WSContext, code: number, reason: string): void {
+  try {
+    ws.close(sanitizeWsCloseCode(code), truncateWsCloseReason(reason || "Upstream closed"));
+  } catch {
+    // Client socket already closed
+  }
+}
+
+interface ActiveVoiceSessionEntry {
+  readonly session: HubVoiceProxySession;
+  readonly clientWs: WSContext;
+}
+
+/**
+ * Ensures at most one live Hub voice proxy session exists per conversationId so fast
+ * client reconnects / voice switches cleanly release the prior Hub `/voice/ws` session
+ * instead of colliding inside `rapVoice.claimSession`.
+ */
+export class HubVoiceSessionRegistry {
+  private readonly active = new Map<string, ActiveVoiceSessionEntry>();
+
+  async evictIfActive(conversationId: string, waitMs = 220): Promise<boolean> {
+    const prev = this.active.get(conversationId);
+    if (!prev) return false;
+    this.active.delete(conversationId);
+    console.log(
+      `[HubVoiceBridge] replacing active session conv=${conversationId.slice(0, 8)}`,
+    );
+    sendClientJson(prev.clientWs, {
+      type: "bridge_closed",
+      code: 1000,
+      reason: "已被新的语音连接接管",
+      abnormal: false,
+    });
+    prev.session.close(1000, "Replaced by newer voice session");
+    safeCloseClientWs(prev.clientWs, 1000, "Replaced by newer voice session");
+    if (prev.session.waitForUpstreamClosed) {
+      await prev.session.waitForUpstreamClosed(waitMs);
+    }
+    return true;
+  }
+
+  register(conversationId: string, session: HubVoiceProxySession, clientWs: WSContext): void {
+    this.active.set(conversationId, { session, clientWs });
+  }
+
+  unregister(conversationId: string, session: HubVoiceProxySession): void {
+    const cur = this.active.get(conversationId);
+    if (cur && cur.session === session) {
+      this.active.delete(conversationId);
+    }
+  }
+
+  size(): number {
+    return this.active.size;
+  }
+}
+
+function openNodeUpstreamWebSocket(
+  url: string,
+  protocols: string[],
+  headers: Readonly<Record<string, string>>,
+): WebSocket {
+  // Node 22+/26+ undici WebSocket supports `{ protocols, headers }`; fallback to standard 2-arg form if unavailable.
+  try {
+    const WsCtor = WebSocket as unknown as new (
+      u: string,
+      opts: { protocols: string[]; headers: Readonly<Record<string, string>> },
+    ) => WebSocket;
+    return new WsCtor(url, { protocols, headers });
+  } catch {
+    return new WebSocket(url, protocols);
+  }
 }
 
 function sendClientJson(ws: WSContext, payload: Record<string, unknown>): void {
@@ -167,17 +303,46 @@ export function createHubVoiceProxySession(
     typeof opts.reconnectBaseDelayMs === "number" && opts.reconnectBaseDelayMs >= 0
       ? Math.trunc(opts.reconnectBaseDelayMs)
       : 1000;
+  const clientIdleTimeoutMs =
+    typeof opts.clientIdleTimeoutMs === "number" && opts.clientIdleTimeoutMs >= 0
+      ? Math.trunc(opts.clientIdleTimeoutMs)
+      : DEFAULT_CLIENT_IDLE_TIMEOUT_MS;
+  const initialConnectDelayMs =
+    typeof opts.initialConnectDelayMs === "number" && opts.initialConnectDelayMs > 0
+      ? Math.trunc(opts.initialConnectDelayMs)
+      : 0;
+  const acceptLanguage = normalizeAcceptLanguageHeader(opts.acceptLanguage);
+  const upstreamHeaders: Readonly<Record<string, string>> = {
+    "Accept-Language": acceptLanguage,
+  };
 
   let closed = false;
   let micSeq = 0;
   let upstream: WebSocket | null = null;
+  let upstreamClosing = false;
   let upstreamChain: Promise<void> = Promise.resolve();
   let clientBinaryChain: Promise<void> = Promise.resolve();
   let emittedError = false;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastPlaybackSpeed = initialSpeed;
   let lastPlanModel: number | undefined = planModel !== 0 ? planModel : undefined;
+  let lastTerminalFailureReason: string | null = null;
+  let notifiedClosed = false;
+  const upstreamClosedWaiters: Array<() => void> = [];
+
+  const resolveUpstreamClosedWaiters = () => {
+    while (upstreamClosedWaiters.length > 0) {
+      upstreamClosedWaiters.shift()?.();
+    }
+  };
+
+  const notifySessionClosed = () => {
+    if (notifiedClosed) return;
+    notifiedClosed = true;
+    opts.onSessionClosed?.();
+  };
 
   const clearReconnectTimer = () => {
     if (reconnectTimer) {
@@ -185,6 +350,30 @@ export function createHubVoiceProxySession(
       reconnectTimer = null;
     }
   };
+
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const touchClientActivity = () => {
+    if (closed || clientIdleTimeoutMs <= 0) return;
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (closed) return;
+      console.warn(
+        `[HubVoiceBridge] client idle timeout (${clientIdleTimeoutMs}ms) conv=${opts.conversationId.slice(0, 8)}`,
+      );
+      closeInternal(1001, "Voice client idle timeout");
+      safeCloseClientWs(clientWs, 1001, "Voice client idle timeout");
+    }, clientIdleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  touchClientActivity();
 
   sendClientJson(clientWs, {
     type: "bridge_connecting",
@@ -211,6 +400,16 @@ export function createHubVoiceProxySession(
           // Client closed
         }
       } else {
+        if (ev.type === "status") {
+          if (ev.state === "listening") {
+            lastTerminalFailureReason = null;
+            console.log(
+              `[HubVoiceBridge] listening conv=${opts.conversationId.slice(0, 8)} voice=${voiceName}`,
+            );
+          } else if (ev.state === "failed" && NON_RETRYABLE_FAILURE_REASONS.has(ev.failureReason)) {
+            lastTerminalFailureReason = ev.failureReason;
+          }
+        }
         sendClientJson(clientWs, ev as unknown as Record<string, unknown>);
       }
     }
@@ -221,21 +420,20 @@ export function createHubVoiceProxySession(
     let sock: WebSocket;
     try {
       sock = opts.createUpstreamSocket
-        ? opts.createUpstreamSocket(upstreamUrl, ["jetski-voice-proto"])
-        : new WebSocket(upstreamUrl, ["jetski-voice-proto"]);
+        ? opts.createUpstreamSocket(upstreamUrl, ["jetski-voice-proto"], upstreamHeaders)
+        : openNodeUpstreamWebSocket(upstreamUrl, ["jetski-voice-proto"], upstreamHeaders);
       sock.binaryType = "arraybuffer";
     } catch (err) {
       if (!isReconnect) {
         closed = true;
+        clearIdleTimer();
+        notifySessionClosed();
+        resolveUpstreamClosedWaiters();
         sendClientJson(clientWs, {
           type: "error",
           message: err instanceof Error ? err.message : "无法建立 Hub 语音连接",
         });
-        try {
-          clientWs.close(1011, "Upstream failed");
-        } catch {
-          // ignore
-        }
+        safeCloseClientWs(clientWs, 1011, "Upstream failed");
         return false;
       }
       scheduleUpstreamReconnect(1006, err instanceof Error ? err.message : "无法重连 Hub 语音");
@@ -248,7 +446,12 @@ export function createHubVoiceProxySession(
       if (closed || upstream !== sock) return;
       const recovered = reconnectAttempt > 0;
       reconnectAttempt = 0;
+      micSeq = 0;
       emittedError = false;
+      lastTerminalFailureReason = null;
+      console.log(
+        `[HubVoiceBridge] upstream ${recovered ? "recovered" : "open"} conv=${opts.conversationId.slice(0, 8)} voice=${voiceName} lang=${acceptLanguage}`,
+      );
       if (recovered) {
         sendClientJson(clientWs, {
           type: "status",
@@ -301,7 +504,7 @@ export function createHubVoiceProxySession(
       if (closed || upstream !== sock || emittedError) return;
       emittedError = true;
       // Avoid tearing down the client prematurely when transparent upstream reconnect is available
-      if (reconnectAttempt >= maxUpstreamReconnects) {
+      if (reconnectAttempt >= maxUpstreamReconnects || lastTerminalFailureReason !== null) {
         sendClientJson(clientWs, {
           type: "error",
           message: "Hub 语音上游连接中断，请检查宿主机 agy --hub 状态",
@@ -310,19 +513,29 @@ export function createHubVoiceProxySession(
     };
 
     sock.onclose = (ev) => {
-      if (closed || upstream !== sock) return;
-      upstream = null;
+      if (upstream === sock) {
+        upstream = null;
+      }
+      upstreamClosing = false;
+      resolveUpstreamClosedWaiters();
+      if (closed) return;
       const reason = formatUpstreamCloseMessage(ev.code, ev.reason || "");
       const abnormal = ev.code !== 1000 && ev.code !== 1001;
-      if (abnormal && reconnectAttempt < maxUpstreamReconnects) {
+      if (abnormal && lastTerminalFailureReason === null && reconnectAttempt < maxUpstreamReconnects) {
         scheduleUpstreamReconnect(ev.code, reason);
         return;
       }
       closed = true;
       clearReconnectTimer();
+      clearIdleTimer();
+      notifySessionClosed();
       if (abnormal) {
         console.warn(
           `[HubVoiceBridge] upstream closed abnormally conv=${opts.conversationId.slice(0, 8)} code=${ev.code} reason=${reason || "none"}`,
+        );
+      } else {
+        console.log(
+          `[HubVoiceBridge] upstream closed conv=${opts.conversationId.slice(0, 8)} code=${ev.code} reason=${reason || "none"}`,
         );
       }
       sendClientJson(clientWs, {
@@ -331,11 +544,7 @@ export function createHubVoiceProxySession(
         reason,
         abnormal,
       });
-      try {
-        clientWs.close(ev.code >= 1000 && ev.code < 5000 ? ev.code : 1000, reason || "Upstream closed");
-      } catch {
-        // ignore
-      }
+      safeCloseClientWs(clientWs, ev.code, reason || "Upstream closed");
     };
 
     return true;
@@ -367,10 +576,48 @@ export function createHubVoiceProxySession(
     reconnectTimer.unref?.();
   };
 
-  if (!connectUpstream(false)) {
+  const closeInternal = (code = 1000, reason = "Client closed") => {
+    if (closed) return;
+    closed = true;
+    clearReconnectTimer();
+    clearIdleTimer();
+    notifySessionClosed();
+    const activeUpstream = upstream;
+    upstream = null;
+    if (!activeUpstream) {
+      resolveUpstreamClosedWaiters();
+      return;
+    }
+    try {
+      if (
+        activeUpstream.readyState === WebSocket.OPEN ||
+        activeUpstream.readyState === WebSocket.CONNECTING
+      ) {
+        upstreamClosing = true;
+        activeUpstream.close(sanitizeWsCloseCode(code), truncateWsCloseReason(reason));
+      } else {
+        upstreamClosing = false;
+        resolveUpstreamClosedWaiters();
+      }
+    } catch {
+      upstreamClosing = false;
+      resolveUpstreamClosedWaiters();
+    }
+  };
+
+  if (initialConnectDelayMs > 0) {
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed) {
+        connectUpstream(false);
+      }
+    }, initialConnectDelayMs);
+    reconnectTimer.unref?.();
+  } else if (!connectUpstream(false)) {
     return {
       handleClientMessage() {},
       close() {},
+      waitForUpstreamClosed: async () => {},
     };
   }
 
@@ -457,6 +704,7 @@ export function createHubVoiceProxySession(
   return {
     handleClientMessage(data: unknown) {
       if (closed) return;
+      touchClientActivity();
       if (typeof data === "string") {
         handleClientJson(data);
         return;
@@ -473,17 +721,22 @@ export function createHubVoiceProxySession(
       });
     },
     close(code = 1000, reason = "Client closed") {
-      if (closed) return;
-      closed = true;
-      clearReconnectTimer();
-      try {
-        if (upstream && (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING)) {
-          upstream.close(code, reason);
-        }
-      } catch {
-        // ignore
-      }
-      upstream = null;
+      closeInternal(code, reason);
+    },
+    waitForUpstreamClosed(timeoutMs = 220): Promise<void> {
+      if (!upstream && !upstreamClosing) return Promise.resolve();
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, Math.max(0, timeoutMs));
+        timer.unref?.();
+        upstreamClosedWaiters.push(done);
+      });
     },
   };
 }

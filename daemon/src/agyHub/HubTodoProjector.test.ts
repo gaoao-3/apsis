@@ -86,8 +86,8 @@ test("Hub Todo: last update_steps wins, skipped/failed annotations, args fallbac
   const todos = projectHubTodosFromSteps([{ index: 0, step: s1 }, { index: 1, step: s2 }])!;
   assert.deepEqual(todos.map((t) => [t.subject, t.status, t.description]), [
     ["DoneItem", "completed", ""],
-    ["SkipItem", "completed", "已跳过"],
-    ["FailItem", "pending", "执行失败"],
+    ["SkipItem", "skipped", ""],
+    ["FailItem", "failed", ""],
   ]);
 
   // Fallback to argumentsJson when markdown & generic.args absent

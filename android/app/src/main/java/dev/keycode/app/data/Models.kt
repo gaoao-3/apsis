@@ -190,8 +190,17 @@ data class ThreadAutoResumeState(
 data class TodoSummary(
     val total: Int = 0,
     val completed: Int = 0,
+    val skipped: Int = 0,
+    val failed: Int = 0,
     val activeSubject: String? = null,
-)
+) {
+    /** 已收尾条目数（已完成 + 已跳过），用于进度条与角标推进。 */
+    val resolved: Int get() = (completed + skipped).coerceAtMost(total)
+
+    /** 所有步骤均已完成或跳过且无失败项。 */
+    val isAllResolved: Boolean
+        get() = total > 0 && failed == 0 && resolved >= total
+}
 
 @Serializable
 data class PendingUiFormOption(
@@ -799,7 +808,13 @@ data class TodoItem(
     val description: String = "",
     val activeForm: String = "",
     val status: String = "pending",
-)
+) {
+    val isCompleted: Boolean get() = status == "completed"
+    val isSkipped: Boolean get() = status == "skipped"
+    val isFailed: Boolean get() = status == "failed"
+    val isInProgress: Boolean get() = status == "in_progress"
+    val isResolved: Boolean get() = isCompleted || isSkipped
+}
 
 @Immutable
 @Serializable

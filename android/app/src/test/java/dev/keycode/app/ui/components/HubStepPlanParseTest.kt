@@ -64,4 +64,21 @@ class HubStepPlanParseTest {
         // Last turn is idle -> in_progress icon should be pause (not isRunning)
         assertFalse(state.items[1].isRunning)
     }
+
+    @Test
+    fun fallbackTodosPreserveNativeFiveStatuses() {
+        val state = computeHubStepPlanUiState(
+            turns = listOf(HubPlanToolSnapshot("turn1", emptyList(), isStreaming = true)),
+            fallbackTodos = listOf(
+                dev.keycode.app.data.TodoItem(id = 1, subject = "Done", status = "completed"),
+                dev.keycode.app.data.TodoItem(id = 2, subject = "Skip", status = "skipped"),
+                dev.keycode.app.data.TodoItem(id = 3, subject = "Active", status = "in_progress"),
+                dev.keycode.app.data.TodoItem(id = 4, subject = "Fail", status = "failed"),
+                dev.keycode.app.data.TodoItem(id = 5, subject = "Wait", status = "pending"),
+            ),
+        )
+        assertEquals("turn1", state.anchorTurnId)
+        assertEquals(listOf("done", "skipped", "in_progress", "failed", "pending"), state.items.map { it.status })
+        assertTrue(state.items[2].isRunning)
+    }
 }

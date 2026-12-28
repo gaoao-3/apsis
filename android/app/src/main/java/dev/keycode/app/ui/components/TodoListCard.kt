@@ -2,6 +2,7 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -13,6 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,14 +33,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.foundation.shape.CircleShape
 import dev.keycode.app.data.ProcessReportResponse
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +54,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,10 +90,70 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 
 /**
- * 会话里的待办卡片。
+ * 共享待办汇总（对齐 Antigravity 原生 `update_steps` 五态：pending / in_progress / completed / skipped / failed）。
+ */
+@Immutable
+internal data class TodoCardSummary(
+    val total: Int,
+    val completed: Int,
+    val skipped: Int,
+    val failed: Int,
+    val inProgress: Int,
+    val pending: Int,
+    val activeItem: TodoItem?,
+) {
+    val resolved: Int get() = (completed + skipped).coerceAtMost(total)
+    val unresolved: Int get() = (pending + inProgress + failed).coerceAtLeast(0)
+    val isAllResolved: Boolean get() = total > 0 && failed == 0 && pending == 0 && inProgress == 0
+    val hasActive: Boolean get() = inProgress > 0
+    val hasFailed: Boolean get() = failed > 0
+    val compactCountLabel: String get() = "$resolved/$total"
+    val badgeLabel: String
+        get() = when {
+            failed > 0 -> "$resolved/$total · $failed 失败"
+            isAllResolved && skipped > 0 -> "已结束 · $skipped 跳过"
+            isAllResolved -> "全部完成"
+            skipped > 0 -> "$resolved/$total · $skipped 跳过"
+            else -> "$resolved/$total"
+        }
+}
+
+internal fun summarizeTodoList(todos: List<TodoItem>): TodoCardSummary {
+    var completed = 0
+    var skipped = 0
+    var failed = 0
+    var inProgress = 0
+    var pending = 0
+    var activeItem: TodoItem? = null
+    for (item in todos) {
+        when (item.status) {
+            "completed" -> completed += 1
+            "skipped" -> skipped += 1
+            "failed" -> failed += 1
+            "in_progress" -> {
+                inProgress += 1
+                if (activeItem == null) activeItem = item
+            }
+            else -> pending += 1
+        }
+    }
+    return TodoCardSummary(
+        total = todos.size,
+        completed = completed,
+        skipped = skipped,
+        failed = failed,
+        inProgress = inProgress,
+        pending = pending,
+        activeItem = activeItem,
+    )
+}
+
+/**
+ * 会话里的待办清单卡片（参考 Antigravity 原生 `update_steps` 有序实况清单）：
  *
- * 只把「未完成」的条目铺开：已完成的收进一个可展开的次级分组，
- * 否则一次会话做完十几项之后，卡片会占掉半个屏幕的已完成条目。
+ * - **严格保持步骤原始顺序**：不打乱已完成 / 进行中 / 待处理位置，一眼看清执行脉络；
+ * - **原生五态语义**：completed / in_progress / pending / skipped / failed 各有清晰图标与分段进度着色；
+ * - **按需筛选与详情展开**：长清单提供「全部 / 未完」轻切换，进行中步骤自动滚动入视口，带描述或失败原因的条目支持展开阅读。
  */
 @Composable
 fun TodoListCard(
@@ -98,34 +166,39 @@ fun TodoListCard(
 ) {
     if (todos.isEmpty()) return
 
-    val completedCount = todos.count { it.status == "completed" }
-    val activeTodos =
-        todos
-            .filter { it.status != "completed" }
-            .sortedBy { if (it.status == "in_progress") 0 else 1 }
-    val doneTodos = todos.filter { it.status == "completed" }
-    val allDone = activeTodos.isEmpty()
-    var expanded by rememberSaveable { mutableStateOf(floatingGlass || !allDone) }
-    var showDone by rememberSaveable { mutableStateOf(allDone) }
+    val summary = remember(todos) { summarizeTodoList(todos) }
+    val showFilterToggle = todos.size >= 5 && summary.resolved > 0 && summary.unresolved > 0
+    var onlyUnresolved by rememberSaveable { mutableStateOf(false) }
+    val effectiveOnlyUnresolved = showFilterToggle && onlyUnresolved
+    val visibleTodos =
+        remember(todos, effectiveOnlyUnresolved) {
+            if (effectiveOnlyUnresolved) todos.filter { !it.isResolved } else todos
+        }
 
-    LaunchedEffect(allDone, floatingGlass) {
+    var expanded by rememberSaveable { mutableStateOf(floatingGlass || !summary.isAllResolved) }
+    LaunchedEffect(summary.isAllResolved, summary.hasFailed, floatingGlass) {
         if (floatingGlass) {
             expanded = true
-            if (allDone) showDone = true
         } else {
-            expanded = !allDone
+            expanded = !summary.isAllResolved || summary.hasFailed
         }
     }
 
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
     val dark = palette.canvas.luminance() < 0.18f
     val containerColor =
-        if (allDone) {
-            palette.success.copy(alpha = 0.10f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        when {
+            summary.hasFailed -> palette.danger.copy(alpha = 0.08f)
+            summary.isAllResolved -> palette.success.copy(alpha = 0.10f)
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         }
-    val accentColor = if (allDone) palette.success else palette.accent
+    val accentColor =
+        when {
+            summary.hasFailed -> palette.danger
+            summary.isAllResolved -> palette.success
+            else -> palette.accent
+        }
     val shape = RoundedCornerShape(if (floatingGlass) 22.dp else 16.dp)
 
     val containerModifier =
@@ -189,7 +262,7 @@ fun TodoListCard(
                     color = palette.foreground,
                 )
                 Spacer(Modifier.width(8.dp))
-                val active = activeTodos.firstOrNull { it.status == "in_progress" }
+                val active = summary.activeItem
                 if (!expanded && active != null) {
                     Text(
                         text = active.activeForm.ifBlank { active.subject },
@@ -200,13 +273,33 @@ fun TodoListCard(
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (showFilterToggle && expanded) {
+                    Text(
+                        text = if (effectiveOnlyUnresolved) "仅未完 ${summary.unresolved}" else "全部 ${summary.total}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 10.5.sp,
+                        ),
+                        color = if (effectiveOnlyUnresolved) palette.accent else palette.mutedText,
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (effectiveOnlyUnresolved) palette.accentSoft else palette.cardAlt.copy(alpha = 0.6f),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onlyUnresolved = !onlyUnresolved
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
                 Text(
-                    text = if (allDone) "全部完成" else "${todos.size - activeTodos.size}/${todos.size}",
+                    text = summary.badgeLabel,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = accentColor,
                 )
-                Spacer(Modifier.width(4.dp))
                 val chevronRotationState = animateFloatAsState(
                     targetValue = if (floatingGlass) 0f else if (expanded) 180f else 0f,
                     animationSpec = MotionTokens.MicroSpring,
@@ -224,21 +317,11 @@ fun TodoListCard(
             }
         }
 
-        val targetProgress = completedCount.toFloat() / todos.size.toFloat()
-        val animatedProgressState = animateFloatAsState(
-            targetValue = targetProgress,
-            animationSpec = MotionTokens.ContainerSpring,
-            label = "todo-progress",
-        )
-        if (!allDone) {
-            LinearProgressIndicator(
-                progress = { animatedProgressState.value },
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp)),
-                color = accentColor,
-                trackColor = palette.border,
+        if (!summary.isAllResolved || summary.skipped > 0 || summary.hasFailed) {
+            TodoSegmentedProgressBar(
+                todos = todos,
+                summary = summary,
+                accentColor = accentColor,
             )
         }
 
@@ -255,67 +338,15 @@ fun TodoListCard(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                for (item in activeTodos) {
-                    TodoRow(item = item)
-                }
-
-                if (doneTodos.isNotEmpty()) {
-                    val doneChevronState = animateFloatAsState(
-                        targetValue = if (showDone) 180f else 0f,
-                        animationSpec = MotionTokens.MicroSpring,
-                        label = "todo-done-chevron",
+                for (item in visibleTodos) {
+                    TodoRow(
+                        item = item,
+                        autoBringIntoView = item.isInProgress,
                     )
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showDone = !showDone }
-                                .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = palette.success.copy(alpha = 0.85f),
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "已完成 ${doneTodos.size} 项",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = palette.mutedText,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Icon(
-                            imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = if (showDone) "收起已完成" else "展开已完成",
-                            tint = palette.mutedText,
-                            modifier =
-                                Modifier
-                                    .size(16.dp)
-                                    .graphicsLayer { rotationZ = doneChevronState.value },
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = showDone,
-                        enter =
-                            expandVertically(animationSpec = MotionTokens.TreeNodeSpring) +
-                                fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                        exit =
-                            shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) +
-                                fadeOut(tween(140, easing = FastOutSlowInEasing)),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (item in doneTodos) {
-                                TodoRow(item = item, dimmed = true)
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -330,63 +361,216 @@ fun TodoListCard(
     }
 }
 
+/**
+ * 分段式步骤进度条（对齐 Antigravity / 流体云进度语义）：
+ * 2..16 项按原始顺序逐段着色；超出 16 项回退至平滑线性进度条。
+ */
 @Composable
-private fun TodoRow(
-    item: TodoItem,
-    dimmed: Boolean = false,
+internal fun TodoSegmentedProgressBar(
+    todos: List<TodoItem>,
+    summary: TodoCardSummary,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isDone = item.status == "completed"
-    val isActive = item.status == "in_progress"
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .graphicsLayer { alpha = if (dimmed) 0.7f else 1f },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        when {
-            isDone -> {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "已完成",
-                    tint = palette.success,
-                    modifier = Modifier.size(16.dp),
+    if (todos.size in 2..16) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            todos.forEachIndexed { index, item ->
+                val targetColor =
+                    when (item.status) {
+                        "completed" -> palette.success
+                        "skipped" -> palette.mutedText.copy(alpha = 0.42f)
+                        "failed" -> palette.danger
+                        "in_progress" -> palette.accent
+                        else -> palette.border.copy(alpha = 0.85f)
+                    }
+                val segColor by animateColorAsState(
+                    targetValue = targetColor,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    label = "todo-seg-$index",
                 )
-            }
-
-            isActive -> {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(15.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            else -> {
-                Icon(
-                    imageVector = Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = "待处理",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(16.dp),
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .height(if (item.isInProgress) 4.5.dp else 3.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(segColor),
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = if (isActive && item.activeForm.isNotBlank()) item.activeForm else item.subject,
-            style =
-                MaterialTheme.typography.bodySmall.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                    textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
-                ),
-            color =
-                when {
-                    isDone -> MaterialTheme.colorScheme.onSurfaceVariant
-                    isActive -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
-                },
+    } else {
+        val targetProgress =
+            if (summary.total > 0) summary.resolved.toFloat() / summary.total.toFloat() else 0f
+        val animatedProgressState = animateFloatAsState(
+            targetValue = targetProgress,
+            animationSpec = MotionTokens.ContainerSpring,
+            label = "todo-progress",
         )
+        LinearProgressIndicator(
+            progress = { animatedProgressState.value },
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp)),
+            color = accentColor,
+            trackColor = palette.border,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun TodoRow(
+    item: TodoItem,
+    autoBringIntoView: Boolean = false,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val isDone = item.isCompleted
+    val isSkipped = item.isSkipped
+    val isFailed = item.isFailed
+    val isActive = item.isInProgress
+    val description = item.description.trim().takeIf { it.isNotEmpty() && it != item.subject.trim() }
+    var showDesc by remember(item.id, isFailed) { mutableStateOf(isFailed && description != null) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+
+    LaunchedEffect(autoBringIntoView, item.status) {
+        if (autoBringIntoView && isActive) {
+            delay(120L)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+        }
+    }
+
+    val rowBg =
+        when {
+            isFailed -> palette.danger.copy(alpha = 0.08f)
+            isActive -> palette.accent.copy(alpha = 0.09f)
+            else -> androidx.compose.ui.graphics.Color.Transparent
+        }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(bringIntoViewRequester)
+                .clip(RoundedCornerShape(9.dp))
+                .background(rowBg)
+                .then(
+                    if (description != null) {
+                        Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showDesc = !showDesc
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = if (isActive || isFailed) 7.dp else 2.dp, vertical = if (isActive || isFailed) 5.dp else 3.dp)
+                .graphicsLayer { alpha = if (isDone || isSkipped) 0.72f else 1f },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                isDone -> {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "已完成",
+                        tint = palette.success,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                isSkipped -> {
+                    Icon(
+                        imageVector = Icons.Rounded.RemoveCircleOutline,
+                        contentDescription = "已跳过",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                isFailed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Cancel,
+                        contentDescription = "执行失败",
+                        tint = palette.danger,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                isActive -> {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(15.dp),
+                        color = palette.accent,
+                    )
+                }
+
+                else -> {
+                    Icon(
+                        imageVector = Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = "待处理",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (isActive && item.activeForm.isNotBlank()) item.activeForm else item.subject,
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (isActive || isFailed) FontWeight.SemiBold else FontWeight.Normal,
+                        textDecoration = if (isDone || isSkipped) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                color =
+                    when {
+                        isFailed -> palette.danger
+                        isDone || isSkipped -> palette.secondaryText
+                        isActive -> palette.foreground
+                        else -> palette.foreground.copy(alpha = 0.86f)
+                    },
+                modifier = Modifier.weight(1f),
+            )
+            if (isSkipped || isFailed) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (isFailed) "失败" else "跳过",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = if (isFailed) palette.danger else palette.mutedText,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(
+                                if (isFailed) palette.danger.copy(alpha = 0.14f) else palette.cardAlt.copy(alpha = 0.72f),
+                            )
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = showDesc && description != null,
+            enter = expandVertically(tween(150)) + fadeIn(tween(120)),
+            exit = shrinkVertically(tween(130)) + fadeOut(tween(100)),
+        ) {
+            Text(
+                text = description.orEmpty(),
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp),
+                color = if (isFailed) palette.danger.copy(alpha = 0.85f) else palette.mutedText,
+                modifier = Modifier.padding(start = 24.dp, bottom = 1.dp),
+            )
+        }
     }
 }
 
@@ -430,13 +614,16 @@ fun SideTodoPopoutOverlay(
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val haptic = LocalHapticFeedback.current
-    val doneCount = todos.count { it.status == "completed" }
-    val allTodosDone = hasTodos && doneCount >= todos.size
-    val hasInProgressTodo = todos.any { it.status == "in_progress" }
+    val todoSummary = remember(todos) { summarizeTodoList(todos) }
+    val resolvedCount = todoSummary.resolved
+    val allTodosDone = hasTodos && todoSummary.isAllResolved
+    val hasInProgressTodo = todoSummary.hasActive
+    val hasFailedTodo = todoSummary.hasFailed
     val runningSubagentCount = subagents.count { it.isRunning }
-    val anyActiveWork = hasInProgressTodo || runningSubagentCount > 0
+    val anyActiveWork = hasInProgressTodo || runningSubagentCount > 0 || hasFailedTodo
     val accentColor = when {
-        anyActiveWork -> palette.accent
+        hasFailedTodo -> palette.danger
+        hasInProgressTodo || runningSubagentCount > 0 -> palette.accent
         allTodosDone -> palette.success
         else -> palette.mutedText
     }
@@ -465,7 +652,7 @@ fun SideTodoPopoutOverlay(
     }
 
     val stateSignature = remember(todos, subagents) {
-        "${todos.size}|$doneCount|${todos.firstOrNull { it.status == "in_progress" }?.subject.orEmpty()}|${subagents.size}|$runningSubagentCount"
+        "${todos.size}|${todoSummary.completed}|${todoSummary.skipped}|${todoSummary.failed}|${todoSummary.activeItem?.subject.orEmpty()}|${subagents.size}|$runningSubagentCount"
     }
 
     // 进度/子代理变化时轻巧亮相，随后自动隐藏为贴边极细把手；全完成开启彻底隐藏时退隐对应段
@@ -702,7 +889,11 @@ fun SideTodoPopoutOverlay(
                                 )
 
                                 if (showTodoInEar) {
-                                    val todoAccent = if (allTodosDone) palette.success else palette.accent
+                                    val todoAccent = when {
+                                        hasFailedTodo -> palette.danger
+                                        allTodosDone -> palette.success
+                                        else -> palette.accent
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
@@ -715,6 +906,12 @@ fun SideTodoPopoutOverlay(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         when {
+                                            hasFailedTodo -> Icon(
+                                                imageVector = Icons.Rounded.Cancel,
+                                                contentDescription = "待办有失败项",
+                                                tint = palette.danger,
+                                                modifier = Modifier.size(14.dp),
+                                            )
                                             allTodosDone -> Icon(
                                                 imageVector = Icons.Rounded.CheckCircle,
                                                 contentDescription = "待办已完成",
@@ -733,7 +930,7 @@ fun SideTodoPopoutOverlay(
                                             )
                                         }
                                         Text(
-                                            text = "$doneCount/${todos.size}",
+                                            text = "$resolvedCount/${todos.size}",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 9.5.sp,
                                                 lineHeight = 10.5.sp,
@@ -855,9 +1052,10 @@ fun SideTodoPopoutOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             SidePanelTabChip(
-                                label = "待办 $doneCount/${todos.size}",
+                                label = "待办 $resolvedCount/${todos.size}",
                                 selected = expandedTab == ExpandedCapsuleDrawer.TODO,
-                                activeDot = hasInProgressTodo,
+                                activeDot = hasInProgressTodo || hasFailedTodo,
+                                dotColor = if (hasFailedTodo) palette.danger else palette.accent,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1008,6 +1206,7 @@ private fun SidePanelTabChip(
     activeDot: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    dotColor: androidx.compose.ui.graphics.Color? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val chipShape = RoundedCornerShape(12.dp)
@@ -1030,7 +1229,7 @@ private fun SidePanelTabChip(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(palette.accent),
+                    .background(dotColor ?: palette.accent),
             )
             Spacer(Modifier.width(5.dp))
         }

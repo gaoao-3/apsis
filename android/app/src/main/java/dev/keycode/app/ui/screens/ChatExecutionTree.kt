@@ -87,10 +87,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
+import dev.keycode.app.data.KeyCodeJson
+import dev.keycode.app.data.TodoItem
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.TodoRow
+import dev.keycode.app.ui.components.TodoSegmentedProgressBar
+import dev.keycode.app.ui.components.summarizeTodoList
 import dev.keycode.app.ui.components.toolDisplayName
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
@@ -148,6 +157,72 @@ private val MODIFY_TOOL_NAMES = setOf(
 private val WEB_TOOL_NAMES = setOf(
     "read_url", "read_url_content", "fetch", "web_fetch", "browse", "search_web", "web_search",
 )
+
+private val TODO_TOOL_NAMES = setOf(
+    "todo", "write_todo", "todowrite", "update_steps", "manage_steps",
+)
+
+internal fun isTodoToolName(rawName: String?): Boolean {
+    val norm = rawName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (norm.isEmpty()) return false
+    val base = norm.substringAfterLast(':').substringAfterLast('/')
+    return base in TODO_TOOL_NAMES
+}
+
+private fun normalizeTodoToolStatus(raw: String?): String =
+    when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "completed", "done" -> "completed"
+        "in_progress", "running", "active" -> "in_progress"
+        "skipped", "skip", "cancelled", "canceled" -> "skipped"
+        "failed", "error" -> "failed"
+        else -> "pending"
+    }
+
+/**
+ * 解析 `update_steps` / `todo` / `TodoWrite` 工具入参 JSON，供执行树展开态直接渲染有序步骤清单。
+ */
+internal fun parseToolCallTodoItems(
+    toolName: String?,
+    argsJson: String,
+): List<TodoItem> {
+    if (!isTodoToolName(toolName) || argsJson.isBlank()) return emptyList()
+    val root = runCatching { KeyCodeJson.instance.parseToJsonElement(argsJson) as? JsonObject }.getOrNull()
+        ?: return emptyList()
+
+    fun parseEntry(obj: JsonObject, fallbackId: Int): TodoItem? {
+        val rawTitle =
+            (obj["title"] as? JsonPrimitive)?.contentOrNull
+                ?: (obj["subject"] as? JsonPrimitive)?.contentOrNull
+                ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
+                ?: ""
+        val subject = rawTitle.trim()
+        if (subject.isEmpty()) return null
+        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: fallbackId
+        val description = (obj["description"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val activeForm = (obj["activeForm"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            .ifBlank { subject }
+        val status = normalizeTodoToolStatus((obj["status"] as? JsonPrimitive)?.contentOrNull)
+        return TodoItem(
+            id = id,
+            subject = subject,
+            description = description,
+            activeForm = activeForm,
+            status = status,
+        )
+    }
+
+    val arrayField = (root["steps"] as? JsonArray)
+        ?: (root["todos"] as? JsonArray)
+        ?: (root["tasks"] as? JsonArray)
+    if (arrayField != null) {
+        return arrayField.mapIndexedNotNull { idx, el ->
+            (el as? JsonObject)?.let { parseEntry(it, idx + 1) }
+        }
+    }
+
+    val single = parseEntry(root, 1)
+    return if (single != null) listOf(single) else emptyList()
+}
 
 private val JSON_PATH_REGEX = Regex(
     """(?i)"(?:path|file_path|filepath|targetfile|target_file|absolute_path)"\s*:\s*"([^"]+)"""",
@@ -277,7 +352,7 @@ internal fun resolveToolIconSpec(tc: ToolCallRecord): TreeIconSpec =
                     "semantic_search",
                 ) -> TreeIcons.Search
                 lower in WEB_TOOL_NAMES -> TreeIcons.Web
-                lower in setOf("todo", "write_todo", "update_steps") -> TreeIcons.Todo
+                isTodoToolName(tc.toolName) -> TreeIcons.Todo
                 else -> TreeIcons.Generic
             }
         }
@@ -900,6 +975,7 @@ internal fun buildSemanticActivitySummary(
                     lower in MODIFY_TOOL_NAMES -> "正在修改"
                     lower in EXPLORE_TOOL_NAMES -> "正在探索"
                     lower in WEB_TOOL_NAMES -> "正在检索网页"
+                    isTodoToolName(activeTool.toolName) -> "正在更新步骤"
                     else -> "正在调用 $resolvedTitle"
                 }
             val rawTarget = shortenToolTargetPath(formatCompactArgsSummary(activeTool)).trim()
@@ -921,6 +997,7 @@ internal fun buildSemanticActivitySummary(
     var modifyCount = 0
     var commandCount = 0
     var webCount = 0
+    var todoCount = 0
     var subagentCount = 0
     var otherCount = 0
 
@@ -933,12 +1010,13 @@ internal fun buildSemanticActivitySummary(
                 lower == "git" || isGitShellCommand(tc) || lower in SHELL_TOOL_NAMES -> commandCount++
                 lower in EXPLORE_TOOL_NAMES -> exploreCount++
                 lower in WEB_TOOL_NAMES -> webCount++
+                isTodoToolName(tc.toolName) -> todoCount++
                 else -> otherCount++
             }
         }
     }
 
-    val parts = ArrayList<String>(5)
+    val parts = ArrayList<String>(6)
     if (thinkingCount > 0) {
         parts.add(if (thinkingCount > 1) "思考 ${thinkingCount} 次" else "已思考")
     }
@@ -946,6 +1024,7 @@ internal fun buildSemanticActivitySummary(
     if (modifyCount > 0) parts.add("修改 ${modifyCount} 处")
     if (commandCount > 0) parts.add("执行 ${commandCount} 条命令")
     if (webCount > 0) parts.add("查阅 ${webCount} 网页")
+    if (todoCount > 0) parts.add(if (todoCount > 1) "更新步骤 ${todoCount} 次" else "更新步骤")
     if (subagentCount > 0) parts.add("${subagentCount} 个子任务")
     if (otherCount > 0 && parts.size < 3) parts.add("${otherCount} 项工具")
     if (failedCount > 0) parts.add("${failedCount} 项出错")
@@ -1715,6 +1794,10 @@ internal fun TreeToolCallNode(
                 fadeOut(tween(100)),
         ) {
             var showFullOutput by remember(tc.toolCallId) { mutableStateOf(false) }
+            val todoPreviewItems = remember(tc.toolName, tc.argsJson) {
+                parseToolCallTodoItems(tc.toolName, tc.argsJson)
+            }
+            var showRawTodoJson by remember(tc.toolCallId) { mutableStateOf(false) }
             val isDarkCard = palette.canvas.luminance() < 0.5f
             Column(
                 modifier =
@@ -1741,7 +1824,54 @@ internal fun TreeToolCallNode(
                         )
                     }
                 }
-                if (tc.argsJson.isNotBlank()) {
+                if (todoPreviewItems.isNotEmpty()) {
+                    val todoSummary = remember(todoPreviewItems) { summarizeTodoList(todoPreviewItems) }
+                    val accent = when {
+                        todoSummary.hasFailed -> palette.danger
+                        todoSummary.isAllResolved -> palette.success
+                        else -> palette.accent
+                    }
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.canvas.copy(alpha = if (isDarkCard) 0.36f else 0.62f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "步骤快照 · ${todoSummary.badgeLabel}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = accent,
+                            )
+                            Text(
+                                text = if (showRawTodoJson) "隐藏原文" else "查看原文",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.mutedText,
+                                modifier = Modifier.clickable { showRawTodoJson = !showRawTodoJson },
+                            )
+                        }
+                        if (!todoSummary.isAllResolved || todoSummary.skipped > 0 || todoSummary.hasFailed) {
+                            TodoSegmentedProgressBar(
+                                todos = todoPreviewItems,
+                                summary = todoSummary,
+                                accentColor = accent,
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            todoPreviewItems.forEach { item ->
+                                TodoRow(item = item)
+                            }
+                        }
+                    }
+                }
+                if (tc.argsJson.isNotBlank() && (todoPreviewItems.isEmpty() || showRawTodoJson)) {
                     Column(
                         modifier =
                             Modifier
@@ -1767,7 +1897,7 @@ internal fun TreeToolCallNode(
                         )
                     }
                 }
-                if (!tc.resultText.isNullOrBlank()) {
+                if (!tc.resultText.isNullOrBlank() && (todoPreviewItems.isEmpty() || showRawTodoJson)) {
                     val fullResult = tc.resultText
                     val tailLimit = 1400
                     val isTruncated = !showFullOutput && fullResult.length > tailLimit

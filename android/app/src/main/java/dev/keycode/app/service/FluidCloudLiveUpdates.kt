@@ -331,14 +331,14 @@ internal class FluidCloudReducer {
         }
         val summary = thread.todoSummary
         if (summary.total > 0) {
-            return "${summary.completed}/${summary.total}|${summary.activeSubject.orEmpty()}"
+            return "${summary.completed}/${summary.skipped}/${summary.failed}/${summary.total}|${summary.activeSubject.orEmpty()}"
         }
         return null
     }
 
     private fun isAllCompleted(thread: ThreadSummary, todos: List<TodoItem>): Boolean {
-        if (todos.isNotEmpty()) return todos.all { it.status == "completed" }
-        return thread.todoSummary.total > 0 && thread.todoSummary.completed >= thread.todoSummary.total
+        if (todos.isNotEmpty()) return todos.all { it.isResolved }
+        return thread.todoSummary.isAllResolved
     }
 
     private fun shouldSuppressPlan(
@@ -472,7 +472,7 @@ internal class FluidCloudReducer {
                 val todos = digestsById[t.id]?.todoItems.orEmpty()
                 val sup = shouldSuppressPlan(t.id, t, todos)
                 val visibleTodos = if (sup) emptyList() else todos
-                val done = if (sup) null else (visibleTodos.count { it.status == "completed" }.takeIf { visibleTodos.isNotEmpty() } ?: t.todoSummary.completed.takeIf { t.todoSummary.total > 0 })
+                val done = if (sup) null else (visibleTodos.count { it.isResolved }.takeIf { visibleTodos.isNotEmpty() } ?: t.todoSummary.resolved.takeIf { t.todoSummary.total > 0 })
                 val total = if (sup) null else (visibleTodos.size.takeIf { it > 0 } ?: t.todoSummary.total.takeIf { it > 0 })
                 ConcurrentThreadSlice(
                     threadId = t.id,
@@ -507,7 +507,7 @@ internal class FluidCloudReducer {
             val rawTodos = digest?.todoItems.orEmpty()
             val suppress = shouldSuppressPlan(lead.id, lead, rawTodos)
             val visibleTodos = if (suppress) emptyList() else rawTodos
-            val doneCount = if (suppress) null else (visibleTodos.count { it.status == "completed" }.takeIf { visibleTodos.isNotEmpty() } ?: lead.todoSummary.completed.takeIf { lead.todoSummary.total > 0 })
+            val doneCount = if (suppress) null else (visibleTodos.count { it.isResolved }.takeIf { visibleTodos.isNotEmpty() } ?: lead.todoSummary.resolved.takeIf { lead.todoSummary.total > 0 })
             val totalCount = if (suppress) null else (visibleTodos.size.takeIf { it > 0 } ?: lead.todoSummary.total.takeIf { it > 0 })
             val engineLabel = displayEngine(lead.engine)
             val title = lead.title.ifBlank { "待确认会话" }
@@ -564,10 +564,10 @@ internal class FluidCloudReducer {
             val rawTodos = digest?.todoItems.orEmpty()
             val suppress = shouldSuppressPlan(lead.id, lead, rawTodos)
             val visibleTodos = if (suppress) emptyList() else rawTodos
-            val doneCount = if (suppress) null else (visibleTodos.count { it.status == "completed" }.takeIf { visibleTodos.isNotEmpty() } ?: lead.todoSummary.completed.takeIf { lead.todoSummary.total > 0 })
+            val doneCount = if (suppress) null else (visibleTodos.count { it.isResolved }.takeIf { visibleTodos.isNotEmpty() } ?: lead.todoSummary.resolved.takeIf { lead.todoSummary.total > 0 })
             val totalCount = if (suppress) null else (visibleTodos.size.takeIf { it > 0 } ?: lead.todoSummary.total.takeIf { it > 0 })
             val activeStep = lead.todoSummary.activeSubject?.takeIf { it.isNotBlank() }
-                ?: visibleTodos.firstOrNull { it.status == "in_progress" }?.let { it.activeForm.ifBlank { it.subject } }
+                ?: visibleTodos.firstOrNull { it.isInProgress }?.let { it.activeForm.ifBlank { it.subject } }
             val engineLabel = displayEngine(lead.engine)
             val title = lead.title.ifBlank { "运行中会话" }
             val slices = if (running.size > 1) buildSlices(emptyList(), running, lead.id) else emptyList()
@@ -634,8 +634,9 @@ internal class FluidCloudReducer {
             val rawTodos = digest?.todoItems.orEmpty()
             val suppress = shouldSuppressPlan(t.id, t, rawTodos, allowJustCompleted = ev.showCompletedPlan)
             val visibleTodos = if (suppress) emptyList() else rawTodos
-            val doneCount = if (suppress) null else (visibleTodos.count { it.status == "completed" }.takeIf { visibleTodos.isNotEmpty() } ?: t.todoSummary.completed.takeIf { t.todoSummary.total > 0 })
+            val doneCount = if (suppress) null else (visibleTodos.count { it.isResolved }.takeIf { visibleTodos.isNotEmpty() } ?: t.todoSummary.resolved.takeIf { t.todoSummary.total > 0 })
             val totalCount = if (suppress) null else (visibleTodos.size.takeIf { it > 0 } ?: t.todoSummary.total.takeIf { it > 0 })
+            val failedCount = if (suppress) 0 else (visibleTodos.count { it.isFailed }.takeIf { visibleTodos.isNotEmpty() } ?: t.todoSummary.failed)
             val replySummary = FluidCloudMarkdown.stripMarkdownSummary(digest?.latestReply ?: t.latestAssistantPreview)
 
             if (ev.isError) {
@@ -658,6 +659,8 @@ internal class FluidCloudReducer {
             } else {
                 val sub = when {
                     replySummary != null -> "答: ${replySummary.take(72)}"
+                    failedCount > 0 && totalCount != null ->
+                        "$failedCount 项步骤失败 · 共 $totalCount 项"
                     doneCount != null && totalCount != null && doneCount >= totalCount ->
                         "全部 $totalCount 项 Todo 已完成 · 可快捷回复"
                     !digest?.latestPrompt.isNullOrBlank() -> "已完成「${digest!!.latestPrompt!!.take(36)}」"
@@ -665,7 +668,11 @@ internal class FluidCloudReducer {
                 }
                 return Snapshot(
                     kind = Kind.DONE,
-                    shortChip = if (doneCount != null && totalCount != null) "$doneCount/${totalCount}完" else "已完成",
+                    shortChip = when {
+                        failedCount > 0 -> "${failedCount}失败"
+                        doneCount != null && totalCount != null -> "$doneCount/${totalCount}完"
+                        else -> "已完成"
+                    },
                     title = "$engineLabel · $title",
                     subtitle = sub,
                     hostname = hostLabel,
@@ -716,6 +723,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
         private const val COLOR_RUNNING = 0xFF2563EB.toInt()
         private const val COLOR_COMPLETED = 0xFF10B981.toInt()
+        private const val COLOR_SKIPPED = 0xFF94A3B8.toInt()
         private const val COLOR_PENDING = 0xFFCBD5E1.toInt()
         private const val COLOR_WAITING = 0xFFF59E0B.toInt()
         private const val COLOR_ERROR = 0xFFEF4444.toInt()
@@ -1208,17 +1216,19 @@ class FluidCloudLiveUpdates(private val context: Context) {
             todos.forEachIndexed { idx, item ->
                 val segLen = if (idx == total - 1) 100 - cursor else baseLen
                 val color = when {
-                    snap.kind == FluidCloudReducer.Kind.DONE -> COLOR_COMPLETED
-                    item.status == "completed" -> COLOR_COMPLETED
-                    item.status == "in_progress" && snap.kind == FluidCloudReducer.Kind.WAITING -> COLOR_WAITING
-                    item.status == "in_progress" -> COLOR_RUNNING
+                    snap.kind == FluidCloudReducer.Kind.DONE && !item.isFailed -> COLOR_COMPLETED
+                    item.isFailed -> COLOR_ERROR
+                    item.isCompleted -> COLOR_COMPLETED
+                    item.isSkipped -> COLOR_SKIPPED
+                    item.isInProgress && snap.kind == FluidCloudReducer.Kind.WAITING -> COLOR_WAITING
+                    item.isInProgress -> COLOR_RUNNING
                     else -> COLOR_PENDING
                 }
                 style.addProgressSegment(Notification.ProgressStyle.Segment(segLen).setColor(color))
                 cursor += segLen
             }
-            val done = todos.count { it.status == "completed" }
-            val inProgress = todos.count { it.status == "in_progress" }
+            val done = todos.count { it.isResolved }
+            val inProgress = todos.count { it.isInProgress }
             val pct = (((done + inProgress * 0.5f) / total.toFloat()) * 100f).toInt().coerceIn(5, 100)
             style.setProgress(pct)
             return style
@@ -1296,6 +1306,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
                 val mark = when (item.status) {
                     "completed" -> "✓"
                     "in_progress" -> "▸"
+                    "skipped" -> "–"
+                    "failed" -> "✕"
                     else -> "○"
                 }
                 append("$mark ${item.subject}")

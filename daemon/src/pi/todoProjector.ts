@@ -1,7 +1,11 @@
 import type { TodoItem } from "../types.ts";
 
 function normalizeStatus(raw: unknown): TodoItem["status"] {
-  if (raw === "in_progress" || raw === "completed") return raw;
+  const norm = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (norm === "completed" || norm === "done") return "completed";
+  if (norm === "in_progress" || norm === "running") return "in_progress";
+  if (norm === "skipped" || norm === "skip") return "skipped";
+  if (norm === "failed" || norm === "error") return "failed";
   return "pending";
 }
 

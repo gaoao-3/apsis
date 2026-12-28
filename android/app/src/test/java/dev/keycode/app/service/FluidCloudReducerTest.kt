@@ -220,4 +220,49 @@ class FluidCloudReducerTest {
         assertTrue(snap.subtitle.contains("执行宿主机命令"))
         assertTrue(snap.subtitle.contains("adb install -r app-release.apk"))
     }
+
+    @Test
+    fun `handles native skipped and failed todo statuses in fluid cloud`() {
+        val reducer = FluidCloudReducer()
+        val mixedDoneAndSkipped = listOf(
+            TodoItem(id = 1, subject = "步骤1", status = "completed"),
+            TodoItem(id = 2, subject = "可选步骤", status = "skipped"),
+        )
+        // 旧回合的 completed+skipped 视作已全部收尾，在新回合开始时被抑制
+        val suppressedSnap = reducer.reduce(
+            threads = listOf(thread(status = "running", todoSummary = TodoSummary(total = 2, completed = 1, skipped = 1))),
+            hostname = "devbox",
+            digestsById = mapOf("t1" to FluidThreadDigest(todoItems = mixedDoneAndSkipped)),
+            nowMs = 1_000L,
+        )
+        assertNotNull(suppressedSnap)
+        assertNull(suppressedSnap!!.progressTotal)
+        assertTrue(suppressedSnap.todoItems.isEmpty())
+
+        // 存在 failed 步骤时不能算全部完成，结束卡片提示失败项数
+        val failedReducer = FluidCloudReducer()
+        val failedTodos = listOf(
+            TodoItem(id = 1, subject = "步骤1", status = "completed"),
+            TodoItem(id = 2, subject = "部署", status = "failed"),
+        )
+        val runningFailed = failedReducer.reduce(
+            threads = listOf(thread(status = "running", todoSummary = TodoSummary(total = 2, completed = 1, failed = 1))),
+            hostname = "devbox",
+            digestsById = mapOf("t1" to FluidThreadDigest(todoItems = failedTodos)),
+            nowMs = 2_000L,
+        )
+        assertNotNull(runningFailed)
+        assertEquals(2, runningFailed!!.progressTotal)
+        assertEquals(1, runningFailed.progressDone)
+
+        val doneWithFailure = failedReducer.reduce(
+            threads = listOf(thread(status = "idle", todoSummary = TodoSummary(total = 2, completed = 1, failed = 1))),
+            hostname = "devbox",
+            digestsById = mapOf("t1" to FluidThreadDigest(todoItems = failedTodos)),
+            nowMs = 4_000L,
+        )
+        assertNotNull(doneWithFailure)
+        assertEquals("1失败", doneWithFailure!!.shortChip)
+        assertTrue(doneWithFailure.subtitle.contains("1 项步骤失败"))
+    }
 }

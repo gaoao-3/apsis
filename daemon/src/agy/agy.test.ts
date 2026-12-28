@@ -986,8 +986,8 @@ test("extractAgyStepsTodos 正确映射 done/in_progress/pending/skipped/failed 
   assert.deepEqual(todos, [
     { id: 1, subject: "阅读源码", description: "", activeForm: "阅读源码", status: "completed" },
     { id: 2, subject: "接入兼容", description: "", activeForm: "接入兼容", status: "in_progress" },
-    { id: 3, subject: "可选跳过项", description: "已跳过", activeForm: "可选跳过项", status: "completed" },
-    { id: 4, subject: "失败项", description: "执行失败", activeForm: "失败项", status: "pending" },
+    { id: 3, subject: "可选跳过项", description: "", activeForm: "可选跳过项", status: "skipped" },
+    { id: 4, subject: "失败项", description: "", activeForm: "失败项", status: "failed" },
     { id: 5, subject: "运行验证", description: "", activeForm: "运行验证", status: "pending" },
   ]);
 });
@@ -1076,6 +1076,76 @@ test("agy update_steps 工具调用同步落库 Todo、广播 todos.updated 与 
 
     const toolCall = fakeManaged.activeTurn.toolCalls.get("call-steps-1") as { argsSummary?: string } | undefined;
     assert.equal(toolCall?.argsSummary, "1/3 · 实现兼容");
+
+    // 重复 tool_call_update 携带相同 steps 时不得重复广播 todos.updated / shell.snapshot
+    const todoEventsBefore = events.filter((e) => e.scope === "thread" && e.event.type === "todos.updated").length;
+    const snapshotsBefore = events.filter((e) => e.scope === "all" && e.event.type === "shell.snapshot").length;
+    (manager as unknown as { onNotification: (m: unknown, method: string, params: unknown) => void }).onNotification(
+      fakeManaged,
+      "session/update",
+      {
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call-steps-1",
+          name: "update_steps",
+          status: "completed",
+          rawInput: {
+            steps: [
+              { title: "排查现状", status: "done" },
+              { title: "实现兼容", status: "in_progress" },
+              { title: "运行测试", status: "pending" },
+            ],
+          },
+        },
+      },
+    );
+    const todoEventsAfter = events.filter((e) => e.scope === "thread" && e.event.type === "todos.updated").length;
+    const snapshotsAfter = events.filter((e) => e.scope === "all" && e.event.type === "shell.snapshot").length;
+    assert.equal(todoEventsAfter, todoEventsBefore);
+    assert.equal(snapshotsAfter, snapshotsBefore);
+
+    // 含 skipped / failed 的 steps 应在 todoSummary 中如实计数，并支持从空 tool_call 后续补全 argsSummary
+    (manager as unknown as { onNotification: (m: unknown, method: string, params: unknown) => void }).onNotification(
+      fakeManaged,
+      "session/update",
+      {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-steps-2",
+          name: "update_steps",
+          status: "pending",
+        },
+      },
+    );
+    (manager as unknown as { onNotification: (m: unknown, method: string, params: unknown) => void }).onNotification(
+      fakeManaged,
+      "session/update",
+      {
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call-steps-2",
+          name: "update_steps",
+          status: "completed",
+          rawInput: {
+            steps: [
+              { title: "步骤1", status: "done" },
+              { title: "步骤2", status: "skipped" },
+              { title: "步骤3", status: "failed" },
+            ],
+          },
+        },
+      },
+    );
+    const summary2 = db.getThreadSummary(thread.id)?.todoSummary;
+    assert.deepEqual(summary2, {
+      total: 3,
+      completed: 1,
+      skipped: 1,
+      failed: 1,
+      activeSubject: null,
+    });
+    const toolCall2 = fakeManaged.activeTurn.toolCalls.get("call-steps-2") as { argsSummary?: string } | undefined;
+    assert.equal(toolCall2?.argsSummary, "2/3 · 1 项失败 · 步骤3");
   } finally {
     cleanup();
   }

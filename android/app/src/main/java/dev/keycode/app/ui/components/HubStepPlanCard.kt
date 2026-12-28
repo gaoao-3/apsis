@@ -230,6 +230,8 @@ fun computeHubStepPlanUiState(
                 status = when (t.status) {
                     "in_progress" -> "in_progress"
                     "completed" -> "done"
+                    "skipped" -> "skipped"
+                    "failed" -> "failed"
                     else -> "pending"
                 },
                 isRunning = lastTurn.isStreaming && t.status == "in_progress",

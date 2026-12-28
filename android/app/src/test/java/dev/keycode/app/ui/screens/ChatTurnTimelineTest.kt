@@ -306,4 +306,54 @@ class ChatTurnTimelineTest {
         )
         assertEquals(setOf("t2"), unseen)
     }
+
+    @Test
+    fun `parses update_steps and todo tool call payloads and summarizes semantically`() {
+        assertEquals(true, isTodoToolName("update_steps"))
+        assertEquals(true, isTodoToolName("default_api:update_steps"))
+        assertEquals(true, isTodoToolName("TodoWrite"))
+        assertEquals(false, isTodoToolName("read_file"))
+
+        val parsedAgy = parseToolCallTodoItems(
+            toolName = "update_steps",
+            argsJson = """{"steps":[{"title":"排查现状","status":"done"},{"title":"优化组件","status":"in_progress"},{"title":"跳过项","status":"skipped"},{"title":"失败项","status":"failed"}]}""",
+        )
+        assertEquals(4, parsedAgy.size)
+        assertEquals("completed", parsedAgy[0].status)
+        assertEquals("in_progress", parsedAgy[1].status)
+        assertEquals("skipped", parsedAgy[2].status)
+        assertEquals("failed", parsedAgy[3].status)
+
+        val parsedClaude = parseToolCallTodoItems(
+            toolName = "TodoWrite",
+            argsJson = """{"todos":[{"content":"写代码","status":"in_progress"},{"content":"跑测试","status":"pending"}]}""",
+        )
+        assertEquals(2, parsedClaude.size)
+        assertEquals("写代码", parsedClaude[0].subject)
+
+        assertEquals(emptyList<dev.keycode.app.data.TodoItem>(), parseToolCallTodoItems("update_steps", "not-json"))
+
+        val todoTc = ToolCallRecord("s1", "update_steps", argsSummary = "1/4 · 优化组件", status = "completed")
+        val step = ExecutionStepNode("st", 1, null, null, listOf(todoTc))
+        assertEquals(
+            "更新步骤",
+            buildSemanticActivitySummary(
+                steps = listOf(step),
+                thinkingCount = 0,
+                failedCount = 0,
+                isActive = false,
+                activeTool = null,
+            ),
+        )
+        assertEquals(
+            "正在更新步骤 1/4 · 优化组件",
+            buildSemanticActivitySummary(
+                steps = listOf(step),
+                thinkingCount = 0,
+                failedCount = 0,
+                isActive = true,
+                activeTool = todoTc.copy(status = "running"),
+            ),
+        )
+    }
 }

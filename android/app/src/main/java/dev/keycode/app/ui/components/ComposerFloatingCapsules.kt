@@ -368,29 +368,41 @@ fun ComposerFloatingCapsulesRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showTodos) {
-            val done = todos.count { it.status == "completed" }
-            val allDone = done >= todos.size
-            val active = todos.firstOrNull { it.status == "in_progress" }
+            val summary = summarizeTodoList(todos)
+            val active = summary.activeItem
             val label =
                 when {
-                    allDone -> "Todo $done/${todos.size} 已完成"
-                    active != null -> "Todo $done/${todos.size} · ${active.activeForm.ifBlank { active.subject }}"
-                    else -> "Todo $done/${todos.size}"
+                    summary.hasFailed -> "Todo ${summary.resolved}/${summary.total} · ${summary.failed} 失败"
+                    summary.isAllResolved && summary.skipped > 0 -> "Todo ${summary.resolved}/${summary.total} · ${summary.skipped} 跳过"
+                    summary.isAllResolved -> "Todo ${summary.resolved}/${summary.total} 已完成"
+                    active != null -> "Todo ${summary.resolved}/${summary.total} · ${active.activeForm.ifBlank { active.subject }}"
+                    else -> "Todo ${summary.resolved}/${summary.total}"
+                }
+            val pillAccent =
+                when {
+                    summary.hasFailed -> palette.danger
+                    summary.isAllResolved -> palette.success
+                    else -> palette.accent
                 }
             FloatingCapsulePill(
                 text = label,
-                accent = if (allDone) palette.success else palette.accent,
+                accent = pillAccent,
                 selected = expandedDrawer == ExpandedCapsuleDrawer.TODO,
                 leading = {
-                    if (allDone) {
-                        Icon(
+                    when {
+                        summary.hasFailed -> Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = palette.danger,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        summary.isAllResolved -> Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = palette.success,
                             modifier = Modifier.size(14.dp),
                         )
-                    } else {
-                        KcIcon(
+                        else -> KcIcon(
                             resId = R.drawable.ic_tree_todo,
                             size = 14.5.dp,
                             tint = palette.accent,

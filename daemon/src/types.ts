@@ -150,7 +150,7 @@ export interface TodoItem {
   readonly subject: string;
   readonly description: string;
   readonly activeForm: string;
-  readonly status: "pending" | "in_progress" | "completed";
+  readonly status: "pending" | "in_progress" | "completed" | "skipped" | "failed";
 }
 
 export interface PendingUiFormOption {
@@ -283,6 +283,8 @@ export interface ThreadSummary {
   readonly todoSummary: {
     readonly total: number;
     readonly completed: number;
+    readonly skipped?: number;
+    readonly failed?: number;
     readonly activeSubject: string | null;
   };
   readonly contextPercent: number;

@@ -52,6 +52,7 @@ private val TOOL_DISPLAY_NAMES: Map<String, String> =
         // 任务与交互
         "todo" to "更新待办",
         "write_todo" to "更新待办",
+        "todowrite" to "更新待办",
         "ask_question" to "向你提问",
         "ask_user_question" to "向你提问",
         "define_subagent" to "定义子代理",
@@ -62,6 +63,7 @@ private val TOOL_DISPLAY_NAMES: Map<String, String> =
         "run_workflow" to "编排工作流",
         "manage_task" to "管理后台任务",
         "update_steps" to "更新任务计划",
+        "manage_steps" to "更新任务计划",
         "update_focus" to "更新任务焦点",
         // 其它
         "generic" to "工具",

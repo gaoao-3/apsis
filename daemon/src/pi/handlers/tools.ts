@@ -78,13 +78,16 @@ export function handleToolEnd(
   if (toolName === "todo") {
     const threadId = managed.threadId;
     const argsObj = turn.toolArgsRaw.get(toolCallId) ?? {};
-    const nextTodos = applyTodoToolCall(rt.db.getTodos(threadId), argsObj, resultText);
-    rt.db.setTodos(threadId, nextTodos);
-    rt.bus.broadcastThread(threadId, {
-      type: "todos.updated",
-      payload: { threadId, todos: nextTodos },
-    });
-    rt.broadcastShellSnapshot();
+    const prevTodos = rt.db.getTodos(threadId);
+    const nextTodos = applyTodoToolCall(prevTodos, argsObj, resultText);
+    if (JSON.stringify(prevTodos) !== JSON.stringify(nextTodos)) {
+      rt.db.setTodos(threadId, nextTodos);
+      rt.bus.broadcastThread(threadId, {
+        type: "todos.updated",
+        payload: { threadId, todos: nextTodos },
+      });
+      rt.broadcastShellSnapshot();
+    }
   }
 
   // 工具执行完毕后立即锚定下一次 LLM 请求开始时刻，防止无 turn_start 事件时丢失首字延迟。

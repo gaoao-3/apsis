@@ -3802,7 +3802,7 @@ private fun DrawerThreadRow(
                 ThreadRowMetaLine(
                     branch = thread.branch,
                     worktreePath = thread.worktreePath,
-                    todoCompleted = thread.todoSummary.completed,
+                    todoCompleted = thread.todoSummary.resolved,
                     todoTotal = thread.todoSummary.total,
                     contextPercent = thread.contextPercent,
                     isArchived = isArchived,

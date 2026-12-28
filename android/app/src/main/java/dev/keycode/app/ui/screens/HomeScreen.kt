@@ -1348,7 +1348,13 @@ private fun EditorialThreadRow(
                         add(b to (thread.worktreePath != null))
                     }
                     if (thread.todoSummary.total > 0) {
-                        add("待办 ${thread.todoSummary.completed}/${thread.todoSummary.total}" to false)
+                        val s = thread.todoSummary
+                        val todoLabel = when {
+                            s.failed > 0 -> "待办 ${s.resolved}/${s.total} · ${s.failed}失败"
+                            s.skipped > 0 && s.isAllResolved -> "待办 ${s.resolved}/${s.total} · ${s.skipped}跳过"
+                            else -> "待办 ${s.resolved}/${s.total}"
+                        }
+                        add(todoLabel to false)
                     }
                     if (thread.contextPercent > 0) {
                         val ctxText = dev.keycode.app.ui.components.formatCompactContextPercent(1, thread.contextPercent)

@@ -1249,6 +1249,8 @@ export class KeyCodeDatabase {
     const todos = this.getTodos(row.id);
     const activeTodo = todos.find((t) => t.status === "in_progress") ?? null;
     const completedTodos = todos.filter((t) => t.status === "completed").length;
+    const skippedTodos = todos.filter((t) => t.status === "skipped").length;
+    const failedTodos = todos.filter((t) => t.status === "failed").length;
     const pendingRequest = this.getLatestPendingRequest(row.id);
 
     let contextPercent = 0;
@@ -1309,6 +1311,8 @@ export class KeyCodeDatabase {
       todoSummary: {
         total: todos.length,
         completed: completedTodos,
+        skipped: skippedTodos,
+        failed: failedTodos,
         activeSubject: activeTodo?.activeForm || activeTodo?.subject || null,
       },
       contextPercent,

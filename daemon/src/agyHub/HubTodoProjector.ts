@@ -120,8 +120,10 @@ export function extractTodosFromStep(step: HubStep): HubRawStepItem[] | undefine
 }
 
 function toApsisStatus(s: HubRawStepItem["status"]): TodoItem["status"] {
-  if (s === "done" || s === "skipped") return "completed";
+  if (s === "done") return "completed";
   if (s === "in_progress") return "in_progress";
+  if (s === "skipped") return "skipped";
+  if (s === "failed") return "failed";
   return "pending";
 }
 
@@ -140,7 +142,7 @@ export function projectHubTodosFromSteps(sorted: ReadonlyArray<{ index: number; 
   return last.map((it, idx) => ({
     id: idx + 1,
     subject: it.title,
-    description: it.status === "failed" ? "执行失败" : it.status === "skipped" ? "已跳过" : "",
+    description: "",
     activeForm: it.title,
     status: toApsisStatus(it.status),
   }));
@@ -149,13 +151,22 @@ export function projectHubTodosFromSteps(sorted: ReadonlyArray<{ index: number; 
 export function summarizeHubSteps(items: readonly { title?: string; subject?: string; status: string }[]): string {
   if (items.length === 0) return "清空步骤列表";
   const doneCount = items.filter((s) => s.status === "done" || s.status === "completed").length;
+  const skippedCount = items.filter((s) => s.status === "skipped").length;
+  const failedCount = items.filter((s) => s.status === "failed").length;
+  const resolvedCount = doneCount + skippedCount;
   const active = items.find((s) => s.status === "in_progress");
   const labelOf = (s: { title?: string; subject?: string }): string => (s.title ?? s.subject ?? "");
   if (active) {
-    return `${doneCount}/${items.length} · ${labelOf(active)}`.slice(0, 160);
+    return `${resolvedCount}/${items.length} · ${labelOf(active)}`.slice(0, 160);
   }
-  if (doneCount === items.length) {
-    return `${doneCount}/${items.length} 全部完成`;
+  if (failedCount > 0) {
+    const failed = items.find((s) => s.status === "failed");
+    return `${resolvedCount}/${items.length} · ${failedCount} 项失败${failed ? ` · ${labelOf(failed)}` : ""}`.slice(0, 160);
+  }
+  if (resolvedCount === items.length) {
+    return skippedCount > 0
+      ? `${doneCount}/${items.length} 已结束 · ${skippedCount} 跳过`
+      : `${doneCount}/${items.length} 全部完成`;
   }
   return `共 ${items.length} 步 · ${labelOf(items[0]!)}`.slice(0, 160);
 }

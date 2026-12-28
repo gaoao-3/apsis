@@ -4984,17 +4984,19 @@ export class AgySessionManager {
     }
 
     if (kind === "plan" && turn) {
-      // ACP 的 plan 条目直接映射成 Todo 卡片。
-      const entries = (update.entries as readonly { content?: string; status?: string }[]) ?? [];
+      // ACP 的 plan 条目直接映射成 Todo 卡片，保留原生 5 态语义。
+      const entries = (update.entries as readonly { content?: string; status?: string; description?: string }[]) ?? [];
       if (entries.length > 0) {
         const todos: TodoItem[] = entries.map((entry, index) => ({
           id: index + 1,
-          subject: entry.content ?? "",
-          description: entry.status === "failed" ? "执行失败" : entry.status === "skipped" ? "已跳过" : "",
-          activeForm: entry.content ?? "",
+          subject: (entry.content ?? "").trim(),
+          description: typeof entry.description === "string" ? entry.description.trim() : "",
+          activeForm: (entry.content ?? "").trim(),
           status: planStatus(entry.status),
-        }));
-        this.applyAgyTodos(managed.threadId, todos);
+        })).filter((item) => item.subject.length > 0);
+        if (todos.length > 0) {
+          this.applyAgyTodos(managed.threadId, todos);
+        }
       }
     }
   }
@@ -5731,6 +5733,13 @@ export class AgySessionManager {
     if (isAgyStepsToolName(toolName)) {
       const stepsTodos = extractAgyStepsTodos(call.rawInput);
       if (stepsTodos !== null) {
+        const curCall = turn.toolCalls.get(toolCallId);
+        if (curCall && (!curCall.argsSummary || curCall.argsSummary === "{}")) {
+          turn.toolCalls.set(toolCallId, {
+            ...curCall,
+            argsSummary: summarizeStepsArgs(stepsTodos),
+          });
+        }
         this.applyAgyTodos(managed.threadId, stepsTodos);
       }
     }
@@ -5769,6 +5778,10 @@ export class AgySessionManager {
   }
 
   private applyAgyTodos(threadId: string, todos: readonly TodoItem[]): void {
+    const prev = this.db.getTodos(threadId);
+    if (JSON.stringify(prev) === JSON.stringify(todos)) {
+      return;
+    }
     this.db.setTodos(threadId, todos);
     this.bus.broadcastThread(threadId, {
       type: "todos.updated",
@@ -6072,10 +6085,12 @@ function boundToolText(text: string | null, limit = TOOL_TEXT_LIMIT): string | n
   return boundAgyToolText(text, limit);
 }
 
-function planStatus(value: string | undefined): "pending" | "in_progress" | "completed" {
+function planStatus(value: string | undefined): TodoItem["status"] {
   const norm = value?.trim().toLowerCase();
-  if (norm === "completed" || norm === "done" || norm === "skipped") return "completed";
+  if (norm === "completed" || norm === "done") return "completed";
   if (norm === "in_progress" || norm === "running") return "in_progress";
+  if (norm === "skipped" || norm === "skip") return "skipped";
+  if (norm === "failed" || norm === "error") return "failed";
   return "pending";
 }
 
@@ -6104,13 +6119,12 @@ export function extractAgyStepsTodos(rawInput: unknown): TodoItem[] | null {
     const subject = rawTitle.trim();
     if (!subject) continue;
     const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : undefined;
-    const description =
-      rawStatus === "failed" ? "执行失败" : rawStatus === "skipped" ? "已跳过" : "";
+    const description = typeof item.description === "string" ? item.description.trim() : "";
     todos.push({
       id: todos.length + 1,
       subject,
       description,
-      activeForm: subject,
+      activeForm: typeof item.activeForm === "string" && item.activeForm.trim() ? item.activeForm.trim() : subject,
       status: planStatus(rawStatus),
     });
   }
@@ -6120,12 +6134,21 @@ export function extractAgyStepsTodos(rawInput: unknown): TodoItem[] | null {
 function summarizeStepsArgs(steps: readonly TodoItem[]): string {
   if (steps.length === 0) return "清空步骤列表";
   const doneCount = steps.filter((s) => s.status === "completed").length;
+  const skippedCount = steps.filter((s) => s.status === "skipped").length;
+  const failedCount = steps.filter((s) => s.status === "failed").length;
+  const resolvedCount = doneCount + skippedCount;
   const active = steps.find((s) => s.status === "in_progress");
   if (active) {
-    return `${doneCount}/${steps.length} · ${active.subject}`.slice(0, 160);
+    return `${resolvedCount}/${steps.length} · ${active.subject}`.slice(0, 160);
   }
-  if (doneCount === steps.length) {
-    return `${doneCount}/${steps.length} 全部完成`;
+  if (failedCount > 0) {
+    const failed = steps.find((s) => s.status === "failed");
+    return `${resolvedCount}/${steps.length} · ${failedCount} 项失败${failed ? ` · ${failed.subject}` : ""}`.slice(0, 160);
+  }
+  if (resolvedCount === steps.length) {
+    return skippedCount > 0
+      ? `${doneCount}/${steps.length} 已结束 · ${skippedCount} 跳过`
+      : `${doneCount}/${steps.length} 全部完成`;
   }
   return `共 ${steps.length} 步 · ${steps[0]!.subject}`.slice(0, 160);
 }

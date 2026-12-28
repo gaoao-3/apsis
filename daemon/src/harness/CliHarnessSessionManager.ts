@@ -269,9 +269,13 @@ function normalizeClaudeTodos(rawTodos: unknown): TodoItem[] | null {
     const status: TodoItem["status"] =
       rawStatus === "completed" || rawStatus === "done"
         ? "completed"
-        : rawStatus === "in_progress" || rawStatus === "active"
+        : rawStatus === "in_progress" || rawStatus === "active" || rawStatus === "running"
           ? "in_progress"
-          : "pending";
+          : rawStatus === "skipped" || rawStatus === "skip" || rawStatus === "cancelled" || rawStatus === "canceled"
+            ? "skipped"
+            : rawStatus === "failed" || rawStatus === "error"
+              ? "failed"
+              : "pending";
     out.push({
       id: idx + 1,
       subject,
@@ -1047,12 +1051,15 @@ export class CliHarnessSessionManager {
       this.db.updateThread(run.threadId, { harnessSessionId: run.acc.sessionId });
     }
     if (res.todosUpdated && run.acc.todos) {
-      this.db.setTodos(run.threadId, run.acc.todos);
-      this.bus.broadcastThread(run.threadId, {
-        type: "todos.updated",
-        payload: { threadId: run.threadId, todos: run.acc.todos },
-      });
-      this.broadcastShellSnapshot();
+      const prevTodos = this.db.getTodos(run.threadId);
+      if (JSON.stringify(prevTodos) !== JSON.stringify(run.acc.todos)) {
+        this.db.setTodos(run.threadId, run.acc.todos);
+        this.bus.broadcastThread(run.threadId, {
+          type: "todos.updated",
+          payload: { threadId: run.threadId, todos: run.acc.todos },
+        });
+        this.broadcastShellSnapshot();
+      }
     }
     if (res.changed) {
       this.scheduleStreamFlush(run);

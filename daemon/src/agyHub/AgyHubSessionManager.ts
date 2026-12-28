@@ -33,6 +33,8 @@ import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
 import {
   decodeWorkspaceUri,
   isEphemeralHubSyncPath,
+  isEphemeralWorkflowWorktreePath,
+  isHiddenHubChildConversation,
   resolveProjectMatchForHubCwd,
 } from "./hubSyncFilters.ts";
 import {
@@ -1957,13 +1959,11 @@ export class AgyHubSessionManager {
       return;
     }
 
-    // Cheap sync guard: summaries with explicit subagent hints are never promoted to sidebar threads.
-    const tm = asObj(sumObj.trajectoryMetadata) ?? {};
+    // Cheap sync guard: hidden workflow agents (`hideFromConversationList`, `rootConversationId !== cascadeId`,
+    // `sourceMetadata.tool.conversationId`) and subagents must never be promoted to sidebar threads.
     if (
-      asStr(sumObj.parentConversationId) ||
-      asObj(sumObj.subagentSpec) ||
-      asStr(tm.parentConversationId) ||
-      asStr(sumObj.source)?.includes("SUBAGENT")
+      isHiddenHubChildConversation(cascadeId, sumObj) ||
+      isEphemeralWorkflowWorktreePath(rawCwd)
     ) {
       return;
     }
@@ -1980,8 +1980,8 @@ export class AgyHubSessionManager {
     }
 
     // Verify via local metadata (<5ms) before promoting an unknown cascade to a sidebar thread:
-    // Hub spawns asynchronous subagent conversations that share summaries stream; keep them inside
-    // the parent's subagent tree instead of creating standalone sidebar conversations.
+    // Hub spawns asynchronous subagent and `run_workflow` conversations that share the summaries
+    // stream; keep them hidden instead of creating standalone sidebar conversations.
     if (!this.pendingSummaryVerify.has(cascadeId)) {
       this.pendingSummaryVerify.add(cascadeId);
       void this.client.getConversationMetadata(cascadeId)
@@ -1989,8 +1989,7 @@ export class AgyHubSessionManager {
           const meta = asObj(metaRes.metadata) ?? {};
           const metaAnnotations = asObj(meta.annotations) ?? {};
           if (
-            asStr(meta.parentConversationId) ||
-            asObj(meta.subagentSpec) ||
+            isHiddenHubChildConversation(cascadeId, meta) ||
             metaAnnotations.archived === true ||
             this.db.isHubCascadeIgnored(cascadeId)
           ) {
@@ -2003,6 +2002,9 @@ export class AgyHubSessionManager {
             asStr(meta.workspaceFolderAbsoluteUri) ??
             asStr(meta.workspaceUri);
           const effectiveRawCwd = rawCwd ?? decodeWorkspaceUri(metaFolderUri);
+          if (isEphemeralWorkflowWorktreePath(effectiveRawCwd)) {
+            return;
+          }
           const projectMatch = effectiveRawCwd
             ? resolveProjectMatchForHubCwd(this.db.listProjects(), effectiveRawCwd)
             : { projectId: null, worktreePath: null };

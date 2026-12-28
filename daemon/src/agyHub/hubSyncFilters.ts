@@ -78,6 +78,76 @@ export function isEphemeralHubSyncPath(
 }
 
 /**
+ * Returns true if `rawPath` is an Antigravity ephemeral `run_workflow` worktree path
+ * (e.g. `~/.gemini/antigravity-cli/worktrees/<convId>/workflow-self-<hash>`).
+ * Unlike user worktrees, these are destroyed when the workflow agent exits and must
+ * never be promoted to standalone sidebar threads even if their linked `.git` points
+ * to a registered project.
+ */
+export function isEphemeralWorkflowWorktreePath(rawPath: string | null | undefined): boolean {
+  const decoded = decodeWorkspaceUri(rawPath);
+  if (!decoded) return false;
+  const posix = decoded.replace(/\\/g, "/");
+  return /\/\.gemini\/antigravity(?:-cli|-ide)?\/worktrees\/[^/]+\/workflow-[^/]+(?:\/|$)/i.test(posix);
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function asNonEmptyStr(v: unknown): string | null {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+
+/**
+ * Returns true if a Hub conversation summary or `GetConversationMetadata` payload
+ * represents a hidden child conversation (such as a `run_workflow` agent or subagent)
+ * that Antigravity hides from the conversation list and Apsis must NOT promote into a
+ * standalone sidebar thread.
+ */
+export function isHiddenHubChildConversation(
+  cascadeId: string,
+  payload: unknown,
+): boolean {
+  const obj = asRecord(payload);
+  if (!obj) return false;
+
+  const tm = asRecord(obj.trajectoryMetadata);
+  const sources = tm ? [obj, tm] : [obj];
+  const normCascade = cascadeId.trim().toLowerCase();
+
+  for (const src of sources) {
+    if (asNonEmptyStr(src.parentConversationId)) return true;
+    if (asRecord(src.subagentSpec)) return true;
+    if (src.hideFromConversationList === true) return true;
+
+    const sourceStr = asNonEmptyStr(src.source)?.toUpperCase();
+    if (sourceStr && (sourceStr.includes("SUBAGENT") || sourceStr.includes("WORKFLOW"))) {
+      return true;
+    }
+
+    const rootCid = asNonEmptyStr(src.rootConversationId);
+    if (rootCid && normCascade && rootCid.toLowerCase() !== normCascade) {
+      return true;
+    }
+
+    const sm = asRecord(src.sourceMetadata);
+    if (sm) {
+      if (sm.hideFromConversationList === true) return true;
+      const toolMeta = asRecord(sm.tool);
+      const toolParentCid = asNonEmptyStr(toolMeta?.conversationId);
+      if (toolParentCid && normCascade && toolParentCid.toLowerCase() !== normCascade) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * If `cwd` is inside a linked git worktree (where `.git` is a regular file containing
  * `gitdir: /path/to/main/.git/worktrees/<name>`), return the main repository root directory.
  * Returns null for normal repos or non-git directories.

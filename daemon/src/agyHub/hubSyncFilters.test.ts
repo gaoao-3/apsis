@@ -17,6 +17,8 @@ import { AgyHubSessionManager } from "./AgyHubSessionManager.ts";
 import {
   decodeWorkspaceUri,
   isEphemeralHubSyncPath,
+  isEphemeralWorkflowWorktreePath,
+  isHiddenHubChildConversation,
   resolveGitMainRepoFromWorktree,
   resolveProjectMatchForHubCwd,
 } from "./hubSyncFilters.ts";
@@ -248,4 +250,111 @@ test("explicit importHubSession unignores a previously ignored cascade and attac
   assert.equal(db.isHubCascadeIgnored("cascade-manual-import"), false);
   assert.equal(imported.thread.projectId, proj.id);
   assert.equal(imported.thread.title, "找回的会话");
+});
+
+test("isHiddenHubChildConversation and summary auto-sync skip run_workflow hidden agents and workflow worktrees", async (t) => {
+  assert.equal(
+    isEphemeralWorkflowWorktreePath(
+      "file:///home/hina/.gemini/antigravity-cli/worktrees/dd65e6f3-6571-47d7-82c0-565a30649394/workflow-self-bd1a1f86",
+    ),
+    true,
+  );
+  assert.equal(
+    isEphemeralWorkflowWorktreePath("file:///home/hina/.keycode/worktrees/keycode-4556fb2f"),
+    false,
+  );
+
+  // Real top-level conversation: rootConversationId equals its own cascadeId -> NOT hidden.
+  assert.equal(
+    isHiddenHubChildConversation("dd65e6f3-6571-47d7-82c0-565a30649394", {
+      trajectoryMetadata: {
+        rootConversationId: "dd65e6f3-6571-47d7-82c0-565a30649394",
+      },
+    }),
+    false,
+  );
+
+  // Real `run_workflow` child agent (inherit workspace): hideFromConversationList + rootConversationId != cascadeId -> hidden!
+  assert.equal(
+    isHiddenHubChildConversation("1b211852-1b02-4d5d-922d-c8c9928690d9", {
+      trajectoryMetadata: {
+        rootConversationId: "dd65e6f3-6571-47d7-82c0-565a30649394",
+        sourceMetadata: {
+          hideFromConversationList: true,
+          tool: { conversationId: "dd65e6f3-6571-47d7-82c0-565a30649394", toolCall: { name: "run_workflow" } },
+        },
+      },
+    }),
+    true,
+  );
+
+  const { db } = makeTempDb(t);
+  const bus = makeStubBus();
+  const projDir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-wf-filter-proj-"));
+  t.after(() => fs.rmSync(projDir, { recursive: true, force: true }));
+  const proj = db.upsertProject({ name: "keycode", rootPath: projDir });
+
+  const mgr = new AgyHubSessionManager(db, bus, undefined, {
+    client: makeMockHubClient({
+      "wf-meta-only-hidden": {
+        rootConversationId: "parent-root-1",
+        sourceMetadata: { hideFromConversationList: true },
+        workspaces: [{ workspaceFolderAbsoluteUri: `file://${projDir}` }],
+      },
+      "real-top-level": {
+        rootConversationId: "real-top-level",
+        annotations: { title: "真实主会话" },
+        workspaces: [{ workspaceFolderAbsoluteUri: `file://${projDir}` }],
+      },
+    }),
+    enableSummarySync: false,
+  });
+  t.after(() => mgr.shutdown());
+
+  mgr.applySummariesFrameForTest({
+    updates: {
+      // 1. Workflow child detected immediately via summary trajectoryMetadata
+      "wf-summary-hidden": {
+        status: "CASCADE_RUN_STATUS_IDLE",
+        workspaces: [{ workspaceFolderAbsoluteUri: `file://${projDir}` }],
+        trajectoryMetadata: {
+          rootConversationId: "parent-root-1",
+          sourceMetadata: { hideFromConversationList: true },
+        },
+      },
+      // 2. Workflow child whose summary omitted trajectoryMetadata, caught via GetConversationMetadata
+      "wf-meta-only-hidden": {
+        status: "CASCADE_RUN_STATUS_IDLE",
+        workspaces: [{ workspaceFolderAbsoluteUri: `file://${projDir}` }],
+      },
+      // 3. Workflow share worktree path even without metadata
+      "wf-share-path-only": {
+        status: "CASCADE_RUN_STATUS_IDLE",
+        workspaces: [
+          {
+            workspaceFolderAbsoluteUri:
+              "file:///home/hina/.gemini/antigravity-cli/worktrees/dd65e6f3/workflow-self-abc123",
+          },
+        ],
+      },
+      // 4. Legitimate top-level conversation -> MUST sync cleanly
+      "real-top-level": {
+        status: "CASCADE_RUN_STATUS_IDLE",
+        annotations: { title: "真实主会话" },
+        workspaces: [{ workspaceFolderAbsoluteUri: `file://${projDir}` }],
+        trajectoryMetadata: { rootConversationId: "real-top-level" },
+      },
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 60));
+
+  const all = db.listThreadSummaries(true);
+  assert.equal(all.some((x) => x.agySessionId === "wf-summary-hidden"), false);
+  assert.equal(all.some((x) => x.agySessionId === "wf-meta-only-hidden"), false);
+  assert.equal(all.some((x) => x.agySessionId === "wf-share-path-only"), false);
+  const kept = all.find((x) => x.agySessionId === "real-top-level");
+  assert.ok(kept, "legitimate top-level conversation must still sync");
+  assert.equal(kept!.projectId, proj.id);
+  assert.equal(kept!.title, "真实主会话");
 });

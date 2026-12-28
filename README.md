@@ -51,8 +51,8 @@
     <td width="50%" valign="top">
       <h3>🧠 多引擎编排与高密度会话体验</h3>
       <ul>
-        <li><strong>四引擎统一调度</strong>：原生支持 <code>pi</code>、<code>agy</code>（Antigravity ACP / Hub）、<code>claude</code> 与 <code>codex</code>，同会话跨引擎/切模型自动生成无刷屏灰字交接提示并注入上下文摘要。</li>
-        <li><strong>T3 风格收件箱与线程行</strong>：统一右侧状态槽（审批 / 输入 / 运行计时 / 未读完成）、状态过滤胶囊、项目自动 Favicon / 头像徽标、左右滑归档与置顶、行密度自定义。</li>
+        <li><strong>四引擎统一调度</strong>：原生支持 <code>pi</code>、<code>agy</code>（Antigravity ACP / Hub，含多账号账号池与抽屉快捷切换）、<code>claude</code> 与 <code>codex</code>，同会话跨引擎/切模型自动生成无刷屏灰字交接提示并注入上下文摘要。</li>
+        <li><strong>T3 风格收件箱与原生五态步骤清单</strong>：统一右侧状态槽（审批 / 输入 / 运行计时 / 未读完成）、状态过滤胶囊、项目 Favicon / 头像徽标、行密度自定义；支持 <code>pending / in_progress / completed / skipped / failed</code> 五态有序待办卡、分段进度条与执行树步骤快照。</li>
         <li><strong>流式协作与防丢失</strong>：运行中 <strong>Queue（排队）/ Steer（中途插话）</strong> 切换、队列内联编辑、持久化会话草稿、会话内搜消息、<strong>关键回复书签收藏与一键回跳</strong>。</li>
         <li><strong>自动化兜底</strong>：线程 Snooze 定时唤醒、触发 429 限流冷却自动续跑、回合看门狗与 3 页签用量复盘看板。</li>
       </ul>
@@ -82,8 +82,8 @@
       <ul>
         <li><strong>免 VPN 槽内置 Tailscale</strong>：集成 Go <code>tsnetbridge</code> 在 App 内直连 tailnet 并优选最快宿主机链路，支持多宿主机 1 秒切换与端口反代预览。</li>
         <li><strong>语音与系统级触达</strong>：支持 <code>sherpa-onnx</code> 端侧离线语音识别、Whisper API 与全双工语音通话；支持流体云实况胶囊、FCM 后台推送审批与桌面 LCD 小组件。</li>
-        <li><strong>液态玻璃与 Theme Workshop</strong>：内置 8 套主题与自定义调色，支持液态玻璃浮层、本地/在线主题包与图种卡一键导入，配合 120Hz 动态帧率与 ADPF 调度。</li>
-        <li><strong>富文本与互动 Artifacts</strong>：离线渲染 Markdown、KaTeX 公式、Mermaid/SVG 图表、带 Motion Kit 的互动 HTML 页面产物与分段选区复制。</li>
+        <li><strong>液态玻璃与交互主题引擎 v2</strong>：内置 8 套主题与自定义调色，支持共享视差底布、双层玻璃涟漪触控反馈、本地/在线主题包与图种卡一键导入，配合 120Hz 动态帧率与 ADPF 调度。</li>
+        <li><strong>富文本与互动 Artifacts</strong>：离线渲染 Markdown、KaTeX 公式、Mermaid/SVG 图表、带 Motion Kit 的互动 HTML 页面产物、独立图片自动转可缩放 Artifact 预览器与分段选区复制。</li>
       </ul>
     </td>
   </tr>

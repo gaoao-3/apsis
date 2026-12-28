@@ -1,3 +1,6 @@
 # gomobile 产物不入库（15MB/ABI），用 README 里的命令重建
 *.aar
 *.so
+# 本地 `go build` 编译出的宿主测试可执行文件不入库
+/tsnetbridge
+/probe

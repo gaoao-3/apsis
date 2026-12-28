@@ -141,6 +141,7 @@ data class ThemePackIconsSpec(
  */
 enum class ThemePackAtmosphereKind(val key: String, val label: String) {
     NONE("NONE", "关闭"),
+    LUMINOUS_RIPPLE("LUMINOUS_RIPPLE", "净光涟漪"),
     SAKURA("SAKURA", "樱瓣微风"),
     GOLD_DUST("GOLD_DUST", "和纸浮金"),
     RAIN("RAIN", "苔庭细雨"),

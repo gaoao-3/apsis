@@ -306,6 +306,7 @@ fun ChatScreen(
     onOpenGitWorktrees: ((String) -> Unit)? = null,
     initialSearchQuery: String? = null,
     onInitialSearchConsumed: () -> Unit = {},
+    useSharedShellBackdrop: Boolean = false,
 ) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -1166,11 +1167,12 @@ fun ChatScreen(
             Modifier
                 .fillMaxSize()
                 .themePackEnvironmentTouchPassThrough(chatEnvController)
-                .background(palette.canvas),
+                .then(if (useSharedShellBackdrop) Modifier else Modifier.background(palette.canvas)),
     ) {
-        // 底层内容区：仅在开启实时玻璃模糊时被 chatBackdrop 捕获，半透明模式跳过额外全屏离屏拷贝。
+        // 底层内容区：仅在开启实时玻璃模糊且未复用共享底布时被 chatBackdrop 捕获，半透明模式跳过额外全屏离屏拷贝。
         val captureChatBackdrop =
-            dev.keycode.app.ui.components.LocalGlassMaterialMode.current !=
+            !useSharedShellBackdrop &&
+                dev.keycode.app.ui.components.LocalGlassMaterialMode.current !=
                 dev.keycode.app.data.GlassMaterialMode.TRANSLUCENT
         Box(
             modifier =
@@ -1179,6 +1181,7 @@ fun ChatScreen(
                     .then(if (captureChatBackdrop) Modifier.layerBackdrop(chatBackdrop) else Modifier)
                     .then(
                         when {
+                            useSharedShellBackdrop -> Modifier
                             chatDslBackdrop != null -> Modifier.dslBackdropCanvas(
                                 spec = chatDslBackdrop,
                                 palette = palette,
@@ -1194,10 +1197,14 @@ fun ChatScreen(
                     )
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            if (showChatWallpaperLayer) {
+            if (!useSharedShellBackdrop && showChatWallpaperLayer) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
                     applyScrim = chatDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
+                )
+            } else if (!useSharedShellBackdrop) {
+                dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
             if (chatDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasChatPackWallpaper) {
@@ -1321,8 +1328,11 @@ fun ChatScreen(
             }
         }
 
-        // 上层玻璃悬浮层：消费 chatBackdrop，实现顶栏、回到底部按钮与输入框的实时模糊折射。
-        CompositionLocalProvider(LocalLiquidBackdrop provides if (captureChatBackdrop) chatBackdrop else null) {
+        // 上层玻璃悬浮层：消费 chatBackdrop（或共享底布 backdrop），实现顶栏、回到底部按钮与输入框的实时模糊折射。
+        val inheritedChatBackdrop = LocalLiquidBackdrop.current
+        CompositionLocalProvider(
+            LocalLiquidBackdrop provides if (useSharedShellBackdrop) inheritedChatBackdrop else if (captureChatBackdrop) chatBackdrop else null,
+        ) {
             val chromeDark = palette.canvas.luminance() < 0.18f
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeVisible) 0.dp else navBarBottomDp

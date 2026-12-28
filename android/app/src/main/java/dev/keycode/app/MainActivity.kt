@@ -356,6 +356,8 @@ class MainActivity : ComponentActivity() {
                 dev.keycode.app.ui.components.LocalGlassMaterialMode provides effectiveGlassMaterial,
                 dev.keycode.app.ui.components.LocalComposerStyle provides effectiveComposerStyle,
                 dev.keycode.app.ui.components.LocalThemePackEnvironment provides themeEnvController,
+                dev.keycode.app.ui.components.LocalThemeEnvironmentLevel provides
+                    dev.keycode.app.ui.theme.ThemePackEnvironmentLevel.fromKey(state.preferences.themePackEnvironmentLevel),
             ) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,

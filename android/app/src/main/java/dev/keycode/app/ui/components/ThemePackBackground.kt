@@ -153,6 +153,7 @@ fun ThemePackWallpaperLayer(
     slot: ThemePackSlot,
     modifier: Modifier = Modifier,
     applyScrim: Boolean = true,
+    includeEnvironmentOverlay: Boolean = true,
 ) {
     val active = LocalActiveThemePack.current ?: return
     val model = active.pack.modelFor(slot, isDark = active.isDark) ?: return
@@ -241,7 +242,7 @@ fun ThemePackWallpaperLayer(
         }
 
         // 120Hz 原生 Canvas 昼夜互动氛围层（仅在主页与聊天页背景启用，置于文字卡片底层保证 100% 可读性）
-        if (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG) {
+        if (includeEnvironmentOverlay && (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG)) {
             ThemePackEnvironmentOverlay(modifier = Modifier.fillMaxSize())
         }
     }

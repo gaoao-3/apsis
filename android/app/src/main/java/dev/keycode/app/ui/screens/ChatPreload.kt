@@ -58,6 +58,7 @@ fun ChatPreloadSkeleton(
     onRetry: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
+    val backdropSoften = if (dev.keycode.app.ui.theme.LocalActiveThemePack.current != null) 0.46f else 1f
     var showSlowHint by remember { mutableStateOf(false) }
     val introAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -112,7 +113,7 @@ fun ChatPreloadSkeleton(
                 radius = 18.dp,
                 color = palette.accent,
                 index = 0,
-                weight = 0.26f,
+                weight = 0.26f * backdropSoften,
                 introState = introState,
                 breatheState = breatheState,
             )
@@ -120,16 +121,16 @@ fun ChatPreloadSkeleton(
 
         // 助手正文 + 工具卡片（左）
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            PreloadLine(0.90f, palette.foreground, 1, 0.30f, introState, breatheState)
-            PreloadLine(0.76f, palette.foreground, 2, 0.30f, introState, breatheState)
-            PreloadLine(0.52f, palette.foreground, 3, 0.27f, introState, breatheState)
+            PreloadLine(0.90f, palette.foreground, 1, 0.30f * backdropSoften, introState, breatheState)
+            PreloadLine(0.76f, palette.foreground, 2, 0.30f * backdropSoften, introState, breatheState)
+            PreloadLine(0.52f, palette.foreground, 3, 0.27f * backdropSoften, introState, breatheState)
             PreloadPill(
                 width = Dp.Unspecified,
                 height = 54.dp,
                 radius = 14.dp,
                 color = palette.foreground,
                 index = 4,
-                weight = 0.22f,
+                weight = 0.22f * backdropSoften,
                 introState = introState,
                 breatheState = breatheState,
             )
@@ -142,7 +143,7 @@ fun ChatPreloadSkeleton(
                 radius = 16.dp,
                 color = palette.accent,
                 index = 5,
-                weight = 0.26f,
+                weight = 0.26f * backdropSoften,
                 introState = introState,
                 breatheState = breatheState,
             )

@@ -177,6 +177,7 @@ import dev.keycode.app.ui.components.buildParsedWebInlinePrompt
 import dev.keycode.app.ui.components.composeMessageWithCitations
 import dev.keycode.app.ui.components.dslSurface
 import dev.keycode.app.ui.components.extractSubagentEntries
+import dev.keycode.app.ui.components.interactiveBubbleFollow
 import dev.keycode.app.ui.components.findMatchingModelDescriptor
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.stripModelThinkingSuffix
@@ -708,6 +709,36 @@ private fun ChatTimelineList(
             ).show()
         }
     }
+    val chatEnvForBubbles = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
+    val chatEnvLevel = dev.keycode.app.ui.components.LocalThemeEnvironmentLevel.current
+    val bubbleFollowEnabled = chatEnvLevel != dev.keycode.app.ui.theme.ThemePackEnvironmentLevel.OFF
+    val bubbleFollowDark = palette.canvas.luminance() < 0.18f
+    val bubbleScrollConnection = dev.keycode.app.ui.components.rememberInteractiveBubbleScrollConnection(
+        controller = chatEnvForBubbles,
+        enabled = bubbleFollowEnabled,
+    )
+    // 若当前主题显式关闭了背景粒子层，仍在有滚动冲量或波纹传播时兜底推进弹簧回正，避免气泡停留在偏移位
+    LaunchedEffect(chatEnvForBubbles, bubbleFollowEnabled) {
+        if (!bubbleFollowEnabled || chatEnvForBubbles == null) return@LaunchedEffect
+        var lastNs = 0L
+        while (true) {
+            val activeDynamics = kotlin.math.abs(chatEnvForBubbles.scrollElasticDp) > 0.03f ||
+                kotlin.math.abs(chatEnvForBubbles.scrollElasticVelDp) > 0.25f ||
+                chatEnvForBubbles.rippleWaveEnvelope > 0.008f
+            if (!activeDynamics) {
+                lastNs = 0L
+                kotlinx.coroutines.delay(90L)
+                continue
+            }
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (now - chatEnvForBubbles.lastDynamicsStepNanos > 28_000_000L) {
+                    val dt = if (lastNs == 0L) 1f / 60f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                    chatEnvForBubbles.stepInteractiveDynamics(dt * 60f, now)
+                }
+                lastNs = now
+            }
+        }
+    }
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
         dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
@@ -739,14 +770,14 @@ private fun ChatTimelineList(
                             val fadeEndPx = when {
                                 isFolioStage || isInsetChatStage -> 20.dp.toPx()
                                 hasCollapsibleCanopy -> (topBarHeightDp + 12.dp).toPx().coerceAtMost(size.height * 0.42f)
-                                else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
+                                else -> (topBarHeightDp + 18.dp).toPx().coerceAtMost(size.height * 0.36f)
                             }
                             val fadeStartPx = when {
                                 isFolioStage || isInsetChatStage -> 4.dp.toPx()
                                 hasCollapsibleCanopy -> (topBarHeightDp - 1.dp).coerceAtLeast(0.dp).toPx()
-                                else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
+                                else -> (topBarHeightDp - 6.dp).coerceAtLeast(0.dp).toPx().coerceAtMost(fadeEndPx * 0.92f)
                             }
-                            val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.85f
+                            val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.94f
                             val stop = if (fadeEndPx > 1f) (fadeStartPx / fadeEndPx).coerceIn(0f, maxStop) else 0f
                             val topFadeBrush = if (fadeEndPx > 1f) {
                                 Brush.verticalGradient(
@@ -777,6 +808,7 @@ private fun ChatTimelineList(
                     },
                 )
                 .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
+                .then(if (bubbleFollowEnabled) Modifier.nestedScroll(bubbleScrollConnection) else Modifier)
                 .overscroll(rememberOverscrollEffect())
                 .pointerInput(Unit) {
                     // 使用 Initial 阶段无侵入监听轻点，确保点在消息正文/SelectionContainer 上也能收起浮层附件抽屉
@@ -923,6 +955,12 @@ private fun ChatTimelineList(
                             onQuoteText = onQuoteText,
                             onDirectQuote = stableOnDirectQuote,
                             onInsertToInput = stableOnInsertToInput,
+                            modifier = Modifier.interactiveBubbleFollow(
+                                accentColor = palette.accent,
+                                isDark = bubbleFollowDark,
+                                isUserBubble = true,
+                                enabled = bubbleFollowEnabled,
+                            ),
                         )
                     }
                     is ChatTimelineItem.SystemMessage -> {
@@ -965,6 +1003,12 @@ private fun ChatTimelineList(
                             onDirectQuote = stableOnDirectQuote,
                             onInsertToInput = stableOnInsertToInput,
                             onForkFromMessage = onForkFromMessage,
+                            modifier = Modifier.interactiveBubbleFollow(
+                                accentColor = palette.accent,
+                                isDark = bubbleFollowDark,
+                                isUserBubble = false,
+                                enabled = bubbleFollowEnabled,
+                            ),
                         )
                     }
                 }

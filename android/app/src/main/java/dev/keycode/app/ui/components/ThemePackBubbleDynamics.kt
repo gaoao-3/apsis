@@ -47,6 +47,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
@@ -56,11 +59,15 @@ import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackAiCardChrome
 import dev.keycode.app.ui.theme.ThemePackBubbleStyle
+import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
 import dev.keycode.app.ui.theme.ThemePackSlot
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * 5 套通用昼夜双模用户气泡修饰符（120Hz 纯 GPU graphicsLayer + drawWithContent，零逐帧分配，零角色硬编码）：
@@ -268,11 +275,18 @@ fun Modifier.livingUserBubble(
             drawContent()
 
             if (isSoftTint) {
-                // 茶系柔色气泡：极轻半透边缘，零厚重描边
+                // 柔色气泡：日间纯净白气泡加一圈极浅柔和青雾微投影托起，夜间极轻半透边缘
+                if (!isDark) {
+                    drawOutline(
+                        outline = outline,
+                        color = accentColor.copy(alpha = 0.08f),
+                        style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round),
+                    )
+                }
                 drawOutline(
                     outline = outline,
-                    color = accentColor.copy(alpha = if (isDark) 0.22f else 0.12f),
-                    style = Stroke(width = 0.6.dp.toPx()),
+                    color = accentColor.copy(alpha = if (isDark) 0.22f else 0.14f),
+                    style = Stroke(width = 0.65.dp.toPx()),
                 )
             } else if (isZen) {
                 // 禅意文档流：左侧圆头渐变墨韵竖线 + 左上角微折角批注引标
@@ -474,7 +488,7 @@ fun Modifier.livingUserBubble(
                 }
             }
 
-            // 5. 点击/发送斜向液态流光扫掠（严格裁切到气泡轮廓内）
+            // 5. 点击/发送斜向液态流光扫掠 + 右上角短促四芒星微闪（严格裁切/贴合轮廓）
             val p = sheenProgress.value
             if (p in -0.34f..1.44f) {
                 val bandW = w * 0.38f
@@ -492,6 +506,189 @@ fun Modifier.livingUserBubble(
                 clipOutlinePath.addOutline(outline)
                 clipPath(clipOutlinePath) {
                     drawRect(brush = sheenBrush)
+                }
+                if (p in 0.40f..1.35f) {
+                    val u = ((p - 0.40f) / 0.95f).coerceIn(0f, 1f)
+                    val glint = sin(u * Math.PI).toFloat().coerceIn(0f, 1f)
+                    if (glint > 0.06f) {
+                        val sx = (bw - 8.dp.toPx()).coerceAtLeast(8.dp.toPx())
+                        val sy = 7.dp.toPx()
+                        val outerR = (5.2.dp.toPx() * (0.4f + 0.6f * glint))
+                        drawCircle(
+                            color = Color.White.copy(alpha = glint * 0.34f),
+                            radius = outerR * 1.45f,
+                            center = Offset(sx, sy),
+                        )
+                        rotate(degrees = u * 38f, pivot = Offset(sx, sy)) {
+                            drawFourPointStar(
+                                cx = sx,
+                                cy = sy,
+                                outerR = outerR,
+                                innerR = outerR * 0.26f,
+                                color = Color.White.copy(alpha = (glint * 0.92f).coerceIn(0f, 0.92f)),
+                                path = ornamentPath,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+}
+
+/**
+ * 供聊天页 LazyColumn 挂载的零侵入滚动弹性冲量监听器：
+ * 仅在 onPostScroll 中读取已消费滚动位移与轻微越界推力，始终返回 Offset.Zero，不干扰原生滚动与跟底。
+ */
+@Composable
+fun rememberInteractiveBubbleScrollConnection(
+    controller: ThemePackEnvironmentController?,
+    enabled: Boolean,
+): NestedScrollConnection {
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    return remember(controller, enabled, density) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (enabled && controller != null) {
+                    val impulse = consumed.y + available.y * 0.45f
+                    if (abs(impulse) >= 0.4f) {
+                        controller.feedScrollImpulse(impulse, density)
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+}
+
+/**
+ * 120Hz 零重组「气泡随动」修饰符（参考 QQ 互动主题气泡随动）：
+ * - 二阶欠阻尼弹簧滚动随动：按气泡在屏幕中的垂直位置施加错峰弹性位移（≤ ±8.2dp）与松手柔韧微过冲回弹；
+ * - 场景涟漪波及微抬 + 双子四芒星微闪：点击背景荡开水波（可达 320dp）经过附近气泡时轻抬呼吸并在边角闪烁双星芒；
+ * - 全程纯 GPU graphicsLayer / drawWithContent，绝不使用 LazyLayoutItemAnimator / animateItem。
+ */
+fun Modifier.interactiveBubbleFollow(
+    accentColor: Color,
+    isDark: Boolean,
+    isUserBubble: Boolean = false,
+    enabled: Boolean = true,
+): Modifier = composed {
+    val env = LocalThemePackEnvironment.current
+    val envLevel = LocalThemeEnvironmentLevel.current
+    if (!enabled || env == null || envLevel == ThemePackEnvironmentLevel.OFF) return@composed this
+
+    val geo = remember { FloatArray(3) { Float.NaN } }
+    val glintPath = remember { Path() }
+    val intensityScale = if (envLevel == ThemePackEnvironmentLevel.VIVID) 1.22f else 0.96f
+
+    fun computeWaveStrength(cx: Float, cy: Float, waveOrigin: Offset, waveRDp: Float, envelope: Float, density: Float): Float {
+        if (envelope <= 0.01f || cx.isNaN() || cy.isNaN()) return 0f
+        val distDp = hypot(cx - waveOrigin.x, cy - waveOrigin.y) / density.coerceAtLeast(1f)
+        if (distDp > 320f) return 0f
+        val delta = (distDp - waveRDp) / 48f
+        val band = exp(-(delta * delta).toDouble()).toFloat()
+        val reach = (1f - distDp / 320f).coerceIn(0f, 1f)
+        return (band * reach * envelope).coerceIn(0f, 1f)
+    }
+
+    this
+        .onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                val pos = coords.positionInRoot()
+                val cx = pos.x + coords.size.width * 0.5f
+                val cy = pos.y + coords.size.height * 0.5f
+                if (geo[0].isNaN() || abs(cx - geo[0]) >= 2f || abs(cy - geo[1]) >= 2f) {
+                    geo[0] = cx
+                    geo[1] = cy
+                    geo[2] = pos.y
+                }
+            }
+        }
+        .graphicsLayer {
+            val elasticDp = env.scrollElasticDp
+            val envWave = env.rippleWaveEnvelope
+            val waveRDp = env.rippleWaveRadiusDp
+            val hasScroll = abs(elasticDp) > 0.03f
+            val waveStrength = if (envWave > 0.01f) {
+                computeWaveStrength(geo[0], geo[1], env.rippleWaveOrigin, waveRDp, envWave, density) * intensityScale
+            } else {
+                0f
+            }
+            if (!hasScroll && waveStrength <= 0.005f) return@graphicsLayer
+
+            var dyPx = 0f
+            var scaleMul = 1f
+            var scaleYExtra = 1f
+            if (hasScroll) {
+                // 按气泡在屏幕垂直带的位置拉出平滑错峰相位，用户气泡额外多一点轻盈弹性
+                val normY = if (geo[1].isNaN()) 0.5f else (geo[1] / (820f * density)).coerceIn(0f, 1f)
+                val edgeWeight = if (elasticDp > 0f) (0.38f + 0.68f * normY) else (0.38f + 0.68f * (1f - normY))
+                val roleWeight = if (isUserBubble) 1.12f else 0.94f
+                val maxLagPx = 7.4.dp.toPx() * intensityScale
+                val lagPx = (elasticDp * density * 0.68f * edgeWeight * roleWeight * intensityScale).coerceIn(-maxLagPx, maxLagPx)
+                dyPx += lagPx
+                scaleYExtra = (1f + abs(lagPx) / maxLagPx.coerceAtLeast(1f) * 0.0095f).coerceAtMost(1.011f)
+            }
+            if (waveStrength > 0.005f) {
+                dyPx -= waveStrength * 3.8.dp.toPx()
+                scaleMul += waveStrength * 0.014f
+            }
+            translationY = dyPx
+            scaleX = scaleMul
+            scaleY = scaleMul * scaleYExtra
+            transformOrigin = if (isUserBubble) TransformOrigin(0.86f, 0.5f) else TransformOrigin(0.14f, 0.5f)
+        }
+        .drawWithContent {
+            drawContent()
+            val envWave = env.rippleWaveEnvelope
+            if (envWave <= 0.02f) return@drawWithContent
+            val waveStrength = computeWaveStrength(geo[0], geo[1], env.rippleWaveOrigin, env.rippleWaveRadiusDp, envWave, density) * intensityScale
+            if (waveStrength > 0.08f && size.width > 24f && size.height > 18f) {
+                val sx = if (isUserBubble) size.width - 10.dp.toPx() else 10.dp.toPx()
+                val sy = 8.dp.toPx().coerceAtMost(size.height * 0.35f)
+                val outerR = 6.2.dp.toPx() * (0.45f + 0.68f * waveStrength)
+                val starAlpha = (waveStrength * 0.94f).coerceIn(0f, 0.94f)
+                drawCircle(
+                    color = accentColor.copy(alpha = starAlpha * 0.32f),
+                    radius = outerR * 1.75f,
+                    center = Offset(sx, sy),
+                )
+                rotate(degrees = (1f - envWave) * 48f, pivot = Offset(sx, sy)) {
+                    if (!isDark) {
+                        drawFourPointStar(
+                            cx = sx,
+                            cy = sy,
+                            outerR = outerR * 1.18f,
+                            innerR = outerR * 0.30f,
+                            color = accentColor.copy(alpha = (starAlpha * 0.78f).coerceIn(0f, 0.78f)),
+                            path = glintPath,
+                        )
+                    }
+                    drawFourPointStar(
+                        cx = sx,
+                        cy = sy,
+                        outerR = outerR,
+                        innerR = outerR * 0.25f,
+                        color = Color.White.copy(alpha = starAlpha),
+                        path = glintPath,
+                    )
+                }
+                // 伴生微星芒（双子闪耀）
+                val subX = if (isUserBubble) sx - 11.dp.toPx() else sx + 11.dp.toPx()
+                val subY = sy + 7.dp.toPx()
+                val subR = outerR * 0.48f
+                rotate(degrees = -(1f - envWave) * 32f, pivot = Offset(subX, subY)) {
+                    drawFourPointStar(
+                        cx = subX,
+                        cy = subY,
+                        outerR = subR,
+                        innerR = subR * 0.28f,
+                        color = if (isDark) Color(0xFFF3FFFD).copy(alpha = starAlpha * 0.85f) else accentColor.copy(alpha = starAlpha * 0.80f),
+                        path = glintPath,
+                    )
                 }
             }
         }

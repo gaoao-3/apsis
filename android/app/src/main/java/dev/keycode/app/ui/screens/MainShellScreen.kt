@@ -635,17 +635,147 @@ fun MainShellScreen(
             )
         },
     ) {
+        val shellActivePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+        val shellDark = palette.canvas.luminance() < 0.18f
+        val shellHomeBgModel = shellActivePack?.pack?.modelFor(
+            dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+            isDark = shellActivePack.isDark,
+        )
+        val shellChatBgModel = shellActivePack?.pack?.modelFor(
+            dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
+            isDark = shellActivePack.isDark,
+        )
+        val shellHomeDslBg = shellActivePack?.effectiveBackdropFor("home")
+        val shellChatDslBg = shellActivePack?.effectiveBackdropFor("chat")
+        val shellSameWallpaper = shellActivePack != null &&
+            shellHomeBgModel != null &&
+            shellHomeBgModel == shellChatBgModel &&
+            shellHomeDslBg?.kind == shellChatDslBg?.kind &&
+            shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP &&
+            shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.MICRO_DOT &&
+            shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.BLUEPRINT_GRID &&
+            shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.SOLID_CANVAS &&
+            !(shellHomeDslBg == null && shellActivePack.layoutTokens.useBentoStudio)
+        val shellBothPlainNoWallpaper = shellActivePack == null ||
+            (shellHomeBgModel == null && shellChatBgModel == null && shellHomeDslBg?.kind == shellChatDslBg?.kind)
+        val useSharedShellBackdrop = shellSameWallpaper || shellBothPlainNoWallpaper
+        val shellSharedBackdrop = rememberLayerBackdrop {
+            drawRect(palette.canvas)
+            drawContent()
+        }
+        val shellParallaxProgress = androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (activeThreadId != null) 1f else 0f,
+            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+            label = "shell-shared-backdrop-parallax",
+        )
+        val shellDrawerParallax = androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (drawerState.targetValue == DrawerValue.Open) 1f else 0f,
+            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+            label = "shell-drawer-backdrop-parallax",
+        )
+        val captureSharedShellBackdrop = useSharedShellBackdrop &&
+            dev.keycode.app.ui.components.LocalGlassMaterialMode.current !=
+            dev.keycode.app.data.GlassMaterialMode.TRANSLUCENT
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.canvas),
         ) {
+            // 自然转场共享底布层：首页与会话共用同一套弥散底布与互动微光层，切页时底布常驻仅轻微视差平移
+            if (useSharedShellBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (captureSharedShellBackdrop) Modifier.layerBackdrop(shellSharedBackdrop) else Modifier)
+                        .then(
+                            when {
+                                shellHomeDslBg != null && !shellSameWallpaper -> Modifier.dslBackdropCanvas(
+                                    spec = shellHomeDslBg,
+                                    palette = palette,
+                                    isDark = shellDark,
+                                )
+                                shellActivePack?.layoutTokens?.useBentoStudio == true && !shellSameWallpaper -> Modifier.bentoMicroDotCanvas(
+                                    canvasColor = palette.canvas,
+                                    dotColor = palette.mutedText.copy(alpha = if (shellDark) 0.14f else 0.12f),
+                                )
+                                shellSameWallpaper -> Modifier
+                                else -> Modifier
+                                    .background(palette.canvas)
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                palette.accent.copy(alpha = if (shellDark) 0.12f else 0.07f),
+                                                Color.Transparent,
+                                            ),
+                                            center = Offset(260f, 80f),
+                                            radius = 980f,
+                                        ),
+                                    )
+                            },
+                        ),
+                ) {
+                    if (shellSameWallpaper) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val shift = shellParallaxProgress.value
+                                    val drawerShift = shellDrawerParallax.value
+                                    scaleX = 1.08f
+                                    scaleY = 1.03f
+                                    translationX = (-shift * 20f + drawerShift * 14f).dp.toPx()
+                                },
+                        ) {
+                            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                                slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+                                applyScrim = shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
+                                includeEnvironmentOverlay = false,
+                            )
+                        }
+                    }
+                    dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            CompositionLocalProvider(
+                LocalLiquidBackdrop provides if (captureSharedShellBackdrop) shellSharedBackdrop else LocalLiquidBackdrop.current,
+            ) {
             val currentTid = activeThreadId
             AnimatedContent(
                 targetState = currentTid != null,
                 transitionSpec = {
                     val enteringChat = targetState
-                    if (enteringChat) {
+                    if (useSharedShellBackdrop) {
+                        // 自然转场：共享底布常驻，仅前景卡片与聊天气泡轻盈横向滑入滑出
+                        if (enteringChat) {
+                            (
+                                slideInHorizontally(
+                                    initialOffsetX = { (it * 0.24f).toInt() },
+                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                                ) + fadeIn(MotionTokens.ContentEnterFadeTween)
+                            ) togetherWith (
+                                slideOutHorizontally(
+                                    targetOffsetX = { -(it * 0.14f).toInt() },
+                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                                ) + fadeOut(MotionTokens.ContentExitFadeTween)
+                            )
+                        } else {
+                            (
+                                slideInHorizontally(
+                                    initialOffsetX = { -(it * 0.14f).toInt() },
+                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                                ) + fadeIn(MotionTokens.ContentEnterFadeTween)
+                            ) togetherWith (
+                                slideOutHorizontally(
+                                    targetOffsetX = { (it * 0.24f).toInt() },
+                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                                ) + fadeOut(MotionTokens.ContentExitFadeTween)
+                            )
+                        }
+                    } else if (enteringChat) {
                         (
                             slideInHorizontally(
                                 initialOffsetX = { (it * 0.16f).toInt() },
@@ -728,6 +858,7 @@ fun MainShellScreen(
                                     pendingInThreadSearch = null
                                 }
                             },
+                            useSharedShellBackdrop = useSharedShellBackdrop,
                         )
                     }
                 } else {
@@ -766,6 +897,7 @@ fun MainShellScreen(
                             onOpenAppearance = { onOpenSettingsSubPage("appearance") },
                             onOpenBrowser = onOpenBrowser,
                             onOpenExternalSessions = { showExternalSessionsSheet = true },
+                            useSharedShellBackdrop = useSharedShellBackdrop,
                         )
                         if (voiceCallUiState.isLive && voiceCallUiState.activeThreadId != null) {
                             dev.keycode.app.ui.components.HubVoiceCallMiniPill(
@@ -789,6 +921,12 @@ fun MainShellScreen(
                     }
                 }
             }
+            }
+
+            // 顶层零侵入触控柔光反馈层：在卡片与气泡之上细腻呈现双层玻璃涟漪与延迟四芒星，平时完全休眠
+            dev.keycode.app.ui.components.ThemePackTapFeedbackOverlay(
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 
@@ -2423,6 +2561,7 @@ private fun GeminiFloatingDrawerContent(
                 }
             }
             }
+
         }
         }
     }
@@ -3098,6 +3237,7 @@ private fun DrawerBottomToolsDock(
                     )
                 }
             }
+
         } else {
         EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
 
@@ -3431,6 +3571,7 @@ private fun DrawerThreadRow(
                     }
                 }
             }
+
         }
         Column(
             modifier = Modifier
@@ -3786,6 +3927,7 @@ private fun SnoozeThreadPickerSheet(
                     )
                 }
             }
+
         }
     }
 }
@@ -3872,6 +4014,7 @@ private fun GeminiWelcomeCanvas(
     onOpenAppearance: () -> Unit = {},
     onOpenBrowser: () -> Unit = {},
     onOpenExternalSessions: () -> Unit = {},
+    useSharedShellBackdrop: Boolean = false,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -4030,10 +4173,10 @@ private fun GeminiWelcomeCanvas(
             .fillMaxSize()
             .themePackEnvironmentTouchPassThrough(homeEnvController)
             .then(
-                if (hasHomePackWallpaper) {
-                    Modifier.background(palette.canvas)
-                } else {
-                    Modifier
+                when {
+                    useSharedShellBackdrop -> Modifier
+                    hasHomePackWallpaper -> Modifier.background(palette.canvas)
+                    else -> Modifier
                         .background(palette.canvas)
                         .background(
                             Brush.radialGradient(
@@ -4121,9 +4264,10 @@ private fun GeminiWelcomeCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (liveWelcomeBackdropReady) Modifier.layerBackdrop(welcomeBackdrop) else Modifier)
+                .then(if (!useSharedShellBackdrop && liveWelcomeBackdropReady) Modifier.layerBackdrop(welcomeBackdrop) else Modifier)
                 .then(
                     when {
+                        useSharedShellBackdrop -> Modifier
                         homeDslBackdrop != null -> Modifier.dslBackdropCanvas(
                             spec = homeDslBackdrop,
                             palette = palette,
@@ -4137,10 +4281,14 @@ private fun GeminiWelcomeCanvas(
                     },
                 ),
         ) {
-        if (showHomeWallpaperLayer) {
+        if (!useSharedShellBackdrop && showHomeWallpaperLayer) {
             dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                 slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
                 applyScrim = homeDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
+            )
+        } else if (!useSharedShellBackdrop) {
+            dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
+                modifier = Modifier.fillMaxSize(),
             )
         }
         if (homeDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasHomePackWallpaper) {
@@ -4277,8 +4425,9 @@ private fun GeminiWelcomeCanvas(
         }
 
         // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks
+        val inheritedWelcomeBackdrop = LocalLiquidBackdrop.current
         CompositionLocalProvider(
-            LocalLiquidBackdrop provides if (liveWelcomeBackdropReady) welcomeBackdrop else null,
+            LocalLiquidBackdrop provides if (useSharedShellBackdrop) inheritedWelcomeBackdrop else if (liveWelcomeBackdropReady) welcomeBackdrop else null,
         ) {
             if (!hasHomePackWallpaper) {
                 TopChromeEdgeMask(

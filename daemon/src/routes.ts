@@ -1423,6 +1423,96 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // ---- Antigravity Hub 多账号切号（Bearer Token 鉴权） ----
+
+  const buildHubAccountsState = () => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return null;
+    return {
+      accounts: mgr.listAccounts(),
+      activeAccount: mgr.getActiveAccount(),
+      pendingLogin: mgr.getPendingLogin(),
+      availableModels: ctx.engines.getHubAvailableModelIds(),
+    };
+  };
+
+  app.get("/api/hub/accounts", (c) => {
+    const state = buildHubAccountsState();
+    if (!state) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    return c.json(state);
+  });
+
+  app.post("/api/hub/accounts/switch", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { account?: string };
+    try {
+      const account = await mgr.switchAccount(body.account ?? "");
+      return c.json({ account, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/hub/accounts/login/start", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string };
+    try {
+      const pendingLogin = await mgr.startAddAccountLogin(body.label ?? null);
+      return c.json({ pendingLogin, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/hub/accounts/login/submit", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { code?: string };
+    try {
+      const account = await mgr.submitAddAccountCode(body.code ?? "");
+      return c.json({ account, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/hub/accounts/login/cancel", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    try {
+      await mgr.cancelAddAccountLogin();
+      return c.json({ ok: true, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/hub/accounts/label", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { account?: string; label?: string | null };
+    try {
+      const account = await mgr.updateAccountLabel(body.account ?? "", body.label ?? null);
+      return c.json({ account, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/hub/accounts/remove", async (c) => {
+    const mgr = ctx.engines.getHubAccountManager();
+    if (!mgr) return c.json({ error: "Hub 多账号管理未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { account?: string };
+    try {
+      const res = await mgr.removeAccount(body.account ?? "");
+      return c.json({ ...res, ...buildHubAccountsState() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
   // ---- Antigravity Hub MCP & 插件 OAuth 远程授权码闭环 + 后台任务 ----
 
   app.post("/api/antigravity/auth/mcp/:serverName/start", async (c) => {

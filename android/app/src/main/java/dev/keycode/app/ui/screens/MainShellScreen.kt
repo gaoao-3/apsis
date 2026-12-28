@@ -1218,6 +1218,18 @@ private fun GeminiFloatingDrawerContent(
     var drawerGlobalHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
     var drawerGlobalLoading by remember { mutableStateOf(false) }
     var importingDrawerHubId by remember { mutableStateOf<String?>(null) }
+    var hubAccountsState by remember { mutableStateOf<dev.keycode.app.data.HubAccountsStateResponse?>(null) }
+    var showHubAccountSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(connectionState) {
+        if (connectionState == ConnectionState.CONNECTED) {
+            val creds = store.currentCreds() ?: return@LaunchedEffect
+            val loaded = runCatching { store.api.fetchHubAccounts(creds) }.getOrNull()
+            if (loaded != null) {
+                hubAccountsState = loaded
+            }
+        }
+    }
 
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
@@ -2319,6 +2331,17 @@ private fun GeminiFloatingDrawerContent(
                     drawerIslandAlpha = drawerIslandAlpha,
                     activeDrawerPack = activeDrawerPack,
                     dark = dark,
+                    activeHubAccount = hubAccountsState?.activeAccount
+                        ?: hubAccountsState?.accounts?.firstOrNull { it.isActive },
+                    hubAccountCount = hubAccountsState?.accounts?.size ?: 0,
+                    onOpenHubAccountSwitcher = {
+                        showHubAccountSheet = true
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            val latest = runCatching { store.api.fetchHubAccounts(creds) }.getOrNull()
+                            if (latest != null) hubAccountsState = latest
+                        }
+                    },
                     onOpenHost = onOpenHost,
                     onOpenExternalSessions = onOpenExternalSessions,
                     onOpenScheduledTasks = onOpenScheduledTasks,
@@ -2327,6 +2350,19 @@ private fun GeminiFloatingDrawerContent(
                     onOpenBrowser = onOpenBrowser,
                     onOpenSettings = onOpenSettings,
                 )
+
+                if (showHubAccountSheet) {
+                    dev.keycode.app.ui.components.HubAccountSwitcherSheet(
+                        store = store,
+                        state = hubAccountsState,
+                        hostname = hostname,
+                        connectionState = connectionState,
+                        latencyMs = latencyMs,
+                        onStateUpdated = { updated -> hubAccountsState = updated },
+                        onOpenHost = onOpenHost,
+                        onDismiss = { showHubAccountSheet = false },
+                    )
+                }
 
                 if (showRowEditorSheet) {
                     ThreadRowCustomizationSheet(
@@ -2746,6 +2782,9 @@ private fun DrawerBottomToolsDock(
     drawerIslandAlpha: Float,
     activeDrawerPack: dev.keycode.app.ui.theme.ActiveThemePackState?,
     dark: Boolean,
+    activeHubAccount: dev.keycode.app.data.HubAccountItemDto? = null,
+    hubAccountCount: Int = 0,
+    onOpenHubAccountSwitcher: () -> Unit = {},
     onOpenHost: () -> Unit,
     onOpenExternalSessions: () -> Unit,
     onOpenScheduledTasks: () -> Unit,
@@ -2844,87 +2883,17 @@ private fun DrawerBottomToolsDock(
                 )
             }
             EditorialHairline()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenHost()
-                        }
-                        .padding(horizontal = 4.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    StatusDot(connColor)
-                    Text(
-                        text = hostname,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = palette.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        text = when {
-                            connectionState == ConnectionState.CONNECTED && latencyMs != null -> "${latencyMs}ms"
-                            connectionState == ConnectionState.CONNECTED -> "在线"
-                            connectionState == ConnectionState.CONNECTING -> "连接中"
-                            else -> "离线"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = palette.mutedText,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .springPress(0.94f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.well)
-                        .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenSettings()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    ThemePackIconOrFallback(
-                        slot = ThemePackIconSlot.SETTINGS,
-                        size = 14.5.dp,
-                        tint = palette.secondaryText,
-                        contentDescription = "设置",
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "设置",
-                            tint = palette.secondaryText,
-                            modifier = Modifier.size(14.5.dp),
-                        )
-                    }
-                    Text(
-                        text = "设置",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                        ),
-                        color = palette.foreground,
-                    )
-                }
-            }
+            dev.keycode.app.ui.components.HubAccountDrawerCard(
+                activeAccount = activeHubAccount,
+                accountCount = hubAccountCount,
+                connectionState = connectionState,
+                hostname = hostname,
+                latencyMs = latencyMs,
+                isSwitching = false,
+                onOpenSwitcher = onOpenHubAccountSwitcher,
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
         return
     }

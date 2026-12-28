@@ -3285,3 +3285,37 @@ data class VcsProvidersResponse(
     val providers: List<VcsProviderStatus> = emptyList(),
     val fetchedAt: String = "",
 )
+
+@Immutable
+@Serializable
+data class HubAccountItemDto(
+    val id: String = "",
+    val email: String = "",
+    val hd: String? = null,
+    val accountType: String = "workspace",
+    val label: String? = null,
+    val addedAt: String = "",
+    val lastUsedAt: String = "",
+    val isActive: Boolean = false,
+    val hasToken: Boolean = true,
+)
+
+@Immutable
+@Serializable
+data class HubPendingLoginDto(
+    val active: Boolean = false,
+    val authUrl: String = "",
+    val label: String? = null,
+    val startedAt: String = "",
+    val expiresAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class HubAccountsStateResponse(
+    val accounts: List<HubAccountItemDto> = emptyList(),
+    val activeAccount: HubAccountItemDto? = null,
+    val pendingLogin: HubPendingLoginDto? = null,
+    val availableModels: List<String> = emptyList(),
+    val account: HubAccountItemDto? = null,
+)

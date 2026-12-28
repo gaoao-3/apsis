@@ -27,6 +27,7 @@ import type {
   TodoItem,
 } from "../types.ts";
 import { HubConnectClient, HubRpcError } from "./HubConnectClient.ts";
+import { HubAccountManager } from "./HubAccountManager.ts";
 import { HubModelTranslator, clampHubThinkingLevel } from "./HubModelTranslator.ts";
 import { HubSubagentRegistry } from "./HubSubagentRegistry.ts";
 import {
@@ -170,6 +171,7 @@ export class AgyHubSessionManager {
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
   private readonly client: HubConnectClient;
+  private readonly accountManager: HubAccountManager | null;
   private readonly translator = new HubModelTranslator();
   private readonly battleManager: HubBattleManager;
   private readonly enableSummarySync: boolean;
@@ -186,10 +188,12 @@ export class AgyHubSessionManager {
   private summarySyncStarted = false;
   private modelCatalogPromise: Promise<void> | null = null;
   private modelCatalogLoadedAt = 0;
+  private modelCatalogEpoch = 0;
   private orchestratorRolesCache: { readonly roles: HubOrchestratorRoles; readonly at: number } | null = null;
   private lastUserStatusRaw: Record<string, unknown> | null = null;
   private slashCommandsPromise: Promise<readonly SlashCommandDescriptor[]> | null = null;
   private slashCommandsLoadedAt = 0;
+  private slashCommandsEpoch = 0;
   private cachedSlashCommands: readonly SlashCommandDescriptor[] = [];
   private slashCommandInfoByName = new Map<string, Record<string, unknown>>();
   private defaultModelIdHint: string | null = null;
@@ -227,11 +231,84 @@ export class AgyHubSessionManager {
         hubPort: 4400,
         startupTimeoutMs: 25_000,
       });
+    this.accountManager = options.config
+      ? new HubAccountManager({
+          dataDir: options.config.dataDir,
+          client: this.client,
+          hubPort: 4400,
+          onSwitched: async () => {
+            await this.handleHubAccountSwitched();
+          },
+        })
+      : null;
     this.battleManager = new HubBattleManager(this.client, this.translator);
   }
 
   getClient(): HubConnectClient {
     return this.client;
+  }
+
+  getAccountManager(): HubAccountManager | null {
+    return this.accountManager;
+  }
+
+  getAvailableModelIds(): string[] {
+    return this.translator
+      .getEntries()
+      .filter((e) => !e.modelId.toLowerCase().endsWith("-disabled"))
+      .map((e) => e.modelId);
+  }
+
+  private isModelAvailableInCatalog(modelId: string | null | undefined, usable: readonly string[]): boolean {
+    const trimmed = modelId?.trim() ?? "";
+    if (!trimmed) return false;
+    if (usable.includes(trimmed)) return true;
+    const family = this.translator.familyModelId(trimmed);
+    if (!family) return false;
+    return usable.some((id) => this.translator.familyModelId(id) === family);
+  }
+
+  private pickFallbackModelId(usable: readonly string[]): string {
+    return (
+      usable.find((id) => id === "gemini-4-neon-medium") ??
+      usable.find((id) => id === "gemini-helium-high") ??
+      usable[0]!
+    );
+  }
+
+  private async reconcileThreadModelAfterAccountChange(threadId: string): Promise<void> {
+    const usable = this.getAvailableModelIds();
+    if (usable.length === 0) return;
+    const curThread = this.db.getThreadSummary(threadId);
+    if (!curThread || !this.isModelAvailableInCatalog(curThread.modelId, usable)) {
+      await this.updateModel(threadId, this.pickFallbackModelId(usable)).catch(() => undefined);
+    }
+  }
+
+  private async handleHubAccountSwitched(): Promise<void> {
+    this.modelCatalogLoadedAt = 0;
+    this.lastUserStatusRaw = null;
+    this.orchestratorRolesCache = null;
+    this.invalidateSlashCommandsCache();
+    await this.refreshModelCatalog(true).catch(() => undefined);
+    await this.refreshSlashCommands(true).catch(() => undefined);
+
+    const usable = this.getAvailableModelIds();
+    if (usable.length > 0 && this.channels) {
+      const ch = this.channels.getChannel(this.channelId);
+      const currentDefault = ch?.config.defaultModelId?.trim() ?? "";
+      if (!this.isModelAvailableInCatalog(currentDefault, usable)) {
+        const nextDefault = this.pickFallbackModelId(usable);
+        try {
+          this.channels.updateChannel(this.channelId, {
+            config: { ...(ch?.config ?? {}), defaultModelId: nextDefault },
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.broadcastShellSnapshot();
   }
 
   isHubChannelId(channelId: string | null | undefined): boolean {
@@ -473,6 +550,24 @@ export class AgyHubSessionManager {
         threadId,
         role: "system",
         text: `已切换权限档位为「${slashKey}」`,
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(msg);
+      this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: msg } });
+      return { disposition: "mode_changed", message: msg };
+    }
+
+    if (attachments.length === 0 && /^\/(acc|account|accounts)(\s|$)/i.test(trimmedText)) {
+      const replyText = await this.handleAccountSlashCommand(trimmedText, threadId);
+      const msg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: replyText,
         thinking: null,
         toolCalls: [],
         attachments: [],
@@ -1237,6 +1332,7 @@ export class AgyHubSessionManager {
 
   invalidateSlashCommandsCache(): void {
     this.slashCommandsLoadedAt = 0;
+    this.slashCommandsEpoch += 1;
   }
 
   async refreshSlashCommands(force = false): Promise<readonly SlashCommandDescriptor[]> {
@@ -1249,7 +1345,9 @@ export class AgyHubSessionManager {
       return this.cachedSlashCommands;
     }
 
-    this.slashCommandsPromise = (async () => {
+    const epoch = ++this.slashCommandsEpoch;
+    let promise!: Promise<readonly SlashCommandDescriptor[]>;
+    promise = (async () => {
       try {
         await this.refreshModelCatalog(false).catch(() => undefined);
         const planModel = this.translator.resolvePlanModel(
@@ -1294,6 +1392,9 @@ export class AgyHubSessionManager {
           }
         }
 
+        if (epoch !== this.slashCommandsEpoch) {
+          return this.cachedSlashCommands;
+        }
         if (nextList.length > 0) {
           this.cachedSlashCommands = nextList;
           this.slashCommandInfoByName = nextInfo;
@@ -1304,10 +1405,11 @@ export class AgyHubSessionManager {
         return this.cachedSlashCommands;
       }
     })().finally(() => {
-      this.slashCommandsPromise = null;
+      if (this.slashCommandsPromise === promise) this.slashCommandsPromise = null;
     });
+    this.slashCommandsPromise = promise;
 
-    return this.slashCommandsPromise;
+    return promise;
   }
 
   /**
@@ -1609,20 +1711,121 @@ export class AgyHubSessionManager {
 
   // ---- Hub model catalog & summary sync ----
 
+  private async handleAccountSlashCommand(rawText: string, threadId: string): Promise<string> {
+    const mgr = this.accountManager;
+    if (!mgr) return "当前环境未启用 Hub 多账号管理。";
+    const parts = rawText.trim().split(/\s+/);
+    const sub = (parts[1] ?? "").trim();
+    const subLower = sub.toLowerCase();
+
+    const formatList = (): string => {
+      const accounts = mgr.listAccounts();
+      const usable = this.getAvailableModelIds();
+      const lines: string[] = ["**Antigravity Hub 账号池**"];
+      if (accounts.length === 0) {
+        lines.push("暂无已保存账号。");
+      } else {
+        accounts.forEach((acc, i) => {
+          const mark = acc.isActive ? "✅" : "○";
+          const kind = acc.accountType === "gmail" ? "Gmail" : "企业/域名";
+          const note = acc.label ? ` · ${acc.label}` : "";
+          lines.push(`${mark} \`#${i + 1}\` ${acc.email}（${kind}${note}）`);
+        });
+      }
+      if (usable.length > 0) {
+        lines.push("", `当前可用模型 (${usable.length})：\`${usable.join("`, `")}\``);
+      }
+      lines.push(
+        "",
+        "快捷命令：",
+        "- `/acc <编号或备注或邮箱>`：切换账号",
+        "- `/acc add [备注]`：添加新账号（获取无头登录链接）",
+        "- `/acc code <授权码或回调URL>`：提交授权码完成登录",
+        "- `/acc cancel`：取消添加并恢复原号",
+        "- `/acc label <编号> <备注>` / `/acc rm <编号>`：改备注 / 删除",
+      );
+      return lines.join("\n");
+    };
+
+    try {
+      if (!sub || subLower === "list" || subLower === "ls" || subLower === "help") {
+        return formatList();
+      }
+      if (subLower === "add" || subLower === "login") {
+        const label = parts.slice(2).join(" ").trim() || null;
+        const pending = await mgr.startAddAccountLogin(label);
+        return [
+          "已启动 Hub 无头登录（5 分钟内有效），请在浏览器打开下方链接授权：",
+          "",
+          pending.authUrl,
+          "",
+          "授权完成后，直接在此发送：`/acc code <粘贴授权码或完整回调URL>`",
+          "如需放弃并恢复原账号，发送：`/acc cancel`",
+        ].join("\n");
+      }
+      if (subLower === "code" || subLower === "submit") {
+        const codeInput = parts.slice(2).join(" ").trim();
+        if (!codeInput) return "用法：`/acc code <授权码或完整回调URL>`";
+        const acc = await mgr.submitAddAccountCode(codeInput);
+        await this.reconcileThreadModelAfterAccountChange(threadId);
+        const usable = this.getAvailableModelIds();
+        return [
+          `✅ 新账号已入池并激活：**${acc.email}**（${acc.accountType === "gmail" ? "Gmail" : "企业/域名"}${acc.label ? ` · ${acc.label}` : ""}）`,
+          usable.length > 0 ? `当前可用模型 (${usable.length})：\`${usable.join("`, `")}\`` : "模型目录加载中，请稍后刷新。",
+        ].join("\n");
+      }
+      if (subLower === "cancel") {
+        const res = await mgr.cancelAddAccountLogin();
+        return res.restored
+          ? `已取消新增登录，已恢复原账号：**${res.restored.email}**`
+          : "已取消新增登录。";
+      }
+      if (subLower === "label" || subLower === "rename") {
+        const target = parts[2] ?? "";
+        const label = parts.slice(3).join(" ").trim() || null;
+        if (!target) return "用法：`/acc label <编号或邮箱> <新备注>`";
+        const updated = await mgr.updateAccountLabel(target, label);
+        return `已更新 **${updated.email}** 的备注为：${updated.label ?? "（空）"}`;
+      }
+      if (subLower === "rm" || subLower === "remove" || subLower === "del" || subLower === "delete") {
+        const target = parts[2] ?? "";
+        if (!target) return "用法：`/acc rm <编号或邮箱>`";
+        const res = await mgr.removeAccount(target);
+        return `已从 Hub 账号池移除：**${res.removed.email}**`;
+      }
+
+      // Default: treat argument as switch target
+      const targetQuery = parts.slice(1).join(" ").trim();
+      const switched = await mgr.switchAccount(targetQuery);
+      await this.reconcileThreadModelAfterAccountChange(threadId);
+      const usable = this.getAvailableModelIds();
+      return [
+        `✅ 已切换 Hub 账号：**${switched.email}**（${switched.accountType === "gmail" ? "Gmail" : "企业/域名"}${switched.label ? ` · ${switched.label}` : ""}）`,
+        usable.length > 0 ? `当前可用模型 (${usable.length})：\`${usable.join("`, `")}\`` : "模型目录加载中，请稍后刷新。",
+      ].join("\n");
+    } catch (err) {
+      return `❌ Hub 账号操作失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   private async refreshModelCatalog(force: boolean): Promise<void> {
     if (this.modelCatalogPromise && !force) return this.modelCatalogPromise;
     if (!force && Date.now() - this.modelCatalogLoadedAt < 60_000 && this.translator.catalogSize > 0) return;
 
-    this.modelCatalogPromise = (async () => {
+    const epoch = ++this.modelCatalogEpoch;
+    let promise!: Promise<void>;
+    promise = (async () => {
       const data = await this.client.getCascadeModelConfigData();
+      if (epoch !== this.modelCatalogEpoch) return;
       this.translator.updateFromConfigData(data);
       this.modelCatalogLoadedAt = Date.now();
       // Also grab default model from appState? Hub default is M537; leave defaultPlanModel unset if catalog non-empty
       // unless explicit default is known valid (keep first catalog entry deterministic).
     })().finally(() => {
-      this.modelCatalogPromise = null;
+      if (this.modelCatalogPromise === promise) this.modelCatalogPromise = null;
     });
-    return this.modelCatalogPromise;
+    this.modelCatalogPromise = promise;
+    return promise;
   }
 
   private startSummarySyncLoop(): void {

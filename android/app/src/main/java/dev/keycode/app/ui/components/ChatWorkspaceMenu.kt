@@ -432,8 +432,8 @@ fun ChatWorkspaceExtensionOverlay(
                         }
                         if (onOpenSideQuestions != null) {
                             WorkspaceHeroPill(
-                                title = "侧边追问",
-                                subtitle = "零缓存旁支",
+                                title = "侧聊",
+                                subtitle = "共享上下文旁支",
                                 icon = Icons.Rounded.Forum,
                                 accent = palette.accent,
                                 emphasized = false,

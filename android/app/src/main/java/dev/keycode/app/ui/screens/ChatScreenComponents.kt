@@ -177,7 +177,6 @@ import dev.keycode.app.ui.components.buildParsedWebInlinePrompt
 import dev.keycode.app.ui.components.composeMessageWithCitations
 import dev.keycode.app.ui.components.dslSurface
 import dev.keycode.app.ui.components.extractSubagentEntries
-import dev.keycode.app.ui.components.interactiveBubbleFollow
 import dev.keycode.app.ui.components.findMatchingModelDescriptor
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.stripModelThinkingSuffix
@@ -672,6 +671,7 @@ private fun ChatTimelineList(
                     turnId = turn.id,
                     toolCalls = turn.steps.flatMap { s -> s.toolCalls },
                     isStreaming = turn.isStreaming || turn.isStreamingText || turn.isStreamingThinking,
+                    isSupersededBySteer = turn.isSupersededBySteer,
                 )
             }
             dev.keycode.app.ui.components.computeHubStepPlanUiState(turns, detail?.todos.orEmpty())
@@ -709,40 +709,12 @@ private fun ChatTimelineList(
             ).show()
         }
     }
-    val chatEnvForBubbles = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
-    val chatEnvLevel = dev.keycode.app.ui.components.LocalThemeEnvironmentLevel.current
-    val bubbleFollowEnabled = chatEnvLevel != dev.keycode.app.ui.theme.ThemePackEnvironmentLevel.OFF
-    val bubbleFollowDark = palette.canvas.luminance() < 0.18f
-    val bubbleScrollConnection = dev.keycode.app.ui.components.rememberInteractiveBubbleScrollConnection(
-        controller = chatEnvForBubbles,
-        enabled = bubbleFollowEnabled,
-    )
-    // 若当前主题显式关闭了背景粒子层，仍在有滚动冲量或波纹传播时兜底推进弹簧回正，避免气泡停留在偏移位
-    LaunchedEffect(chatEnvForBubbles, bubbleFollowEnabled) {
-        if (!bubbleFollowEnabled || chatEnvForBubbles == null) return@LaunchedEffect
-        var lastNs = 0L
-        while (true) {
-            val activeDynamics = kotlin.math.abs(chatEnvForBubbles.scrollElasticDp) > 0.03f ||
-                kotlin.math.abs(chatEnvForBubbles.scrollElasticVelDp) > 0.25f ||
-                chatEnvForBubbles.rippleWaveEnvelope > 0.008f
-            if (!activeDynamics) {
-                lastNs = 0L
-                kotlinx.coroutines.delay(90L)
-                continue
-            }
-            androidx.compose.runtime.withFrameNanos { now ->
-                if (now - chatEnvForBubbles.lastDynamicsStepNanos > 28_000_000L) {
-                    val dt = if (lastNs == 0L) 1f / 60f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
-                    chatEnvForBubbles.stepInteractiveDynamics(dt * 60f, now)
-                }
-                lastNs = now
-            }
-        }
-    }
+    val subagentTreeData = remember(liveSubagentsById) { liveSubagentsById.values.toList() }
     CompositionLocalProvider(
         LocalLiveSubagentsById provides liveSubagentsById,
-        dev.keycode.app.ui.components.LocalSubagentTreeData provides liveSubagentsById.values.toList(),
+        dev.keycode.app.ui.components.LocalSubagentTreeData provides subagentTreeData,
         dev.keycode.app.ui.components.LocalRequestStepRevert provides onRequestRevert,
+        dev.keycode.app.ui.components.LocalForkFromMessage provides onForkFromMessage,
         dev.keycode.app.ui.components.LocalBookmarkedMessageIds provides bookmarkedIds,
         dev.keycode.app.ui.components.LocalToggleMessageBookmark provides stableOnToggleBookmark,
         dev.keycode.app.ui.components.LocalHubStepPlanUiState provides hubPlanUiState,
@@ -808,7 +780,6 @@ private fun ChatTimelineList(
                     },
                 )
                 .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
-                .then(if (bubbleFollowEnabled) Modifier.nestedScroll(bubbleScrollConnection) else Modifier)
                 .overscroll(rememberOverscrollEffect())
                 .pointerInput(Unit) {
                     // 使用 Initial 阶段无侵入监听轻点，确保点在消息正文/SelectionContainer 上也能收起浮层附件抽屉
@@ -955,12 +926,6 @@ private fun ChatTimelineList(
                             onQuoteText = onQuoteText,
                             onDirectQuote = stableOnDirectQuote,
                             onInsertToInput = stableOnInsertToInput,
-                            modifier = Modifier.interactiveBubbleFollow(
-                                accentColor = palette.accent,
-                                isDark = bubbleFollowDark,
-                                isUserBubble = true,
-                                enabled = bubbleFollowEnabled,
-                            ),
                         )
                     }
                     is ChatTimelineItem.SystemMessage -> {
@@ -1003,12 +968,6 @@ private fun ChatTimelineList(
                             onDirectQuote = stableOnDirectQuote,
                             onInsertToInput = stableOnInsertToInput,
                             onForkFromMessage = onForkFromMessage,
-                            modifier = Modifier.interactiveBubbleFollow(
-                                accentColor = palette.accent,
-                                isDark = bubbleFollowDark,
-                                isUserBubble = false,
-                                enabled = bubbleFollowEnabled,
-                            ),
                         )
                     }
                 }
@@ -1857,8 +1816,8 @@ private fun ChatComposerDockSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                val baseHeightPx = (coords.size.height - attachOverlayExtraHeightPx[0]).coerceAtLeast(0)
+            .onSizeChanged { size ->
+                val baseHeightPx = (size.height - attachOverlayExtraHeightPx[0]).coerceAtLeast(0)
                 if (baseHeightPx > 0) {
                     onBottomBarHeightChanged(baseHeightPx)
                 }
@@ -2436,8 +2395,11 @@ private fun buildChatAttachedDrawerEntries(
                         request = pendingRequest,
                         attached = true,
                         onRespond = { value, confirmed, cancelled ->
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
+                            val creds = store.currentCreds()
+                            if (creds == null) {
+                                Toast.makeText(context, "连接已断开，请重连后再试", Toast.LENGTH_SHORT).show()
+                                false
+                            } else {
                                 runCatching {
                                     store.api.respondUiRequest(
                                         creds = creds,
@@ -2449,7 +2411,7 @@ private fun buildChatAttachedDrawerEntries(
                                     )
                                 }.onFailure {
                                     Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
-                                }
+                                }.isSuccess
                             }
                         },
                     )
@@ -3614,16 +3576,18 @@ private fun ChatWorkspaceAndAttachmentModals(
                         )
                     }.onSuccess { res ->
                         val forkToast = when {
-                            hubNewWorktree && res.nativeForked -> "已创建 Hub 原生 Worktree 分叉（${res.copiedMessages} 条消息）"
+                            res.hubWorktreeCreated -> "已创建 Hub 原生 Worktree 分叉（${res.copiedMessages} 条消息）"
+                            res.worktreeFallback -> "已回退创建本地 Git Worktree 分叉（${res.copiedMessages} 条消息）"
+                            res.worktreeCreated -> "已创建独立 Worktree 分叉（${res.copiedMessages} 条消息）"
                             res.nativeForked -> "已原生分叉新会话（${res.copiedMessages} 条消息）"
                             else -> "已分叉新会话（复制 ${res.copiedMessages} 条消息）"
                         }
+                        runCatching { store.refreshBootstrap() }
                         Toast.makeText(
                             context,
                             forkToast,
                             Toast.LENGTH_SHORT,
                         ).show()
-                        store.refreshBootstrap()
                         onOpenThread?.invoke(res.thread.id) ?: store.openThread(res.thread.id)
                     }.onFailure { e ->
                         Toast.makeText(context, e.message ?: "分叉会话失败", Toast.LENGTH_LONG).show()

@@ -405,22 +405,27 @@ internal fun ToolActivityEqualizer(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "tool-activity-eq")
-    val phaseState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "tool-eq-phase",
-    )
+    val active = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
+    val phaseState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "tool-activity-eq")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "tool-eq-phase",
+        )
+    } else {
+        null
+    }
 
     Spacer(
         modifier = modifier
             .size(width = 16.dp, height = 12.dp)
             .drawBehind {
-                val p = phaseState.value
+                val p = phaseState?.value ?: 0.8f
                 val phases = floatArrayOf(0f, 1.9f, 3.7f)
                 val cols = 3
                 val gapPx = 2.dp.toPx()
@@ -454,22 +459,27 @@ internal fun WorkingDotGrid(
     dotSize: Dp = 2.6.dp,
     gap: Dp = 1.8.dp,
 ) {
-    val infinite = rememberInfiniteTransition(label = "alma-working-dot-grid")
-    val phaseState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "working-dot-phase",
-    )
+    val active = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
+    val phaseState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "alma-working-dot-grid")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "working-dot-phase",
+        )
+    } else {
+        null
+    }
     val totalSize = dotSize * 2 + gap
     Spacer(
         modifier = modifier
             .size(totalSize)
             .drawBehind {
-                val p = phaseState.value
+                val p = phaseState?.value ?: 0f
                 val dPx = dotSize.toPx()
                 val gPx = gap.toPx()
                 val cr = CornerRadius(dPx * 0.28f, dPx * 0.28f)
@@ -716,54 +726,55 @@ internal fun AssistantExecutionTree(
     val haptic = LocalHapticFeedback.current
     val isDark = palette.canvas.luminance() < 0.5f
 
-    val totalTools = remember(visibleSteps) { visibleSteps.sumOf { it.toolCalls.size } }
     val totalThinking = remember(visibleSteps) { visibleSteps.count { it.hasThinking } }
     val totalDurationMs = remember(visibleSteps) { visibleSteps.sumOf { it.totalDurationMs } }
     val failedCount = remember(visibleSteps) { visibleSteps.sumOf { s -> s.toolCalls.count { it.status == "error" } } }
     val runningCount = remember(visibleSteps) { visibleSteps.sumOf { s -> s.toolCalls.count { it.status == "running" } } }
     val isActive = turn.isStreaming || runningCount > 0
 
-    // 默认全部不展开工具调用，保持主对话干净利落；点击即可展开查看完整树状执行轨迹
+    // 默认全部不展开工具调用，保持主对话干净利落；点击后才按需挂载旋转动画，历史滚动零 Animatable 分配
     var manualExpanded by rememberSaveable(turn.id) { mutableStateOf<Boolean?>(null) }
     val expanded = manualExpanded ?: false
 
-    val chevronRotationState = animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = MotionTokens.AnimePopSpring,
-        label = "tree-root-chevron",
-    )
-
-    // 完成瞬间「Kira☆」星芒绽放 + Q 弹缩放反馈；出错瞬间俏皮轻颤
-    var wasActive by remember(turn.id) { mutableStateOf(isActive) }
-    var prevFailedCount by remember(turn.id) { mutableStateOf(failedCount) }
-    val clearBurstAnim = remember(turn.id) { Animatable(0f) }
-    val errorShakeAnim = remember(turn.id) { Animatable(0f) }
-    val clearBurstState = clearBurstAnim.asState()
-    val errorShakeState = errorShakeAnim.asState()
-
-    LaunchedEffect(isActive, failedCount) {
-        if (wasActive && !isActive && failedCount == 0 && totalTools > 0) {
-            clearBurstAnim.snapTo(0f)
-            clearBurstAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+    val chevronRotationState: State<Float>? = if (manualExpanded != null) {
+        val chevronAnim = remember(turn.id) { Animatable(0f) }
+        LaunchedEffect(expanded) {
+            chevronAnim.animateTo(
+                targetValue = if (expanded) 90f else 0f,
+                animationSpec = MotionTokens.AnimePopSpring,
             )
-            clearBurstAnim.snapTo(0f)
         }
-        wasActive = isActive
-        if (failedCount > prevFailedCount) {
-            errorShakeAnim.snapTo(0f)
-            errorShakeAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 380, easing = LinearEasing),
-            )
-            errorShakeAnim.snapTo(0f)
-        }
-        prevFailedCount = failedCount
+        chevronAnim.asState()
+    } else {
+        null
     }
 
-    // 仅在运行中启用一条低成本无限循环，同时驱动斜向流星扫光与树枝能量光点
-    val activeFlowState: State<Float>? = if (isActive) {
+    // 仅在活跃运行态（或曾经历运行态）才挂载出错轻颤动画，历史已结束回合在 LazyColumn 中零 Animatable/协程开销
+    val trackLiveErrors = remember(turn.id) { mutableStateOf(isActive) }
+    if (isActive && !trackLiveErrors.value) {
+        trackLiveErrors.value = true
+    }
+    val errorShakeState: State<Float>? = if (trackLiveErrors.value) {
+        var prevFailedCount by remember(turn.id) { mutableStateOf(failedCount) }
+        val errorShakeAnim = remember(turn.id) { Animatable(0f) }
+        LaunchedEffect(failedCount) {
+            if (failedCount > prevFailedCount) {
+                errorShakeAnim.snapTo(0f)
+                errorShakeAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 380, easing = LinearEasing),
+                )
+                errorShakeAnim.snapTo(0f)
+            }
+            prevFailedCount = failedCount
+        }
+        errorShakeAnim.asState()
+    } else {
+        null
+    }
+
+    // 仅在运行中且可见层激活时启用一条低成本无限循环，同时驱动斜向流星扫光与树枝能量光点
+    val activeFlowState: State<Float>? = if (isActive && dev.keycode.app.ui.components.LocalRunningAnimationsActive.current) {
         val activeInf = rememberInfiniteTransition(label = "anime-tree-flow")
         activeInf.animateFloat(
             initialValue = 0f,
@@ -777,26 +788,6 @@ internal fun AssistantExecutionTree(
     } else {
         null
     }
-
-    // 根节点叠层彩色双色微缩图标（优先展示出现过的不同语义类别：思考 + Git + 终端 + 读写…）
-    val stackedSpecs =
-        remember(visibleSteps, totalThinking) {
-            val specs = ArrayList<TreeIconSpec>(3)
-            if (totalThinking > 0) {
-                specs.add(TreeIcons.Thinking)
-            }
-            for (step in visibleSteps) {
-                for (tc in step.toolCalls) {
-                    val spec = resolveToolIconSpec(tc)
-                    if (spec !in specs) {
-                        specs.add(spec)
-                        if (specs.size >= 3) break
-                    }
-                }
-                if (specs.size >= 3) break
-            }
-            specs.ifEmpty { listOf(TreeIcons.Graph) }
-        }
 
     val activeTool =
         remember(visibleSteps) {
@@ -815,11 +806,6 @@ internal fun AssistantExecutionTree(
                 activeTool = activeTool,
             )
         }
-
-    // t3code WorkLog 极简主图标：单枚单色 15dp 图标（避免彩色叠标与底色胶囊）
-    val leadIconSpec = remember(stackedSpecs, activeTool) {
-        activeTool?.let { resolveToolIconSpec(it) } ?: stackedSpecs.firstOrNull() ?: TreeIcons.Graph
-    }
 
     val triggerLabel = remember(totalDurationMs, rootTitle, failedCount, isActive) {
         when {
@@ -843,13 +829,19 @@ internal fun AssistantExecutionTree(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 30.dp)
-                    .graphicsLayer {
-                        val sh = errorShakeState.value
-                        if (sh > 0.001f) {
-                            val damp = (1f - sh)
-                            translationX = sin(sh * 5f * PI).toFloat() * 3.dp.toPx() * damp
-                        }
-                    }
+                    .then(
+                        if (errorShakeState != null) {
+                            Modifier.graphicsLayer {
+                                val sh = errorShakeState.value
+                                if (sh > 0.001f) {
+                                    val damp = (1f - sh)
+                                    translationX = sin(sh * 5f * PI).toFloat() * 3.dp.toPx() * damp
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -890,12 +882,16 @@ internal fun AssistantExecutionTree(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .graphicsLayer {
-                        val flow = activeFlowState?.value
-                        if (flow != null) {
-                            alpha = 0.56f + 0.44f * (0.5f + 0.5f * sin(flow * 2f * PI).toFloat())
-                        }
-                    },
+                    .then(
+                        if (activeFlowState != null) {
+                            Modifier.graphicsLayer {
+                                val flow = activeFlowState.value
+                                alpha = 0.56f + 0.44f * (0.5f + 0.5f * sin(flow * 2f * PI).toFloat())
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
 
             Icon(
@@ -905,7 +901,13 @@ internal fun AssistantExecutionTree(
                 modifier =
                     Modifier
                         .size(14.dp)
-                        .graphicsLayer { rotationZ = chevronRotationState.value },
+                        .then(
+                            if (chevronRotationState != null) {
+                                Modifier.graphicsLayer { rotationZ = chevronRotationState.value }
+                            } else {
+                                Modifier
+                            },
+                        ),
             )
         }
 

@@ -166,6 +166,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -683,7 +684,21 @@ fun ThreeTierComposer(
         )
 
         // THE LIQUID GLASS COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail, skeleton-aware)
-        var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
+        // 用非可观测坐标引用保存 LayoutCoordinates：转场滑入/IME 动画零重组，下拉菜单实际展开与定位时按需读取最新窗口坐标。
+        val composerBoundsHolder = remember { ComposerBoundsHolder() }
+        val composerBoundsProvider: () -> IntRect = remember(composerBoundsHolder) {
+            {
+                val c = composerBoundsHolder.coords
+                if (c != null && c.isAttached) {
+                    val pos = c.positionInWindow()
+                    val left = pos.x.roundToInt()
+                    val top = pos.y.roundToInt()
+                    IntRect(left, top, left + c.size.width, top + c.size.height)
+                } else {
+                    IntRect.Zero
+                }
+            }
+        }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
         LaunchedEffect(voiceState.isActive, showSlashAutocomplete, showAtAutocomplete) {
             if (voiceState.isActive || showSlashAutocomplete || showAtAutocomplete) {
@@ -784,13 +799,7 @@ fun ThreeTierComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { coords ->
-                    val pos = coords.positionInWindow()
-                    val left = pos.x.roundToInt()
-                    val top = pos.y.roundToInt()
-                    val next = IntRect(left, top, left + coords.size.width, top + coords.size.height)
-                    if (next != composerBoundsInWindow) {
-                        composerBoundsInWindow = next
-                    }
+                    composerBoundsHolder.coords = coords
                 }
                 .background(palette.canvas.copy(alpha = if (dark) 0.95f else 0.97f), composerShape)
                 .then(
@@ -996,7 +1005,7 @@ fun ThreeTierComposer(
                         onSelectAgyPermission = onSelectAgyPermission,
                         showPermissionMenu = showPermissionMenu,
                         onShowPermissionMenuChange = { showPermissionMenu = it },
-                        composerBoundsInWindow = composerBoundsInWindow,
+                        composerBoundsProvider = composerBoundsProvider,
                         menuHorizontalEdgeMargin = menuHorizontalEdgeMargin,
                         modifier = Modifier.weight(1f),
                     )
@@ -1758,7 +1767,7 @@ private fun ComposerLeftToolStrip(
     onSelectAgyPermission: ((String) -> Unit)?,
     showPermissionMenu: Boolean,
     onShowPermissionMenuChange: (Boolean) -> Unit,
-    composerBoundsInWindow: IntRect,
+    composerBoundsProvider: () -> IntRect,
     menuHorizontalEdgeMargin: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -1953,7 +1962,7 @@ private fun ComposerAgyModeChip(
     isUnifiedModeChip: Boolean,
     showModeMenu: Boolean,
     onShowModeMenuChange: (Boolean) -> Unit,
-    composerBoundsInWindow: IntRect,
+    composerBoundsProvider: () -> IntRect,
     menuHorizontalEdgeMargin: Dp,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -2028,7 +2037,7 @@ private fun ComposerAgyModeChip(
             minWidth = 268.dp,
             maxWidth = 420.dp,
             title = if (isUnifiedModeChip) "运行模式" else "会话模式",
-            composerBounds = composerBoundsInWindow,
+            composerBoundsProvider = composerBoundsProvider,
             horizontalEdgeMargin = menuHorizontalEdgeMargin,
             matchComposerWidth = true,
         ) {
@@ -2084,7 +2093,7 @@ private fun ComposerAgyPermissionChip(
     onSelectAgyPermission: (String) -> Unit,
     showPermissionMenu: Boolean,
     onShowPermissionMenuChange: (Boolean) -> Unit,
-    composerBoundsInWindow: IntRect,
+    composerBoundsProvider: () -> IntRect,
     menuHorizontalEdgeMargin: Dp,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -2147,7 +2156,7 @@ private fun ComposerAgyPermissionChip(
             minWidth = 268.dp,
             maxWidth = 420.dp,
             title = "工具权限策略",
-            composerBounds = composerBoundsInWindow,
+            composerBoundsProvider = composerBoundsProvider,
             horizontalEdgeMargin = menuHorizontalEdgeMargin,
             matchComposerWidth = true,
         ) {
@@ -2586,6 +2595,10 @@ private fun QuickChip(
     }
 }
 
+private class ComposerBoundsHolder(
+    var coords: LayoutCoordinates? = null,
+)
+
 @Composable
 private fun ComposerGlassDropdownMenu(
     expanded: Boolean,
@@ -2593,7 +2606,7 @@ private fun ComposerGlassDropdownMenu(
     minWidth: Dp = 220.dp,
     maxWidth: Dp = 304.dp,
     title: String? = null,
-    composerBounds: IntRect = IntRect.Zero,
+    composerBoundsProvider: () -> IntRect = { IntRect.Zero },
     horizontalEdgeMargin: Dp = 12.dp,
     matchComposerWidth: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
@@ -2606,7 +2619,8 @@ private fun ComposerGlassDropdownMenu(
     val dark = palette.canvas.luminance() < 0.18f
     val density = LocalDensity.current
     val motionScheduler = LocalMotionScheduler.current
-    val fidelity by motionScheduler.fidelity.collectAsState()
+    val fidelity = GlassMotion.schedulerFidelity.value
+    val composerBounds = composerBoundsProvider()
     LaunchedEffect(expanded) {
         motionScheduler.pulseAutoAnimation(
             level = MotionPriority.INTERACTIVE,
@@ -2653,7 +2667,7 @@ private fun ComposerGlassDropdownMenu(
             Modifier.widthIn(min = minWidth, max = maxWidth)
         }
 
-    val positionProvider = remember(composerBounds, edgeMarginPx, verticalGapPx, topSafePx, matchComposerWidth) {
+    val positionProvider = remember(composerBoundsProvider, edgeMarginPx, verticalGapPx, topSafePx, matchComposerWidth) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -2661,13 +2675,15 @@ private fun ComposerGlassDropdownMenu(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                val leftBound = if (hasComposerBounds) composerBounds.left else edgeMarginPx
-                val rightBound = if (hasComposerBounds) composerBounds.right else (windowSize.width - edgeMarginPx)
+                val liveBounds = composerBoundsProvider()
+                val liveHasBounds = liveBounds.width > 0 && liveBounds.top > 0
+                val leftBound = if (liveHasBounds) liveBounds.left else edgeMarginPx
+                val rightBound = if (liveHasBounds) liveBounds.right else (windowSize.width - edgeMarginPx)
                 val maxX = (rightBound - popupContentSize.width).coerceAtLeast(leftBound)
                 val x =
-                    if (matchComposerWidth && hasComposerBounds) {
+                    if (matchComposerWidth && liveHasBounds) {
                         // 宽菜单与底部输入胶囊左右严格水平对齐（平板超宽时居中于输入胶囊）
-                        val centered = composerBounds.left + (composerBounds.width - popupContentSize.width) / 2
+                        val centered = liveBounds.left + (liveBounds.width - popupContentSize.width) / 2
                         centered.coerceIn(leftBound, maxX)
                     } else {
                         // 紧凑菜单沿触发胶囊左缘对齐并夹紧在输入胶囊左右边界内
@@ -2684,7 +2700,7 @@ private fun ComposerGlassDropdownMenu(
                     }
 
                 // 垂直悬浮在整张输入胶囊卡片上方 8dp，绝不遮挡遥测条与输入框
-                val baseTop = if (hasComposerBounds) composerBounds.top else anchorBounds.top
+                val baseTop = if (liveHasBounds) liveBounds.top else anchorBounds.top
                 val desiredY = baseTop - popupContentSize.height - verticalGapPx
                 val maxY = (windowSize.height - popupContentSize.height - edgeMarginPx).coerceAtLeast(topSafePx)
                 val y = desiredY.coerceIn(topSafePx, maxY)

@@ -23,11 +23,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -61,7 +59,7 @@ import kotlin.random.Random
 /**
  * 进程内共享的「子主题互动环境控制器」：
  * - 汇总 2.5D 陀螺仪倾角（仅由 GPU graphicsLayer 与 Canvas 读取，零重组开销）
- * - 承接触控风场 / 点击波纹、AI 思考态加速、发消息关键词彩蛋、以及扒栏挂件连戳互动。
+ * - 承接触控风场、AI 思考态加速、发消息关键词彩蛋、以及扒栏挂件连戳互动。
  */
 @Stable
 class ThemePackEnvironmentController {
@@ -92,23 +90,6 @@ class ThemePackEnvironmentController {
     internal var touchPos: Offset = Offset.Zero
     internal var touchVelX: Float = 0f
     internal var touchVelY: Float = 0f
-    internal var pendingRipple: Offset? = null
-
-    // 气泡随动波纹传播状态（dp 物理单位，跨 DPI 一致；仅在 graphicsLayer / drawWithContent 读取）
-    internal var rippleWaveOrigin: Offset = Offset.Zero
-    var rippleWaveSeq by mutableLongStateOf(0L)
-        private set
-    var rippleWaveRadiusDp by mutableFloatStateOf(0f)
-        internal set
-    var rippleWaveEnvelope by mutableFloatStateOf(0f)
-        internal set
-
-    // 列表滚动二阶阻尼弹簧弹性随动（dp 物理单位，松手自然微过冲回弹后归零）
-    var scrollElasticDp by mutableFloatStateOf(0f)
-        internal set
-    internal var scrollElasticVelDp: Float = 0f
-    internal var lastDynamicsStepNanos: Long = 0L
-    internal var foregroundTapOverlayActive: Boolean = false
 
     private var quoteCursor = 0
     private var comboCount = 0
@@ -116,53 +97,6 @@ class ThemePackEnvironmentController {
 
     fun updateAiThinking(thinking: Boolean) {
         isAiThinking = thinking
-    }
-
-    fun triggerRipple(pos: Offset) {
-        pendingRipple = pos
-        rippleWaveOrigin = pos
-        rippleWaveRadiusDp = 0f
-        rippleWaveEnvelope = 1f
-        rippleWaveSeq += 1L
-    }
-
-    fun feedScrollImpulse(deltaPx: Float, density: Float = 3f) {
-        if (!deltaPx.isFinite() || abs(deltaPx) < 0.25f) return
-        val d = density.coerceAtLeast(1f)
-        val deltaDp = deltaPx / d
-        // 柔和注入弹簧位移与初速度，制造跟手弹性与松手微过冲回弹
-        val nextPos = (scrollElasticDp * 0.72f + deltaDp * 0.36f).coerceIn(-12.5f, 12.5f)
-        scrollElasticDp = nextPos
-        scrollElasticVelDp = (scrollElasticVelDp * 0.56f + deltaDp * 4.4f).coerceIn(-115f, 115f)
-    }
-
-    internal fun stepInteractiveDynamics(step: Float, nowNanos: Long = System.nanoTime()) {
-        lastDynamicsStepNanos = nowNanos
-        val dtSec = (step / 60f).coerceIn(0.002f, 0.05f)
-        if (rippleWaveEnvelope > 0.008f) {
-            // 540 dp/s 舒缓扩散至 320 dp，确保点空白处稳定扫过邻近 2~3 条气泡
-            rippleWaveRadiusDp += 540f * dtSec
-            rippleWaveEnvelope = (rippleWaveEnvelope * 0.946.pow(step.toDouble()).toFloat())
-                .let { if (it < 0.012f || rippleWaveRadiusDp > 320f) 0f else it }
-            if (rippleWaveEnvelope == 0f) {
-                rippleWaveRadiusDp = 0f
-            }
-        }
-        if (abs(scrollElasticDp) > 0.03f || abs(scrollElasticVelDp) > 0.25f) {
-            // 二阶欠阻尼弹簧（ζ ≈ 0.62）：松手柔韧回弹约 10% 轻过冲，~260ms 干脆收束归零
-            val stiffness = 220f
-            val damping = 18.5f
-            val acc = -stiffness * scrollElasticDp - damping * scrollElasticVelDp
-            val nextVel = (scrollElasticVelDp + acc * dtSec).coerceIn(-140f, 140f)
-            val nextPos = (scrollElasticDp + nextVel * dtSec).coerceIn(-14f, 14f)
-            if (abs(nextPos) < 0.045f && abs(nextVel) < 0.45f) {
-                scrollElasticDp = 0f
-                scrollElasticVelDp = 0f
-            } else {
-                scrollElasticDp = nextPos
-                scrollElasticVelDp = nextVel
-            }
-        }
     }
 
     fun triggerBurst(
@@ -240,7 +174,6 @@ class ThemePackEnvironmentController {
 }
 
 val LocalThemePackEnvironment = compositionLocalOf<ThemePackEnvironmentController?> { null }
-val LocalThemeEnvironmentLevel = compositionLocalOf { ThemePackEnvironmentLevel.GENTLE }
 
 /**
  * 生命周期安全的 2.5D 陀螺仪视差宿主：
@@ -289,18 +222,18 @@ fun ThemePackGyroSensorHost(
                 val ax = event.values.getOrNull(0) ?: return
                 val ay = event.values.getOrNull(1) ?: return
                 if (!ax.isFinite() || !ay.isFinite()) return
-                // 高优转场/拥塞期间暂停陀螺仪状态写入，避免全屏气泡因微小传感器抖动重复重绘
-                if (KeyCodeMotionScheduler.Global.currentFidelity == MotionFidelity.PERFORMANCE) return
+                // 高优转场/活跃滚动/拥塞期间暂停陀螺仪状态写入，避免壁纸与气泡在滚动帧里重复重绘
+                if (GlassMotion.isReduced || KeyCodeMotionScheduler.Global.currentFidelity == MotionFidelity.PERFORMANCE) return
                 // 正常竖屏握持倾角约 30~40°（ay ≈ 5.5 m/s²），以此为中心归一化至 [-1, 1]
                 val normX = (ax / 4.2f).coerceIn(-1f, 1f)
                 val normY = ((ay - 5.4f) / 4.2f).coerceIn(-1f, 1f)
                 smoothX += (normX - smoothX) * 0.14f
                 smoothY += (normY - smoothY) * 0.14f
                 // 死区滤波：手机静止时的微抖不触发 Compose 状态写入与气泡高光重绘
-                if (abs(smoothX - controller.gyroX) >= 0.004f) {
+                if (abs(smoothX - controller.gyroX) >= 0.012f) {
                     controller.gyroX = smoothX
                 }
-                if (abs(smoothY - controller.gyroY) >= 0.004f) {
+                if (abs(smoothY - controller.gyroY) >= 0.012f) {
                     controller.gyroY = smoothY
                 }
             }
@@ -354,7 +287,6 @@ fun Modifier.themePackEnvironmentTouchPassThrough(
                     controller.touchPos = pos
                     controller.touchVelX = 0f
                     controller.touchVelY = 0f
-                    if (tracked == null) controller.triggerRipple(pos)
                 } else {
                     controller.touchActive = true
                     controller.touchPos = pos
@@ -384,21 +316,8 @@ private class EnvRipple(
     var x: Float = 0f,
     var y: Float = 0f,
     var radius: Float = 0f,
-    var maxRadius: Float = 132f,
+    var maxRadius: Float = 96f,
     var alpha: Float = 0f,
-    var initAlpha: Float = 0.38f,
-)
-
-private class EnvSparkle(
-    var x: Float = 0f,
-    var y: Float = 0f,
-    var maxRadius: Float = 11f,
-    var delaySec: Float = 0f,
-    var elapsedSec: Float = 0f,
-    var durationSec: Float = 0.85f,
-    var rotDeg: Float = 0f,
-    var alpha: Float = 0f,
-    var active: Boolean = false,
 )
 
 private class EnvMeteor(
@@ -411,25 +330,23 @@ private class EnvMeteor(
 
 /**
  * 120Hz 零模糊原生 Compose Canvas 互动环境粒子层：
+ * - 仅在已激活主题包时生效，无主题包/极简模式直接返回零开销；
  * - 预分配固定对象池，帧循环内零 GC 分配；
  * - 退后台自动停帧；
- * - 联动当前主题包的昼/夜氛围类型（含纯净系统风 `LUMINOUS_RIPPLE` 净光涟漪与延迟四芒星）、
- *   无壁纸/极简主题同样支持轻互动、2.5D 陀螺仪视差、触控风场、AI 思考态加速与关键词彩蛋绽放。
+ * - 联动当前主题包的昼/夜氛围类型、2.5D 陀螺仪视差、触控风场、AI 思考态加速与关键词彩蛋绽放。
  */
 @Composable
 fun ThemePackEnvironmentOverlay(
     modifier: Modifier = Modifier,
-    fallbackAtmosphere: ThemePackAtmosphereKind = ThemePackAtmosphereKind.LUMINOUS_RIPPLE,
 ) {
-    val active = LocalActiveThemePack.current
+    val active = LocalActiveThemePack.current ?: return
     val controller = LocalThemePackEnvironment.current ?: return
-    val globalLevel = LocalThemeEnvironmentLevel.current
-    val level = active?.effectiveEnvironmentLevel ?: globalLevel
-    val kind = active?.effectiveAtmosphere ?: fallbackAtmosphere
+    val level = active.effectiveEnvironmentLevel
+    val kind = active.effectiveAtmosphere
     if (level == ThemePackEnvironmentLevel.OFF || kind == ThemePackAtmosphereKind.NONE) return
 
     val palette = LocalKeyCodePalette.current
-    val isDark = active?.isDark ?: (palette.canvas.luminance() < 0.18f)
+    val isDark = active.isDark
     val motionScheduler = LocalMotionScheduler.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isResumed by remember(lifecycleOwner) {
@@ -448,7 +365,7 @@ fun ThemePackEnvironmentOverlay(
     }
 
     val baseParticleColor = remember(active, kind, isDark, palette.accent) {
-        active?.pack?.manifest?.environment?.tintArgbFor(isDark)?.let(::Color) ?: when (kind) {
+        active.pack.manifest.environment.tintArgbFor(isDark)?.let(::Color) ?: when (kind) {
             ThemePackAtmosphereKind.LUMINOUS_RIPPLE -> if (isDark) Color(0xFF9AE6DF) else Color(0xFF5FA8B8)
             ThemePackAtmosphereKind.SAKURA -> Color(0xFFEA869B)
             ThemePackAtmosphereKind.GOLD_DUST -> Color(0xFFD6AC63)
@@ -463,12 +380,10 @@ fun ThemePackEnvironmentOverlay(
     val density = LocalDensity.current.density
     val particles = remember { ArrayList<EnvParticle>(96) }
     val ripples = remember { ArrayList<EnvRipple>(14) }
-    val sparkles = remember { ArrayList<EnvSparkle>(20) }
     val meteors = remember { ArrayList<EnvMeteor>(6) }
     val stageSize = remember { FloatArray(2) }
     val starPath = remember { Path() }
-    val rippleStroke = remember(density) { Stroke(width = 2.0f * density) }
-    val echoRippleStroke = remember(density) { Stroke(width = 1.0f * density) }
+    val rippleStroke = remember(density) { Stroke(width = 1.6f * density) }
     var frameTick by remember { mutableIntStateOf(0) }
     var handledBurstSeq by remember { mutableLongStateOf(controller.burstSeq) }
 
@@ -559,28 +474,6 @@ fun ThemePackEnvironmentOverlay(
         reuse.radius = 8f * density
         reuse.maxRadius = maxR
         reuse.alpha = alpha
-        reuse.initAlpha = alpha.coerceAtLeast(0.05f)
-    }
-
-    fun spawnTapSparkles(pos: Offset, count: Int, spreadPx: Float) {
-        repeat(count) { idx ->
-            val sp = sparkles.firstOrNull { !it.active } ?: if (sparkles.size < 20) {
-                EnvSparkle().also { sparkles.add(it) }
-            } else {
-                sparkles.first()
-            }
-            val angle = (2f * PI.toFloat() * idx / count.coerceAtLeast(1)) + Random.nextFloat() * 1.15f
-            val dist = spreadPx * (0.30f + Random.nextFloat() * 0.70f)
-            sp.x = pos.x + cos(angle) * dist
-            sp.y = pos.y + sin(angle) * dist
-            sp.maxRadius = (5.8f + Random.nextFloat() * 5.4f) * density
-            sp.delaySec = 0.05f + idx * 0.065f + Random.nextFloat() * 0.05f
-            sp.elapsedSec = 0f
-            sp.durationSec = 0.78f + Random.nextFloat() * 0.36f
-            sp.rotDeg = Random.nextFloat() * 45f
-            sp.alpha = 0f
-            sp.active = true
-        }
     }
 
     fun spawnMeteor(w: Float, h: Float) {
@@ -600,10 +493,8 @@ fun ThemePackEnvironmentOverlay(
         val cx = origin?.x ?: (w * 0.52f)
         val cy = origin?.y ?: (h * 0.62f)
         val isBig = effect == "COMBO" || effect == "CELEBRATE" || effect == "METEOR"
-        val pos = Offset(cx, cy)
-        if (!controller.foregroundTapOverlayActive) {
-            spawnRipple(pos, maxR = (if (isBig) 118f else 82f) * density, alpha = if (isBig) 0.58f else 0.42f)
-            spawnTapSparkles(pos, count = if (isBig) 6 else 3, spreadPx = (if (isBig) 88f else 56f) * density)
+        if (isBig) {
+            spawnRipple(Offset(cx, cy), maxR = 96f * density, alpha = 0.36f)
         }
         if (effect == "METEOR" || kind == ThemePackAtmosphereKind.STARFIELD) {
             repeat(if (isBig) 3 else 1) { spawnMeteor(w, h) }
@@ -635,16 +526,30 @@ fun ThemePackEnvironmentOverlay(
         var lastNanos = 0L
         while (true) {
             withFrameNanos { now ->
-                val minIntervalNs = motionScheduler.recommendedAmbientFrameIntervalNs()
-                val hasActiveInteractive = (!controller.foregroundTapOverlayActive && controller.pendingRipple != null) ||
-                    controller.burstSeq != handledBurstSeq ||
-                    controller.touchActive ||
-                    controller.rippleWaveEnvelope > 0.008f ||
-                    abs(controller.scrollElasticDp) > 0.03f ||
-                    abs(controller.scrollElasticVelDp) > 0.25f ||
-                    ripples.any { it.alpha > 0.01f } ||
-                    sparkles.any { it.active }
-                if (!hasActiveInteractive && lastNanos != 0L && (now - lastNanos) < minIntervalNs) {
+                var hasActiveFx = controller.touchActive || controller.isAiThinking || controller.burstSeq != handledBurstSeq
+                if (!hasActiveFx) {
+                    for (rIdx in 0 until ripples.size) {
+                        if (ripples[rIdx].alpha > 0.01f) {
+                            hasActiveFx = true
+                            break
+                        }
+                    }
+                }
+                if (!hasActiveFx) {
+                    for (mIdx in 0 until meteors.size) {
+                        if (meteors[mIdx].life > 0f) {
+                            hasActiveFx = true
+                            break
+                        }
+                    }
+                }
+                // 静置期的极慢星芒（LUMINOUS_RIPPLE）使用 30fps 基频省电，爆发/触控/思考态自动拉满 60fps
+                val targetBaseFps = if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE && !hasActiveFx) 30 else 60
+                val baseIntervalNs = motionScheduler.recommendedAmbientFrameIntervalNs(baseFps = targetBaseFps)
+                // 活跃滚动/转场期间强制限频至 ~15Hz，且禁止手指滑动列表绕过帧预算抢占主线程与 GPU
+                val minIntervalNs = if (GlassMotion.isReduced) maxOf(baseIntervalNs, 66_000_000L) else baseIntervalNs
+                val hasImmediateBurst = controller.burstSeq != handledBurstSeq
+                if (!hasImmediateBurst && lastNanos != 0L && (now - lastNanos) < minIntervalNs) {
                     motionScheduler.recordAmbientFrameSkipped()
                     return@withFrameNanos
                 }
@@ -653,24 +558,8 @@ fun ThemePackEnvironmentOverlay(
                 val step = dtSec * 60f
                 val w = stageSize[0]
                 val h = stageSize[1]
-                controller.stepInteractiveDynamics(step, now)
                 if (w > 1f && h > 1f) {
                     ensurePool(w, h)
-
-                    // 若前景触控反馈层未挂载，则由背景层兜底绘制点击波纹与延迟四芒星
-                    if (!controller.foregroundTapOverlayActive) {
-                        controller.pendingRipple?.let { rp ->
-                            controller.pendingRipple = null
-                            val maxR = (if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 88f else 72f) * density
-                            val initA = if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 0.48f else 0.38f
-                            spawnRipple(rp, maxR = maxR, alpha = initA)
-                            spawnTapSparkles(
-                                pos = rp,
-                                count = if (level == ThemePackEnvironmentLevel.VIVID) 4 else 3,
-                                spreadPx = (if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 64f else 48f) * density,
-                            )
-                        }
-                    }
 
                     // 消费彩蛋/发送/连戳爆发信号
                     if (controller.burstSeq != handledBurstSeq) {
@@ -783,7 +672,8 @@ fun ThemePackEnvironmentOverlay(
                             spawnMeteor(w, h)
                         }
                     }
-                    for (m in meteors) {
+                    for (idx in 0 until meteors.size) {
+                        val m = meteors[idx]
                         if (m.life > 0f) {
                             m.x += m.vx * step
                             m.y += m.vy * step
@@ -791,30 +681,13 @@ fun ThemePackEnvironmentOverlay(
                         }
                     }
 
-                    for (rp in ripples) {
+                    for (idx in 0 until ripples.size) {
+                        val rp = ripples[idx]
                         if (rp.alpha > 0.01f) {
                             val progress = (rp.radius / rp.maxRadius.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            // 按 density 缩放 Ease-out 扩散速度（跨 DPI 体感一致）
                             rp.radius += (2.8f * density * (1.18f - progress * 0.62f)) * step
                             rp.alpha *= dragRipple
                             if (rp.radius >= rp.maxRadius || rp.alpha <= 0.012f) rp.alpha = 0f
-                        }
-                    }
-
-                    for (sp in sparkles) {
-                        if (!sp.active) continue
-                        sp.elapsedSec += dtSec
-                        val localT = sp.elapsedSec - sp.delaySec
-                        if (localT < 0f) {
-                            sp.alpha = 0f
-                        } else if (localT >= sp.durationSec) {
-                            sp.active = false
-                            sp.alpha = 0f
-                        } else {
-                            val u = (localT / sp.durationSec).coerceIn(0f, 1f)
-                            val curve = sin(u * PI.toFloat())
-                            sp.alpha = (curve * curve).coerceIn(0f, 1f)
-                            sp.rotDeg += 14f * dtSec
                         }
                     }
 
@@ -938,366 +811,43 @@ fun ThemePackEnvironmentOverlay(
             }
         }
 
-        // 绘制流星拖尾
+        // 绘制流星拖尾（零逐帧 Brush/List 分配）
         for (i in 0 until meteors.size) {
             val m = meteors[i]
             if (m.life <= 0.01f) continue
+            val head = Offset(m.x, m.y)
+            val mid = Offset(m.x - m.vx * 3.5f, m.y - m.vy * 3.5f)
             val tail = Offset(m.x - m.vx * 8f, m.y - m.vy * 8f)
             drawLine(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        baseParticleColor.copy(alpha = m.life * 0.92f),
-                        baseParticleColor.copy(alpha = 0f),
-                    ),
-                    start = Offset(m.x, m.y),
-                    end = tail,
-                ),
-                start = Offset(m.x, m.y),
+                color = baseParticleColor.copy(alpha = m.life * 0.34f),
+                start = mid,
                 end = tail,
-                strokeWidth = 3.2f,
+                strokeWidth = 2.2f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = baseParticleColor.copy(alpha = m.life * 0.85f),
+                start = head,
+                end = mid,
+                strokeWidth = 3.0f,
                 cap = StrokeCap.Round,
             )
             drawCircle(
                 color = Color.White.copy(alpha = m.life * 0.9f),
                 radius = 3.2f,
-                center = Offset(m.x, m.y),
+                center = head,
             )
         }
 
-        // 轻抚背景时的指尖柔光晕（前景层未接管时在此兜底绘制）
-        if (!controller.foregroundTapOverlayActive && controller.touchActive && controller.touchPos != Offset.Zero) {
-            val haloAlpha = if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) {
-                if (isDark) 0.14f else 0.22f
-            } else {
-                if (isDark) 0.08f else 0.12f
-            } * levelSoftener
-            val haloColor = if (isDark) baseParticleColor else Color.White
+        // 仅绘制细雨落水或彩蛋爆发产生的轻柔背景涟漪
+        for (i in 0 until ripples.size) {
+            val rp = ripples[i]
+            if (rp.alpha <= 0.01f) continue
             drawCircle(
-                color = haloColor.copy(alpha = haloAlpha * 0.42f),
-                radius = 44f * density,
-                center = controller.touchPos,
-            )
-            drawCircle(
-                color = haloColor.copy(alpha = haloAlpha * 0.78f),
-                radius = 20f * density,
-                center = controller.touchPos,
-            )
-        }
-
-        // 兜底点击波纹与延迟四芒星（前景层激活时仅保留背景慢呼吸粒子，避免重复叠画）
-        if (!controller.foregroundTapOverlayActive) {
-            drawInteractiveRipplesAndSparkles(
-                ripples = ripples,
-                sparkles = sparkles,
-                baseParticleColor = baseParticleColor,
-                isDark = isDark,
-                levelSoftener = levelSoftener,
-                density = density,
-                rippleStroke = rippleStroke,
-                echoRippleStroke = echoRippleStroke,
-                starPath = starPath,
-            )
-        }
-    }
-}
-
-/**
- * 顶层零侵入触控柔光反馈层（挂在 MainShell 顶层，不拦截任何点击/滚动）：
- * - 平时完全休眠（零 GPU 唤醒），仅在用户轻触、滑动或触发彩蛋的 0.5~0.9 秒内以 120Hz 优雅呈现；
- * - 渲染双层液态玻璃涟漪 + 延迟绽放的珠宝级四芒星微光 + 轻抚指尖柔光晕，
- *   确保即便点击在卡片/列表区域也能看到与 QQ 互动主题一致的细腻水波与星芒反馈。
- */
-@Composable
-fun ThemePackTapFeedbackOverlay(
-    modifier: Modifier = Modifier,
-) {
-    val active = LocalActiveThemePack.current
-    val controller = LocalThemePackEnvironment.current ?: return
-    val globalLevel = LocalThemeEnvironmentLevel.current
-    val level = active?.effectiveEnvironmentLevel ?: globalLevel
-    val kind = active?.effectiveAtmosphere ?: ThemePackAtmosphereKind.LUMINOUS_RIPPLE
-    if (level == ThemePackEnvironmentLevel.OFF || kind == ThemePackAtmosphereKind.NONE) return
-
-    val palette = LocalKeyCodePalette.current
-    val isDark = active?.isDark ?: (palette.canvas.luminance() < 0.18f)
-    val density = LocalDensity.current.density
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var isResumed by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> isResumed = true
-                Lifecycle.Event.ON_PAUSE -> isResumed = false
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    DisposableEffect(controller) {
-        controller.foregroundTapOverlayActive = true
-        onDispose { controller.foregroundTapOverlayActive = false }
-    }
-
-    val baseParticleColor = remember(active, kind, isDark, palette.accent) {
-        active?.pack?.manifest?.environment?.tintArgbFor(isDark)?.let(::Color) ?: when (kind) {
-            ThemePackAtmosphereKind.LUMINOUS_RIPPLE -> if (isDark) Color(0xFF9AE6DF) else Color(0xFF3E94A4)
-            ThemePackAtmosphereKind.SAKURA -> Color(0xFFEA869B)
-            ThemePackAtmosphereKind.GOLD_DUST -> Color(0xFFD6AC63)
-            ThemePackAtmosphereKind.RAIN -> if (isDark) Color(0xFF90D8D6) else Color(0xFF6A94A8)
-            ThemePackAtmosphereKind.FIREFLIES -> Color(0xFFF6C667)
-            ThemePackAtmosphereKind.STARFIELD -> if (isDark) Color(0xFFEBC86C) else Color(0xFF8B7DF5)
-            ThemePackAtmosphereKind.SPIRIT_ORBS -> Color(0xFF76DEC2)
-            ThemePackAtmosphereKind.NONE -> palette.accent
-        }
-    }
-
-    val ripples = remember { ArrayList<EnvRipple>(14) }
-    val sparkles = remember { ArrayList<EnvSparkle>(24) }
-    val starPath = remember { Path() }
-    val rippleStroke = remember(density) { Stroke(width = 2.0f * density) }
-    val echoRippleStroke = remember(density) { Stroke(width = 1.05f * density) }
-    var frameTick by remember { mutableIntStateOf(0) }
-    var handledBurstSeq by remember { mutableLongStateOf(controller.burstSeq) }
-    val stageSize = remember { FloatArray(2) }
-
-    fun spawnTapRipple(pos: Offset, maxR: Float, alpha: Float) {
-        val reuse = ripples.firstOrNull { it.alpha <= 0.01f } ?: if (ripples.size < 14) {
-            EnvRipple().also { ripples.add(it) }
-        } else {
-            ripples.first()
-        }
-        reuse.x = pos.x
-        reuse.y = pos.y
-        reuse.radius = 7f * density
-        reuse.maxRadius = maxR
-        reuse.alpha = alpha
-        reuse.initAlpha = alpha.coerceAtLeast(0.05f)
-    }
-
-    fun spawnDelayedStars(pos: Offset, count: Int, spreadPx: Float) {
-        repeat(count) { idx ->
-            val sp = sparkles.firstOrNull { !it.active } ?: if (sparkles.size < 24) {
-                EnvSparkle().also { sparkles.add(it) }
-            } else {
-                sparkles.first()
-            }
-            val angle = (2f * PI.toFloat() * idx / count.coerceAtLeast(1)) + Random.nextFloat() * 1.1f
-            val dist = spreadPx * (0.28f + Random.nextFloat() * 0.72f)
-            sp.x = pos.x + cos(angle) * dist
-            sp.y = pos.y + sin(angle) * dist
-            sp.maxRadius = (5.6f + Random.nextFloat() * 5.6f) * density
-            sp.delaySec = 0.045f + idx * 0.06f + Random.nextFloat() * 0.045f
-            sp.elapsedSec = 0f
-            sp.durationSec = 0.76f + Random.nextFloat() * 0.34f
-            sp.rotDeg = Random.nextFloat() * 45f
-            sp.alpha = 0f
-            sp.active = true
-        }
-    }
-
-    LaunchedEffect(kind, level, isResumed, density) {
-        if (!isResumed) return@LaunchedEffect
-        var lastNanos = 0L
-        while (true) {
-            val activeNow = controller.pendingRipple != null ||
-                controller.burstSeq != handledBurstSeq ||
-                controller.touchActive ||
-                ripples.any { it.alpha > 0.01f } ||
-                sparkles.any { it.active }
-            if (!activeNow) {
-                lastNanos = 0L
-                delay(42L)
-                continue
-            }
-            withFrameNanos { now ->
-                val dtSec = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.06f)
-                lastNanos = now
-                val step = dtSec * 60f
-                val dragRipple = 0.942.pow(step.toDouble()).toFloat()
-
-                controller.pendingRipple?.let { rp ->
-                    controller.pendingRipple = null
-                    val maxR = (if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 86f else 68f) * density
-                    val initA = if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 0.54f else 0.42f
-                    spawnTapRipple(rp, maxR = maxR, alpha = initA)
-                    spawnDelayedStars(
-                        pos = rp,
-                        count = if (level == ThemePackEnvironmentLevel.VIVID) 4 else 3,
-                        spreadPx = (if (kind == ThemePackAtmosphereKind.LUMINOUS_RIPPLE) 64f else 48f) * density,
-                    )
-                }
-
-                if (controller.burstSeq != handledBurstSeq) {
-                    handledBurstSeq = controller.burstSeq
-                    val isBig = controller.lastBurstEffect == "COMBO" || controller.lastBurstEffect == "CELEBRATE"
-                    val origin = controller.lastBurstOrigin ?: Offset(
-                        (stageSize[0].takeIf { it > 1f } ?: 1080f) * 0.52f,
-                        (stageSize[1].takeIf { it > 1f } ?: 2200f) * 0.60f,
-                    )
-                    spawnTapRipple(
-                        origin,
-                        maxR = (if (isBig) 115f else 78f) * density,
-                        alpha = if (isBig) 0.62f else 0.46f,
-                    )
-                    spawnDelayedStars(
-                        origin,
-                        count = if (isBig) 6 else 3,
-                        spreadPx = (if (isBig) 88f else 56f) * density,
-                    )
-                }
-
-                for (rp in ripples) {
-                    if (rp.alpha > 0.01f) {
-                        val progress = (rp.radius / rp.maxRadius.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        rp.radius += (2.85f * density * (1.20f - progress * 0.64f)) * step
-                        rp.alpha *= dragRipple
-                        if (rp.radius >= rp.maxRadius || rp.alpha <= 0.012f) rp.alpha = 0f
-                    }
-                }
-                for (sp in sparkles) {
-                    if (!sp.active) continue
-                    sp.elapsedSec += dtSec
-                    val localT = sp.elapsedSec - sp.delaySec
-                    if (localT < 0f) {
-                        sp.alpha = 0f
-                    } else if (localT >= sp.durationSec) {
-                        sp.active = false
-                        sp.alpha = 0f
-                    } else {
-                        val u = (localT / sp.durationSec).coerceIn(0f, 1f)
-                        val curve = sin(u * PI.toFloat())
-                        sp.alpha = (curve * curve).coerceIn(0f, 1f)
-                        sp.rotDeg += 16f * dtSec
-                    }
-                }
-                frameTick += 1
-            }
-        }
-    }
-
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .onSizeChanged { sz ->
-                stageSize[0] = sz.width.toFloat()
-                stageSize[1] = sz.height.toFloat()
-            },
-    ) {
-        val tick = frameTick
-        if (tick < 0) return@Canvas
-        val levelSoftener = if (level == ThemePackEnvironmentLevel.GENTLE) 0.80f else 0.96f
-
-        if (controller.touchActive && controller.touchPos != Offset.Zero) {
-            val haloAlpha = (if (isDark) 0.13f else 0.16f) * levelSoftener
-            val haloColor = if (isDark) baseParticleColor else Color.White
-            drawCircle(
-                color = haloColor.copy(alpha = haloAlpha * 0.42f),
-                radius = 42f * density,
-                center = controller.touchPos,
-            )
-            drawCircle(
-                color = haloColor.copy(alpha = haloAlpha * 0.78f),
-                radius = 18f * density,
-                center = controller.touchPos,
-            )
-        }
-
-        drawInteractiveRipplesAndSparkles(
-            ripples = ripples,
-            sparkles = sparkles,
-            baseParticleColor = baseParticleColor,
-            isDark = isDark,
-            levelSoftener = levelSoftener,
-            density = density,
-            rippleStroke = rippleStroke,
-            echoRippleStroke = echoRippleStroke,
-            starPath = starPath,
-        )
-    }
-}
-
-private fun DrawScope.drawInteractiveRipplesAndSparkles(
-    ripples: List<EnvRipple>,
-    sparkles: List<EnvSparkle>,
-    baseParticleColor: Color,
-    isDark: Boolean,
-    levelSoftener: Float,
-    density: Float,
-    rippleStroke: Stroke,
-    echoRippleStroke: Stroke,
-    starPath: Path,
-) {
-    val glassWhite = if (isDark) Color(0xFFE8FAFF) else Color.White
-    val primaryRingColor = if (isDark) glassWhite else baseParticleColor
-    val echoRingColor = if (isDark) baseParticleColor else glassWhite
-    for (i in 0 until ripples.size) {
-        val rp = ripples[i]
-        if (rp.alpha <= 0.01f) continue
-        val center = Offset(rp.x, rp.y)
-        val normA = (rp.alpha / rp.initAlpha).coerceIn(0f, 1f)
-        // 1. 中心柔白玻璃光团
-        drawCircle(
-            color = glassWhite.copy(alpha = (rp.alpha * (if (isDark) 0.28f else 0.44f) * normA).coerceIn(0f, 0.36f)),
-            radius = rp.radius * 0.70f,
-            center = center,
-        )
-        drawCircle(
-            color = baseParticleColor.copy(alpha = (rp.alpha * (if (isDark) 0.16f else 0.24f) * normA).coerceIn(0f, 0.26f)),
-            radius = rp.radius * 0.94f,
-            center = center,
-        )
-        // 2. 主外扩液态玻璃光环
-        drawCircle(
-            color = primaryRingColor.copy(alpha = (rp.alpha * (if (isDark) 0.90f else 0.72f)).coerceIn(0f, 0.76f)),
-            radius = rp.radius,
-            center = center,
-            style = rippleStroke,
-        )
-        // 3. 尾随轻回声细环
-        val echoR = rp.radius - 13f * density
-        if (echoR > 5f * density) {
-            drawCircle(
-                color = echoRingColor.copy(alpha = (rp.alpha * (if (isDark) 0.56f else 0.84f)).coerceIn(0f, 0.64f)),
-                radius = echoR,
-                center = center,
-                style = echoRippleStroke,
-            )
-        }
-    }
-
-    for (i in 0 until sparkles.size) {
-        val sp = sparkles[i]
-        if (!sp.active || sp.alpha <= 0.01f) continue
-        val r = sp.maxRadius * (0.46f + 0.58f * sp.alpha)
-        val center = Offset(sp.x, sp.y)
-        val sa = (sp.alpha * levelSoftener * 0.96f).coerceIn(0f, 0.96f)
-        drawCircle(
-            color = baseParticleColor.copy(alpha = sa * (if (isDark) 0.26f else 0.38f)),
-            radius = r * 2.1f,
-            center = center,
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = sa * (if (isDark) 0.46f else 0.68f)),
-            radius = r * 1.15f,
-            center = center,
-        )
-        rotate(degrees = sp.rotDeg, pivot = center) {
-            if (!isDark) {
-                drawFourPointStar(
-                    path = starPath,
-                    center = center,
-                    radius = r * 1.18f,
-                    color = baseParticleColor.copy(alpha = (sa * 0.76f).coerceIn(0f, 0.78f)),
-                )
-            }
-            drawFourPointStar(
-                path = starPath,
-                center = center,
-                radius = r,
-                color = Color.White.copy(alpha = sa),
+                color = baseParticleColor.copy(alpha = rp.alpha),
+                radius = rp.radius,
+                center = Offset(rp.x, rp.y),
+                style = rippleStroke,
             )
         }
     }
@@ -1310,7 +860,7 @@ private fun DrawScope.drawFourPointStar(
     color: Color,
 ) {
     val inner = radius * 0.28f
-    path.reset()
+    path.rewind()
     path.moveTo(center.x, center.y - radius)
     path.lineTo(center.x + inner, center.y - inner)
     path.lineTo(center.x + radius, center.y)

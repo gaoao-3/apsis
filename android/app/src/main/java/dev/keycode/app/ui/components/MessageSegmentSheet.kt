@@ -1,5 +1,8 @@
 package dev.keycode.app.ui.components
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,26 +10,42 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,12 +54,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * 「部分选中 / 分段选择」面板：
@@ -52,6 +95,7 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 fun MessageSegmentSheet(
     rawMarkdown: String,
     segments: List<MessageSegmentItem>,
+    initialMode: Int = 0,
     onDismiss: () -> Unit,
     onCopyMarkdown: (List<MessageSegmentItem>) -> Unit,
     onCopyPlain: (List<MessageSegmentItem>) -> Unit,
@@ -59,11 +103,20 @@ fun MessageSegmentSheet(
 ) {
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val codeFont = LocalCodeFontFamily.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var mode by remember(rawMarkdown) { mutableIntStateOf(0) } // 0 = 按段点选, 1 = 自由选字
+    var mode by remember(rawMarkdown, initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 1)) } // 0 = 按段点选, 1 = 自由选字
     var freeViewMode by remember(rawMarkdown) { mutableIntStateOf(0) } // 0 = 渲染视图, 1 = 纯文本
     var selected by remember(segments) { mutableStateOf<Set<Int>>(emptySet()) }
+    var copiedSegmentIndex by remember(segments) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(copiedSegmentIndex) {
+        if (copiedSegmentIndex != null) {
+            delay(1400L)
+            copiedSegmentIndex = null
+        }
+    }
 
     val picked = segments.filterIndexed { index, _ -> selected.contains(index) }
     val plainFull = remember(rawMarkdown) { MarkdownPlainText.convert(rawMarkdown) }
@@ -203,6 +256,33 @@ fun MessageSegmentSheet(
                                     color = if (isOn) palette.foreground else if (isMono) palette.codeText else palette.secondaryText,
                                 )
                             }
+                            val justCopied = copiedSegmentIndex == index
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (justCopied) palette.success.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val copyText = if (segment.kind == SegmentKind.CODE) segment.displayText else segment.rawMarkdown
+                                        val copyLabel = if (segment.kind == SegmentKind.CODE) "已复制代码" else "已复制该段"
+                                        copyPlainTextToClipboard(
+                                            context,
+                                            copyText,
+                                            label = if (segment.kind == SegmentKind.CODE) "Code" else "Segment",
+                                            toastMessage = copyLabel,
+                                        )
+                                        copiedSegmentIndex = index
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = if (justCopied) "已复制" else "一键复制此段",
+                                    tint = if (justCopied) palette.success else palette.mutedText,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -254,46 +334,247 @@ fun MessageSegmentSheet(
                     }
                 }
 
+                var selectionToolbarState by remember(rawMarkdown, freeViewMode) {
+                    mutableStateOf<SelectionToolbarRequest?>(null)
+                }
+                val customToolbar = remember(context) {
+                    object : TextToolbar {
+                        override var status: TextToolbarStatus = TextToolbarStatus.Hidden
+                            private set
+
+                        override fun showMenu(
+                            rect: Rect,
+                            onCopyRequested: (() -> Unit)?,
+                            onPasteRequested: (() -> Unit)?,
+                            onCutRequested: (() -> Unit)?,
+                            onSelectAllRequested: (() -> Unit)?,
+                        ) {
+                            if (onCopyRequested == null && onSelectAllRequested == null) {
+                                hide()
+                                return
+                            }
+                            status = TextToolbarStatus.Shown
+                            selectionToolbarState = SelectionToolbarRequest(
+                                rect = rect,
+                                onCopyRequested = onCopyRequested,
+                                onSelectAllRequested = onSelectAllRequested,
+                            )
+                        }
+
+                        override fun hide() {
+                            status = TextToolbarStatus.Hidden
+                            selectionToolbarState = null
+                        }
+                    }
+                }
+                DisposableEffect(customToolbar) {
+                    onDispose { customToolbar.hide() }
+                }
+
+                // Compose 1.9+ 默认走新版 LocalTextContextMenuToolbarProvider，旧版走 LocalTextToolbar；
+                // 使用公开 TextContextMenuProvider 接口双路径统一接入清爽的 CompactSelectionToolbarPopup（复制 | 引用 | 全选）。
+                // 必须在 ApsisModalBottomSheet 内部获取 LocalFocusManager，才能清掉底部抽屉 Dialog 窗口里的 SelectionContainer 焦点。
+                val sheetFocusManager = LocalFocusManager.current
+                val anchorCoordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+                var activeContextMenu by remember(rawMarkdown, freeViewMode) {
+                    mutableStateOf<ActiveContextMenuSession?>(null)
+                }
+                val toolbarProvider = remember(rawMarkdown, freeViewMode) {
+                    object : TextContextMenuProvider {
+                        override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+                            suspendCancellableCoroutine<Unit> { cont ->
+                                val session = object : TextContextMenuSession {
+                                    override fun close() {
+                                        if (activeContextMenu?.session === this) {
+                                            activeContextMenu = null
+                                        }
+                                        if (cont.isActive) cont.resume(Unit)
+                                    }
+                                }
+                                activeContextMenu = ActiveContextMenuSession(
+                                    dataProvider = dataProvider,
+                                    session = session,
+                                )
+                                cont.invokeOnCancellation {
+                                    if (activeContextMenu?.session === session) {
+                                        activeContextMenu = null
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DisposableEffect(toolbarProvider) {
+                    onDispose { activeContextMenu?.session?.close() }
+                }
+
+                // Free character selection mode: 加宽四周留白，避免首尾水滴手柄贴边裁切或压住相邻行文字
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 240.dp, max = 440.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(palette.groupedCard)
-                        .border(0.75.dp, palette.separator.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, palette.separator.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .onGloballyPositioned { anchorCoordsHolder[0] = it }
                         .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 28.dp),
                 ) {
-                    if (freeViewMode == 0) {
-                        MarkdownView(
-                            text = rawMarkdown,
-                            wrapCode = true,
-                            selectable = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        SelectionContainer {
-                            Text(
-                                text = plainFull,
-                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                color = palette.foreground,
+                    CompositionLocalProvider(
+                        LocalTextContextMenuToolbarProvider provides toolbarProvider,
+                        LocalTextToolbar provides customToolbar,
+                    ) {
+                        if (freeViewMode == 0) {
+                            MarkdownView(
+                                text = rawMarkdown,
+                                wrapCode = true,
+                                fontSize = 15.5.sp,
+                                selectable = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        } else {
+                            SelectionContainer {
+                                Text(
+                                    text = plainFull,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 15.sp,
+                                        lineHeight = 26.sp,
+                                    ),
+                                    color = palette.foreground,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
+                }
+
+                activeContextMenu?.let { active ->
+                    val coords = anchorCoordsHolder[0]
+                    if (coords != null && coords.isAttached) {
+                        val items = active.dataProvider.data().components.filterIsInstance<TextContextMenuItem>()
+                        val copyItem = items.firstOrNull { it.key == TextContextMenuKeys.CopyKey }
+                        val selectAllItem = items.firstOrNull { it.key == TextContextMenuKeys.SelectAllKey }
+                        val rectInWindow = active.dataProvider.contentBounds(coords).translate(coords.positionInWindow())
+                        CompactSelectionToolbarPopup(
+                            request = SelectionToolbarRequest(
+                                rect = rectInWindow,
+                                onCopyRequested = copyItem?.let { item -> { item.onClick(active.session) } },
+                                onSelectAllRequested = selectAllItem?.let { item -> { item.onClick(active.session) } },
+                            ),
+                            onCopySelected = {
+                                val item = copyItem ?: return@CompactSelectionToolbarPopup
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                item.onClick(active.session)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val rawCopied = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                if (rawCopied.isNotEmpty()) {
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        rawCopied,
+                                        label = "Selection",
+                                        toastMessage = "已复制选中文字",
+                                    )
+                                } else {
+                                    Toast.makeText(context, "已复制选中文字", Toast.LENGTH_SHORT).show()
+                                }
+                                activeContextMenu = null
+                                active.session.close()
+                                sheetFocusManager.clearFocus()
+                            },
+                            onQuoteSelected = onQuote?.let { quoteCb ->
+                                copyItem?.let { item ->
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        item.onClick(active.session)
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val snippet = normalizeCopiedText(
+                                            cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty(),
+                                        ).trim()
+                                        activeContextMenu = null
+                                        active.session.close()
+                                        sheetFocusManager.clearFocus()
+                                        if (snippet.isNotEmpty()) {
+                                            quoteCb(snippet)
+                                            Toast.makeText(context, "已引用选中文字", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                            onSelectAll = selectAllItem?.let { item ->
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    item.onClick(active.session)
+                                }
+                            },
+                            onDismiss = { active.session.close() },
+                        )
+                    }
+                }
+
+                selectionToolbarState?.let { req ->
+                    CompactSelectionToolbarPopup(
+                        request = req,
+                        onCopySelected = {
+                            val cb = req.onCopyRequested ?: return@CompactSelectionToolbarPopup
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            cb()
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val rawCopied = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (rawCopied.isNotEmpty()) {
+                                copyPlainTextToClipboard(
+                                    context,
+                                    rawCopied,
+                                    label = "Selection",
+                                    toastMessage = "已复制选中文字",
+                                )
+                            } else {
+                                Toast.makeText(context, "已复制选中文字", Toast.LENGTH_SHORT).show()
+                            }
+                            customToolbar.hide()
+                        },
+                        onQuoteSelected = onQuote?.let { quoteCb ->
+                            req.onCopyRequested?.let { copyCb ->
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    copyCb()
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val snippet = normalizeCopiedText(
+                                        cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty(),
+                                    ).trim()
+                                    customToolbar.hide()
+                                    if (snippet.isNotEmpty()) {
+                                        quoteCb(snippet)
+                                        Toast.makeText(context, "已引用选中文字", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        onSelectAll = req.onSelectAllRequested?.let { selectAllCb ->
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectAllCb()
+                            }
+                        },
+                        onDismiss = { customToolbar.hide() },
+                    )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    SegmentButton("复制纯文本", enabled = plainFull.isNotBlank(), modifier = Modifier.weight(1f)) {
+                        copyPlainTextToClipboard(context, plainFull, toastMessage = "已复制纯文本")
+                        onDismiss()
+                    }
                     SegmentButton("复制 Markdown", enabled = rawMarkdown.isNotBlank(), modifier = Modifier.weight(1.1f)) {
                         copyPlainTextToClipboard(context, rawMarkdown, toastMessage = "已复制 Markdown")
                         onDismiss()
                     }
-                    SegmentButton("复制纯文本", enabled = plainFull.isNotBlank(), modifier = Modifier.weight(1f)) {
-                        copyPlainTextToClipboard(context, plainFull, toastMessage = "纯文本已复制")
-                        onDismiss()
+                    if (onQuote != null) {
+                        SegmentButton("引用", enabled = rawMarkdown.isNotBlank(), modifier = Modifier.weight(0.72f)) {
+                            onQuote(rawMarkdown)
+                        }
                     }
                 }
             }
@@ -334,6 +615,155 @@ private fun SegmentButton(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = if (enabled) palette.accent else palette.mutedText.copy(alpha = 0.5f),
+            maxLines = 1,
+        )
+    }
+}
+
+private data class ActiveContextMenuSession(
+    val dataProvider: TextContextMenuDataProvider,
+    val session: TextContextMenuSession,
+)
+
+private data class SelectionToolbarRequest(
+    val rect: Rect,
+    val onCopyRequested: (() -> Unit)?,
+    val onSelectAllRequested: (() -> Unit)?,
+)
+
+/**
+ * 自由选字专用的清爽悬浮工具条（替换臃肿的系统黑条），
+ * `focusable = false` 保证弹出时绝不抢焦点清除选区。
+ */
+@Composable
+private fun CompactSelectionToolbarPopup(
+    request: SelectionToolbarRequest,
+    onCopySelected: () -> Unit,
+    onQuoteSelected: (() -> Unit)?,
+    onSelectAll: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(12.dp)
+    val topSafePx = WindowInsets.statusBars.getTop(density) + with(density) { 48.dp.roundToPx() }
+    val bottomSafePx = with(density) { 80.dp.roundToPx() }
+    val edgeGapPx = with(density) { 12.dp.roundToPx() }
+    val verticalGapPx = with(density) { 12.dp.roundToPx() }
+    val anchorCenter = Offset(
+        x = (request.rect.left + request.rect.right) / 2f,
+        y = request.rect.top,
+    )
+    val positionProvider = remember(anchorCenter, request.rect.bottom, topSafePx, bottomSafePx, edgeGapPx, verticalGapPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val base = computeQuickMenuPopupPosition(
+                    anchorBounds = IntRect.Zero,
+                    localAnchor = anchorCenter,
+                    windowSize = windowSize,
+                    popupSize = popupContentSize,
+                    topSafePx = topSafePx,
+                    bottomSafePx = bottomSafePx,
+                    edgeGapPx = edgeGapPx,
+                    verticalGapPx = verticalGapPx,
+                    useWindowCoordinates = true,
+                )
+                val aboveWouldFlip = (anchorCenter.y - popupContentSize.height - verticalGapPx) < topSafePx
+                return if (aboveWouldFlip) {
+                    val belowY = (request.rect.bottom + verticalGapPx)
+                        .toInt()
+                        .coerceAtMost((windowSize.height - bottomSafePx - popupContentSize.height).coerceAtLeast(topSafePx))
+                    IntOffset(base.x, belowY)
+                } else {
+                    base
+                }
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = false),
+    ) {
+        Row(
+            modifier = Modifier
+                .shadow(12.dp, shape, clip = false)
+                .clip(shape)
+                .background(palette.groupedCard.copy(alpha = 0.98f))
+                .border(0.75.dp, palette.border.copy(alpha = 0.7f), shape)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (request.onCopyRequested != null) {
+                SelectionToolbarAction(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = "复制",
+                    emphasized = true,
+                    onClick = onCopySelected,
+                )
+            }
+            if (onQuoteSelected != null) {
+                VerticalDivider(
+                    modifier = Modifier.size(width = 1.dp, height = 18.dp),
+                    color = palette.separator.copy(alpha = 0.5f),
+                )
+                SelectionToolbarAction(
+                    icon = Icons.Rounded.FormatQuote,
+                    label = "引用",
+                    emphasized = false,
+                    onClick = onQuoteSelected,
+                )
+            }
+            if (onSelectAll != null) {
+                VerticalDivider(
+                    modifier = Modifier.size(width = 1.dp, height = 18.dp),
+                    color = palette.separator.copy(alpha = 0.5f),
+                )
+                SelectionToolbarAction(
+                    icon = Icons.Rounded.SelectAll,
+                    label = "全选",
+                    emphasized = false,
+                    onClick = onSelectAll,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionToolbarAction(
+    icon: ImageVector,
+    label: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (emphasized) palette.accent else palette.foreground,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (emphasized) palette.accent else palette.foreground,
             maxLines = 1,
         )
     }

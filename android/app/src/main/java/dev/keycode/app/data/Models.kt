@@ -284,6 +284,10 @@ data class ThreadSummary(
     val prBadge: ThreadPrBadge? = null,
     /** 最近一次进入 running 状态的时间戳（ISO-8601），旧版 Daemon 未下发时为 null。 */
     val runningStartedAt: String? = null,
+    /** 分叉来源会话 ID（非分叉会话为 null）。 */
+    val parentThreadId: String? = null,
+    /** 分叉截断节点消息 ID（全量分叉或非分叉会话为 null）。 */
+    val forkedFromMessageId: String? = null,
     val updatedAt: String = "",
     val createdAt: String = "",
 )
@@ -1436,6 +1440,9 @@ data class ForkThreadResponse(
     val sourceThreadId: String = "",
     val upToMessageId: String? = null,
     val nativeForked: Boolean = false,
+    val worktreeCreated: Boolean = false,
+    val hubWorktreeCreated: Boolean = false,
+    val worktreeFallback: Boolean = false,
     val worktreeMeta: WorktreeOperationMeta? = null,
 )
 

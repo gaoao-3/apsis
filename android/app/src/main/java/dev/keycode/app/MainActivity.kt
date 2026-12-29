@@ -85,8 +85,15 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private data class MainActivityRootSlice(
+    val preferencesLoaded: Boolean,
+    val preferences: dev.keycode.app.data.AppPreferences,
+)
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -169,7 +176,16 @@ class MainActivity : ComponentActivity() {
                     .crossfade(true)
                     .build()
             }
-            val state by store.state.collectAsState()
+            val rootSliceFlow = remember(store) {
+                store.state
+                    .map { s -> MainActivityRootSlice(preferencesLoaded = s.preferencesLoaded, preferences = s.preferences) }
+                    .distinctUntilChanged()
+            }
+            val initialRootSlice = remember(store) {
+                val s = store.state.value
+                MainActivityRootSlice(preferencesLoaded = s.preferencesLoaded, preferences = s.preferences)
+            }
+            val state by rootSliceFlow.collectAsState(initial = initialRootSlice)
             val navController = rememberNavController()
             var askedNotifOnce by remember { mutableStateOf(false) }
 
@@ -345,6 +361,12 @@ class MainActivity : ComponentActivity() {
                 controller = themeEnvController,
                 enabled = activeThemePack != null && state.preferences.themePackParallaxEnabled,
             )
+            // 根节点单点同步调度器保真度到 Draw 阶段快照，避免每个 liquidGlass 组件各自 collectAsState 引发批量重组
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                KeyCodeMotionScheduler.Global.fidelity.collect { fidelity ->
+                    dev.keycode.app.ui.components.GlassMotion.schedulerFidelity.value = fidelity
+                }
+            }
 
             val effectiveGlassMaterial = activeThemePack?.effectiveMaterialStyle
                 ?: dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
@@ -356,8 +378,6 @@ class MainActivity : ComponentActivity() {
                 dev.keycode.app.ui.components.LocalGlassMaterialMode provides effectiveGlassMaterial,
                 dev.keycode.app.ui.components.LocalComposerStyle provides effectiveComposerStyle,
                 dev.keycode.app.ui.components.LocalThemePackEnvironment provides themeEnvController,
-                dev.keycode.app.ui.components.LocalThemeEnvironmentLevel provides
-                    dev.keycode.app.ui.theme.ThemePackEnvironmentLevel.fromKey(state.preferences.themePackEnvironmentLevel),
             ) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,

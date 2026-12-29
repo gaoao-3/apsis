@@ -2056,13 +2056,14 @@ internal fun WelcomeRightAtelierRail(
     onOpenNewThreadSheet: (String?) -> Unit,
     onOpenUsage: () -> Unit,
     onOpenHost: () -> Unit,
+    imeInsets: WindowInsets = WindowInsets.ime,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
             .padding(
                 end = if (collapsed) 0.dp else 10.dp,
                 bottom = 132.dp,
@@ -2204,6 +2205,7 @@ internal fun WelcomeHeroComposerDock(
     onSelectNewWorktree: (baseRef: String?) -> Unit,
     onSelectAttachWorktree: (path: String, label: String) -> Unit,
     onOpenNewThreadSheet: (String?) -> Unit,
+    imeInsets: WindowInsets = WindowInsets.ime,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -2213,7 +2215,7 @@ internal fun WelcomeHeroComposerDock(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
             .padding(
                 start = heroComposerHorizontalPad,
                 end = heroComposerHorizontalPad,

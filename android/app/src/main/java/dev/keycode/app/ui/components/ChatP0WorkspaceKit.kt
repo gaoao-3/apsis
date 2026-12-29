@@ -744,21 +744,35 @@ internal object PromptStashStore {
     private const val MAX_STASH = 12
     private const val MAX_HISTORY = 20
 
-    fun loadStashed(context: Context): List<PromptStashItem> = loadList(context, KEY_STASH)
+    @Volatile
+    private var cachedStashed: List<PromptStashItem>? = null
 
-    fun loadHistory(context: Context): List<PromptStashItem> = loadList(context, KEY_HISTORY)
+    @Volatile
+    private var cachedHistory: List<PromptStashItem>? = null
+
+    fun peekStashed(): List<PromptStashItem>? = cachedStashed
+
+    fun peekHistory(): List<PromptStashItem>? = cachedHistory
+
+    fun loadStashed(context: Context): List<PromptStashItem> =
+        cachedStashed ?: loadList(context, KEY_STASH).also { cachedStashed = it }
+
+    fun loadHistory(context: Context): List<PromptStashItem> =
+        cachedHistory ?: loadList(context, KEY_HISTORY).also { cachedHistory = it }
 
     fun stashDraft(context: Context, text: String): List<PromptStashItem> {
         val clean = text.trim()
         if (clean.isEmpty()) return loadStashed(context)
         val prev = loadStashed(context).filterNot { it.text == clean }
         val next = (listOf(PromptStashItem(text = clean)) + prev).take(MAX_STASH)
+        cachedStashed = next
         saveList(context, KEY_STASH, next)
         return next
     }
 
     fun removeStashed(context: Context, id: String): List<PromptStashItem> {
         val next = loadStashed(context).filterNot { it.id == id }
+        cachedStashed = next
         saveList(context, KEY_STASH, next)
         return next
     }
@@ -768,11 +782,13 @@ internal object PromptStashStore {
         if (clean.isEmpty()) return loadHistory(context)
         val prev = loadHistory(context).filterNot { it.text == clean }
         val next = (listOf(PromptStashItem(text = clean)) + prev).take(MAX_HISTORY)
+        cachedHistory = next
         saveList(context, KEY_HISTORY, next)
         return next
     }
 
     fun clearHistory(context: Context): List<PromptStashItem> {
+        cachedHistory = emptyList()
         saveList(context, KEY_HISTORY, emptyList())
         return emptyList()
     }

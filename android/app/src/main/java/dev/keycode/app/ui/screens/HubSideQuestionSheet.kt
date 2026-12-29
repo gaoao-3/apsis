@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +18,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,6 +29,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +60,7 @@ import dev.keycode.app.data.HubSideQuestionItem
 import dev.keycode.app.data.HubSideQuestionMessage
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
+import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -64,7 +71,7 @@ internal fun formatSideQuestionInsertSnippet(question: String, answer: String): 
     val a = answer.trim().take(1200)
     return buildString {
         if (q.isNotEmpty()) {
-            append("Side question: ")
+            append("侧聊追问：")
             append(q)
             append("\n\n")
         }
@@ -73,15 +80,15 @@ internal fun formatSideQuestionInsertSnippet(question: String, answer: String): 
 }
 
 /**
- * Milestone 6.2 — Hub Side Question Sheet (`StartCascade` with `baseTrajectoryIdentifier`).
- * Ask parallel questions referencing parent context with ZERO cache pollution on the main thread,
- * then insert any answer back into the main composer with one tap.
+ * 侧聊（Hub Side Question Sheet，`StartCascade` with `baseTrajectoryIdentifier`）。
+ * 复用主会话上下文发起独立旁支追问，不改动主会话历史；结论可一键插回主输入框。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubSideQuestionSheet(
     store: KeyCodeStore,
     threadId: String,
+    initialSideId: String? = null,
     initialDraft: String = "",
     onInsertToMainComposer: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -89,32 +96,76 @@ fun HubSideQuestionSheet(
     val palette = LocalKeyCodePalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val listState = rememberLazyListState()
 
     var items by remember(threadId) { mutableStateOf<List<HubSideQuestionItem>>(emptyList()) }
-    var activeSideId by remember(threadId) { mutableStateOf<String?>(null) }
+    var activeSideId by remember(threadId, initialSideId) { mutableStateOf<String?>(initialSideId) }
     var activeMessages by remember(threadId) { mutableStateOf<List<HubSideQuestionMessage>>(emptyList()) }
     var activeStatus by remember(threadId) { mutableStateOf("idle") }
     var loading by remember(threadId) { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
     var draft by remember(threadId, initialDraft) { mutableStateOf(initialDraft) }
+    val expandedThinking = remember(threadId) { mutableStateMapOf<String, Boolean>() }
 
-    LaunchedEffect(threadId) {
-        val creds = store.currentCreds() ?: return@LaunchedEffect
+    fun syncItemSnapshot(sideId: String, status: String, messages: List<HubSideQuestionMessage>) {
+        val lastAssistant = messages.lastOrNull { it.role != "user" && it.text.isNotBlank() }?.text?.take(140).orEmpty()
+        items = items.map {
+            if (it.sideId == sideId) {
+                it.copy(
+                    status = status,
+                    messages = messages,
+                    messageCount = messages.size,
+                    lastAssistantPreview = lastAssistant.ifBlank { it.lastAssistantPreview },
+                )
+            } else {
+                it
+            }
+        }
+    }
+
+    LaunchedEffect(threadId, initialSideId) {
+        val creds = store.currentCreds() ?: run {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         runCatching { store.api.fetchHubSideQuestions(creds, threadId) }
             .onSuccess { res ->
                 items = res.items
-                if (initialDraft.isBlank() && res.items.isNotEmpty() && activeSideId == null) {
-                    val first = res.items.last()
-                    activeSideId = first.sideId
-                    activeMessages = first.messages
-                    activeStatus = first.status
+                val target = when {
+                    !initialSideId.isNullOrBlank() -> res.items.firstOrNull { it.sideId == initialSideId }
+                    initialDraft.isBlank() && activeSideId == null -> res.items.lastOrNull()
+                    else -> null
                 }
+                if (target != null) {
+                    activeSideId = target.sideId
+                    activeMessages = target.messages
+                    activeStatus = target.status
+                }
+            }
+            .onFailure {
+                Toast.makeText(context, it.message ?: "读取侧聊记录失败", Toast.LENGTH_SHORT).show()
             }
         loading = false
     }
 
-    // Poll while active side question is running
+    // Refresh detail on tab switch (when switching to an existing side chat), and poll while running.
+    LaunchedEffect(threadId, activeSideId) {
+        val sid = activeSideId ?: return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        val detail = runCatching { store.api.fetchHubSideQuestionDetail(creds, threadId, sid) }.getOrNull()
+        if (detail != null && activeSideId == sid) {
+            val shouldKeepLocalPending =
+                activeStatus == "running" &&
+                    detail.messages.size < activeMessages.size
+            if (!shouldKeepLocalPending) {
+                activeMessages = detail.messages
+                activeStatus = detail.status
+                syncItemSnapshot(sid, detail.status, detail.messages)
+            }
+        }
+    }
+
     LaunchedEffect(threadId, activeSideId, activeStatus) {
         val sid = activeSideId ?: return@LaunchedEffect
         if (activeStatus != "running") return@LaunchedEffect
@@ -122,14 +173,24 @@ fun HubSideQuestionSheet(
         while (isActive) {
             delay(1500L)
             val detail = runCatching { store.api.fetchHubSideQuestionDetail(creds, threadId, sid) }.getOrNull()
-            if (detail != null) {
-                activeMessages = detail.messages
-                activeStatus = detail.status
-                items = items.map {
-                    if (it.sideId == sid) it.copy(status = detail.status, messages = detail.messages, messageCount = detail.messages.size) else it
+            if (detail != null && activeSideId == sid) {
+                val shouldKeepLocalPending =
+                    detail.status != "error" &&
+                        activeStatus == "running" &&
+                        detail.messages.size < activeMessages.size
+                if (!shouldKeepLocalPending) {
+                    activeMessages = detail.messages
+                    activeStatus = detail.status
+                    syncItemSnapshot(sid, detail.status, detail.messages)
                 }
                 if (detail.status != "running") break
             }
+        }
+    }
+
+    LaunchedEffect(activeMessages.size) {
+        if (activeMessages.isNotEmpty()) {
+            listState.animateScrollToItem(activeMessages.lastIndex)
         }
     }
 
@@ -157,12 +218,12 @@ fun HubSideQuestionSheet(
                     Icon(Icons.Rounded.Forum, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
                     Column {
                         Text(
-                            text = "侧边追问（零缓存污染）",
+                            text = "侧聊",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.foreground,
                         )
                         Text(
-                            text = "复用当前上下文旁支提问，不改动主会话历史",
+                            text = "共享当前上下文独立提问，不改动主会话历史",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mutedText,
                         )
@@ -173,7 +234,7 @@ fun HubSideQuestionSheet(
                 }
             }
 
-            // Side-question tabs + New button
+            // Side-chat tabs + New button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,7 +258,7 @@ fun HubSideQuestionSheet(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(13.dp))
-                    Text("新追问", style = MaterialTheme.typography.labelSmall, color = palette.foreground)
+                    Text("新侧聊", style = MaterialTheme.typography.labelSmall, color = palette.foreground)
                 }
 
                 items.forEach { sq ->
@@ -212,7 +273,7 @@ fun HubSideQuestionSheet(
                                 activeMessages = sq.messages
                                 activeStatus = sq.status
                             }
-                            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            .padding(start = 10.dp, end = if (picked) 6.dp else 10.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -225,7 +286,7 @@ fun HubSideQuestionSheet(
                         if (picked) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "删除此追问",
+                                contentDescription = "删除此侧聊",
                                 tint = palette.mutedText,
                                 modifier = Modifier
                                     .size(14.dp)
@@ -234,10 +295,15 @@ fun HubSideQuestionSheet(
                                         scope.launch {
                                             runCatching { store.api.deleteHubSideQuestion(creds, threadId, sq.sideId) }
                                                 .onSuccess {
-                                                    items = items.filterNot { it.sideId == sq.sideId }
-                                                    activeSideId = null
-                                                    activeMessages = emptyList()
-                                                    activeStatus = "idle"
+                                                    val remaining = items.filterNot { it.sideId == sq.sideId }
+                                                    items = remaining
+                                                    val next = remaining.lastOrNull()
+                                                    activeSideId = next?.sideId
+                                                    activeMessages = next?.messages.orEmpty()
+                                                    activeStatus = next?.status ?: "idle"
+                                                }
+                                                .onFailure {
+                                                    Toast.makeText(context, it.message ?: "删除侧聊失败", Toast.LENGTH_SHORT).show()
                                                 }
                                         }
                                     },
@@ -277,12 +343,12 @@ fun HubSideQuestionSheet(
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Text(
-                                text = "无侵入式旁支提问",
+                                text = "共享上下文的旁支提问",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.foreground,
                             )
                             Text(
-                                text = "直接共享当前会话上下文，不污染主对话记录与前缀缓存；满意的结论可一键插回主输入框。",
+                                text = "复用主会话上下文随时查细节、做分析，不打断主线程也不写入主对话记录；有用的结论可一键插回主输入框。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.mutedText,
                             )
@@ -327,11 +393,14 @@ fun HubSideQuestionSheet(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 12.dp),
                     ) {
-                        items(activeMessages, key = { it.id }) { msg ->
+                        itemsIndexed(activeMessages, key = { idx, it -> "${it.id}:$idx" }) { idx, msg ->
                             val isUser = msg.role == "user"
+                            val hasThinking = !isUser && !msg.thinking.isNullOrBlank()
+                            val thinkingExpanded = expandedThinking[msg.id] == true
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -347,7 +416,7 @@ fun HubSideQuestionSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = if (isUser) "追问" else "Antigravity 旁支回答",
+                                        text = if (isUser) "追问" else "侧聊回答",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (isUser) palette.mutedText else palette.accent,
                                     )
@@ -357,7 +426,11 @@ fun HubSideQuestionSheet(
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .background(palette.accentSoft)
                                                 .clickable {
-                                                    val prevQ = activeMessages.lastOrNull { it.role == "user" }?.text.orEmpty()
+                                                    val prevQ = activeMessages
+                                                        .take(idx)
+                                                        .lastOrNull { it.role == "user" }
+                                                        ?.text
+                                                        .orEmpty()
                                                     onInsertToMainComposer(formatSideQuestionInsertSnippet(prevQ, msg.text))
                                                     Toast.makeText(context, "已插入主输入框", Toast.LENGTH_SHORT).show()
                                                     onDismiss()
@@ -371,11 +444,60 @@ fun HubSideQuestionSheet(
                                         }
                                     }
                                 }
-                                Text(
-                                    text = msg.text.ifBlank { "思考中…" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.foreground,
-                                )
+                                if (hasThinking) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.well)
+                                            .clickable { expandedThinking[msg.id] = !thinkingExpanded }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (thinkingExpanded) "收起思考过程" else "查看思考过程",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                        )
+                                        Icon(
+                                            imageVector = if (thinkingExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = null,
+                                            tint = palette.mutedText,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = thinkingExpanded) {
+                                        Text(
+                                            text = msg.thinking.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                            modifier = Modifier.padding(horizontal = 4.dp),
+                                        )
+                                    }
+                                }
+                                when {
+                                    isUser -> Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.foreground,
+                                    )
+                                    msg.text.isNotBlank() -> MarkdownView(
+                                        text = msg.text,
+                                        fontSize = 13.5.sp,
+                                        wrapCode = true,
+                                    )
+                                    activeStatus == "running" -> Text(
+                                        text = "思考中…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedText,
+                                    )
+                                    else -> Text(
+                                        text = "（无文本输出）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
                             }
                         }
                         if (activeStatus == "running") {
@@ -386,7 +508,31 @@ fun HubSideQuestionSheet(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                 ) {
                                     CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(14.dp))
-                                    Text("旁支推理中…", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                                    Text("侧聊推理中…", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                                }
+                            }
+                        } else if (activeStatus == "error") {
+                            item(key = "sq-error") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.dangerSoft)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "侧聊执行异常或暂时无法读取记录，可重试提问。",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.danger,
+                                    )
                                 }
                             }
                         }
@@ -410,7 +556,7 @@ fun HubSideQuestionSheet(
                 Box(modifier = Modifier.weight(1f)) {
                     if (draft.isEmpty()) {
                         Text(
-                            text = if (activeSideId == null) "发起新的侧边追问…" else "继续在此旁支追问…",
+                            text = if (activeSideId == null) "发起新的侧聊…" else "继续在此侧聊追问…",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.mutedText,
                             maxLines = 1,
@@ -429,6 +575,7 @@ fun HubSideQuestionSheet(
                 IconButton(
                     enabled = draft.isNotBlank() && !sending,
                     onClick = {
+                        val prevDraft = draft
                         val q = draft.trim()
                         val creds = store.currentCreds() ?: return@IconButton
                         sending = true
@@ -449,14 +596,21 @@ fun HubSideQuestionSheet(
                                             messages = created.messages,
                                         )
                                     }
-                                    .onFailure { Toast.makeText(context, it.message ?: "创建侧边追问失败", Toast.LENGTH_LONG).show() }
+                                    .onFailure {
+                                        if (draft.isBlank()) draft = prevDraft
+                                        Toast.makeText(context, it.message ?: "创建侧聊失败", Toast.LENGTH_LONG).show()
+                                    }
                             } else {
                                 runCatching { store.api.sendHubSideQuestionMessage(creds, threadId, currentSid, q) }
                                     .onSuccess { updated ->
                                         activeMessages = updated.messages
                                         activeStatus = updated.status
+                                        syncItemSnapshot(currentSid, updated.status, updated.messages)
                                     }
-                                    .onFailure { Toast.makeText(context, it.message ?: "发送失败", Toast.LENGTH_LONG).show() }
+                                    .onFailure {
+                                        if (draft.isBlank()) draft = prevDraft
+                                        Toast.makeText(context, it.message ?: "发送失败", Toast.LENGTH_LONG).show()
+                                    }
                             }
                             sending = false
                         }

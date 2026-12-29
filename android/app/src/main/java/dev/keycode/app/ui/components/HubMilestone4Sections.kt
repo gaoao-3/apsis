@@ -154,6 +154,10 @@ internal fun mergeHubFeedNextStepSuggestions(
         out.add(item)
     }
 
+    // 优先采用模型显式输出的 `<!--apsis-next: ...-->`（语言与上下文最贴合），
+    // 其次用 Hub GetFeedPost 动作补齐，最后再回退到本地启发式建议。
+    fallback.filter { it.isFromModel }.forEach { tryAdd(it) }
+
     post?.actions
         ?.filter { it.kind.equals("send", ignoreCase = true) && it.label.isNotBlank() }
         ?.forEach { action ->
@@ -174,7 +178,7 @@ internal fun mergeHubFeedNextStepSuggestions(
             )
         }
 
-    fallback.forEach { tryAdd(it) }
+    fallback.filterNot { it.isFromModel }.forEach { tryAdd(it) }
     return out
 }
 

@@ -47,7 +47,7 @@ class HubStepPlanParseTest {
     }
 
     @Test
-    fun anchorsAtFirstPlanTurnAndUsesLastPlanItems() {
+    fun anchorsAtLatestPlanTurnAndUsesLastPlanItems() {
         val v1 = stepTool("1", "completed", "", "- [>] Alpha\n- [ ] Beta\n- [ ] Gamma\n")
         val v2 = stepTool("2", "completed", """{"steps":[{"title":"Alpha","status":"done"},{"title":"Beta","status":"in_progress"},{"title":"Gamma","status":"skipped"}]}""")
         val state = computeHubStepPlanUiState(
@@ -57,12 +57,46 @@ class HubStepPlanParseTest {
             ),
             fallbackTodos = emptyList(),
         )
-        assertEquals("turn1", state.anchorTurnId)
+        assertEquals("turn2", state.anchorTurnId)
         assertEquals("Alpha", state.items[0].title)
         assertEquals("done", state.items[0].status)
         assertEquals("skipped", state.items[2].status)
         // Last turn is idle -> in_progress icon should be pause (not isRunning)
         assertFalse(state.items[1].isRunning)
+    }
+
+    @Test
+    fun steeredAttemptPlanReanchorsOntoFollowingActiveTurn() {
+        val steeredPlan = stepTool("1", "completed", "", "- [>] Audit diff\n- [ ] Fix bugs\n")
+        val state = computeHubStepPlanUiState(
+            turns = listOf(
+                HubPlanToolSnapshot("turn-steered", listOf(steeredPlan), isStreaming = false, isSupersededBySteer = true),
+                HubPlanToolSnapshot("turn-live", emptyList(), isStreaming = true),
+            ),
+            fallbackTodos = emptyList(),
+        )
+        assertEquals("turn-live", state.anchorTurnId)
+        assertEquals(2, state.items.size)
+        assertTrue(state.isAnchorTurnStreaming)
+        assertTrue(state.items[0].isRunning)
+    }
+
+    @Test
+    fun newerLiveFallbackTodosTakePriorityOverOlderCompletedTurnPlan() {
+        val oldPlan = stepTool("1", "completed", "", "- [x] Yesterday task\n")
+        val state = computeHubStepPlanUiState(
+            turns = listOf(
+                HubPlanToolSnapshot("turn-old", listOf(oldPlan), isStreaming = false),
+                HubPlanToolSnapshot("turn-now", emptyList(), isStreaming = true),
+            ),
+            fallbackTodos = listOf(
+                dev.keycode.app.data.TodoItem(id = 1, subject = "Today active task", status = "in_progress"),
+            ),
+        )
+        assertEquals("turn-now", state.anchorTurnId)
+        assertEquals(1, state.items.size)
+        assertEquals("Today active task", state.items[0].title)
+        assertTrue(state.items[0].isRunning)
     }
 
     @Test

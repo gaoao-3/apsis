@@ -589,6 +589,7 @@ fun SideTodoPopoutOverlay(
     expandedTab: ExpandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE,
     onSelectTab: (ExpandedCapsuleDrawer) -> Unit = {},
     isScrollingChat: Boolean = false,
+    observeChatScrollingBus: Boolean = false,
     savedVerticalBias: Float = -0.24f,
     onSaveVerticalBias: (Float) -> Unit = {},
     hideWhenAllDone: Boolean = false,
@@ -655,6 +656,12 @@ fun SideTodoPopoutOverlay(
         "${todos.size}|${todoSummary.completed}|${todoSummary.skipped}|${todoSummary.failed}|${todoSummary.activeItem?.subject.orEmpty()}|${subagents.size}|$runningSubagentCount"
     }
 
+    val effectiveScrollingChat = if (observeChatScrollingBus) {
+        ChatScrollingBus.isScrolling.value
+    } else {
+        isScrollingChat
+    }
+
     // 进度/子代理变化时轻巧亮相，随后自动隐藏为贴边极细把手；全完成开启彻底隐藏时退隐对应段
     LaunchedEffect(
         stateSignature,
@@ -664,7 +671,7 @@ fun SideTodoPopoutOverlay(
         hideSubagentsWhenAllDone,
         expanded,
         isDragging,
-        isScrollingChat,
+        effectiveScrollingChat,
     ) {
         if (hasTodos && !allTodosDone) {
             sawIncompleteTodo = true
@@ -707,7 +714,7 @@ fun SideTodoPopoutOverlay(
             }
         }
 
-        if (isScrollingChat) {
+        if (effectiveScrollingChat) {
             isAutoHidden = true
             return@LaunchedEffect
         }

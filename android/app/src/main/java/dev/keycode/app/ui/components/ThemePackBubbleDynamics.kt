@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,11 +48,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -59,15 +55,10 @@ import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackAiCardChrome
 import dev.keycode.app.ui.theme.ThemePackBubbleStyle
-import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
-import dev.keycode.app.ui.theme.ThemePackSlot
-import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.hypot
+import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * 5 套通用昼夜双模用户气泡修饰符（120Hz 纯 GPU graphicsLayer + drawWithContent，零逐帧分配，零角色硬编码）：
@@ -93,7 +84,6 @@ fun Modifier.livingUserBubble(
     accent3Color: Color? = null,
     hasCustomCrest: Boolean = false,
     isSoftTint: Boolean = false,
-    onCenterChanged: ((Offset) -> Unit)? = null,
 ): Modifier = composed {
     val env = LocalThemePackEnvironment.current
     val dslUserBubble = dev.keycode.app.ui.theme.LocalActiveThemePack.current?.layoutDsl?.chat?.userBubble
@@ -106,34 +96,33 @@ fun Modifier.livingUserBubble(
     val tapBounce = remember(messageId) { Animatable(0f) }
     val sheenProgress = remember(messageId) { Animatable(if (isFreshMessage) 0f else 1.5f) }
 
-    LaunchedEffect(messageId) {
-        if (isFreshMessage) {
-            enterAlpha.animateTo(1f, animationSpec = tween(durationMillis = 200, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
-        }
-    }
-    LaunchedEffect(messageId) {
-        if (isFreshMessage) {
-            enterOffsetY.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
-        }
-    }
-    LaunchedEffect(messageId) {
-        if (isFreshMessage) {
-            enterScale.animateTo(1f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
-            sheenProgress.snapTo(-0.35f)
-            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 480, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
+    // 仅新发送消息与实际点击时启动协程，历史消息滚动入屏零协程分配
+    if (isFreshMessage) {
+        LaunchedEffect(messageId) {
+            launch {
+                enterAlpha.animateTo(1f, animationSpec = tween(durationMillis = 200, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
+            }
+            launch {
+                enterOffsetY.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
+            }
+            launch {
+                enterScale.animateTo(1f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
+                sheenProgress.snapTo(-0.35f)
+                sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 480, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
+            }
         }
     }
 
-    LaunchedEffect(tapTriggerSeq) {
-        if (tapTriggerSeq > 0L) {
-            tapBounce.animateTo(1f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 560f))
-            tapBounce.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
-        }
-    }
-    LaunchedEffect(tapTriggerSeq) {
-        if (tapTriggerSeq > 0L) {
-            sheenProgress.snapTo(-0.35f)
-            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 420, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
+    if (tapTriggerSeq > 0L) {
+        LaunchedEffect(tapTriggerSeq) {
+            launch {
+                tapBounce.animateTo(1f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 560f))
+                tapBounce.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
+            }
+            launch {
+                sheenProgress.snapTo(-0.35f)
+                sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 420, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
+            }
         }
     }
 
@@ -155,28 +144,12 @@ fun Modifier.livingUserBubble(
             var cachedRimBrush: Brush? = null
             var cachedFillBrush: Brush? = null
             var cachedDepthBrush: Brush? = null
-            var lastCenterX: Float = Float.NaN
-            var lastCenterY: Float = Float.NaN
+            var cachedZenBarBrush: Brush? = null
         }
     }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 8f), 0f) }
 
     this
-        .onGloballyPositioned { coords ->
-            if (onCenterChanged != null && coords.isAttached) {
-                val pos = coords.positionInRoot()
-                val cx = pos.x + coords.size.width * 0.5f
-                val cy = pos.y + coords.size.height * 0.5f
-                if (drawCache.lastCenterX.isNaN() ||
-                    abs(cx - drawCache.lastCenterX) >= 1f ||
-                    abs(cy - drawCache.lastCenterY) >= 1f
-                ) {
-                    drawCache.lastCenterX = cx
-                    drawCache.lastCenterY = cy
-                    onCenterChanged(Offset(cx, cy))
-                }
-            }
-        }
         .graphicsLayer {
             val bounce = tapBounce.value
             val pressScale = pressScaleState.value
@@ -236,6 +209,16 @@ fun Modifier.livingUserBubble(
                         startY = 0f,
                         endY = h,
                     )
+                    val zenInsetY = 6.dp.toPx()
+                    val zenEndY = (h - zenInsetY).coerceAtLeast(zenInsetY + 4f)
+                    drawCache.cachedZenBarBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.90f),
+                            accentColor.copy(alpha = 0.28f),
+                        ),
+                        startY = zenInsetY,
+                        endY = zenEndY,
+                    )
                 }
             }
 
@@ -247,7 +230,7 @@ fun Modifier.livingUserBubble(
             val secondaryAccent = accent2Color ?: accentColor
 
             // 底层填充与主题精雕工艺层（严格位于正文下方，100% 不遮字）
-            clipOutlinePath.reset()
+            clipOutlinePath.rewind()
             clipOutlinePath.addOutline(outline)
             clipPath(clipOutlinePath) {
                 if (isSoftTint) {
@@ -293,20 +276,15 @@ fun Modifier.livingUserBubble(
                 val barX = 2.dp.toPx()
                 val insetY = 6.dp.toPx()
                 val endY = (h - insetY).coerceAtLeast(insetY + 4f)
-                drawLine(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.90f),
-                            accentColor.copy(alpha = 0.28f),
-                        ),
-                        startY = insetY,
-                        endY = endY,
-                    ),
-                    start = Offset(barX, insetY),
-                    end = Offset(barX, endY),
-                    strokeWidth = 2.6.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
+                drawCache.cachedZenBarBrush?.let { zenBrush ->
+                    drawLine(
+                        brush = zenBrush,
+                        start = Offset(barX, insetY),
+                        end = Offset(barX, endY),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
                 val qx = 8.dp.toPx()
                 val qy = 5.dp.toPx()
                 val qLen = 5.dp.toPx()
@@ -325,9 +303,9 @@ fun Modifier.livingUserBubble(
                     cap = StrokeCap.Round,
                 )
             } else {
-                // 3. 克制 0.85dp 融合折射边（顶缘微光随 2.5D 陀螺仪漂移，拒绝生硬粗白框）
-                val gyroShift = (env?.gyroX ?: 0f) * w * 0.22f
-                val quantizedShift = gyroShift.roundToInt()
+                // 3. 克制 0.85dp 融合折射边（仅主题包启用时随 2.5D 陀螺仪按 6px 量化漂移，避免微抖频繁重建画刷）
+                val gyroShift = if (layoutArchetype != null) (env?.gyroX ?: 0f) * w * 0.22f else 0f
+                val quantizedShift = (gyroShift / 6f).roundToInt() * 6
                 val rimBrush = if (drawCache.cachedRimBrush != null &&
                     drawCache.lastRimWidth == w &&
                     drawCache.lastRimHeight == h &&
@@ -377,7 +355,7 @@ fun Modifier.livingUserBubble(
                                 dev.keycode.app.ui.theme.DslBezelTone.WHITE_DARK -> Color.White
                                 dev.keycode.app.ui.theme.DslBezelTone.BORDER -> accentColor.copy(alpha = 0.45f)
                             }
-                            clipOutlinePath.reset()
+                            clipOutlinePath.rewind()
                             clipOutlinePath.addOutline(outline)
                             clipPath(clipOutlinePath) {
                                 val inset = 2.3.dp.toPx()
@@ -445,7 +423,7 @@ fun Modifier.livingUserBubble(
                         color = Color.White.copy(alpha = if (isDark) 0.78f else 0.94f),
                         style = Stroke(width = 1.55.dp.toPx(), join = StrokeJoin.Round),
                     )
-                    clipOutlinePath.reset()
+                    clipOutlinePath.rewind()
                     clipOutlinePath.addOutline(outline)
                     clipPath(clipOutlinePath) {
                         val inset = 2.3.dp.toPx()
@@ -488,7 +466,7 @@ fun Modifier.livingUserBubble(
                 }
             }
 
-            // 5. 点击/发送斜向液态流光扫掠 + 右上角短促四芒星微闪（严格裁切/贴合轮廓）
+            // 5. 点击/发送斜向液态流光扫掠（严格裁切到气泡轮廓内）
             val p = sheenProgress.value
             if (p in -0.34f..1.44f) {
                 val bandW = w * 0.38f
@@ -502,193 +480,10 @@ fun Modifier.livingUserBubble(
                     start = Offset(cx - bandW, 0f),
                     end = Offset(cx + bandW * 0.4f, h),
                 )
-                clipOutlinePath.reset()
+                clipOutlinePath.rewind()
                 clipOutlinePath.addOutline(outline)
                 clipPath(clipOutlinePath) {
                     drawRect(brush = sheenBrush)
-                }
-                if (p in 0.40f..1.35f) {
-                    val u = ((p - 0.40f) / 0.95f).coerceIn(0f, 1f)
-                    val glint = sin(u * Math.PI).toFloat().coerceIn(0f, 1f)
-                    if (glint > 0.06f) {
-                        val sx = (bw - 8.dp.toPx()).coerceAtLeast(8.dp.toPx())
-                        val sy = 7.dp.toPx()
-                        val outerR = (5.2.dp.toPx() * (0.4f + 0.6f * glint))
-                        drawCircle(
-                            color = Color.White.copy(alpha = glint * 0.34f),
-                            radius = outerR * 1.45f,
-                            center = Offset(sx, sy),
-                        )
-                        rotate(degrees = u * 38f, pivot = Offset(sx, sy)) {
-                            drawFourPointStar(
-                                cx = sx,
-                                cy = sy,
-                                outerR = outerR,
-                                innerR = outerR * 0.26f,
-                                color = Color.White.copy(alpha = (glint * 0.92f).coerceIn(0f, 0.92f)),
-                                path = ornamentPath,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-}
-
-/**
- * 供聊天页 LazyColumn 挂载的零侵入滚动弹性冲量监听器：
- * 仅在 onPostScroll 中读取已消费滚动位移与轻微越界推力，始终返回 Offset.Zero，不干扰原生滚动与跟底。
- */
-@Composable
-fun rememberInteractiveBubbleScrollConnection(
-    controller: ThemePackEnvironmentController?,
-    enabled: Boolean,
-): NestedScrollConnection {
-    val density = androidx.compose.ui.platform.LocalDensity.current.density
-    return remember(controller, enabled, density) {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (enabled && controller != null) {
-                    val impulse = consumed.y + available.y * 0.45f
-                    if (abs(impulse) >= 0.4f) {
-                        controller.feedScrollImpulse(impulse, density)
-                    }
-                }
-                return Offset.Zero
-            }
-        }
-    }
-}
-
-/**
- * 120Hz 零重组「气泡随动」修饰符（参考 QQ 互动主题气泡随动）：
- * - 二阶欠阻尼弹簧滚动随动：按气泡在屏幕中的垂直位置施加错峰弹性位移（≤ ±8.2dp）与松手柔韧微过冲回弹；
- * - 场景涟漪波及微抬 + 双子四芒星微闪：点击背景荡开水波（可达 320dp）经过附近气泡时轻抬呼吸并在边角闪烁双星芒；
- * - 全程纯 GPU graphicsLayer / drawWithContent，绝不使用 LazyLayoutItemAnimator / animateItem。
- */
-fun Modifier.interactiveBubbleFollow(
-    accentColor: Color,
-    isDark: Boolean,
-    isUserBubble: Boolean = false,
-    enabled: Boolean = true,
-): Modifier = composed {
-    val env = LocalThemePackEnvironment.current
-    val envLevel = LocalThemeEnvironmentLevel.current
-    if (!enabled || env == null || envLevel == ThemePackEnvironmentLevel.OFF) return@composed this
-
-    val geo = remember { FloatArray(3) { Float.NaN } }
-    val glintPath = remember { Path() }
-    val intensityScale = if (envLevel == ThemePackEnvironmentLevel.VIVID) 1.22f else 0.96f
-
-    fun computeWaveStrength(cx: Float, cy: Float, waveOrigin: Offset, waveRDp: Float, envelope: Float, density: Float): Float {
-        if (envelope <= 0.01f || cx.isNaN() || cy.isNaN()) return 0f
-        val distDp = hypot(cx - waveOrigin.x, cy - waveOrigin.y) / density.coerceAtLeast(1f)
-        if (distDp > 320f) return 0f
-        val delta = (distDp - waveRDp) / 48f
-        val band = exp(-(delta * delta).toDouble()).toFloat()
-        val reach = (1f - distDp / 320f).coerceIn(0f, 1f)
-        return (band * reach * envelope).coerceIn(0f, 1f)
-    }
-
-    this
-        .onGloballyPositioned { coords ->
-            if (coords.isAttached) {
-                val pos = coords.positionInRoot()
-                val cx = pos.x + coords.size.width * 0.5f
-                val cy = pos.y + coords.size.height * 0.5f
-                if (geo[0].isNaN() || abs(cx - geo[0]) >= 2f || abs(cy - geo[1]) >= 2f) {
-                    geo[0] = cx
-                    geo[1] = cy
-                    geo[2] = pos.y
-                }
-            }
-        }
-        .graphicsLayer {
-            val elasticDp = env.scrollElasticDp
-            val envWave = env.rippleWaveEnvelope
-            val waveRDp = env.rippleWaveRadiusDp
-            val hasScroll = abs(elasticDp) > 0.03f
-            val waveStrength = if (envWave > 0.01f) {
-                computeWaveStrength(geo[0], geo[1], env.rippleWaveOrigin, waveRDp, envWave, density) * intensityScale
-            } else {
-                0f
-            }
-            if (!hasScroll && waveStrength <= 0.005f) return@graphicsLayer
-
-            var dyPx = 0f
-            var scaleMul = 1f
-            var scaleYExtra = 1f
-            if (hasScroll) {
-                // 按气泡在屏幕垂直带的位置拉出平滑错峰相位，用户气泡额外多一点轻盈弹性
-                val normY = if (geo[1].isNaN()) 0.5f else (geo[1] / (820f * density)).coerceIn(0f, 1f)
-                val edgeWeight = if (elasticDp > 0f) (0.38f + 0.68f * normY) else (0.38f + 0.68f * (1f - normY))
-                val roleWeight = if (isUserBubble) 1.12f else 0.94f
-                val maxLagPx = 7.4.dp.toPx() * intensityScale
-                val lagPx = (elasticDp * density * 0.68f * edgeWeight * roleWeight * intensityScale).coerceIn(-maxLagPx, maxLagPx)
-                dyPx += lagPx
-                scaleYExtra = (1f + abs(lagPx) / maxLagPx.coerceAtLeast(1f) * 0.0095f).coerceAtMost(1.011f)
-            }
-            if (waveStrength > 0.005f) {
-                dyPx -= waveStrength * 3.8.dp.toPx()
-                scaleMul += waveStrength * 0.014f
-            }
-            translationY = dyPx
-            scaleX = scaleMul
-            scaleY = scaleMul * scaleYExtra
-            transformOrigin = if (isUserBubble) TransformOrigin(0.86f, 0.5f) else TransformOrigin(0.14f, 0.5f)
-        }
-        .drawWithContent {
-            drawContent()
-            val envWave = env.rippleWaveEnvelope
-            if (envWave <= 0.02f) return@drawWithContent
-            val waveStrength = computeWaveStrength(geo[0], geo[1], env.rippleWaveOrigin, env.rippleWaveRadiusDp, envWave, density) * intensityScale
-            if (waveStrength > 0.08f && size.width > 24f && size.height > 18f) {
-                val sx = if (isUserBubble) size.width - 10.dp.toPx() else 10.dp.toPx()
-                val sy = 8.dp.toPx().coerceAtMost(size.height * 0.35f)
-                val outerR = 6.2.dp.toPx() * (0.45f + 0.68f * waveStrength)
-                val starAlpha = (waveStrength * 0.94f).coerceIn(0f, 0.94f)
-                drawCircle(
-                    color = accentColor.copy(alpha = starAlpha * 0.32f),
-                    radius = outerR * 1.75f,
-                    center = Offset(sx, sy),
-                )
-                rotate(degrees = (1f - envWave) * 48f, pivot = Offset(sx, sy)) {
-                    if (!isDark) {
-                        drawFourPointStar(
-                            cx = sx,
-                            cy = sy,
-                            outerR = outerR * 1.18f,
-                            innerR = outerR * 0.30f,
-                            color = accentColor.copy(alpha = (starAlpha * 0.78f).coerceIn(0f, 0.78f)),
-                            path = glintPath,
-                        )
-                    }
-                    drawFourPointStar(
-                        cx = sx,
-                        cy = sy,
-                        outerR = outerR,
-                        innerR = outerR * 0.25f,
-                        color = Color.White.copy(alpha = starAlpha),
-                        path = glintPath,
-                    )
-                }
-                // 伴生微星芒（双子闪耀）
-                val subX = if (isUserBubble) sx - 11.dp.toPx() else sx + 11.dp.toPx()
-                val subY = sy + 7.dp.toPx()
-                val subR = outerR * 0.48f
-                rotate(degrees = -(1f - envWave) * 32f, pivot = Offset(subX, subY)) {
-                    drawFourPointStar(
-                        cx = subX,
-                        cy = subY,
-                        outerR = subR,
-                        innerR = subR * 0.28f,
-                        color = if (isDark) Color(0xFFF3FFFD).copy(alpha = starAlpha * 0.85f) else accentColor.copy(alpha = starAlpha * 0.80f),
-                        path = glintPath,
-                    )
                 }
             }
         }
@@ -734,7 +529,7 @@ private fun DrawScope.drawBubbleInnerCraft(
                     drawLine(frameColor, Offset(inset, 10.dp.toPx()), Offset(inset, h - 10.dp.toPx()), sw, StrokeCap.Round)
                 }
                 // 右上微折纸角
-                ornamentPath.reset()
+                ornamentPath.rewind()
                 ornamentPath.moveTo(bw - fold, 0f)
                 ornamentPath.lineTo(bw - fold, fold)
                 ornamentPath.lineTo(bw, fold)
@@ -942,7 +737,7 @@ private fun DrawScope.drawFourPointStar(
     color: Color,
     path: Path,
 ) {
-    path.reset()
+    path.rewind()
     path.moveTo(cx, cy - outerR)
     path.lineTo(cx + innerR, cy - innerR)
     path.lineTo(cx + outerR, cy)
@@ -1029,6 +824,20 @@ fun LivingStreamingDot(
     color: Color = LocalKeyCodePalette.current.accent,
     modifier: Modifier = Modifier,
 ) {
+    if (!LocalRunningAnimationsActive.current) {
+        Box(
+            modifier = modifier.size(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+        return
+    }
     val infinite = rememberInfiniteTransition(label = "ai-streaming-dot")
     val phaseState = infinite.animateFloat(
         initialValue = 0f,
@@ -1066,11 +875,9 @@ fun LivingStreamingDot(
 }
 
 /**
- * 重构版高定 AI 回复承载面（严格与主题包绑定骨架联动）：
- * - `FOLIO_CARD`（画卷承托）：温润和纸卡片 + 顶部柔和受光面 + 左上内收圆头朱印微标；
- * - `FLOATING_ISLAND`（沉浸浮岛）：大圆角悬浮玻璃岛 + 陀螺仪顶部折射高光弧 + 克制融合描边；
- * - `ATELIER_RAIL`（画室工作台）：建筑方圆角 + 轮廓内裁切的左侧 2.5dp 渐变强调边轨 + 极轻内晕；
- * - `ZEN_FRAMELESS`（禅意文档流）：零底框长文阅读 + 左侧渐隐导引线 + 顶部呼吸锚点。
+ * 极简无框 AI 回复承载面：
+ * - `ZEN_FRAMELESS`（禅意文档流）：零底框长文阅读 + 左侧渐隐导引线 + 顶部呼吸锚点；
+ * - 其余骨架统一无框直铺画布，仅在流式输出时渲染左侧柔和强调色脉动竖线（drawWithCache 缓存画刷零逐帧分配）。
  */
 @Composable
 fun LivingAiReplySurface(
@@ -1085,9 +892,8 @@ fun LivingAiReplySurface(
     }
     val palette = LocalKeyCodePalette.current
     val tokens = activePack.layoutTokens
-    val env = LocalThemePackEnvironment.current
 
-    val streamGlowState = if (isStreaming) {
+    val streamGlowState = if (isStreaming && LocalRunningAnimationsActive.current) {
         val inf = rememberInfiniteTransition(label = "ai-card-stream-glow")
         inf.animateFloat(
             initialValue = 0.30f,
@@ -1104,46 +910,56 @@ fun LivingAiReplySurface(
 
     // 禅意文档流：保持零卡片底框，左侧顶部圆点锚标 + 渐隐导引线建立清雅长文阅读节奏
     if (tokens.aiCardChrome == ThemePackAiCardChrome.ZEN_FRAMELESS) {
+        val borderAlpha = if (activePack.isDark) 0.24f else 0.32f
+        val staticAccentAlpha = if (activePack.isDark) 0.48f else 0.55f
         Box(
             modifier = modifier
-                .drawWithContent {
+                .drawWithCache {
                     val h = size.height
-                    if (h > 8f) {
-                        val glow = streamGlowState?.value ?: 0f
-                        val dotRadius = 2.2.dp.toPx()
-                        val lineX = dotRadius + 0.5.dp.toPx()
-                        val dotY = 10.dp.toPx()
-                        val accentAlpha = if (isStreaming) {
-                            (0.45f + glow * 0.50f).coerceAtMost(0.95f)
-                        } else {
-                            if (activePack.isDark) 0.48f else 0.55f
-                        }
-                        drawCircle(
-                            color = palette.accent.copy(alpha = accentAlpha),
-                            radius = dotRadius,
-                            center = Offset(lineX, dotY),
+                    val dotRadius = 2.2.dp.toPx()
+                    val lineX = dotRadius + 0.5.dp.toPx()
+                    val dotY = 10.dp.toPx()
+                    val lineStartY = dotY + dotRadius + 4.dp.toPx()
+                    val lineEndY = (h - 6.dp.toPx()).coerceAtLeast(lineStartY + 2f)
+                    val guideBrush = if (h > 8f && lineEndY > lineStartY + 2f) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to palette.accent.copy(alpha = 0.72f),
+                                0.65f to palette.border.copy(alpha = borderAlpha),
+                                1.0f to Color.Transparent,
+                            ),
+                            startY = lineStartY,
+                            endY = lineEndY,
                         )
-                        val lineStartY = dotY + dotRadius + 4.dp.toPx()
-                        val lineEndY = (h - 6.dp.toPx()).coerceAtLeast(lineStartY + 2f)
-                        if (lineEndY > lineStartY + 2f) {
-                            drawLine(
-                                brush = Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to palette.accent.copy(alpha = accentAlpha * 0.72f),
-                                        0.65f to palette.border.copy(alpha = if (activePack.isDark) 0.24f else 0.32f),
-                                        1.0f to Color.Transparent,
-                                    ),
-                                    startY = lineStartY,
-                                    endY = lineEndY,
-                                ),
-                                start = Offset(lineX, lineStartY),
-                                end = Offset(lineX, lineEndY),
-                                strokeWidth = 1.5.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                        }
+                    } else {
+                        null
                     }
-                    drawContent()
+                    val strokeW = 1.5.dp.toPx()
+                    onDrawWithContent {
+                        if (h > 8f) {
+                            val accentAlpha = if (isStreaming) {
+                                (0.45f + (streamGlowState?.value ?: 0f) * 0.50f).coerceAtMost(0.95f)
+                            } else {
+                                staticAccentAlpha
+                            }
+                            drawCircle(
+                                color = palette.accent.copy(alpha = accentAlpha),
+                                radius = dotRadius,
+                                center = Offset(lineX, dotY),
+                            )
+                            if (guideBrush != null) {
+                                drawLine(
+                                    brush = guideBrush,
+                                    start = Offset(lineX, lineStartY),
+                                    end = Offset(lineX, lineEndY),
+                                    strokeWidth = strokeW,
+                                    cap = StrokeCap.Round,
+                                    alpha = accentAlpha,
+                                )
+                            }
+                        }
+                        drawContent()
+                    }
                 }
                 .padding(
                     start = (tokens.aiCardHorizontalPaddingDp + 2).dp,
@@ -1157,370 +973,53 @@ fun LivingAiReplySurface(
     }
 
     // 全局对齐 agy web 极简无框正文：回复正文直接铺在画布上，去掉厚重底框与描边；
-    // 仅保留主题包配色、禅意导引线及流式输出时的柔和强调色脉动竖线。
-    if (tokens.aiCardChrome != ThemePackAiCardChrome.ZEN_FRAMELESS) {
-        Box(
-            modifier = modifier
-                .drawWithContent {
-                    if (isStreaming && size.height > 8f) {
-                        val glow = streamGlowState?.value ?: 0.6f
-                        val x = 1.dp.toPx()
-                        drawLine(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    palette.accent.copy(alpha = (0.45f + glow * 0.45f).coerceAtMost(0.92f)),
-                                    palette.accent.copy(alpha = (0.12f + glow * 0.20f).coerceAtMost(0.35f)),
-                                ),
-                                startY = 2.dp.toPx(),
-                                endY = (size.height - 2.dp.toPx()).coerceAtLeast(4f),
-                            ),
-                            start = Offset(x, 2.dp.toPx()),
-                            end = Offset(x, (size.height - 2.dp.toPx()).coerceAtLeast(4f)),
-                            strokeWidth = 2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                    drawContent()
-                }
-                .padding(
-                    start = if (isStreaming) 10.dp else 0.dp,
-                    end = 0.dp,
-                    top = 2.dp,
-                    bottom = 2.dp,
-                ),
-        ) {
-            content()
-        }
-        return
-    }
-
-    val corner = when (tokens.aiCardChrome) {
-        ThemePackAiCardChrome.ATELIER_RAIL,
-        ThemePackAiCardChrome.BENTO_MODULE,
-        ThemePackAiCardChrome.SOFT_TINT,
-        -> tokens.aiCardCornerDp
-        ThemePackAiCardChrome.FLOATING_ISLAND ->
-            maxOf(tokens.aiCardCornerDp, activePack.effectiveBubbleCornerDp + 4).coerceAtMost(24)
-        else -> ((tokens.aiCardCornerDp + activePack.effectiveBubbleCornerDp) / 2).coerceIn(14, 20)
-    }
-    val shape = remember(tokens.aiCardTopStartCornerDp, corner) {
-        RoundedCornerShape(
-            topStart = tokens.aiCardTopStartCornerDp.dp,
-            topEnd = corner.dp,
-            bottomStart = corner.dp,
-            bottomEnd = corner.dp,
-        )
-    }
-    val cardAlpha = if (tokens.aiCardChrome == ThemePackAiCardChrome.BENTO_MODULE) {
-        (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.88f, 1.0f)
-    } else {
-        (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.84f, 0.96f)
-    }
-    val startPad = when (tokens.aiCardChrome) {
-        ThemePackAiCardChrome.ATELIER_RAIL -> (tokens.aiCardHorizontalPaddingDp + 4).dp
-        ThemePackAiCardChrome.BENTO_MODULE -> (tokens.aiCardHorizontalPaddingDp + 3).dp
-        ThemePackAiCardChrome.FOLIO_CARD -> (tokens.aiCardHorizontalPaddingDp + 2).dp
-        else -> tokens.aiCardHorizontalPaddingDp.dp
-    }
-
-    val baseCardSurface = if (tokens.useFolioStageSheet &&
-        activePack.pack.modelFor(ThemePackSlot.CHAT_BG, isDark = activePack.isDark) != null
-    ) {
-        palette.cardAlt
-    } else {
-        palette.card
-    }
-    val clipPath = remember { Path() }
-    val aiOrnamentPath = remember { Path() }
-    val aiDrawCache = remember(shape, tokens.aiCardChrome, activePack.isDark, palette.accent) {
-        object {
-            var lastSize: Size = Size.Unspecified
-            var lastLayoutDir: LayoutDirection? = null
-            var cachedOutline: Outline? = null
-            var cachedTopWash: Brush? = null
-        }
-    }
-
+    // 仅保留流式输出时的柔和强调色脉动竖线（缓存渐变画刷 + Draw 期调 alpha，零逐帧分配）。
     Box(
         modifier = modifier
-            .clip(shape)
-            .background(baseCardSurface.copy(alpha = cardAlpha))
-            .drawWithContent {
-                val w = size.width
-                val h = size.height
-                if (w <= 1f || h <= 1f) {
-                    drawContent()
-                    return@drawWithContent
-                }
-                val outline = if (aiDrawCache.cachedOutline != null &&
-                    aiDrawCache.lastSize == size &&
-                    aiDrawCache.lastLayoutDir == layoutDirection
-                ) {
-                    aiDrawCache.cachedOutline!!
-                } else {
-                    shape.createOutline(size, layoutDirection, this).also {
-                        aiDrawCache.lastSize = size
-                        aiDrawCache.lastLayoutDir = layoutDirection
-                        aiDrawCache.cachedOutline = it
-                        val topWashAlpha = when (tokens.aiCardChrome) {
-                            ThemePackAiCardChrome.FLOATING_ISLAND -> if (activePack.isDark) 0.05f else 0.18f
-                            ThemePackAiCardChrome.FOLIO_CARD -> if (activePack.isDark) 0.045f else 0.14f
-                            else -> if (activePack.isDark) 0.03f else 0.09f
-                        }
-                        aiDrawCache.cachedTopWash = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.White.copy(alpha = topWashAlpha),
-                                0.26f to Color.Transparent,
-                            ),
-                            startY = 0f,
-                            endY = h.coerceAtMost(140.dp.toPx()),
-                        )
-                    }
-                }
-                val gyroShift = (env?.gyroX ?: 0f) * w * 0.20f
-                val streamGlow = streamGlowState?.value ?: 0f
-
-                // 内层柔和顶面受光（在内容下方渲染，保持文字锐利，缓存零逐帧分配；BENTO_MODULE 走哑光硬边跳过顶白晕）
-                clipPath.reset()
-                clipPath.addOutline(outline)
-                clipPath(clipPath) {
-                    if (tokens.aiCardChrome != ThemePackAiCardChrome.BENTO_MODULE &&
-                        tokens.aiCardChrome != ThemePackAiCardChrome.SOFT_TINT
-                    ) {
-                        aiDrawCache.cachedTopWash?.let { drawRect(brush = it) }
-                    }
-                    if (tokens.aiCardChrome == ThemePackAiCardChrome.ATELIER_RAIL) {
-                        // 左侧极轻强调色内晕
-                        val glowWidth = 28.dp.toPx().coerceAtMost(w * 0.18f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
+            .then(
+                if (isStreaming) {
+                    Modifier.drawWithCache {
+                        val h = size.height
+                        val x = 1.dp.toPx()
+                        val startY = 2.dp.toPx()
+                        val endY = (h - startY).coerceAtLeast(4f)
+                        val strokeW = 2.dp.toPx()
+                        val streamBrush = if (h > 8f) {
+                            Brush.verticalGradient(
                                 colors = listOf(
-                                    palette.accent.copy(alpha = if (activePack.isDark) 0.09f else 0.06f),
-                                    Color.Transparent,
+                                    palette.accent,
+                                    palette.accent.copy(alpha = 0.28f),
                                 ),
-                                startX = 0f,
-                                endX = glowWidth,
-                            ),
-                            size = Size(glowWidth, h),
-                        )
-                    }
-                }
-
-                drawContent()
-
-                when (tokens.aiCardChrome) {
-                    ThemePackAiCardChrome.ATELIER_RAIL -> {
-                        // 画室工作台：严格裁切在轮廓内的左侧 3dp 渐变强调边轨 + 右上制图十字准星 + 0.75dp 建筑细框
-                        val railW = 3.dp.toPx()
-                        val railAlpha = if (isStreaming) (0.55f + streamGlow * 0.45f).coerceAtMost(1f) else 0.88f
-                        clipPath(clipPath) {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to palette.accent.copy(alpha = railAlpha * 0.90f),
-                                        0.30f to palette.accent.copy(alpha = railAlpha),
-                                        1.0f to palette.accent.copy(alpha = railAlpha * 0.34f),
-                                    ),
-                                ),
-                                topLeft = Offset.Zero,
-                                size = Size(railW, h),
-                            )
-                            val cx = w - 9.dp.toPx()
-                            val cy = 7.dp.toPx()
-                            val arm = 2.2.dp.toPx()
-                            val crossColor = palette.accent.copy(alpha = 0.36f)
-                            drawLine(crossColor, Offset(cx - arm, cy), Offset(cx + arm, cy), 0.75.dp.toPx())
-                            drawLine(crossColor, Offset(cx, cy - arm), Offset(cx, cy + arm), 0.75.dp.toPx())
-                        }
-                        drawOutline(
-                            outline = outline,
-                            color = if (isStreaming) {
-                                palette.accent.copy(alpha = streamGlow * 0.58f)
-                            } else {
-                                palette.border.copy(alpha = if (activePack.isDark) 0.48f else 0.58f)
-                            },
-                            style = Stroke(width = if (isStreaming) 1.05.dp.toPx() else 0.75.dp.toPx()),
-                        )
-                    }
-
-                    ThemePackAiCardChrome.FOLIO_CARD -> {
-                        // 画卷承托：顶缘居中朱砂/琥珀书签细线 + 左上内收圆头竖标 + 克制 0.75dp 纸缘描边
-                        val markAlpha = if (isStreaming) (0.52f + streamGlow * 0.48f).coerceAtMost(1f) else 0.76f
-                        val topBarHalf = min(22.dp.toPx(), w * 0.11f)
-                        if (topBarHalf > 6.dp.toPx()) {
-                            val topY = 0.9.dp.toPx()
-                            drawLine(
-                                color = palette.accent.copy(alpha = markAlpha),
-                                start = Offset(w * 0.5f - topBarHalf, topY),
-                                end = Offset(w * 0.5f + topBarHalf, topY),
-                                strokeWidth = 1.8.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                        }
-                        val markX = 5.5.dp.toPx()
-                        val markTop = 12.dp.toPx()
-                        val markBottom = (markTop + 20.dp.toPx()).coerceAtMost(h - 10.dp.toPx())
-                        if (markBottom > markTop + 4f) {
-                            drawLine(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        palette.accent.copy(alpha = markAlpha),
-                                        palette.accent.copy(alpha = markAlpha * 0.36f),
-                                    ),
-                                    startY = markTop,
-                                    endY = markBottom,
-                                ),
-                                start = Offset(markX, markTop),
-                                end = Offset(markX, markBottom),
-                                strokeWidth = 2.2.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                        }
-                        val borderBrush = if (isStreaming) {
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to palette.accent.copy(alpha = streamGlow * 0.55f),
-                                    0.45f to palette.accent.copy(alpha = streamGlow * 0.88f),
-                                    1.0f to palette.border.copy(alpha = 0.36f),
-                                ),
-                                startX = gyroShift,
-                                endX = w + gyroShift,
+                                startY = startY,
+                                endY = endY,
                             )
                         } else {
-                            Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.14f else 0.48f),
-                                    0.45f to palette.border.copy(alpha = if (activePack.isDark) 0.42f else 0.52f),
-                                    1.0f to palette.accent.copy(alpha = if (activePack.isDark) 0.16f else 0.14f),
-                                ),
-                                start = Offset(-w * 0.08f + gyroShift, 0f),
-                                end = Offset(w * 1.08f + gyroShift, h),
-                            )
+                            null
                         }
-                        drawOutline(
-                            outline = outline,
-                            brush = borderBrush,
-                            style = Stroke(width = if (isStreaming) 1.1.dp.toPx() else 0.75.dp.toPx()),
-                        )
-                    }
-
-                    ThemePackAiCardChrome.FLOATING_ISLAND -> {
-                        // 沉浸浮岛：顶部高光强调弧段 + 左上四芒星锚点 + 随陀螺仪折射描边
-                        val starAlpha = if (isStreaming) (0.55f + streamGlow * 0.45f).coerceAtMost(1f) else 0.78f
-                        drawFourPointStar(
-                            cx = 10.dp.toPx(),
-                            cy = 10.dp.toPx(),
-                            outerR = 3.2.dp.toPx(),
-                            innerR = 0.85.dp.toPx(),
-                            color = palette.accent.copy(alpha = starAlpha),
-                            path = aiOrnamentPath,
-                        )
-                        val ridgeEnd = min(w - 22.dp.toPx(), 84.dp.toPx())
-                        if (ridgeEnd > 24.dp.toPx()) {
-                            drawLine(
-                                color = palette.accent.copy(alpha = starAlpha * 0.72f),
-                                start = Offset(22.dp.toPx(), 0.9.dp.toPx()),
-                                end = Offset(ridgeEnd, 0.9.dp.toPx()),
-                                strokeWidth = 1.4.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                        }
-                        val borderBrush = if (isStreaming) {
-                            Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.28f else 0.65f),
-                                    0.45f to palette.accent.copy(alpha = streamGlow * 0.88f),
-                                    1.0f to palette.accent.copy(alpha = streamGlow * 0.30f),
-                                ),
-                                start = Offset(gyroShift, 0f),
-                                end = Offset(w + gyroShift, h),
-                            )
-                        } else {
-                            Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.24f else 0.62f),
-                                    0.38f to palette.border.copy(alpha = if (activePack.isDark) 0.28f else 0.34f),
-                                    1.0f to palette.accent.copy(alpha = if (activePack.isDark) 0.24f else 0.20f),
-                                ),
-                                start = Offset(-w * 0.08f + gyroShift, 0f),
-                                end = Offset(w * 1.08f + gyroShift, h),
-                            )
-                        }
-                        drawOutline(
-                            outline = outline,
-                            brush = borderBrush,
-                            style = Stroke(width = if (isStreaming) 1.2.dp.toPx() else 0.85.dp.toPx()),
-                        )
-                    }
-
-                    ThemePackAiCardChrome.BENTO_MODULE -> {
-                        val dslAi = activePack.layoutDsl?.chat?.aiBlock
-                        val showRail = dslAi?.showLeftRail ?: true
-                        val railW = (dslAi?.railWidthDp ?: 3f).dp.toPx()
-                        val strokeW = if (dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOLID_CARD) 1.dp.toPx() else 1.5.dp.toPx()
-                        if (showRail) {
-                            val railAlpha = if (isStreaming) (0.62f + streamGlow * 0.38f).coerceAtMost(1f) else 0.92f
-                            clipPath(clipPath) {
-                                drawRect(
-                                    color = palette.accent.copy(alpha = railAlpha),
-                                    topLeft = Offset.Zero,
-                                    size = Size(railW, h),
+                        onDrawWithContent {
+                            if (streamBrush != null) {
+                                val glow = streamGlowState?.value ?: 0.6f
+                                drawLine(
+                                    brush = streamBrush,
+                                    start = Offset(x, startY),
+                                    end = Offset(x, endY),
+                                    strokeWidth = strokeW,
+                                    cap = StrokeCap.Round,
+                                    alpha = (0.45f + glow * 0.45f).coerceAtMost(0.92f),
                                 )
                             }
-                        }
-                        drawOutline(
-                            outline = outline,
-                            color = if (isStreaming) {
-                                palette.accent.copy(alpha = (0.58f + streamGlow * 0.42f).coerceAtMost(1f))
-                            } else {
-                                palette.border
-                            },
-                            style = Stroke(width = strokeW),
-                        )
-                    }
-
-                    ThemePackAiCardChrome.SOFT_TINT -> {
-                        val dslAi = activePack.layoutDsl?.chat?.aiBlock
-                        val showRail = dslAi?.showLeftRail ?: false
-                        val railW = (dslAi?.railWidthDp ?: 2.5f).dp.toPx()
-                        if (showRail) {
-                            val railAlpha = if (isStreaming) (0.55f + streamGlow * 0.45f).coerceAtMost(1f) else 0.72f
-                            clipPath(clipPath) {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        listOf(
-                                            palette.accent.copy(alpha = railAlpha),
-                                            palette.accent.copy(alpha = railAlpha * 0.30f),
-                                        ),
-                                    ),
-                                    topLeft = Offset.Zero,
-                                    size = Size(railW, h),
-                                )
-                            }
-                        }
-                        if (isStreaming) {
-                            drawOutline(
-                                outline = outline,
-                                color = palette.accent.copy(alpha = (0.14f + streamGlow * 0.14f).coerceAtMost(0.30f)),
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
-                        } else {
-                            drawOutline(
-                                outline = outline,
-                                color = palette.border.copy(alpha = if (activePack.isDark) 0.14f else 0.08f),
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
+                            drawContent()
                         }
                     }
-
-                    ThemePackAiCardChrome.ZEN_FRAMELESS -> Unit
-                }
-            }
+                } else {
+                    Modifier
+                },
+            )
             .padding(
-                start = startPad,
-                end = tokens.aiCardHorizontalPaddingDp.dp,
-                top = tokens.aiCardVerticalPaddingDp.dp,
-                bottom = tokens.aiCardVerticalPaddingDp.dp,
+                start = if (isStreaming) 10.dp else 0.dp,
+                end = 0.dp,
+                top = 2.dp,
+                bottom = 2.dp,
             ),
     ) {
         content()

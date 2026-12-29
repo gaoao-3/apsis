@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -85,6 +86,7 @@ import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,6 +105,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -143,6 +146,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.abs
@@ -224,6 +228,7 @@ import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.LocalRunningAnimationsActive
 import dev.keycode.app.ui.components.RunningPulse
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
@@ -253,6 +258,12 @@ import dev.keycode.app.ui.theme.ThemePackIconSlot
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private val ShellPageSlideFloatSpring = spring<Float>(
+    dampingRatio = 0.91f,
+    stiffness = 410f,
+    visibilityThreshold = 0.001f,
+)
 
 @Immutable
 private data class MainShellUiSlice(
@@ -448,17 +459,36 @@ fun MainShellScreen(
             }
     }
 
-    // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射，保持锁帧跟手
+    // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射（snapshotFlow 观测，零 MainShellScreen 重组）
     val motionScheduler = LocalMotionScheduler.current
-    DisposableEffect(drawerState.isAnimationRunning) {
-        if (!drawerState.isAnimationRunning) {
-            onDispose {}
-        } else {
-            GlassMotion.gestureActive.value = true
-            val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
-            onDispose {
-                lease.close()
-                GlassMotion.gestureActive.value = false
+    LaunchedEffect(drawerState, motionScheduler) {
+        var activeLease: dev.keycode.app.ui.theme.MotionLease? = null
+        var gestureHeld = false
+        try {
+            snapshotFlow { drawerState.isAnimationRunning }
+                .distinctUntilChanged()
+                .collect { animating ->
+                    if (animating) {
+                        if (!gestureHeld) {
+                            GlassMotion.beginGesture()
+                            gestureHeld = true
+                        }
+                        if (activeLease == null) {
+                            activeLease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+                        }
+                    } else {
+                        activeLease?.close()
+                        activeLease = null
+                        if (gestureHeld) {
+                            GlassMotion.endGesture()
+                            gestureHeld = false
+                        }
+                    }
+                }
+        } finally {
+            activeLease?.close()
+            if (gestureHeld) {
+                GlassMotion.endGesture()
             }
         }
     }
@@ -499,32 +529,70 @@ fun MainShellScreen(
         Toast.makeText(context, "再滑一次退出 Apsis", Toast.LENGTH_SHORT).show()
     }
 
-    // 切换不同会话（Chat -> Chat）时用零重组 Draw 阶段轻盈淡入+微浮，避免双 ChatScreen 并存掉帧
+    // 主页与最近会话双层常驻 + 纯 GPU 滑入滑出（0f=主页，1f=会话）：双向切换零冷创建重组，隐藏层不放置且暂停呼吸动画
+    val chatTransitionProgress = remember { Animatable(if (activeThreadId != null) 1f else 0f) }
+    var chatSettledHidden by remember { mutableStateOf(activeThreadId == null) }
+    var homeSettledHidden by remember { mutableStateOf(activeThreadId != null) }
+    var parkedThreadId by remember { mutableStateOf<String?>(activeThreadId) }
     val threadSwitchReveal = remember { Animatable(1f) }
-    var lastRenderedThreadId by remember { mutableStateOf<String?>(null) }
-    var lastNonNullThreadId by remember { mutableStateOf(activeThreadId) }
-    if (activeThreadId != null) {
-        lastNonNullThreadId = activeThreadId
+    var lastRenderedThreadId by remember { mutableStateOf<String?>(activeThreadId) }
+    LaunchedEffect(state.threads, state.archivedThreads, parkedThreadId, activeThreadId, chatSettledHidden) {
+        val parked = parkedThreadId ?: return@LaunchedEffect
+        if (activeThreadId == parked || !chatSettledHidden) return@LaunchedEffect
+        val exists = state.threads.any { it.id == parked } || state.archivedThreads.any { it.id == parked }
+        if (!exists && (state.threads.isNotEmpty() || state.archivedThreads.isNotEmpty())) {
+            parkedThreadId = null
+        }
     }
     LaunchedEffect(activeThreadId) {
         val next = activeThreadId
         val prev = lastRenderedThreadId
         lastRenderedThreadId = next
         if (next != null && prev != null && next != prev) {
-            motionScheduler.pulseAutoAnimation(
-                level = MotionPriority.CRITICAL,
-                durationNanos = 240_000_000L,
-            )
-            threadSwitchReveal.snapTo(0f)
-            threadSwitchReveal.animateTo(1f, animationSpec = MotionTokens.PageDepthSpring)
-        } else if ((next != null) != (prev != null)) {
-            motionScheduler.pulseAutoAnimation(
-                level = MotionPriority.CRITICAL,
-                durationNanos = 260_000_000L,
-            )
+            parkedThreadId = next
+            chatSettledHidden = false
+            homeSettledHidden = true
+            val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+            GlassMotion.beginGesture()
+            try {
+                if (chatTransitionProgress.value < 0.999f) {
+                    chatTransitionProgress.snapTo(1f)
+                }
+                threadSwitchReveal.snapTo(0f)
+                threadSwitchReveal.animateTo(1f, animationSpec = MotionTokens.PageDepthSpring)
+            } finally {
+                GlassMotion.endGesture()
+                lease.close()
+            }
+        } else if (next != null) {
+            parkedThreadId = next
+            chatSettledHidden = false
             threadSwitchReveal.snapTo(1f)
+            if (chatTransitionProgress.value < 0.999f) {
+                val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+                GlassMotion.beginGesture()
+                try {
+                    chatTransitionProgress.animateTo(1f, animationSpec = ShellPageSlideFloatSpring)
+                } finally {
+                    GlassMotion.endGesture()
+                    lease.close()
+                }
+            }
+            homeSettledHidden = true
         } else {
+            homeSettledHidden = false
             threadSwitchReveal.snapTo(1f)
+            if (chatTransitionProgress.value > 0.001f) {
+                val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+                GlassMotion.beginGesture()
+                try {
+                    chatTransitionProgress.animateTo(0f, animationSpec = ShellPageSlideFloatSpring)
+                } finally {
+                    GlassMotion.endGesture()
+                    lease.close()
+                }
+            }
+            chatSettledHidden = true
         }
     }
 
@@ -538,6 +606,7 @@ fun MainShellScreen(
         drawerState = drawerState,
         scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
         drawerContent = {
+            DrawerRunningAnimationGate(drawerState = drawerState) {
             GeminiFloatingDrawerContent(
                 store = store,
                 projects = state.projects,
@@ -633,6 +702,7 @@ fun MainShellScreen(
                     onOpenSettings()
                 },
             )
+            }
         },
     ) {
         val shellActivePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
@@ -663,16 +733,6 @@ fun MainShellScreen(
             drawRect(palette.canvas)
             drawContent()
         }
-        val shellParallaxProgress = androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (activeThreadId != null) 1f else 0f,
-            animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            label = "shell-shared-backdrop-parallax",
-        )
-        val shellDrawerParallax = androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (drawerState.targetValue == DrawerValue.Open) 1f else 0f,
-            animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            label = "shell-drawer-backdrop-parallax",
-        )
         val captureSharedShellBackdrop = useSharedShellBackdrop &&
             dev.keycode.app.ui.components.LocalGlassMaterialMode.current !=
             dev.keycode.app.data.GlassMaterialMode.TRANSLUCENT
@@ -682,7 +742,7 @@ fun MainShellScreen(
                 .fillMaxSize()
                 .background(palette.canvas),
         ) {
-            // 自然转场共享底布层：首页与会话共用同一套弥散底布与互动微光层，切页时底布常驻仅轻微视差平移
+            // 共享静态底布层：首页与会话共用同一套底布供液态玻璃折射，切页/拖抽屉不重绘离屏缓冲
             if (useSharedShellBackdrop) {
                 Box(
                     modifier = Modifier
@@ -716,153 +776,50 @@ fun MainShellScreen(
                         ),
                 ) {
                     if (shellSameWallpaper) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val shift = shellParallaxProgress.value
-                                    val drawerShift = shellDrawerParallax.value
-                                    scaleX = 1.08f
-                                    scaleY = 1.03f
-                                    translationX = (-shift * 20f + drawerShift * 14f).dp.toPx()
-                                },
-                        ) {
-                            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
-                                slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
-                                applyScrim = shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
-                                includeEnvironmentOverlay = false,
-                            )
-                        }
+                        dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                            slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+                            applyScrim = shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
+                            includeEnvironmentOverlay = false,
+                        )
                     }
-                    dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
-                        modifier = Modifier.fillMaxSize(),
-                    )
                 }
+                // 氛围粒子层独立于 layerBackdrop 之外、前景卡片/消息之下，避免粒子刷新每帧标脏玻璃模糊缓冲
+                dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             CompositionLocalProvider(
                 LocalLiquidBackdrop provides if (captureSharedShellBackdrop) shellSharedBackdrop else LocalLiquidBackdrop.current,
             ) {
-            val currentTid = activeThreadId
-            AnimatedContent(
-                targetState = currentTid != null,
-                transitionSpec = {
-                    val enteringChat = targetState
-                    if (useSharedShellBackdrop) {
-                        // 自然转场：共享底布常驻，仅前景卡片与聊天气泡轻盈横向滑入滑出
-                        if (enteringChat) {
-                            (
-                                slideInHorizontally(
-                                    initialOffsetX = { (it * 0.24f).toInt() },
-                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                                ) + fadeIn(MotionTokens.ContentEnterFadeTween)
-                            ) togetherWith (
-                                slideOutHorizontally(
-                                    targetOffsetX = { -(it * 0.14f).toInt() },
-                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                                ) + fadeOut(MotionTokens.ContentExitFadeTween)
-                            )
-                        } else {
-                            (
-                                slideInHorizontally(
-                                    initialOffsetX = { -(it * 0.14f).toInt() },
-                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                                ) + fadeIn(MotionTokens.ContentEnterFadeTween)
-                            ) togetherWith (
-                                slideOutHorizontally(
-                                    targetOffsetX = { (it * 0.24f).toInt() },
-                                    animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                                ) + fadeOut(MotionTokens.ContentExitFadeTween)
-                            )
-                        }
-                    } else if (enteringChat) {
-                        (
-                            slideInHorizontally(
-                                initialOffsetX = { (it * 0.16f).toInt() },
-                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                            ) + fadeIn(MotionTokens.ContentEnterFadeTween) +
-                                scaleIn(initialScale = 0.955f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
-                        ) togetherWith (
-                            slideOutHorizontally(
-                                targetOffsetX = { -(it * 0.06f).toInt() },
-                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                            ) + fadeOut(MotionTokens.ContentExitFadeTween) +
-                                scaleOut(targetScale = 0.935f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
-                        )
-                    } else {
-                        (
-                            slideInHorizontally(
-                                initialOffsetX = { -(it * 0.06f).toInt() },
-                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                            ) + fadeIn(MotionTokens.ContentEnterFadeTween) +
-                                scaleIn(initialScale = 0.935f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
-                        ) togetherWith (
-                            slideOutHorizontally(
-                                targetOffsetX = { (it * 0.18f).toInt() },
-                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
-                            ) + fadeOut(MotionTokens.ContentExitFadeTween) +
-                                scaleOut(targetScale = 0.95f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
-                        )
-                    }
-                },
-                label = "shell-welcome-chat-transition",
-            ) { inChat ->
-                val activeTid = activeThreadId ?: lastNonNullThreadId
-                if (inChat && activeTid != null) {
+                // Layer 0：主页常驻并由 GPU GraphicsLayer 驱动进出，完全被会话遮挡时跳过放置与呼吸动画
+                CompositionLocalProvider(
+                    LocalRunningAnimationsActive provides !homeSettledHidden,
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                val p = threadSwitchReveal.value.coerceIn(0f, 1f)
-                                if (p < 0.999f) {
-                                    alpha = 0.65f + 0.35f * p
-                                    translationY = (1f - p) * 8.dp.toPx()
-                                    val s = 0.992f + 0.008f * p
-                                    scaleX = s
-                                    scaleY = s
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    val p = chatTransitionProgress.value.coerceIn(0f, 1f)
+                                    if (p < 0.999f) {
+                                        placeable.placeWithLayer(0, 0) {
+                                            if (p > 0.001f) {
+                                                val slideFactor = if (useSharedShellBackdrop) 0.14f else 0.06f
+                                                translationX = -size.width * slideFactor * p
+                                                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                                                if (!useSharedShellBackdrop) {
+                                                    val s = 1f - 0.065f * p
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             },
                     ) {
-                        ChatScreen(
-                            store = store,
-                            threadId = activeTid,
-                            onBack = {
-                                lastVisitedThreadId = activeThreadId
-                                activeThreadId = null
-                                allowHomeExit = false
-                            },
-                            onOpenFiles = onOpenWorkspace,
-                            onOpenGit = onOpenGit,
-                            onOpenGitWorktrees = onOpenGitWorktrees,
-                            onOpenThread = { newId ->
-                                activeThreadId = newId
-                                lastVisitedThreadId = newId
-                                allowHomeExit = false
-                                scope.launch { store.openThread(newId) }
-                            },
-                            isDrawerRoot = true,
-                            onOpenDrawer = {
-                                dismissKeyboard()
-                                scope.launch { drawerState.open() }
-                            },
-                            onReturnHome = {
-                                dismissKeyboard()
-                                lastVisitedThreadId = activeThreadId
-                                activeThreadId = null
-                                allowHomeExit = false
-                            },
-                            attentionCount = attentionCount,
-                            initialSearchQuery = pendingInThreadSearch?.takeIf { it.first == activeTid }?.second,
-                            onInitialSearchConsumed = {
-                                if (pendingInThreadSearch?.first == activeTid) {
-                                    pendingInThreadSearch = null
-                                }
-                            },
-                            useSharedShellBackdrop = useSharedShellBackdrop,
-                        )
-                    }
-                } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
                         GeminiWelcomeCanvas(
                             store = store,
                             projects = state.projects,
@@ -898,6 +855,7 @@ fun MainShellScreen(
                             onOpenBrowser = onOpenBrowser,
                             onOpenExternalSessions = { showExternalSessionsSheet = true },
                             useSharedShellBackdrop = useSharedShellBackdrop,
+                            isActiveInShell = !homeSettledHidden,
                         )
                         if (voiceCallUiState.isLive && voiceCallUiState.activeThreadId != null) {
                             dev.keycode.app.ui.components.HubVoiceCallMiniPill(
@@ -920,13 +878,85 @@ fun MainShellScreen(
                         }
                     }
                 }
-            }
-            }
 
-            // 顶层零侵入触控柔光反馈层：在卡片与气泡之上细腻呈现双层玻璃涟漪与延迟四芒星，平时完全休眠
-            dev.keycode.app.ui.components.ThemePackTapFeedbackOverlay(
-                modifier = Modifier.fillMaxSize(),
-            )
+                // Layer 1：最近会话温驻，退场后不放置（零 GPU 绘制/触控拦截/状态订阅/动画），再次进入秒开零冷创建
+                val mountedChatTid = activeThreadId ?: parkedThreadId
+                if (mountedChatTid != null) {
+                    CompositionLocalProvider(
+                        LocalRunningAnimationsActive provides (activeThreadId != null || !chatSettledHidden),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height) {
+                                        val p = chatTransitionProgress.value.coerceIn(0f, 1f)
+                                        if (p > 0.001f) {
+                                            placeable.placeWithLayer(0, 0) {
+                                                val sw = threadSwitchReveal.value.coerceIn(0f, 1f)
+                                                if (p < 0.999f) {
+                                                    val slideFactor = if (useSharedShellBackdrop) 0.24f else 0.16f
+                                                    translationX = size.width * slideFactor * (1f - p)
+                                                    alpha = (p * 1.35f).coerceIn(0f, 1f)
+                                                    if (!useSharedShellBackdrop) {
+                                                        val s = 0.955f + 0.045f * p
+                                                        scaleX = s
+                                                        scaleY = s
+                                                    }
+                                                } else if (sw < 0.999f) {
+                                                    alpha = 0.65f + 0.35f * sw
+                                                    translationY = (1f - sw) * 8.dp.toPx()
+                                                    val s = 0.992f + 0.008f * sw
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                        ) {
+                            ChatScreen(
+                                store = store,
+                                threadId = mountedChatTid,
+                                onBack = {
+                                    lastVisitedThreadId = activeThreadId
+                                    activeThreadId = null
+                                    allowHomeExit = false
+                                },
+                                onOpenFiles = onOpenWorkspace,
+                                onOpenGit = onOpenGit,
+                                onOpenGitWorktrees = onOpenGitWorktrees,
+                                onOpenThread = { newId ->
+                                    activeThreadId = newId
+                                    lastVisitedThreadId = newId
+                                    allowHomeExit = false
+                                },
+                                isDrawerRoot = true,
+                                onOpenDrawer = {
+                                    dismissKeyboard()
+                                    scope.launch { drawerState.open() }
+                                },
+                                onReturnHome = {
+                                    dismissKeyboard()
+                                    lastVisitedThreadId = activeThreadId
+                                    activeThreadId = null
+                                    allowHomeExit = false
+                                },
+                                attentionCount = attentionCount,
+                                initialSearchQuery = pendingInThreadSearch?.takeIf { it.first == mountedChatTid }?.second,
+                                onInitialSearchConsumed = {
+                                    if (pendingInThreadSearch?.first == mountedChatTid) {
+                                        pendingInThreadSearch = null
+                                    }
+                                },
+                                useSharedShellBackdrop = useSharedShellBackdrop,
+                                isActiveInShell = activeThreadId != null,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3990,6 +4020,46 @@ private fun DrawerDockActionTile(
     }
 }
 
+@Composable
+private fun DrawerRunningAnimationGate(
+    drawerState: DrawerState,
+    content: @Composable () -> Unit,
+) {
+    val active by remember(drawerState) {
+        derivedStateOf {
+            drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
+        }
+    }
+    CompositionLocalProvider(LocalRunningAnimationsActive provides active) {
+        content()
+    }
+}
+
+private data class WelcomeCanvasUiSlice(
+    val channels: List<dev.keycode.app.data.AgentChannel>,
+    val models: List<dev.keycode.app.data.ModelDescriptor>,
+    val agyAccounts: List<dev.keycode.app.data.AgyAccountInfo>,
+    val homeUsageStats30d: dev.keycode.app.data.UsageResponse?,
+    val usageStats: dev.keycode.app.data.UsageResponse?,
+    val hostname: String,
+    val unseenCompletedThreadIds: Set<String>,
+    val unsentDraftThreadIds: Set<String>,
+    val preferences: dev.keycode.app.data.AppPreferences,
+)
+
+private fun extractWelcomeCanvasSlice(s: dev.keycode.app.data.KeyCodeUiState): WelcomeCanvasUiSlice =
+    WelcomeCanvasUiSlice(
+        channels = s.channels,
+        models = s.models,
+        agyAccounts = s.agyAccounts,
+        homeUsageStats30d = s.homeUsageStats30d,
+        usageStats = s.usageStats,
+        hostname = s.hostname,
+        unseenCompletedThreadIds = s.unseenCompletedThreadIds,
+        unsentDraftThreadIds = s.unsentDraftThreadIds,
+        preferences = s.preferences,
+    )
+
 /**
  * Gemini Web 对话优先根画布（无底栏，顶栏悬浮液态玻璃三联 + 中央极简问候/快捷起始 + 底部 28dp 液态玻璃药丸输入框）。
  */
@@ -4015,8 +4085,15 @@ private fun GeminiWelcomeCanvas(
     onOpenBrowser: () -> Unit = {},
     onOpenExternalSessions: () -> Unit = {},
     useSharedShellBackdrop: Boolean = false,
+    isActiveInShell: Boolean = true,
 ) {
-    val state by store.state.collectAsState()
+    val welcomeSliceFlow = remember(store) {
+        store.state
+            .map(::extractWelcomeCanvasSlice)
+            .distinctUntilChanged()
+    }
+    val initialWelcomeSlice = remember(store) { extractWelcomeCanvasSlice(store.state.value) }
+    val state by welcomeSliceFlow.collectAsState(initial = initialWelcomeSlice)
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val scope = rememberCoroutineScope()
@@ -4171,7 +4248,7 @@ private fun GeminiWelcomeCanvas(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .themePackEnvironmentTouchPassThrough(homeEnvController)
+            .themePackEnvironmentTouchPassThrough(if (activeHomePack != null) homeEnvController else null)
             .then(
                 when {
                     useSharedShellBackdrop -> Modifier
@@ -4260,6 +4337,9 @@ private fun GeminiWelcomeCanvas(
             "查看详情"
         }
 
+        val zeroHomeImeInsets = remember { WindowInsets(0, 0, 0, 0) }
+        val activeHomeImeInsets = if (isActiveInShell) WindowInsets.ime else zeroHomeImeInsets
+
         // 底层背景与首页滚动内容统一纳入 welcomeBackdrop，供顶栏与底栏输入框实时折射壁纸与卡片
         Box(
             modifier = Modifier
@@ -4328,7 +4408,7 @@ private fun GeminiWelcomeCanvas(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .windowInsetsPadding(activeHomeImeInsets.union(WindowInsets.navigationBars))
                 .padding(
                     top = when {
                         homeDsl != null -> (homeDsl.topBar.heightDp + 18).dp
@@ -4445,7 +4525,7 @@ private fun GeminiWelcomeCanvas(
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.ime),
+                            .windowInsetsPadding(activeHomeImeInsets),
                 )
             }
 
@@ -4484,6 +4564,7 @@ private fun GeminiWelcomeCanvas(
                     onOpenNewThreadSheet = onOpenNewThreadSheet,
                     onOpenUsage = onOpenUsage,
                     onOpenHost = onOpenHost,
+                    imeInsets = activeHomeImeInsets,
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
             }
@@ -4557,6 +4638,7 @@ private fun GeminiWelcomeCanvas(
                     heroBaseRef = null
                 },
                 onOpenNewThreadSheet = onOpenNewThreadSheet,
+                imeInsets = activeHomeImeInsets,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

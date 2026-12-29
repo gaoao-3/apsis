@@ -62,6 +62,7 @@ import dev.keycode.app.ui.components.parseAnsiToAnnotatedString
 import dev.keycode.app.ui.components.stripAnsiCodes
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -112,8 +113,8 @@ fun HubTerminalSheet(
     var inputCmd by remember { mutableStateOf("") }
     var activeSocket by remember { mutableStateOf<WebSocket?>(null) }
 
-    val wsClient = remember {
-        OkHttpClient.Builder()
+    val wsClient = remember(store.api.httpClient) {
+        store.api.httpClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
@@ -122,7 +123,7 @@ fun HubTerminalSheet(
     DisposableEffect(wsClient) {
         onDispose {
             activeSocket?.close(1000, "Sheet closed")
-            wsClient.dispatcher.executorService.shutdown()
+            activeSocket = null
         }
     }
 
@@ -166,11 +167,15 @@ fun HubTerminalSheet(
                 .url(buildHubTerminalWsUrl(creds.baseUrl, tid))
                 .header("Authorization", "Bearer ${creds.accessToken}")
                 .build()
+            var receivedFirstScrollback = false
             val sock = wsClient.newWebSocket(
                 req,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        connected = true
+                        scope.launch(Dispatchers.Main) {
+                            if (activeSocket !== webSocket) return@launch
+                            connected = true
+                        }
                         webSocket.send(
                             buildJsonObject {
                                 put("type", JsonPrimitive("resize"))
@@ -183,27 +188,48 @@ fun HubTerminalSheet(
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         val obj = runCatching { KeyCodeJson.instance.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                         val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return
-                        if (type == "output") {
-                            val chunk = obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (chunk.isNotEmpty()) {
-                                val next = (outputBuffer + chunk)
-                                outputBuffer = if (next.length > 28_000) next.takeLast(24_000) else next
+                        scope.launch(Dispatchers.Main) {
+                            if (activeSocket !== webSocket) return@launch
+                            if (type == "output") {
+                                val chunk = obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val isScrollback = obj["isScrollback"]?.jsonPrimitive?.contentOrNull == "true"
+                                if (chunk.isNotEmpty()) {
+                                    val base = if (isScrollback && !receivedFirstScrollback) "" else outputBuffer
+                                    if (isScrollback) receivedFirstScrollback = true
+                                    val next = base + chunk
+                                    outputBuffer = if (next.length > 28_000) next.takeLast(24_000) else next
+                                }
+                                val title = obj["title"]?.jsonPrimitive?.contentOrNull
+                                if (!title.isNullOrBlank()) {
+                                    terminals = terminals.map { if (it.terminalId == tid) it.copy(title = title) else it }
+                                }
+                            } else if (type == "ended") {
+                                connected = false
+                            } else if (type == "error") {
+                                val msg = obj["message"]?.jsonPrimitive?.contentOrNull
+                                if (!msg.isNullOrBlank()) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
-                            val title = obj["title"]?.jsonPrimitive?.contentOrNull
-                            if (!title.isNullOrBlank()) {
-                                terminals = terminals.map { if (it.terminalId == tid) it.copy(title = title) else it }
-                            }
-                        } else if (type == "ended") {
-                            connected = false
                         }
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        connected = false
+                        scope.launch(Dispatchers.Main) {
+                            if (activeSocket === webSocket) connected = false
+                        }
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        connected = false
+                        scope.launch(Dispatchers.Main) {
+                            if (activeSocket === webSocket) {
+                                connected = false
+                                val hint = t.message?.takeIf { it.isNotBlank() }
+                                if (hint != null) {
+                                    Toast.makeText(context, "终端连接中断：$hint", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     }
                 },
             )

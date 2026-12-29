@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -297,13 +298,15 @@ fun ComposerAttachedDrawerStack(
                 .padding(bottom = tuckOverlapDp),
         ) {
             ordered.forEachIndexed { idx, entry ->
-                if (idx > 0) {
-                    HorizontalDivider(
-                        thickness = 0.65.dp,
-                        color = dividerColor,
-                    )
+                key(entry.id) {
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            thickness = 0.65.dp,
+                            color = dividerColor,
+                        )
+                    }
+                    entry.content()
                 }
-                entry.content()
             }
         }
     }

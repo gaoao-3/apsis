@@ -2009,15 +2009,20 @@ class KeyCodeStore(private val appContext: Context) {
                 scope.launch {
                     _state.update { st ->
                         val cur = st.activeThreadDetail
-                        if (cur?.thread?.id == tid) {
-                            st.copy(
-                                activeThreadDetail = cur.copy(
-                                    thread = cur.thread.copy(pendingRequest = req),
-                                ),
-                            )
+                        val nextDetail = if (cur?.thread?.id == tid) {
+                            cur.copy(thread = cur.thread.copy(pendingRequest = req))
                         } else {
-                            st
+                            cur
                         }
+                        val nextThreads = if (st.threads.any { it.id == tid }) {
+                            st.threads.map { t -> if (t.id == tid) t.copy(pendingRequest = req) else t }
+                        } else {
+                            st.threads
+                        }
+                        st.copy(
+                            activeThreadDetail = nextDetail,
+                            threads = nextThreads,
+                        )
                     }
                 }
             }

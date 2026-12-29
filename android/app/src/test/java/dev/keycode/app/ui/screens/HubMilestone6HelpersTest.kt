@@ -21,7 +21,7 @@ class HubMilestone6HelpersTest {
     @Test
     fun `formatSideQuestionInsertSnippet includes question and answer`() {
         val text = formatSideQuestionInsertSnippet("为什么会死锁？", "因为两把锁获取顺序不一致。")
-        assertTrue(text.startsWith("Side question: 为什么会死锁？"))
+        assertTrue(text.startsWith("侧聊追问：为什么会死锁？"))
         assertTrue(text.contains("因为两把锁获取顺序不一致。"))
     }
 

@@ -742,10 +742,15 @@ fun ForkThreadDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text =
-                        if (!upToMessagePreview.isNullOrBlank()) {
-                            "将保留截止此消息的历史上下文并自动注入新引擎会话（原会话不受影响）：\n「${upToMessagePreview.take(64)}」"
-                        } else {
-                            "将完整克隆当前会话上下文并自动注入新会话（不重复计费，原会话不受影响）。"
+                        when {
+                            !upToMessagePreview.isNullOrBlank() && isHubThread ->
+                                "将从以下节点分叉新会话（原会话不受影响，优先走 Hub 原生轨迹分叉，失败时回落克隆历史）：\n「${upToMessagePreview.take(64)}」"
+                            !upToMessagePreview.isNullOrBlank() ->
+                                "将保留截止此消息的历史上下文并创建新会话（原会话不受影响）：\n「${upToMessagePreview.take(64)}」"
+                            isHubThread ->
+                                "将从当前会话末尾创建分支（优先走 Hub 原生分叉以保留轨迹与缓存，原会话不受影响）。"
+                            else ->
+                                "将完整克隆当前会话历史并创建新会话（不重复计费，原会话不受影响）。"
                         },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
@@ -799,7 +804,7 @@ fun ForkThreadDialog(
                                         color = palette.foreground,
                                     )
                                     Text(
-                                        text = "由 agy --hub 托管创建工作树并完整保留缓存与轨迹",
+                                        text = "由 agy --hub 创建工作树；若未返回隔离目录则自动回退为本地 Git Worktree",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = palette.mutedText,
                                     )

@@ -108,6 +108,7 @@ data class HubPlanToolSnapshot(
     val turnId: String,
     val toolCalls: List<ToolCallRecord>,
     val isStreaming: Boolean,
+    val isSupersededBySteer: Boolean = false,
 )
 
 private fun isHubStepsTool(name: String): Boolean {
@@ -193,38 +194,37 @@ internal fun extractSettledStepsFromToolCall(tc: ToolCallRecord): List<HubPlanSt
 }
 
 /**
- * Mirrors Hub Web's `jXc`:
- *  - Anchor at the first turn that contains a settled `update_steps` call (`anchorStepIndex` first valid step).
- *  - Items come from the LAST settled `update_steps` call in the whole trajectory.
- *  - If trajectory has none yet but daemon pushed live `todos`, render those at the latest turn.
+ * Projects Hub inline Todo / Step Plan state onto the chat timeline:
+ *  - Collects the latest settled `update_steps` items across all turns (including mid-turn
+ *    steered attempts so a follow-up message never drops the active plan).
+ *  - Anchors the inline card on the **latest** non-superseded turn that owns the active plan
+ *    (instead of locking onto an ancient turn 10+ messages earlier, and never anchoring on a
+ *    `SteerSupersededAttemptRow` which does not render the plan card).
+ *  - Falls back to daemon-pushed live `fallbackTodos` when no settled `update_steps` exists in
+ *    loaded turns or when a live streaming turn already received newer `todos.updated` items.
  */
 fun computeHubStepPlanUiState(
     turns: List<HubPlanToolSnapshot>,
     fallbackTodos: List<dev.keycode.app.data.TodoItem>,
 ): HubStepPlanUiState {
-    var anchorTurnId: String? = null
+    var latestPlanTurnId: String? = null
+    var latestPlanTurnSuperseded = false
     var latestItems: List<HubPlanStepItem>? = null
-    var anchorStreaming = false
 
     for (turn in turns) {
         for (tc in turn.toolCalls) {
             val extracted = extractSettledStepsFromToolCall(tc) ?: continue
-            if (anchorTurnId == null) {
-                anchorTurnId = turn.turnId
-                anchorStreaming = turn.isStreaming
-            }
-            latestItems = extracted.map { it.copy(isRunning = turn.isStreaming && it.status == "in_progress") }
+            latestPlanTurnId = turn.turnId
+            latestPlanTurnSuperseded = turn.isSupersededBySteer
+            latestItems = extracted
         }
     }
 
-    if (anchorTurnId != null && latestItems != null) {
-        val currentAnchorStreaming = turns.firstOrNull { it.turnId == anchorTurnId }?.isStreaming ?: anchorStreaming
-        return HubStepPlanUiState(anchorTurnId, latestItems, currentAnchorStreaming)
-    }
+    val latestVisibleTurn = turns.lastOrNull { !it.isSupersededBySteer } ?: turns.lastOrNull()
+    val tailTurnStreaming = turns.lastOrNull()?.isStreaming == true
 
-    if (fallbackTodos.isNotEmpty()) {
-        val lastTurn = turns.lastOrNull() ?: return HubStepPlanUiState()
-        val mapped = fallbackTodos.map { t ->
+    fun mapFallbackTodos(streaming: Boolean): List<HubPlanStepItem> =
+        fallbackTodos.map { t ->
             HubPlanStepItem(
                 title = t.subject,
                 status = when (t.status) {
@@ -234,10 +234,41 @@ fun computeHubStepPlanUiState(
                     "failed" -> "failed"
                     else -> "pending"
                 },
-                isRunning = lastTurn.isStreaming && t.status == "in_progress",
+                isRunning = streaming && t.status == "in_progress",
             )
         }
-        return HubStepPlanUiState(lastTurn.turnId, mapped, lastTurn.isStreaming)
+
+    if (fallbackTodos.isNotEmpty() && latestVisibleTurn != null) {
+        val mapped = mapFallbackTodos(streaming = latestVisibleTurn.isStreaming || tailTurnStreaming)
+        val hasNewerLiveFallback =
+            latestItems == null ||
+                ((latestVisibleTurn.isStreaming || tailTurnStreaming) &&
+                    mapped.map { it.title to it.status } != latestItems.map { it.title to it.status })
+        if (hasNewerLiveFallback) {
+            return HubStepPlanUiState(
+                anchorTurnId = latestVisibleTurn.turnId,
+                items = mapped,
+                isAnchorTurnStreaming = latestVisibleTurn.isStreaming || tailTurnStreaming,
+            )
+        }
+    }
+
+    if (latestPlanTurnId != null && latestItems != null) {
+        val anchorTurn = if (!latestPlanTurnSuperseded) {
+            turns.firstOrNull { it.turnId == latestPlanTurnId } ?: latestVisibleTurn
+        } else {
+            latestVisibleTurn
+        } ?: return HubStepPlanUiState()
+        val effectiveStreaming =
+            anchorTurn.isStreaming || (tailTurnStreaming && anchorTurn.turnId == latestVisibleTurn?.turnId)
+        val styledItems = latestItems.map {
+            it.copy(isRunning = effectiveStreaming && it.status == "in_progress")
+        }
+        return HubStepPlanUiState(
+            anchorTurnId = anchorTurn.turnId,
+            items = styledItems,
+            isAnchorTurnStreaming = effectiveStreaming,
+        )
     }
 
     return HubStepPlanUiState()

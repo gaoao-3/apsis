@@ -410,9 +410,10 @@ fun ThemePackComposerPeekSticker(
     val peekHeight = heightOverride ?: active.pack.manifest.composer.peekHeightDp.dp
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180)
     val hopAnim = remember { Animatable(0f) }
+    val hopSeq = env?.companionHopSeq ?: 0L
 
-    LaunchedEffect(env?.companionHopSeq) {
-        if ((env?.companionHopSeq ?: 0L) > 0L) {
+    if (hopSeq > 0L) {
+        LaunchedEffect(hopSeq) {
             hopAnim.snapTo(0f)
             hopAnim.animateTo(1f, animationSpec = tween(durationMillis = 110))
             hopAnim.animateTo(0f, animationSpec = spring(dampingRatio = 0.42f, stiffness = 420f))
@@ -606,6 +607,10 @@ fun ThemePackUserBubbleBackgroundLayer(
         }
         val img = bitmap ?: return
         val insetPx = with(LocalDensity.current) { sliceInsetsDp.dp.toPx() }
+        val srcXs = remember { IntArray(4) }
+        val srcYs = remember { IntArray(4) }
+        val dstXs = remember { IntArray(4) }
+        val dstYs = remember { IntArray(4) }
         Canvas(modifier = modifier) {
             val dstW = size.width.roundToInt()
             val dstH = size.height.roundToInt()
@@ -618,10 +623,10 @@ fun ThemePackUserBubbleBackgroundLayer(
             val dstInsetX = insetPx.roundToInt().coerceIn(2, maxOf(2, dstW / 2 - 1))
             val dstInsetY = insetPx.roundToInt().coerceIn(2, maxOf(2, dstH / 2 - 1))
 
-            val srcXs = intArrayOf(0, srcInset, srcW - srcInset, srcW)
-            val srcYs = intArrayOf(0, srcInset, srcH - srcInset, srcH)
-            val dstXs = intArrayOf(0, dstInsetX, dstW - dstInsetX, dstW)
-            val dstYs = intArrayOf(0, dstInsetY, dstH - dstInsetY, dstH)
+            srcXs[0] = 0; srcXs[1] = srcInset; srcXs[2] = srcW - srcInset; srcXs[3] = srcW
+            srcYs[0] = 0; srcYs[1] = srcInset; srcYs[2] = srcH - srcInset; srcYs[3] = srcH
+            dstXs[0] = 0; dstXs[1] = dstInsetX; dstXs[2] = dstW - dstInsetX; dstXs[3] = dstW
+            dstYs[0] = 0; dstYs[1] = dstInsetY; dstYs[2] = dstH - dstInsetY; dstYs[3] = dstH
 
             for (row in 0 until 3) {
                 val sh = srcYs[row + 1] - srcYs[row]

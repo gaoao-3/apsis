@@ -196,6 +196,47 @@ internal fun formatApprovalDetail(rawMessage: String): String? {
     return trimmed
 }
 
+internal fun pendingRequestContentKey(request: PendingUiRequest): String {
+    return buildString {
+        append(request.id)
+        append('|')
+        append(request.method)
+        append('|')
+        append(request.title)
+        append('|')
+        append(request.message.orEmpty())
+        append('|')
+        append(request.options.joinToString("\u001F"))
+        append('|')
+        request.fields.forEachIndexed { idx, f ->
+            append(idx)
+            append(':')
+            append(f.id)
+            append(':')
+            append(f.kind)
+            append(':')
+            append(f.label)
+            append(':')
+            append(f.options.joinToString(",") { "${it.value}=${it.label}" })
+            append(';')
+        }
+    }
+}
+
+internal fun allowsCustomOtherInSelect(request: PendingUiRequest): Boolean {
+    if (request.method != "select") return false
+    val title = request.title.trim()
+    if (title.contains("权限确认") || title.contains("审批") || title.contains("批准")) return false
+    val permissionTokens = setOf("允许一次", "允许本会话", "拒绝", "允许", "批准")
+    if (request.options.isNotEmpty() && request.options.all { it.trim() in permissionTokens }) return false
+    return true
+}
+
+internal fun resolveFormFieldKey(field: PendingUiFormField, index: Int): String {
+    val clean = field.id.trim()
+    return if (clean.isNotEmpty()) clean else "field_$index"
+}
+
 internal fun shouldStackApprovalButtons(availableWidthDp: Float, primaryLabel: String, secondaryLabel: String): Boolean {
     return availableWidthDp < 320f || (primaryLabel.length + secondaryLabel.length) > 16
 }
@@ -209,7 +250,7 @@ internal fun shouldStackApprovalButtons(availableWidthDp: Float, primaryLabel: S
 internal fun PendingRequestBanner(
     request: PendingUiRequest,
     attached: Boolean = true,
-    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+    onRespond: suspend (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     val presentation = remember(request.id, request.title, request.message, request.autoReview) {
@@ -270,14 +311,17 @@ internal fun PendingRequestBanner(
 private fun MinimalApprovalDrawerBody(
     request: PendingUiRequest,
     presentation: ApprovalCardPresentation,
-    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+    onRespond: suspend (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val codeFont = LocalCodeFontFamily.current
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
-    var showOverflowMenu by remember(request.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val contentKey = remember(request) { pendingRequestContentKey(request) }
+    var showOverflowMenu by remember(contentKey) { mutableStateOf(false) }
+    var submitting by remember(contentKey) { mutableStateOf(false) }
 
     val isDanger = presentation.riskLevel == ApprovalRiskLevel.DANGER
     val iconTint = when (presentation.riskLevel) {
@@ -406,9 +450,13 @@ private fun MinimalApprovalDrawerBody(
                     .height(30.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .border(0.75.dp, palette.separator.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
-                    .clickable {
+                    .clickable(enabled = !submitting) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRespond(null, false, false)
+                        submitting = true
+                        scope.launch {
+                            val ok = onRespond(null, false, false)
+                            if (!ok) submitting = false
+                        }
                     }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
@@ -429,9 +477,13 @@ private fun MinimalApprovalDrawerBody(
                     .height(30.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(approveBg)
-                    .clickable {
+                    .clickable(enabled = !submitting) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onRespond(null, true, false)
+                        submitting = true
+                        scope.launch {
+                            val ok = onRespond(null, true, false)
+                            if (!ok) submitting = false
+                        }
                     }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
@@ -501,7 +553,13 @@ private fun MinimalApprovalDrawerBody(
                         },
                         onClick = {
                             showOverflowMenu = false
-                            onRespond(null, null, true)
+                            if (!submitting) {
+                                submitting = true
+                                scope.launch {
+                                    val ok = onRespond(null, null, true)
+                                    if (!ok) submitting = false
+                                }
+                            }
                         },
                     )
                 }
@@ -518,14 +576,18 @@ private fun MinimalApprovalDrawerBody(
 private fun MinimalSelectQuestionDrawerBody(
     request: PendingUiRequest,
     presentation: ApprovalCardPresentation,
-    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+    onRespond: suspend (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val contentKey = remember(request) { pendingRequestContentKey(request) }
+    val showCustomOther = remember(request) { allowsCustomOtherInSelect(request) }
     var collapsed by remember(request.id) { mutableStateOf(false) }
-    var optimisticPick by remember(request.id) { mutableStateOf<String?>(null) }
-    var submitJob by remember(request.id) { mutableStateOf<Job?>(null) }
+    var optimisticPick by remember(contentKey) { mutableStateOf<String?>(null) }
+    var otherMode by remember(contentKey) { mutableStateOf(false) }
+    var otherText by remember(contentKey) { mutableStateOf("") }
+    var submitJob by remember(contentKey) { mutableStateOf<Job?>(null) }
 
     Column(
         modifier = Modifier
@@ -540,7 +602,7 @@ private fun MinimalSelectQuestionDrawerBody(
             onToggleCollapse = { collapsed = !collapsed },
             onDismiss = {
                 submitJob?.cancel()
-                onRespond(null, null, true)
+                scope.launch { onRespond(null, null, true) }
             },
         )
 
@@ -553,7 +615,7 @@ private fun MinimalSelectQuestionDrawerBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, bottom = 9.dp)
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = 280.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -569,7 +631,7 @@ private fun MinimalSelectQuestionDrawerBody(
                     )
                 }
                 request.options.forEachIndexed { idx, opt ->
-                    val selected = optimisticPick == opt
+                    val selected = !otherMode && optimisticPick == opt
                     T3OptionRow(
                         label = opt,
                         description = null,
@@ -580,14 +642,78 @@ private fun MinimalSelectQuestionDrawerBody(
                         onClick = {
                             if (optimisticPick != null) return@T3OptionRow
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            otherMode = false
                             optimisticPick = opt
                             submitJob?.cancel()
                             submitJob = scope.launch {
                                 delay(180L)
-                                onRespond(opt, null, false)
+                                val ok = onRespond(opt, null, false)
+                                if (!ok) optimisticPick = null
                             }
                         },
                     )
+                }
+                if (showCustomOther) {
+                    T3OptionRow(
+                        label = "其他（自定义输入）",
+                        description = null,
+                        indexNumber = request.options.size + 1,
+                        selected = otherMode,
+                        multi = false,
+                        enabled = optimisticPick == null,
+                        onClick = {
+                            if (optimisticPick != null) return@T3OptionRow
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            otherMode = !otherMode
+                        },
+                    )
+                    if (otherMode) {
+                        FormInlineInput(
+                            value = otherText,
+                            onValueChange = { otherText = it },
+                            placeholder = "输入你的回答…",
+                        )
+                        val canSubmitOther = otherText.trim().isNotEmpty() && optimisticPick == null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .springPress(0.95f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(
+                                        if (canSubmitOther) palette.foreground else palette.foreground.copy(alpha = 0.12f),
+                                    )
+                                    .clickable(enabled = canSubmitOther) {
+                                        val clean = otherText.trim()
+                                        if (clean.isEmpty()) return@clickable
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        optimisticPick = clean
+                                        submitJob?.cancel()
+                                        submitJob = scope.launch {
+                                            val ok = onRespond(clean, null, false)
+                                            if (!ok) optimisticPick = null
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "提交",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (canSubmitOther) palette.canvas else palette.mutedText,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -604,79 +730,86 @@ private fun MinimalSelectQuestionDrawerBody(
 private fun MinimalStepFormDrawerBody(
     request: PendingUiRequest,
     presentation: ApprovalCardPresentation,
-    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+    onRespond: suspend (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val fields = request.fields
+    val contentKey = remember(request) { pendingRequestContentKey(request) }
 
     var collapsed by remember(request.id) { mutableStateOf(false) }
-    var questionIndex by remember(request.id) { mutableIntStateOf(0) }
-    var autoAdvanceJob by remember(request.id) { mutableStateOf<Job?>(null) }
+    var questionIndex by remember(contentKey) { mutableIntStateOf(0) }
+    var autoAdvanceJob by remember(contentKey) { mutableStateOf<Job?>(null) }
+    var submitting by remember(contentKey) { mutableStateOf(false) }
 
-    val singleAnswers = remember(request.id) { mutableStateMapOf<String, String>() }
-    val multiAnswers = remember(request.id) { mutableStateMapOf<String, List<String>>() }
-    val boolAnswers = remember(request.id) { mutableStateMapOf<String, Boolean>() }
-    val textAnswers = remember(request.id) { mutableStateMapOf<String, String>() }
-    val otherMode = remember(request.id) { mutableStateMapOf<String, Boolean>() }
-    val otherTexts = remember(request.id) { mutableStateMapOf<String, String>() }
+    val singleAnswers = remember(contentKey) { mutableStateMapOf<String, String>() }
+    val multiAnswers = remember(contentKey) { mutableStateMapOf<String, List<String>>() }
+    val boolAnswers = remember(contentKey) { mutableStateMapOf<String, Boolean>() }
+    val textAnswers = remember(contentKey) { mutableStateMapOf<String, String>() }
+    val otherMode = remember(contentKey) { mutableStateMapOf<String, Boolean>() }
+    val otherTexts = remember(contentKey) { mutableStateMapOf<String, String>() }
+    val optionsScrollState = rememberScrollState()
 
     val safeIndex = questionIndex.coerceIn(0, (fields.size - 1).coerceAtLeast(0))
     val activeField = fields.getOrNull(safeIndex) ?: return
+    val activeKey = resolveFormFieldKey(activeField, safeIndex)
     val isLastQuestion = safeIndex >= fields.lastIndex
 
     LaunchedEffect(safeIndex) {
-        // 切换题目时取消旧自动推进任务
+        // 切换题目时取消旧自动推进任务并滚回选项顶部，避免下一题被截在底部
         autoAdvanceJob?.cancel()
+        optionsScrollState.scrollTo(0)
     }
 
-    fun isFieldAnswered(field: PendingUiFormField): Boolean {
+    fun isFieldAnswered(field: PendingUiFormField, index: Int): Boolean {
         if (!field.required) return true
+        val key = resolveFormFieldKey(field, index)
         return when (field.kind) {
-            "single" -> if (otherMode[field.id] == true) !otherTexts[field.id].isNullOrBlank()
-            else !singleAnswers[field.id].isNullOrBlank()
+            "single" -> if (otherMode[key] == true) !otherTexts[key].isNullOrBlank()
+            else !singleAnswers[key].isNullOrBlank()
             "multi" -> {
-                val list = multiAnswers[field.id].orEmpty()
-                val custom = otherTexts[field.id]?.trim().orEmpty()
-                list.isNotEmpty() || (otherMode[field.id] == true && custom.isNotEmpty())
+                val list = multiAnswers[key].orEmpty()
+                val custom = otherTexts[key]?.trim().orEmpty()
+                list.isNotEmpty() || (otherMode[key] == true && custom.isNotEmpty())
             }
-            "boolean" -> boolAnswers.containsKey(field.id)
-            else -> !textAnswers[field.id].isNullOrBlank()
+            "boolean" -> boolAnswers.containsKey(key)
+            else -> !textAnswers[key].isNullOrBlank()
         }
     }
 
-    val canAdvance = isFieldAnswered(activeField)
-    val canSubmitAll = fields.all(::isFieldAnswered)
+    val canAdvance = isFieldAnswered(activeField, safeIndex)
+    val canSubmitAll = fields.indices.all { idx -> isFieldAnswered(fields[idx], idx) }
 
     fun buildPayload(): String {
         val obj = buildJsonObject {
-            for (field in fields) {
+            fields.forEachIndexed { idx, field ->
+                val key = resolveFormFieldKey(field, idx)
                 when (field.kind) {
                     "single" -> {
-                        val value = if (otherMode[field.id] == true) {
-                            otherTexts[field.id]?.trim().orEmpty()
+                        val value = if (otherMode[key] == true) {
+                            otherTexts[key]?.trim().orEmpty()
                         } else {
-                            singleAnswers[field.id].orEmpty()
+                            singleAnswers[key].orEmpty()
                         }
-                        if (value.isNotEmpty()) put(field.id, JsonPrimitive(value))
+                        if (value.isNotEmpty()) put(key, JsonPrimitive(value))
                     }
                     "multi" -> {
-                        val list = multiAnswers[field.id].orEmpty().toMutableList()
-                        val custom = otherTexts[field.id]?.trim().orEmpty()
-                        if (otherMode[field.id] == true && custom.isNotEmpty()) {
+                        val list = multiAnswers[key].orEmpty().toMutableList()
+                        val custom = otherTexts[key]?.trim().orEmpty()
+                        if (otherMode[key] == true && custom.isNotEmpty()) {
                             list.add(custom)
                         }
                         if (list.isNotEmpty()) {
-                            put(field.id, buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
+                            put(key, buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
                         }
                     }
                     "boolean" -> {
-                        boolAnswers[field.id]?.let { put(field.id, JsonPrimitive(it)) }
+                        boolAnswers[key]?.let { put(key, JsonPrimitive(it)) }
                     }
                     else -> {
-                        val txt = textAnswers[field.id]?.trim().orEmpty()
-                        if (txt.isNotEmpty()) put(field.id, JsonPrimitive(txt))
+                        val txt = textAnswers[key]?.trim().orEmpty()
+                        if (txt.isNotEmpty()) put(key, JsonPrimitive(txt))
                     }
                 }
             }
@@ -693,8 +826,14 @@ private fun MinimalStepFormDrawerBody(
         }
     }
 
-    val headerLabel = if (fields.size > 1) presentation.cleanTitle else activeField.label.ifBlank { presentation.cleanTitle }
-    val collapsedPreview = if (fields.size > 1) activeField.label else request.message
+    val singleMessageDiffersFromTitle =
+        !request.message.isNullOrBlank() && request.message.trim() != presentation.cleanTitle
+    val headerLabel = if (fields.size > 1 || singleMessageDiffersFromTitle) {
+        presentation.cleanTitle
+    } else {
+        activeField.label.ifBlank { presentation.cleanTitle }
+    }
+    val collapsedPreview = if (fields.size > 1) activeField.label else request.message ?: activeField.label
 
     Column(
         modifier = Modifier
@@ -709,7 +848,7 @@ private fun MinimalStepFormDrawerBody(
             onToggleCollapse = { collapsed = !collapsed },
             onDismiss = {
                 autoAdvanceJob?.cancel()
-                onRespond(null, null, true)
+                scope.launch { onRespond(null, null, true) }
             },
         )
 
@@ -728,7 +867,7 @@ private fun MinimalStepFormDrawerBody(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(optionsScrollState),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     if (fields.size > 1) {
@@ -782,44 +921,46 @@ private fun MinimalStepFormDrawerBody(
                     when (activeField.kind) {
                         "single" -> {
                             activeField.options.forEachIndexed { idx, opt ->
-                                val selected = otherMode[activeField.id] != true && singleAnswers[activeField.id] == opt.value
+                                val selected = otherMode[activeKey] != true && singleAnswers[activeKey] == opt.value
                                 T3OptionRow(
                                     label = opt.label,
                                     description = null,
                                     indexNumber = idx + 1,
                                     selected = selected,
                                     multi = false,
+                                    enabled = !submitting,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        otherMode[activeField.id] = false
-                                        singleAnswers[activeField.id] = opt.value
+                                        otherMode[activeKey] = false
+                                        singleAnswers[activeKey] = opt.value
                                         scheduleAutoAdvanceIfEligible()
                                     },
                                 )
                             }
-                            val isOther = otherMode[activeField.id] == true
+                            val isOther = otherMode[activeKey] == true
                             T3OptionRow(
                                 label = "其他（自定义输入）",
                                 description = null,
                                 indexNumber = activeField.options.size + 1,
                                 selected = isOther,
                                 multi = false,
+                                enabled = !submitting,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     autoAdvanceJob?.cancel()
-                                    otherMode[activeField.id] = !isOther
+                                    otherMode[activeKey] = !isOther
                                 },
                             )
                             if (isOther) {
                                 FormInlineInput(
-                                    value = otherTexts[activeField.id].orEmpty(),
-                                    onValueChange = { otherTexts[activeField.id] = it },
+                                    value = otherTexts[activeKey].orEmpty(),
+                                    onValueChange = { otherTexts[activeKey] = it },
                                     placeholder = "输入你的回答…",
                                 )
                             }
                         }
                         "multi" -> {
-                            val current = multiAnswers[activeField.id].orEmpty()
+                            val current = multiAnswers[activeKey].orEmpty()
                             activeField.options.forEachIndexed { idx, opt ->
                                 val selected = opt.value in current
                                 T3OptionRow(
@@ -828,45 +969,48 @@ private fun MinimalStepFormDrawerBody(
                                     indexNumber = idx + 1,
                                     selected = selected,
                                     multi = true,
+                                    enabled = !submitting,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        multiAnswers[activeField.id] =
+                                        multiAnswers[activeKey] =
                                             if (selected) current - opt.value else current + opt.value
                                     },
                                 )
                             }
-                            val isOther = otherMode[activeField.id] == true
+                            val isOther = otherMode[activeKey] == true
                             T3OptionRow(
                                 label = "其他（自定义补充）",
                                 description = null,
                                 indexNumber = activeField.options.size + 1,
                                 selected = isOther,
                                 multi = true,
+                                enabled = !submitting,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    otherMode[activeField.id] = !isOther
+                                    otherMode[activeKey] = !isOther
                                 },
                             )
                             if (isOther) {
                                 FormInlineInput(
-                                    value = otherTexts[activeField.id].orEmpty(),
-                                    onValueChange = { otherTexts[activeField.id] = it },
+                                    value = otherTexts[activeKey].orEmpty(),
+                                    onValueChange = { otherTexts[activeKey] = it },
                                     placeholder = "输入补充选项…",
                                 )
                             }
                         }
                         "boolean" -> {
                             listOf(true to "是", false to "否").forEachIndexed { idx, (bVal, label) ->
-                                val selected = boolAnswers[activeField.id] == bVal
+                                val selected = boolAnswers[activeKey] == bVal
                                 T3OptionRow(
                                     label = label,
                                     description = null,
                                     indexNumber = idx + 1,
                                     selected = selected,
                                     multi = false,
+                                    enabled = !submitting,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        boolAnswers[activeField.id] = bVal
+                                        boolAnswers[activeKey] = bVal
                                         scheduleAutoAdvanceIfEligible()
                                     },
                                 )
@@ -874,8 +1018,8 @@ private fun MinimalStepFormDrawerBody(
                         }
                         else -> {
                             FormInlineInput(
-                                value = textAnswers[activeField.id].orEmpty(),
-                                onValueChange = { textAnswers[activeField.id] = it },
+                                value = textAnswers[activeKey].orEmpty(),
+                                onValueChange = { textAnswers[activeKey] = it },
                                 placeholder = "请输入回答…",
                             )
                         }
@@ -895,7 +1039,7 @@ private fun MinimalStepFormDrawerBody(
                                 .height(30.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .border(0.75.dp, palette.separator.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
-                                .clickable {
+                                .clickable(enabled = !submitting) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     autoAdvanceJob?.cancel()
                                     questionIndex = (safeIndex - 1).coerceAtLeast(0)
@@ -914,8 +1058,8 @@ private fun MinimalStepFormDrawerBody(
                         }
                         Spacer(Modifier.width(6.dp))
                     }
-                    val primaryEnabled = if (isLastQuestion) canSubmitAll else canAdvance
-                    val primaryText = if (isLastQuestion) "提交" else "下一题"
+                    val primaryEnabled = !submitting && if (isLastQuestion) canSubmitAll else canAdvance
+                    val primaryText = if (isLastQuestion) (if (submitting) "提交中…" else "提交") else "下一题"
                     Box(
                         modifier = Modifier
                             .springPress(0.95f)
@@ -928,7 +1072,11 @@ private fun MinimalStepFormDrawerBody(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 autoAdvanceJob?.cancel()
                                 if (isLastQuestion) {
-                                    onRespond(buildPayload(), null, false)
+                                    submitting = true
+                                    scope.launch {
+                                        val ok = onRespond(buildPayload(), null, false)
+                                        if (!ok) submitting = false
+                                    }
                                 } else {
                                     questionIndex = (safeIndex + 1).coerceAtMost(fields.lastIndex)
                                 }
@@ -958,12 +1106,15 @@ private fun MinimalStepFormDrawerBody(
 private fun MinimalInputQuestionDrawerBody(
     request: PendingUiRequest,
     presentation: ApprovalCardPresentation,
-    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+    onRespond: suspend (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val contentKey = remember(request) { pendingRequestContentKey(request) }
     var collapsed by remember(request.id) { mutableStateOf(false) }
-    var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
+    var inputVal by remember(contentKey) { mutableStateOf(request.prefill.orEmpty()) }
+    var submitting by remember(contentKey) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -976,7 +1127,9 @@ private fun MinimalInputQuestionDrawerBody(
             stepCounter = null,
             collapsed = collapsed,
             onToggleCollapse = { collapsed = !collapsed },
-            onDismiss = { onRespond(null, null, true) },
+            onDismiss = {
+                scope.launch { onRespond(null, null, true) }
+            },
         )
 
         AnimatedVisibility(
@@ -1012,21 +1165,25 @@ private fun MinimalInputQuestionDrawerBody(
                             .springPress(0.95f)
                             .height(30.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(palette.foreground)
-                            .clickable {
+                            .background(if (!submitting) palette.foreground else palette.foreground.copy(alpha = 0.12f))
+                            .clickable(enabled = !submitting) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRespond(inputVal, null, false)
+                                submitting = true
+                                scope.launch {
+                                    val ok = onRespond(inputVal, null, false)
+                                    if (!ok) submitting = false
+                                }
                             }
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "提交",
+                            text = if (submitting) "提交中…" else "提交",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = palette.canvas,
+                            color = if (!submitting) palette.canvas else palette.mutedText,
                         )
                     }
                 }

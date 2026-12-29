@@ -1044,11 +1044,8 @@ private fun rememberMarkdownBlocks(
     var parsedText by remember { mutableStateOf(if (cached != null) text else "") }
     var parsedBlocks by remember { mutableStateOf(cached) }
 
-    LaunchedEffect(text, isStreaming) {
-        if (cached != null) {
-            parsedText = text
-            parsedBlocks = cached
-        } else {
+    if (cached == null) {
+        LaunchedEffect(text, isStreaming) {
             // 流式追加且已有前缀块兜底展示时，按调度器帧预算自适应防抖，避免每 token 全量重算 AST 与 GC 抖动
             if (isStreaming && parsedBlocks != null && parsedText.isNotEmpty() && text.startsWith(parsedText)) {
                 val parseDelayMs = motionScheduler.recommendedMarkdownParseDelayMs(isStreaming = true)
@@ -1088,6 +1085,10 @@ internal data class InlineColors(
     val codeFont: FontFamily = FontFamily.Monospace,
     val weightOffset: Int = 0,
     val inlineCodeFontSize: TextUnit = 13.sp,
+    /** 可选复制态下省略行内代码/高亮两侧的 `\u2009` 窄空格填充，避免系统选词复制带出脏字符。 */
+    val omitSelectionPadding: Boolean = false,
+    /** 选字模式下适当拉宽行距，给水滴手柄留出上下空间避免压住相邻行文字。 */
+    val lineHeightMultiplier: Float = 1.5f,
 )
 
 private const val MAX_INLINE_CACHE_ENTRIES = 512
@@ -1107,6 +1108,7 @@ private fun inlineCacheKey(
         append(colors.codeBg.value).append('|').append(colors.mathBg.value).append('|')
         append(colors.codeFont.hashCode()).append('|')
         append(colors.weightOffset).append('|').append(colors.inlineCodeFontSize.value).append('|')
+        append(if (colors.omitSelectionPadding) '1' else '0').append('|')
         append(inlines.hashCode())
         append('|').append(inlines.size)
     }
@@ -1115,7 +1117,8 @@ private fun containsArtifactLink(inlines: List<MdInline>): Boolean =
     inlines.any { node ->
         when (node) {
             is MdInline.Plain ->
-                BARE_URL.findAll(node.text).any { parseArtifactSchemeId(trimBalancedUrlEnd(it.value)) != null }
+                node.text.contains("apsis://", ignoreCase = true) &&
+                    BARE_URL.findAll(node.text).any { parseArtifactSchemeId(trimBalancedUrlEnd(it.value)) != null }
             is MdInline.LinkSpan -> parseArtifactSchemeId(node.url) != null || containsArtifactLink(node.children)
             is MdInline.Emph -> containsArtifactLink(node.children)
             is MdInline.Strong -> containsArtifactLink(node.children)
@@ -1162,9 +1165,9 @@ private fun AnnotatedString.Builder.appendInlines(
                         color = colors.code,
                     ),
                 ) {
-                    append("\u2009")
+                    if (!colors.omitSelectionPadding) append("\u2009")
                     append(node.text)
-                    append("\u2009")
+                    if (!colors.omitSelectionPadding) append("\u2009")
                 }
             }
 
@@ -1180,9 +1183,9 @@ private fun AnnotatedString.Builder.appendInlines(
                 }
             is MdInline.Mark ->
                 withStyle(SpanStyle(background = colors.mathBg, color = colors.text)) {
-                    append("\u2009")
+                    if (!colors.omitSelectionPadding) append("\u2009")
                     appendInlines(node.children, colors, onOpenArtifact)
-                    append("\u2009")
+                    if (!colors.omitSelectionPadding) append("\u2009")
                 }
 
             is MdInline.LinkSpan -> {
@@ -1250,6 +1253,10 @@ private fun AnnotatedString.Builder.appendWithBareLinks(
     colors: InlineColors,
     onOpenArtifact: ((String) -> Unit)? = null,
 ) {
+    if (!text.contains("://")) {
+        append(text)
+        return
+    }
     var last = 0
     for (m in BARE_URL.findAll(text)) {
         if (m.range.first > last) append(text.substring(last, m.range.first))
@@ -1303,7 +1310,7 @@ fun MarkdownView(
     val weightOffset = LocalFontWeightOffset.current
     val inlineCodeSize = (fontSize.value * 0.88f).coerceIn(11f, 16f).sp
     val colors =
-        remember(palette, onSurface, codeFont, weightOffset, inlineCodeSize) {
+        remember(palette, onSurface, codeFont, weightOffset, inlineCodeSize, selectable) {
             InlineColors(
                 text = onSurface,
                 link = palette.accent,
@@ -1314,6 +1321,8 @@ fun MarkdownView(
                 codeFont = codeFont,
                 weightOffset = weightOffset,
                 inlineCodeFontSize = inlineCodeSize,
+                omitSelectionPadding = selectable,
+                lineHeightMultiplier = if (selectable) 1.68f else 1.5f,
             )
         }
 
@@ -1438,13 +1447,13 @@ private fun MarkdownBlockList(
                     style =
                         MaterialTheme.typography.bodyMedium.copy(
                             fontSize = fontSize,
-                            lineHeight = (fontSize.value * 1.5f).sp,
+                            lineHeight = (fontSize.value * colors.lineHeightMultiplier).sp,
                         ),
                     color = colors.text,
                 )
 
             is MdBlock.ListItemBlock -> {
-                val codeFont = LocalCodeFontFamily.current
+                val codeFont = colors.codeFont
                 val displayMarker =
                     if (!block.ordered && !block.isContinuation && block.marker == "•") {
                         when (block.depth) {
@@ -1465,7 +1474,7 @@ private fun MarkdownBlockList(
                         style =
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
-                                lineHeight = (fontSize.value * 1.45f).sp,
+                                lineHeight = (fontSize.value * (colors.lineHeightMultiplier - 0.05f)).sp,
                                 fontFamily = if (block.ordered) codeFont else MaterialTheme.typography.bodyMedium.fontFamily,
                             ),
                         color = colors.link,
@@ -1479,7 +1488,7 @@ private fun MarkdownBlockList(
                         style =
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
-                                lineHeight = (fontSize.value * 1.45f).sp,
+                                lineHeight = (fontSize.value * (colors.lineHeightMultiplier - 0.05f)).sp,
                             ),
                         color = colors.text,
                         modifier = Modifier.weight(1f),
@@ -1900,6 +1909,7 @@ private fun MarkdownTableBox(
                                 context,
                                 formatTableAsMarkdown(plainHeaders, plainRows, block.alignments),
                                 label = "Table Markdown",
+                                toastMessage = "已复制 Markdown 表格",
                             )
                             copiedKind = "md"
                             scope.launch {
@@ -2388,7 +2398,7 @@ private fun CodeFenceBox(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                copyPlainTextToClipboard(context, code, label = "Code")
+                                copyPlainTextToClipboard(context, code, label = "Code", toastMessage = "已复制代码")
                                 copiedRecently = true
                                 scope.launch {
                                     delay(1600L)
@@ -2399,55 +2409,48 @@ private fun CodeFenceBox(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AnimatedContent(
-                        targetState = copiedRecently,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "code-copy-state",
-                    ) { copied ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (copied) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已复制",
-                                    tint = palette.success,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = "已复制",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.success,
-                                )
-                            } else {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_copy,
-                                    contentDescription = "复制代码",
-                                    tint = palette.mutedText,
-                                    size = 13.5.dp,
-                                )
-                                Text(
-                                    text = "复制",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.mutedText,
-                                )
-                            }
-                        }
+                    if (copiedRecently) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已复制",
+                            tint = palette.success,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "已复制",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.success,
+                        )
+                    } else {
+                        KcIcon(
+                            resId = R.drawable.ic_kc_copy,
+                            contentDescription = "复制代码",
+                            tint = palette.mutedText,
+                            size = 13.5.dp,
+                        )
+                        Text(
+                            text = "复制",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.mutedText,
+                        )
                     }
                 }
             }
         }
 
         // 行号只在「不折行 + 足够长」时出现：折行会让行号与代码错位，不如不显示。
+        // 严格将 TextLayoutResult 的读取延迟到 drawBehind 阶段，杜绝 onTextLayout 反向写入触发二次布局与整块重组。
         val showGutter = !localWrap && lineCount >= 3
         val scroll = rememberScrollState()
         val density = LocalDensity.current
-        var codeLayout by remember(code, localWrap) { mutableStateOf<TextLayoutResult?>(null) }
-        val gutterHeightDp = with(density) {
-            val h = codeLayout?.size?.height ?: 0
-            if (h > 0) h.toDp() else (lineCount * 19).dp
+        val codeLayoutState = remember(code, localWrap) { mutableStateOf<TextLayoutResult?>(null) }
+        val gutterWidth = when {
+            !showGutter -> 0.dp
+            lineCount < 100 -> 28.dp
+            lineCount < 1000 -> 36.dp
+            else -> 44.dp
         }
+        val separatorColor = palette.separator.copy(alpha = 0.5f)
         val gutterPaint = remember(palette, density) {
             android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = android.graphics.Paint.Align.RIGHT
@@ -2456,27 +2459,24 @@ private fun CodeFenceBox(
                 color = palette.mutedText.copy(alpha = 0.55f).toArgb()
             }
         }
-        Row(
+        Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .then(if (localWrap) Modifier else Modifier.horizontalScroll(scroll))
-                    .padding(vertical = 10.dp),
-        ) {
-            if (showGutter) {
-                val gutterWidth = when {
-                    lineCount < 100 -> 28.dp
-                    lineCount < 1000 -> 36.dp
-                    else -> 44.dp
-                }
-                Box(
-                    modifier =
-                        Modifier
-                            .width(gutterWidth)
-                            .height(gutterHeightDp)
-                            .drawBehind {
-                                val layout = codeLayout ?: return@drawBehind
-                                val rightX = size.width - 8.dp.toPx()
+                    .padding(vertical = 10.dp)
+                    .then(
+                        if (showGutter) {
+                            Modifier.drawBehind {
+                                val gutterPx = gutterWidth.toPx()
+                                val dividerPx = 1.dp.toPx()
+                                drawRect(
+                                    color = separatorColor,
+                                    topLeft = Offset(gutterPx, 0f),
+                                    size = Size(dividerPx, size.height),
+                                )
+                                val layout = codeLayoutState.value ?: return@drawBehind
+                                val rightX = gutterPx - 8.dp.toPx()
                                 val count = minOf(lineCount, layout.lineCount)
                                 for (i in 0 until count) {
                                     drawContext.canvas.nativeCanvas.drawText(
@@ -2486,25 +2486,25 @@ private fun CodeFenceBox(
                                         gutterPaint,
                                     )
                                 }
-                            },
-                )
-                Box(
-                    modifier =
-                        Modifier
-                            .width(1.dp)
-                            .height(gutterHeightDp)
-                            .background(palette.separator.copy(alpha = 0.5f)),
-                )
-            }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+        ) {
             Text(
                 text = highlighted ?: AnnotatedString(code),
                 style = codeStyle,
                 color = palette.codeText,
                 softWrap = localWrap,
-                onTextLayout = { codeLayout = it },
+                onTextLayout = if (showGutter) {
+                    { codeLayoutState.value = it }
+                } else {
+                    {}
+                },
                 modifier =
                     Modifier
-                        .padding(start = if (showGutter) 10.dp else 12.dp, end = 12.dp)
+                        .padding(start = if (showGutter) gutterWidth + 11.dp else 12.dp, end = 12.dp)
                         .widthIn(min = 0.dp),
             )
         }

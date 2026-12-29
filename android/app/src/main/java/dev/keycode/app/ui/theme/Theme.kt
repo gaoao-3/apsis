@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -16,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -84,6 +87,27 @@ val LocalHapticFeedbackEnabled = staticCompositionLocalOf { true }
 
 private object NoOpHapticFeedback : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
+}
+
+/**
+ * 推导柔和耐看的全局文本选区与复制光标配色：
+ * - 手柄色在主题 accent 中混入少量前景色并微调不透明度，避免纯高亮圆球刺眼突兀；
+ * - 选区底色克制通透（深色 0.22 / 浅色 0.18），替代 Material3 默认糊字的 0.40 实块。
+ */
+internal fun buildKeyCodeTextSelectionColors(
+    palette: KeyCodePalette,
+    isDark: Boolean,
+): TextSelectionColors {
+    val handle = lerp(
+        palette.accent,
+        palette.foreground,
+        if (isDark) 0.16f else 0.10f,
+    ).copy(alpha = 0.94f)
+    val bgAlpha = if (isDark) 0.22f else 0.18f
+    return TextSelectionColors(
+        handleColor = handle,
+        backgroundColor = palette.accent.copy(alpha = bgAlpha),
+    )
 }
 
 @Composable
@@ -251,6 +275,10 @@ fun KeyCodeTheme(
     val platformHaptic = LocalHapticFeedback.current
     val effectiveHaptic = if (hapticFeedbackEnabled) platformHaptic else NoOpHapticFeedback
 
+    val selectionColors = androidx.compose.runtime.remember(palette, isDark) {
+        buildKeyCodeTextSelectionColors(palette, isDark)
+    }
+
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalKeyCodePalette provides palette,
@@ -264,7 +292,12 @@ fun KeyCodeTheme(
             colorScheme = scheme,
             typography = typography,
             shapes = KeyCodeShapes,
-            content = content,
-        )
+        ) {
+            // 必须包在 MaterialTheme 内部，防止其自带的 rememberTextSelectionColors(0.40 alpha) 覆盖我们的选区配色。
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides selectionColors,
+                content = content,
+            )
+        }
     }
 }

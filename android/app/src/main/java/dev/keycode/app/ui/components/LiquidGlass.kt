@@ -50,15 +50,30 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionFidelity
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
@@ -83,6 +98,22 @@ val LocalLiquidBackdrop = compositionLocalOf<Backdrop?> { null }
 val LocalGlassMaterialMode = compositionLocalOf { GlassMaterialMode.LIQUID_GLASS }
 val LocalComposerStyle = compositionLocalOf { ThemePackComposerStyle.DEFAULT }
 
+private val LIQUID_TOP_SHEEN_DARK = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.White.copy(alpha = 0.10f),
+        0.35f to Color.White.copy(alpha = 0.02f),
+        1f to Color.Transparent,
+    ),
+)
+
+private val LIQUID_TOP_SHEEN_LIGHT = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.White.copy(alpha = 0.24f),
+        0.35f to Color.White.copy(alpha = 0.05f),
+        1f to Color.Transparent,
+    ),
+)
+
 /**
  * Screen transitions redraw every glass surface per frame, and each one runs a blur plus a
  * chromatic-aberration lens pass. Stepping those effects down while the UI is animating keeps
@@ -91,6 +122,21 @@ val LocalComposerStyle = compositionLocalOf { ThemePackComposerStyle.DEFAULT }
 object GlassMotion {
     val reduced = mutableStateOf(false)
     val gestureActive = mutableStateOf(false)
+    val schedulerFidelity = mutableStateOf(MotionFidelity.FULL)
+    private val gestureRefCount = AtomicInteger(0)
+
+    fun beginGesture() {
+        if (gestureRefCount.incrementAndGet() == 1) {
+            gestureActive.value = true
+        }
+    }
+
+    fun endGesture() {
+        val remaining = gestureRefCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
+            gestureActive.value = false
+        }
+    }
 
     val isReduced: Boolean
         get() = reduced.value || gestureActive.value || ChatScrollingBus.isScrolling.value
@@ -122,9 +168,6 @@ fun BottomDockFrostedScrim(
     blurRadius: Dp = 28.dp,
 ) {
     val materialMode = LocalGlassMaterialMode.current
-    val motionScheduler = LocalMotionScheduler.current
-    val fidelity by motionScheduler.fidelity.collectAsState()
-    val blurScale = motionScheduler.recommendedBlurScale()
     val useBackdropBlur = backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT
 
     val scrimBrush = remember(baseColor, dark, useBackdropBlur) {
@@ -160,7 +203,7 @@ fun BottomDockFrostedScrim(
     }
 
     Box(modifier = modifier) {
-        if (useBackdropBlur && backdrop != null) {
+        if (backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -175,7 +218,10 @@ fun BottomDockFrostedScrim(
                         backdrop = backdrop,
                         shape = { RectangleShape },
                         effects = {
+                            // 绘制期读取保真度（零组合重组），滚动/转场/拥塞时自动降轻模糊
+                            val fidelity = GlassMotion.schedulerFidelity.value
                             val inMotion = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
+                            val blurScale = if (fidelity == MotionFidelity.PERFORMANCE) 0.65f else 1.0f
                             val radiusPx = (blurRadius * blurScale).toPx()
                             blur(if (inMotion) radiusPx * 0.70f else radiusPx)
                         },
@@ -212,11 +258,7 @@ fun Modifier.liquidGlass(
     val backdrop = LocalLiquidBackdrop.current
     val materialMode = LocalGlassMaterialMode.current
     val palette = LocalKeyCodePalette.current
-    val motionScheduler = LocalMotionScheduler.current
-    val fidelity by motionScheduler.fidelity.collectAsState()
-    val blurScale = motionScheduler.recommendedBlurScale()
-    val useBackdropEngine = backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT
-    if (useBackdropEngine && backdrop != null) {
+    if (backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT) {
         val isY2k = materialMode == GlassMaterialMode.Y2K_WINDOW
         val isLiquid = materialMode == GlassMaterialMode.LIQUID_GLASS
         val targetAlpha = when {
@@ -226,10 +268,10 @@ fun Modifier.liquidGlass(
                 ?: if (dark) 0.34f else 0.42f
             else -> surfaceAlpha ?: if (dark) 0.68f else 0.78f
         }
-        val resolvedBlur = when {
-            isY2k -> 6.5.dp * blurScale
-            isLiquid -> (liquidBlurRadius ?: if (shadowElevation > 3.dp) 5.dp else 3.5.dp) * blurScale
-            else -> (blurRadius ?: if (shadowElevation > 3.dp) 14.dp else 9.dp) * blurScale
+        val baseBlur = when {
+            isY2k -> 6.5.dp
+            isLiquid -> liquidBlurRadius ?: if (shadowElevation > 3.dp) 5.dp else 3.5.dp
+            else -> blurRadius ?: if (shadowElevation > 3.dp) 14.dp else 9.dp
         }
         val resolvedHighlightAlpha = highlightAlpha ?: when {
             isY2k -> if (dark) 0.78f else 0.96f
@@ -244,9 +286,11 @@ fun Modifier.liquidGlass(
             backdrop = backdrop,
             shape = { shape },
             effects = {
-                // 在绘制期读取 GlassMotion.isReduced（零重组）：活跃滚动/转场时降轻模糊并跳过色散 lens
+                // 在绘制期读取 GlassMotion.isReduced 与 schedulerFidelity（零组合重组）：活跃滚动/转场时降轻模糊并跳过色散 lens
+                val fidelity = GlassMotion.schedulerFidelity.value
                 val inMotion = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
-                val activeBlurPx = if (inMotion) resolvedBlur.toPx() * 0.72f else resolvedBlur.toPx()
+                val blurScale = if (fidelity == MotionFidelity.PERFORMANCE) 0.65f else 1.0f
+                val activeBlurPx = (baseBlur * blurScale).toPx() * if (inMotion) 0.72f else 1.0f
                 // Y2K 亚克力高不透明度或活跃滚动/转场期间跳过多余 vibrancy 饱和度采样，显著降低 120Hz 滚动帧耗
                 if (!isY2k && !inMotion) {
                     vibrancy()
@@ -336,16 +380,8 @@ fun Modifier.liquidGlass(
                         style = Stroke(width = strokeW),
                     )
                 } else if (isLiquid) {
-                    // 极轻的顶部玻璃折射面高光扫层，增强晶体立体感而不遮文字
-                    drawRect(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.White.copy(alpha = if (dark) 0.10f else 0.24f),
-                                0.35f to Color.White.copy(alpha = if (dark) 0.02f else 0.05f),
-                                1f to Color.Transparent,
-                            ),
-                        ),
-                    )
+                    // 极轻的顶部玻璃折射面高光扫层，增强晶体立体感而不遮文字（复用常量画刷零逐帧分配）
+                    drawRect(if (dark) LIQUID_TOP_SHEEN_DARK else LIQUID_TOP_SHEEN_LIGHT)
                 }
             },
         )
@@ -596,22 +632,148 @@ fun GlassPanel(
     }
 }
 
-@Composable
 fun Modifier.springPress(
     targetScale: Float = 0.92f,
     interactionSource: MutableInteractionSource? = null,
-): Modifier {
-    val source = interactionSource ?: rememberPressSource()
-    val pressed by source.collectIsPressedAsState()
-    val scaleState = animateFloatAsState(
-        targetValue = if (pressed) targetScale else 1f,
-        animationSpec = MotionTokens.ColorOsPressSpring,
-        label = "spring-press-scale",
-    )
-    return this.graphicsLayer {
-        val s = scaleState.value
-        scaleX = s
-        scaleY = s
+): Modifier = this then SpringPressElement(targetScale = targetScale, interactionSource = interactionSource)
+
+private data class SpringPressElement(
+    val targetScale: Float,
+    val interactionSource: MutableInteractionSource?,
+) : ModifierNodeElement<SpringPressNode>() {
+    override fun create(): SpringPressNode = SpringPressNode(targetScale, interactionSource)
+
+    override fun update(node: SpringPressNode) {
+        node.update(targetScale, interactionSource)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "springPress"
+        properties["targetScale"] = targetScale
+    }
+}
+
+private class SpringPressNode(
+    private var targetScale: Float,
+    private var interactionSource: MutableInteractionSource?,
+) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode {
+    override val shouldAutoInvalidate: Boolean get() = false
+
+    private var pressed = false
+    private var anim: Animatable<Float, AnimationVector1D>? = null
+    private var hasActiveLayer by mutableStateOf(false)
+    private var animJob: Job? = null
+    private var interactionJob: Job? = null
+
+    fun update(newTargetScale: Float, newInteractionSource: MutableInteractionSource?) {
+        targetScale = newTargetScale
+        if (interactionSource != newInteractionSource) {
+            interactionSource = newInteractionSource
+            if (isAttached) {
+                setPressed(false)
+                startCollectingInteractions()
+            }
+        }
+    }
+
+    override fun onAttach() {
+        startCollectingInteractions()
+    }
+
+    override fun onDetach() {
+        interactionJob?.cancel()
+        interactionJob = null
+        animJob?.cancel()
+        animJob = null
+        anim = null
+        pressed = false
+        hasActiveLayer = false
+    }
+
+    private fun startCollectingInteractions() {
+        interactionJob?.cancel()
+        interactionJob = null
+        val src = interactionSource ?: return
+        interactionJob = coroutineScope.launch {
+            var activePresses = 0
+            src.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        activePresses++
+                        setPressed(true)
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        activePresses = (activePresses - 1).coerceAtLeast(0)
+                        if (activePresses == 0) setPressed(false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setPressed(next: Boolean) {
+        if (pressed == next) return
+        pressed = next
+        if (!isAttached) return
+        val target = if (next) targetScale else 1f
+        val a = anim ?: if (next) Animatable(1f).also { anim = it } else return
+        hasActiveLayer = true
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            try {
+                a.animateTo(target, animationSpec = MotionTokens.ColorOsPressSpring)
+            } finally {
+                if (!pressed && kotlin.math.abs(a.value - 1f) < 0.001f) {
+                    hasActiveLayer = false
+                }
+            }
+        }
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (interactionSource != null) return
+        when (pass) {
+            PointerEventPass.Initial -> when (pointerEvent.type) {
+                PointerEventType.Press -> setPressed(true)
+                PointerEventType.Release -> if (!pointerEvent.changes.any { it.pressed }) setPressed(false)
+                PointerEventType.Exit -> setPressed(false)
+                else -> Unit
+            }
+            PointerEventPass.Final -> {
+                if (pressed && pointerEvent.type == PointerEventType.Move && pointerEvent.changes.any { it.isConsumed }) {
+                    setPressed(false)
+                }
+            }
+            PointerEventPass.Main -> Unit
+        }
+    }
+
+    override fun onCancelPointerInput() {
+        if (interactionSource == null) {
+            setPressed(false)
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            if (!hasActiveLayer) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val s = anim?.value ?: 1f
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
     }
 }
 

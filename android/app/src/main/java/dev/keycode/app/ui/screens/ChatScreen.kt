@@ -285,7 +285,38 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+
+private val ZeroChatWindowInsets = WindowInsets(0, 0, 0, 0)
+
+private object ChatChromeHeightCache {
+    private val topByKey = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val bottomByKey = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun getTop(key: String): Int = topByKey[key] ?: 0
+    fun setTop(key: String, px: Int) {
+        if (px > 0) topByKey[key] = px
+    }
+
+    fun getBottom(key: String): Int = bottomByKey[key] ?: 0
+    fun setBottom(key: String, px: Int) {
+        if (px > 0) bottomByKey[key] = px
+    }
+}
+
+@Composable
+private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateWhileActive(active: Boolean): T {
+    val frozenRef = remember(this) { arrayOf<Any?>(value) }
+    @Suppress("UNCHECKED_CAST")
+    return if (active) {
+        val live by collectAsState()
+        frozenRef[0] = live
+        live
+    } else {
+        frozenRef[0] as T
+    }
+}
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -307,32 +338,66 @@ fun ChatScreen(
     initialSearchQuery: String? = null,
     onInitialSearchConsumed: () -> Unit = {},
     useSharedShellBackdrop: Boolean = false,
+    isActiveInShell: Boolean = true,
 ) {
-    val state by store.state.collectAsState()
+    // 温驻隐藏态（isActiveInShell=false）停止订阅 store.state 并冻结最后一帧快照，
+    // 既避免退场滑出期被 leaveThread 清空闪烁，也杜绝主页操作期间后台重组。
+    val state = store.state.collectAsStateWhileActive(active = isActiveInShell)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val listState = rememberLazyListState()
+    val motionScheduler = LocalMotionScheduler.current
 
-    // 列表滚动期间向帧调度器声明 INTERACTIVE 租约，锁定 120Hz、暂停昂贵 lens 折射并放宽流式合帧
-    rememberMotionLease(
-        active = listState.isScrollInProgress,
-        level = MotionPriority.INTERACTIVE,
-    )
+    // 命中内存缓存或退场温驻时保持最近一份完整会话详情，首帧直出零骨架闪屏
+    val lastKnownDetailHolder = remember(threadId) {
+        arrayOf<dev.keycode.app.data.ThreadDetail?>(store.peekCachedThreadDetail(threadId))
+    }
+    val liveDetail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
+    if (liveDetail != null) {
+        lastKnownDetailHolder[0] = liveDetail
+    }
+    val detail = liveDetail ?: lastKnownDetailHolder[0]
+    val thread = detail?.thread ?: state.threads.find { it.id == threadId }
+    val messages = detail?.messages.orEmpty()
+    val liveStream = detail?.liveStream
+    val timelineItems =
+        remember(messages, liveStream) {
+            buildChatTimeline(messages = messages, liveStream = liveStream)
+        }
+    val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
+    val hasMoreHistory = detail?.hasMoreHistory == true
+    val initialListIndex = remember(threadId) {
+        if (timelineItems.isEmpty()) {
+            0
+        } else if (state.preferences.openThreadAtLastUserMessage && !isThreadBusy) {
+            dev.keycode.app.ui.components.findLastUserMessageListIndex(
+                timelineItems = timelineItems,
+                hasHistoryHeader = hasMoreHistory,
+            ) ?: (timelineItems.lastIndex + if (hasMoreHistory) 1 else 0)
+        } else {
+            (timelineItems.lastIndex + if (hasMoreHistory) 1 else 0).coerceAtLeast(0)
+        }
+    }
+    val listState = rememberSaveable(
+        threadId,
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+    ) {
+        androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = initialListIndex)
+    }
 
     // Never read through `value` during composition: keystrokes must stay inside the composer.
     // Wave P4-1: 从 KeyCodeStore 持久草稿恢复本会话未发内容，切会话/看 Diff/冷启不丢失。
     val inputText = remember(threadId) { mutableStateOf(store.getThreadDraft(threadId)) }
-    val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
+    val pendingAttachments = remember(threadId) { mutableStateListOf<AttachmentRef>() }
     val stagedImageBytes = remember(threadId) { androidx.compose.runtime.mutableStateMapOf<String, ByteArray>() }
     var annotatingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
     var previewingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
-    var showContextSheet by remember { mutableStateOf(false) }
-    var showEngineSheet by remember { mutableStateOf(false) }
-    var showModelPicker by remember { mutableStateOf(false) }
-    var showAgyQuotaSheet by remember { mutableStateOf(false) }
-    var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
-    var showBashSheet by remember { mutableStateOf(false) }
-    var showCheckpointsSheet by remember { mutableStateOf(false) }
+    var showContextSheet by remember(threadId) { mutableStateOf(false) }
+    var showEngineSheet by remember(threadId) { mutableStateOf(false) }
+    var showModelPicker by remember(threadId) { mutableStateOf(false) }
+    var showAgyQuotaSheet by remember(threadId) { mutableStateOf(false) }
+    var showAgyCapabilitiesSheet by remember(threadId) { mutableStateOf(false) }
+    var showBashSheet by remember(threadId) { mutableStateOf(false) }
+    var showCheckpointsSheet by remember(threadId) { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
     var showExportMarkdownDialog by remember(threadId) { mutableStateOf(false) }
@@ -343,13 +408,22 @@ fun ChatScreen(
     var revertTarget by remember(threadId) { mutableStateOf<Pair<String, String>?>(null) }
     var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
+    var scopedPreviewCredKey by remember { mutableStateOf<String?>(null) }
     val activeCredsForPreview = store.currentCreds()
-    LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken) {
+    LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         val creds = activeCredsForPreview
         if (creds == null) {
             scopedPreviewToken = null
+            scopedPreviewCredKey = null
         } else {
+            val key = "${creds.baseUrl}|${creds.accessToken}"
+            if (scopedPreviewToken != null && scopedPreviewCredKey == key) return@LaunchedEffect
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
             scopedPreviewToken = runCatching { store.api.mintPreviewSessionToken(creds) }.getOrNull()
+            if (scopedPreviewToken != null) {
+                scopedPreviewCredKey = key
+            }
         }
     }
     val browserSession = rememberPreviewBrowserSession(
@@ -357,23 +431,25 @@ fun ChatScreen(
         daemonBaseUrlProvider = { store.currentCreds()?.baseUrl },
         accessTokenProvider = { scopedPreviewToken ?: store.currentCreds()?.accessToken },
     )
-    var openArtifactId by remember { mutableStateOf<String?>(null) }
-    var showArtifactLibrary by remember { mutableStateOf(false) }
-    var artifactsLoading by remember { mutableStateOf(false) }
-    var quickPreviewFile by remember { mutableStateOf<HostFileLinkTarget?>(null) }
-    var quoteSourceMarkdown by remember { mutableStateOf<String?>(null) }
+    var openArtifactId by remember(threadId) { mutableStateOf<String?>(null) }
+    var showArtifactLibrary by remember(threadId) { mutableStateOf(false) }
+    var artifactsLoading by remember(threadId) { mutableStateOf(false) }
+    var quickPreviewFile by remember(threadId) { mutableStateOf<HostFileLinkTarget?>(null) }
+    var quoteSourceMarkdown by remember(threadId) { mutableStateOf<String?>(null) }
     var freshSessionArmed by remember(threadId) { mutableStateOf(false) }
     var compactBeforeSendArmed by remember(threadId) { mutableStateOf(false) }
     // Wave P4-1: 会话切入及正在观看期间回合刚结束时，即时清除未读完成标（对齐 t3code #66914）
     val currentThreadStatus = state.threads.firstOrNull { it.id == threadId }?.status
-    LaunchedEffect(threadId, currentThreadStatus, state.unseenCompletedThreadIds) {
+    LaunchedEffect(threadId, currentThreadStatus, state.unseenCompletedThreadIds, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         if (threadId in state.unseenCompletedThreadIds || currentThreadStatus == "idle") {
             store.markThreadVisited(threadId)
         }
     }
     // 若冷启动磁盘草稿在首帧之后才载入且输入框仍空，仅补恢复一次草稿（不干扰后续手动清空）
     var hydratedColdDraft by remember(threadId) { mutableStateOf(inputText.value.isNotEmpty()) }
-    LaunchedEffect(threadId, state.unsentDraftThreadIds) {
+    LaunchedEffect(threadId, state.unsentDraftThreadIds, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         if (!hydratedColdDraft && inputText.value.isEmpty() && threadId in state.unsentDraftThreadIds) {
             val saved = store.getThreadDraft(threadId)
             if (saved.isNotEmpty()) {
@@ -384,7 +460,8 @@ fun ChatScreen(
     }
     // Wave P8-3: 接收来自工作区文件/Grep 引用回填到当前会话输入框的外部草稿更新
     var lastExternalDraftRev by remember(threadId) { mutableLongStateOf(store.draftExternalRevision.value) }
-    LaunchedEffect(threadId) {
+    LaunchedEffect(threadId, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         store.draftExternalRevision.collect { rev ->
             if (rev > lastExternalDraftRev) {
                 lastExternalDraftRev = rev
@@ -396,7 +473,8 @@ fun ChatScreen(
         }
     }
     // 严格在 snapshotFlow 中观测草稿变更并防抖落盘，绝不在 ChatScreen 组合期直接读取 inputText.value（避免每敲一字重组全页）
-    LaunchedEffect(threadId) {
+    LaunchedEffect(threadId, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         snapshotFlow { inputText.value }
             .distinctUntilChanged()
             .collect { value ->
@@ -480,15 +558,45 @@ fun ChatScreen(
             Toast.makeText(context, "已附加网页 Markdown 到输入框", Toast.LENGTH_SHORT).show()
         }
     }
-    var showPromptStashSheet by remember { mutableStateOf(false) }
-    var stashedDrafts by remember { mutableStateOf(PromptStashStore.loadStashed(context)) }
-    var sentHistory by remember { mutableStateOf(PromptStashStore.loadHistory(context)) }
-    var loadingError by remember { mutableStateOf<String?>(null) }
+    var showPromptStashSheet by remember(threadId) { mutableStateOf(false) }
+    var stashedDrafts by remember { mutableStateOf(PromptStashStore.peekStashed().orEmpty()) }
+    var sentHistory by remember { mutableStateOf(PromptStashStore.peekHistory().orEmpty()) }
+    LaunchedEffect(isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
+        if (PromptStashStore.peekStashed() == null || PromptStashStore.peekHistory() == null) {
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
+            val (loadedStashed, loadedHistory) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PromptStashStore.loadStashed(context) to PromptStashStore.loadHistory(context)
+            }
+            stashedDrafts = loadedStashed
+            sentHistory = loadedHistory
+        }
+    }
+    var loadingError by remember(threadId) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(threadId) { mutableIntStateOf(0) }
     val activeBaseUrl = state.preferences.credentials?.baseUrl
+    val leftThreadFlag = remember(threadId) { booleanArrayOf(false) }
+    if (isActiveInShell) {
+        leftThreadFlag[0] = false
+    }
 
-    LaunchedEffect(threadId, reloadNonce, activeBaseUrl) {
+    LaunchedEffect(threadId, reloadNonce, activeBaseUrl, isActiveInShell) {
+        if (!isActiveInShell) {
+            store.saveThreadDraft(threadId, inputText.value, immediatePersist = true)
+            ChatScrollingBus.isScrolling.value = false
+            // 等退场滑出动画结束后再释放服务端订阅与 activeThreadDetail，避免退场期间主线程额外抖动
+            withTimeoutOrNull(450L) { motionScheduler.awaitIdle() }
+            if (!leftThreadFlag[0]) {
+                leftThreadFlag[0] = true
+                store.leaveThread(threadId)
+            }
+            return@LaunchedEffect
+        }
         loadingError = null
+        // 已有缓存快照时先避让 120Hz 滑入转场，待动画稳定后静默刷新远端最新状态；冷打开无缓存时立刻拉取。
+        if (detail != null && reloadNonce == 0) {
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
+        }
         store.openThread(threadId).onFailure {
             // 已有缓存快照时不覆盖为报错空屏，交给顶部重连条提示。
             if (state.activeThreadDetail?.thread?.id != threadId && store.peekCachedThreadDetail(threadId) == null) {
@@ -528,13 +636,16 @@ fun ChatScreen(
     DisposableEffect(threadId) {
         onDispose {
             ChatScrollingBus.isScrolling.value = false
-            store.leaveThread(threadId)
+            if (!leftThreadFlag[0]) {
+                leftThreadFlag[0] = true
+                store.leaveThread(threadId)
+            }
         }
     }
 
-    val detail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
     // 连接从断开/重连切回 CONNECTED 时，若会话仍未加载成功则立刻自动重试。
-    LaunchedEffect(state.connectionState, detail == null, loadingError != null) {
+    LaunchedEffect(state.connectionState, detail == null, loadingError != null, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         if (state.connectionState == dev.keycode.app.data.ConnectionState.CONNECTED && (detail == null || loadingError != null)) {
             loadingError = null
             store.openThread(threadId).onFailure {
@@ -546,7 +657,7 @@ fun ChatScreen(
     }
     // 骨架最小显示时长：命中内存缓存时 0ms 直接展示，冷加载时保底 260ms 防止一帧闪烁。
     var skeletonFloorPassed by remember(threadId) {
-        mutableStateOf(detail != null || store.peekCachedThreadDetail(threadId) != null)
+        mutableStateOf(detail != null)
     }
     LaunchedEffect(threadId) {
         if (!skeletonFloorPassed) {
@@ -561,9 +672,6 @@ fun ChatScreen(
         animationSpec = MotionTokens.PageDepthSpring,
         label = "chat-content-reveal",
     )
-    val thread = detail?.thread ?: state.threads.find { it.id == threadId }
-    val messages = detail?.messages.orEmpty()
-    val liveStream = detail?.liveStream
     val todos = detail?.todos.orEmpty()
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -622,21 +730,24 @@ fun ChatScreen(
         val fromDb = liveSubagents.firstOrNull { it.childId.equals(childId, ignoreCase = true) }?.title
         openSubagent = childId to (fromTools ?: fromDb)
     }
-    LaunchedEffect(threadId, currentDriver, thread?.agySessionId) {
+    LaunchedEffect(threadId, currentDriver, thread?.agySessionId, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         if (!supportsHarnessModes) {
             agyModes = emptyList()
             return@LaunchedEffect
         }
         val creds = store.currentCreds() ?: return@LaunchedEffect
+        withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
         runCatching { store.api.fetchAgyModes(creds, threadId = threadId) }
             .onSuccess {
                 agyModes = it.modes
                 agySandboxAvailable = it.sandboxAvailable
             }
     }
-    LaunchedEffect(threadId, isAgyThread) {
-        if (!isAgyThread) return@LaunchedEffect
+    LaunchedEffect(threadId, isAgyThread, isActiveInShell) {
+        if (!isActiveInShell || !isAgyThread) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
+        withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
         runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
             agyModels = models.map { it.toModelDescriptor() }
         }
@@ -646,10 +757,9 @@ fun ChatScreen(
     }
 
     var isLoadingOlder by remember(threadId) { mutableStateOf(false) }
-    var forceScrollTrigger by remember { mutableLongStateOf(0L) }
+    var forceScrollTrigger by remember(threadId) { mutableLongStateOf(0L) }
     var stickToBottom by remember(threadId) { mutableStateOf(true) }
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
-    var userScrolling by remember(threadId) { mutableStateOf(false) }
     // 右上角单行极简工作区拓展浮层开关
     var showWorkspaceMenu by remember(threadId) { mutableStateOf(false) }
     // Wave P6-2: 长会话内搜索定位
@@ -668,14 +778,19 @@ fun ChatScreen(
     var showSwarmBoardSheet by remember(threadId) { mutableStateOf(false) }
     var showSideQuestionSheet by remember(threadId) { mutableStateOf(false) }
     var sideQuestionDraft by remember(threadId) { mutableStateOf("") }
+    var sideQuestionInitialId by remember(threadId) { mutableStateOf<String?>(null) }
     var hubSideQuestions by remember(threadId) { mutableStateOf<List<dev.keycode.app.data.HubSideQuestionItem>>(emptyList()) }
     var showHubTerminalSheet by remember(threadId) { mutableStateOf(false) }
     var showChapterNavigatorSheet by remember(threadId) { mutableStateOf(false) }
     var showArtifactSnapshotsSheet by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(threadId, thread?.channelId, showSideQuestionSheet) {
+    LaunchedEffect(threadId, thread?.channelId, showSideQuestionSheet, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         if (thread?.channelId != "agy-hub") {
             hubSideQuestions = emptyList()
             return@LaunchedEffect
+        }
+        if (!showSideQuestionSheet) {
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
         }
         while (true) {
             val creds = store.currentCreds() ?: break
@@ -733,18 +848,14 @@ fun ChatScreen(
         }
     }
 
-    val timelineItems =
-        remember(messages, liveStream) {
-            buildChatTimeline(messages = messages, liveStream = liveStream)
-        }
     val latestTimelineItems = rememberUpdatedState(timelineItems)
-    val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
 
-    // Parse markdown off the main thread as soon as a thread's messages land, so the first
-    // frame of a newly opened conversation never pays for block splitting.
-    LaunchedEffect(threadId, messages.size) {
+    // Parse markdown off the main thread once slide-in settles, avoiding CPU contention during 120Hz transitions.
+    LaunchedEffect(threadId, messages.size, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         val texts = messages.mapNotNull { it.text.takeIf(String::isNotBlank) }
         if (texts.isNotEmpty()) {
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
             withContext(kotlinx.coroutines.Dispatchers.Default) {
                 texts.forEach {
                     dev.keycode.app.ui.components
@@ -755,7 +866,6 @@ fun ChatScreen(
     }
 
     // 历史分页由服务端驱动：打开会话只拿最近一页，上滚时再按游标补更早的。
-    val hasMoreHistory = detail?.hasMoreHistory == true
     val remainingHistory = ((detail?.totalMessages ?: messages.size) - messages.size).coerceAtLeast(0)
     val hasMoreHistoryRef = rememberUpdatedState(hasMoreHistory)
 
@@ -807,8 +917,8 @@ fun ChatScreen(
     }
 
     var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(threadId, timelineItems.isNotEmpty()) {
-        if (!hasInitialScrolled && timelineItems.isNotEmpty()) {
+    LaunchedEffect(threadId, timelineItems.isNotEmpty(), isActiveInShell) {
+        if (isActiveInShell && !hasInitialScrolled && timelineItems.isNotEmpty()) {
             hasInitialScrolled = true
             if (showInThreadSearch && inThreadSearchQuery.isNotBlank()) {
                 return@LaunchedEffect
@@ -843,22 +953,37 @@ fun ChatScreen(
         }
     }
 
-    // Two emissions per gesture instead of one per scrolled pixel.
-    LaunchedEffect(listState, threadId) {
-        snapshotFlow { listState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                userScrolling = scrolling
-                ChatScrollingBus.isScrolling.value = scrolling
-                if (!scrolling && !programmaticScroll) {
-                    stickToBottom = listState.isConversationAtBottom(tolerancePx = 64)
+    // Two emissions per gesture instead of one per scrolled pixel; 同步驱动 MotionPriority 租约，零 ChatScreen 组合期重组
+    LaunchedEffect(listState, threadId, motionScheduler, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
+        var scrollLease: dev.keycode.app.ui.theme.MotionLease? = null
+        try {
+            snapshotFlow { listState.isScrollInProgress }
+                .distinctUntilChanged()
+                .collect { scrolling ->
+                    ChatScrollingBus.isScrolling.value = scrolling
+                    if (scrolling) {
+                        if (scrollLease == null) {
+                            scrollLease = motionScheduler.beginMotion(MotionPriority.INTERACTIVE)
+                        }
+                    } else {
+                        scrollLease?.close()
+                        scrollLease = null
+                        if (!programmaticScroll) {
+                            stickToBottom = listState.isConversationAtBottom(tolerancePx = 64)
+                        }
+                    }
                 }
-            }
+        } finally {
+            scrollLease?.close()
+            ChatScrollingBus.isScrolling.value = false
+        }
     }
 
     // Follow the live tail without re-anchoring the list on every token: scroll by exact bottom pixel overshoot
     // (guarded by programmaticScroll) so streaming keeps pinned smoothly even across collapsible cards.
-    LaunchedEffect(threadId) {
+    LaunchedEffect(threadId, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         var lastTotal = -1
         var lastTailSize = 0
         var lastSnapAt = 0L
@@ -874,7 +999,13 @@ fun ChatScreen(
             Triple(layout.totalItemsCount, tail?.index ?: -1, tail?.size ?: 0) to tailOvershoot
         }.collect { (triple, tailOvershoot) ->
             val (total, tailIndex, tailSize) = triple
-            if (stickToBottom && !userScrolling && !listState.isScrollInProgress && total > 0) {
+            if (lastTotal == -1 && total > 0 && tailIndex == total - 1 && tailOvershoot <= 4) {
+                // 温驻切回且已在底部时直接播种基线，避免滑入转场第 1 帧重复触发 alignConversationToBottom 抖动
+                lastTotal = total
+                lastTailSize = tailSize
+                return@collect
+            }
+            if (stickToBottom && !listState.isScrollInProgress && total > 0) {
                 val tailIsLastItem = tailIndex == total - 1
                 when {
                     tailIsLastItem && total == lastTotal && tailSize != lastTailSize && tailOvershoot > 0 -> {
@@ -901,7 +1032,8 @@ fun ChatScreen(
     }
 
     // Load older batches without moving the message currently being read.
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { index ->
@@ -914,16 +1046,16 @@ fun ChatScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
-    // 仅订阅布尔态 imeVisible，避免软键盘 120Hz 弹起/收起动画的 30+ 帧里每帧触发整个 ChatScreen 全量重组
-    val imeInsets = WindowInsets.ime
+    // 仅订阅布尔态 imeVisible，并在温驻隐藏态屏蔽 IME insets，避免在主页打字时触发后台 ChatScreen 120Hz 逐帧重测
+    val imeInsets = if (isActiveInShell) WindowInsets.ime else ZeroChatWindowInsets
     val imeVisible by remember(imeInsets, density) {
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
 
     // When keyboard finishes animating up, align the bottom of the conversation above the composer
     // The weighted message viewport physically shrinks with the IME; only re-anchor if already following.
-    LaunchedEffect(imeVisible) {
-        if (imeVisible && stickToBottom) {
+    LaunchedEffect(imeVisible, isActiveInShell) {
+        if (isActiveInShell && imeVisible && stickToBottom) {
             withFrameNanos { }
             alignConversationToBottom()
         }
@@ -932,7 +1064,7 @@ fun ChatScreen(
     val isStreaming = liveStream != null
     val latestLiveStreamRef = rememberUpdatedState(liveStream)
     val streamHapticsActive =
-        state.preferences.streamingHapticsEnabled && state.preferences.hapticFeedbackEnabled
+        isActiveInShell && state.preferences.streamingHapticsEnabled && state.preferences.hapticFeedbackEnabled
     LaunchedEffect(threadId, streamHapticsActive) {
         if (!streamHapticsActive) return@LaunchedEffect
         var seeded = false
@@ -970,7 +1102,7 @@ fun ChatScreen(
                 previousMark = latest
             }
     }
-    val keepScreenOn = state.preferences.keepScreenOnWhileStreaming && isStreaming
+    val keepScreenOn = isActiveInShell && state.preferences.keepScreenOnWhileStreaming && isStreaming
     DisposableEffect(keepScreenOn) {
         val window = (context as? Activity)?.window
         if (keepScreenOn) {
@@ -983,25 +1115,37 @@ fun ChatScreen(
         }
     }
 
+    val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val chromeHeightKey = "${density.density}:${activeThemePack?.pack?.id.orEmpty()}"
     val chatBackdrop = rememberLayerBackdrop()
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var topBarHeightPx by remember(chromeHeightKey) {
+        mutableIntStateOf(ChatChromeHeightCache.getTop(chromeHeightKey))
+    }
+    var bottomBarHeightPx by remember(chromeHeightKey) {
+        mutableIntStateOf(ChatChromeHeightCache.getBottom(chromeHeightKey))
+    }
     val attachOverlayExtraHeightPx = remember { intArrayOf(0) }
     var dismissAttachDrawerNonce by remember(threadId) { mutableIntStateOf(0) }
     var expandedCapsuleDrawer by rememberSaveable(threadId) { mutableStateOf(ExpandedCapsuleDrawer.NONE) }
     val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
     val bottomBarHeightDp = with(density) { if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp() else 148.dp }
 
-    LaunchedEffect(bottomBarHeightPx) {
-        if (bottomBarHeightPx > 0 && stickToBottom) {
+    var lastAlignedBottomBarPx by remember(threadId) { mutableIntStateOf(bottomBarHeightPx) }
+    LaunchedEffect(bottomBarHeightPx, isActiveInShell) {
+        if (isActiveInShell && bottomBarHeightPx > 0 && bottomBarHeightPx != lastAlignedBottomBarPx && stickToBottom) {
+            lastAlignedBottomBarPx = bottomBarHeightPx
             withFrameNanos { }
             alignConversationToBottom()
+        } else if (bottomBarHeightPx > 0) {
+            lastAlignedBottomBarPx = bottomBarHeightPx
         }
     }
 
-    LaunchedEffect(thread?.worktreePath, thread?.cwd) {
+    LaunchedEffect(thread?.worktreePath, thread?.cwd, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
         val cwd = thread?.worktreePath?.takeIf { it.isNotBlank() } ?: thread?.cwd?.takeIf { it.isNotBlank() }
         if (cwd != null) {
+            withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
             artifactsLoading = true
             store.loadArtifacts(workspaceCwd = cwd)
             artifactsLoading = false
@@ -1100,7 +1244,6 @@ fun ChatScreen(
         LocalArtifactHost provides artifactHost,
         LocalUriHandler provides inAppUriHandler,
     ) {
-    val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
     val chatLayoutTokens = activeThemePack?.layoutTokens
     val isBentoStudio = chatLayoutTokens?.useBentoStudio == true
@@ -1148,8 +1291,8 @@ fun ChatScreen(
         label = "folio-top-safe",
     )
     val chatEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
-    val chatActivePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
-    val isChatRunningForEnv = thread?.status == "running" || thread?.status == "waiting"
+    val chatActivePack = activeThemePack
+    val isChatRunningForEnv = isActiveInShell && (thread?.status == "running" || thread?.status == "waiting")
     var prevChatRunningForEnv by remember(threadId) { mutableStateOf(isChatRunningForEnv) }
     LaunchedEffect(isChatRunningForEnv, chatEnvController) {
         chatEnvController?.updateAiThinking(isChatRunningForEnv)
@@ -1166,7 +1309,7 @@ fun ChatScreen(
         modifier =
             Modifier
                 .fillMaxSize()
-                .themePackEnvironmentTouchPassThrough(chatEnvController)
+                .themePackEnvironmentTouchPassThrough(if (chatActivePack != null) chatEnvController else null)
                 .then(if (useSharedShellBackdrop) Modifier else Modifier.background(palette.canvas)),
     ) {
         // 底层内容区：仅在开启实时玻璃模糊且未复用共享底布时被 chatBackdrop 捕获，半透明模式跳过额外全屏离屏拷贝。
@@ -1195,7 +1338,7 @@ fun ChatScreen(
                             else -> Modifier.ambientCanvas(palette)
                         },
                     )
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                    .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars)),
         ) {
             if (!useSharedShellBackdrop && showChatWallpaperLayer) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
@@ -1360,7 +1503,7 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.ime),
+                            .windowInsetsPadding(imeInsets),
                 )
             }
 
@@ -1412,7 +1555,7 @@ fun ChatScreen(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
                         .layout { measurable, constraints ->
                             val topPx = (
                                 if (isFolioStage) topBarHeightDp + animatedFolioTopSafeState.value else topBarHeightDp
@@ -1447,7 +1590,12 @@ fun ChatScreen(
                 workspaceArtifactsCount = workspaceArtifacts.size,
                 showWorkspaceMenu = showWorkspaceMenu,
                 canopyCollapsed = canopyCollapsed,
-                onTopBarHeightChanged = { topBarHeightPx = it },
+                onTopBarHeightChanged = { h ->
+                    ChatChromeHeightCache.setTop(chromeHeightKey, h)
+                    if (topBarHeightPx != h) {
+                        topBarHeightPx = h
+                    }
+                },
                 onOpenDrawer = onOpenDrawer,
                 onBack = onBack,
                 onShowModelPicker = { showModelPicker = true },
@@ -1457,11 +1605,13 @@ fun ChatScreen(
             )
 
             // agy 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
-            LaunchedEffect(threadId, isAgyThread, isThreadBusy, toolSubagentEntries.size) {
+            LaunchedEffect(threadId, isAgyThread, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
+                if (!isActiveInShell) return@LaunchedEffect
                 if (!isAgyThread) {
                     liveSubagents = emptyList()
                     return@LaunchedEffect
                 }
+                withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
                 while (true) {
                     val creds = store.currentCreds() ?: break
                     val fetched = runCatching { store.api.fetchAgySubagents(creds, threadId) }.getOrNull()
@@ -1561,7 +1711,7 @@ fun ChatScreen(
                     subagents = subagentEntries,
                     expandedTab = if (thread?.channelId == "agy-hub" && expandedCapsuleDrawer == ExpandedCapsuleDrawer.TODO) ExpandedCapsuleDrawer.SUBAGENTS else expandedCapsuleDrawer,
                     onSelectTab = { expandedCapsuleDrawer = it },
-                    isScrollingChat = listState.isScrollInProgress,
+                    observeChatScrollingBus = true,
                     savedVerticalBias = state.preferences.sideTodoVerticalBias,
                     onSaveVerticalBias = { bias ->
                         scope.launch { store.prefs.setSideTodoVerticalBias(bias) }
@@ -1589,7 +1739,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(4f)
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
                         .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
                 )
             }
@@ -1608,7 +1758,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .zIndex(3f)
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
                         .padding(
                             end = if (rightRailCollapsed) 0.dp else 8.dp,
                             bottom = bottomBarHeightDp + 12.dp,
@@ -1619,12 +1769,14 @@ fun ChatScreen(
             val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
                 ?.takeIf { !it.isStreaming && !isThreadBusy && !freshSessionArmed }
             var hubFeedPost by remember(threadId) { mutableStateOf<dev.keycode.app.data.HubFeedPost?>(null) }
-            LaunchedEffect(threadId, thread?.channelId, lastCompletedTurn?.id) {
+            LaunchedEffect(threadId, thread?.channelId, lastCompletedTurn?.id, isActiveInShell) {
+                if (!isActiveInShell) return@LaunchedEffect
                 if (thread?.channelId != "agy-hub" || lastCompletedTurn == null) {
                     hubFeedPost = null
                     return@LaunchedEffect
                 }
                 val creds = store.currentCreds() ?: return@LaunchedEffect
+                withTimeoutOrNull(650L) { motionScheduler.awaitIdle() }
                 hubFeedPost = runCatching {
                     store.api.fetchHubFeedPost(creds, threadId)
                 }.getOrNull()
@@ -1651,16 +1803,13 @@ fun ChatScreen(
                 }
             }
 
-            val bottomInsetPx = WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(density)
-            val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
-            dev.keycode.app.ui.components.BottomDockFrostedScrim(
+            ChatBottomDockFrostedScrim(
                 baseColor = palette.canvas,
                 dark = chromeDark,
                 backdrop = if (captureChatBackdrop) chatBackdrop else null,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(bottomBarHeightDp + bottomInsetDp + 26.dp),
+                bottomBarHeightDp = bottomBarHeightDp,
+                imeInsets = imeInsets,
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
 
             ChatBottomDockContainer(
@@ -1713,6 +1862,7 @@ fun ChatScreen(
                 onStashedDraftsChange = { stashedDrafts = it },
                 onSentHistoryChange = { sentHistory = it },
                 onBottomBarHeightChanged = { baseHeightPx ->
+                    ChatChromeHeightCache.setBottom(chromeHeightKey, baseHeightPx)
                     if (bottomBarHeightPx != baseHeightPx) {
                         bottomBarHeightPx = baseHeightPx
                     }
@@ -1744,7 +1894,7 @@ fun ChatScreen(
                 onRecycleIdleProcesses = recycleIdleHostProcesses,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                    .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars)),
             )
 
             // 右上角工作区拓展悬浮菜单（位于顶层 Z 轴，承接产物 / 文件 / Git / 终端 / 浏览器 / 快照 / 分叉 / 能力 / 返回主页）
@@ -1796,6 +1946,7 @@ fun ChatScreen(
                     showSwarmBoardSheet = true
                 }) else null,
                 onOpenSideQuestions = if (thread?.channelId == "agy-hub") ({
+                    sideQuestionInitialId = null
                     sideQuestionDraft = ""
                     showSideQuestionSheet = true
                 }) else null,
@@ -1832,12 +1983,21 @@ fun ChatScreen(
                     }
                 }
             }
-            BackHandler(enabled = showInThreadSearch) {
+            BackHandler(enabled = isActiveInShell && showInThreadSearch) {
                 showInThreadSearch = false
                 inThreadSearchQuery = ""
                 inThreadSearchCursor = 0
             }
-            LaunchedEffect(threadId, initialSearchQuery) {
+            LaunchedEffect(isActiveInShell) {
+                if (!isActiveInShell) {
+                    withTimeoutOrNull(450L) { motionScheduler.awaitIdle() }
+                    showWorkspaceMenu = false
+                    showInThreadSearch = false
+                    expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                }
+            }
+            LaunchedEffect(threadId, initialSearchQuery, isActiveInShell) {
+                if (!isActiveInShell) return@LaunchedEffect
                 val q = initialSearchQuery?.trim().orEmpty()
                 if (q.isNotEmpty()) {
                     showInThreadSearch = true
@@ -1846,8 +2006,8 @@ fun ChatScreen(
                     onInitialSearchConsumed()
                 }
             }
-            LaunchedEffect(showInThreadSearch) {
-                if (showInThreadSearch && inThreadSearchQuery.isEmpty()) {
+            LaunchedEffect(showInThreadSearch, isActiveInShell) {
+                if (isActiveInShell && showInThreadSearch && inThreadSearchQuery.isEmpty()) {
                     runCatching { inThreadSearchFocusRequester.requestFocus() }
                 }
             }
@@ -2012,7 +2172,8 @@ fun ChatScreen(
                         dev.keycode.app.ui.components.ChatCompanionStrip(
                             items = companionChips,
                             onTapSubagent = { childId -> openSubagentSheet(childId) },
-                            onTapSideQuestion = {
+                            onTapSideQuestion = { sideId ->
+                                sideQuestionInitialId = sideId
                                 sideQuestionDraft = ""
                                 showSideQuestionSheet = true
                             },
@@ -2023,6 +2184,7 @@ fun ChatScreen(
         }
     }
 
+    if (isActiveInShell) {
     if (showVoiceCallSheet && thread?.channelId == "agy-hub") {
         dev.keycode.app.ui.components.HubVoiceCallSheet(
             threadTitle = if (voiceCallUiState.isLive && voiceCallUiState.activeThreadTitle.isNotBlank()) {
@@ -2063,11 +2225,16 @@ fun ChatScreen(
         HubSideQuestionSheet(
             store = store,
             threadId = threadId,
+            initialSideId = sideQuestionInitialId,
             initialDraft = sideQuestionDraft,
             onInsertToMainComposer = { snippet ->
                 inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n\n$snippet"
+                showHubTerminalSheet = false
             },
-            onDismiss = { showSideQuestionSheet = false },
+            onDismiss = {
+                showSideQuestionSheet = false
+                sideQuestionInitialId = null
+            },
         )
     }
 
@@ -2079,6 +2246,7 @@ fun ChatScreen(
                 inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
             },
             onAskSideQuestion = { prompt ->
+                sideQuestionInitialId = null
                 sideQuestionDraft = prompt
                 showSideQuestionSheet = true
             },
@@ -2251,6 +2419,29 @@ fun ChatScreen(
         )
     }
     }
+    }
+}
+
+@Composable
+private fun ChatBottomDockFrostedScrim(
+    baseColor: Color,
+    dark: Boolean,
+    backdrop: com.kyant.backdrop.Backdrop?,
+    bottomBarHeightDp: androidx.compose.ui.unit.Dp,
+    imeInsets: WindowInsets = WindowInsets.ime,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val bottomInsetPx = imeInsets.union(WindowInsets.navigationBars).getBottom(density)
+    val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
+    dev.keycode.app.ui.components.BottomDockFrostedScrim(
+        baseColor = baseColor,
+        dark = dark,
+        backdrop = backdrop,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(bottomBarHeightDp + bottomInsetDp + 26.dp),
+    )
 }
 
 internal data class BookmarkedReplyEntry(

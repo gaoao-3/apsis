@@ -74,6 +74,20 @@ class ThemeCustomizationTest {
     }
 
     @Test
+    fun `buildKeyCodeTextSelectionColors tones down handles and highlight alpha`() {
+        val dark = defaultPalette(dark = true)
+        val darkSel = buildKeyCodeTextSelectionColors(dark, isDark = true)
+        org.junit.Assert.assertTrue(darkSel.backgroundColor.alpha <= 0.25f)
+        org.junit.Assert.assertTrue(darkSel.handleColor.alpha >= 0.88f)
+        assertNotEquals(dark.accent, darkSel.handleColor)
+
+        val light = defaultPalette(dark = false)
+        val lightSel = buildKeyCodeTextSelectionColors(light, isDark = false)
+        org.junit.Assert.assertTrue(lightSel.backgroundColor.alpha <= 0.22f)
+        org.junit.Assert.assertTrue(lightSel.handleColor.alpha >= 0.88f)
+    }
+
+    @Test
     fun `all curated dark and light presets pass WCAG text contrast and 3-seed overrides apply`() {
         for (preset in MINIMAL_DARK_PRESETS + MINIMAL_LIGHT_PRESETS) {
             val p = deriveMinimalPalette(

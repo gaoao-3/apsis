@@ -79,6 +79,28 @@ class HubMilestone4HelpersTest {
     }
 
     @Test
+    fun `mergeHubFeedNextStepSuggestions prefers explicit model apsis-next suggestions over Hub FeedPost actions`() {
+        val post = HubFeedPost(
+            threadId = "t1",
+            cascadeId = "c1",
+            headline = "Finished optimization",
+            actions = listOf(
+                HubFeedPostAction("a1", "Show the detailed performance comparison report", "Show report", "send"),
+            ),
+        )
+        val explicit = listOf(
+            NextStepSuggestion("把优化整理并提交 commit", "把优化整理并提交 commit", NextStepIconKind.GIT, isFromModel = true),
+            NextStepSuggestion("继续排查冷切尖刺", "继续排查冷切尖刺", NextStepIconKind.MODEL_HINT, isFromModel = true),
+        )
+
+        val merged = mergeHubFeedNextStepSuggestions(post, explicit, maxCount = 3)
+        assertEquals(3, merged.size)
+        assertEquals("把优化整理并提交 commit", merged[0].label)
+        assertEquals("继续排查冷切尖刺", merged[1].label)
+        assertEquals("Show the detailed performanc", merged[2].label)
+    }
+
+    @Test
     fun `add and remove permission grant rules move across buckets cleanly`() {
         val initial = HubPermissionGrantsConfig(allow = listOf("Bash(git status)"))
         val moved = addPermissionGrantRule(initial, "deny", "Bash(git status)")

@@ -1,7 +1,9 @@
 package dev.keycode.app.ui.screens
 
 import dev.keycode.app.data.PendingUiAutoReview
+import dev.keycode.app.data.PendingUiFormField
 import dev.keycode.app.data.PendingUiRequest
+import org.junit.Assert.assertNotEquals
 import dev.keycode.app.ui.components.ComposerDrawerEntry
 import dev.keycode.app.ui.components.ComposerDrawerGroup
 import dev.keycode.app.ui.components.ComposerDrawerTone
@@ -104,5 +106,41 @@ class PendingRequestRiskTest {
         )
         assertEquals(ComposerDrawerTone.DANGER, resolvePendingRequestDrawerTone(dangerConfirm))
         assertEquals(ComposerDrawerTone.DEFAULT, resolvePendingRequestDrawerTone(selectQuestion))
+    }
+
+    @Test
+    fun `content key changes when question 2 reuses same request id`() {
+        val q1 = PendingUiRequest(
+            id = "hub-req-thread-12",
+            threadId = "t1",
+            method = "select",
+            title = "Antigravity 提问 (1/2)",
+            message = "第一步选哪个？",
+            options = listOf("选项 A", "选项 B"),
+        )
+        val q2 = PendingUiRequest(
+            id = "hub-req-thread-12",
+            threadId = "t1",
+            method = "select",
+            title = "Antigravity 提问 (2/2)",
+            message = "第二步选哪个？",
+            options = listOf("是", "否"),
+        )
+        assertNotEquals(pendingRequestContentKey(q1), pendingRequestContentKey(q2))
+        assertTrue(allowsCustomOtherInSelect(q1))
+        assertTrue(allowsCustomOtherInSelect(q2))
+
+        val permSelect = PendingUiRequest(
+            id = "hub-req-thread-13",
+            threadId = "t1",
+            method = "select",
+            title = "Antigravity 权限确认",
+            message = "rm -rf /tmp/demo",
+            options = listOf("允许一次", "允许本会话", "拒绝"),
+        )
+        assertFalse(allowsCustomOtherInSelect(permSelect))
+
+        assertEquals("q0", resolveFormFieldKey(PendingUiFormField(id = "q0", label = "Q0"), 0))
+        assertEquals("field_1", resolveFormFieldKey(PendingUiFormField(id = "  ", label = "Q1"), 1))
     }
 }

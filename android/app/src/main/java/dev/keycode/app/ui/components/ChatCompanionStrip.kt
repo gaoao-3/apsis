@@ -115,18 +115,19 @@ internal fun buildChatCompanionItems(
         result += ChatCompanionChip(
             id = first.sideId,
             kind = ChatCompanionKind.SIDE_QUESTION,
-            title = first.title.trim().ifBlank { "旁路问答" }.take(16),
+            title = first.title.trim().ifBlank { "侧聊" }.take(16),
             statusBadge = if (runningSides.size > 1) "${runningSides.size} 个运行中" else "思考中",
             tone = ChatCompanionTone.RUNNING,
         )
     } else if (activeSides.isNotEmpty()) {
         val latest = activeSides.last()
+        val hasError = activeSides.any { it.status.equals("error", ignoreCase = true) }
         result += ChatCompanionChip(
             id = latest.sideId,
             kind = ChatCompanionKind.SIDE_QUESTION,
-            title = "旁路问答",
-            statusBadge = "${activeSides.size} 条",
-            tone = ChatCompanionTone.READY,
+            title = "侧聊",
+            statusBadge = if (hasError) "有异常" else "${activeSides.size} 条",
+            tone = if (hasError) ChatCompanionTone.ATTENTION else ChatCompanionTone.READY,
         )
     }
 

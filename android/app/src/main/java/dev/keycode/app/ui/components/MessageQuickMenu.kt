@@ -2,23 +2,22 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FormatQuote
-import androidx.compose.material.icons.rounded.Forward
-import androidx.compose.material.icons.rounded.Notes
-import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,17 +31,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlin.math.roundToInt
@@ -58,16 +61,47 @@ data class QuickAction(
 private val CELL_WIDTH = 58.dp
 private val MENU_H_PADDING = 6.dp
 private val MENU_V_PADDING = 10.dp
+private const val MAX_ACTIONS_PER_ROW = 5
 
 /**
- * 消息长按悬浮菜单（微信样式）。
+ * 计算悬浮菜单在屏幕窗口内的绝对位置：
+ * - 以手指按压点为水平中心并严格夹紧左右边距；
+ * - 优先弹在手指上方；上方会压住状态栏/顶栏时自动翻转到手指下方；
+ * - 若翻转后贴底溢出，夹紧在 `[topSafePx, bottomLimitPx]` 安全区域内。
+ */
+internal fun computeQuickMenuPopupPosition(
+    anchorBounds: IntRect,
+    localAnchor: Offset,
+    windowSize: IntSize,
+    popupSize: IntSize,
+    topSafePx: Int,
+    bottomSafePx: Int,
+    edgeGapPx: Int,
+    verticalGapPx: Int,
+    useWindowCoordinates: Boolean = false,
+): IntOffset {
+    val touchX = if (useWindowCoordinates) localAnchor.x else anchorBounds.left + localAnchor.x
+    val touchY = if (useWindowCoordinates) localAnchor.y else anchorBounds.top + localAnchor.y
+    val maxX = (windowSize.width - popupSize.width - edgeGapPx).coerceAtLeast(edgeGapPx)
+    val x = (touchX - popupSize.width / 2f).roundToInt().coerceIn(edgeGapPx, maxX)
+
+    val minY = topSafePx.coerceAtLeast(edgeGapPx)
+    val maxY = (windowSize.height - bottomSafePx - popupSize.height).coerceAtLeast(minY)
+    val aboveY = (touchY - popupSize.height - verticalGapPx).roundToInt()
+    val belowY = (touchY + verticalGapPx).roundToInt()
+    val y = when {
+        aboveY >= minY -> aboveY.coerceAtMost(maxY)
+        belowY <= maxY -> belowY.coerceAtLeast(minY)
+        else -> aboveY.coerceIn(minY, maxY)
+    }
+    return IntOffset(x = x, y = y)
+}
+
+/**
+ * 消息长按悬浮菜单。
  *
- * 和底部动作面板的区别：贴着手指出现，一屏内点完，不遮住整段对话。
- * 第一行放高频项（复制 / 转发 / 部分选中 / 引用 / 翻译），右侧箭头展开第二行
- * 放低频项（复制纯文本 / 复制代码块 / 从此分叉）；没有低频项就不显示箭头。
- *
- * [anchor] 是触发点相对消息左上角的像素坐标（长按手势给的 offset），菜单会
- * 自动翻转/夹紧到可视区域内，避免贴边被裁掉。
+ * 使用 [PopupPositionProvider] 基于手指在窗口中的真实坐标自动翻转与夹紧，
+ * 避免压住顶部标题栏或超出屏幕边界；展开「更多」时按每行最多 5 格自动换行。
  */
 @Composable
 fun MessageQuickMenu(
@@ -75,30 +109,45 @@ fun MessageQuickMenu(
     actions: List<QuickAction>,
     modifier: Modifier = Modifier,
     moreActions: List<QuickAction> = emptyList(),
+    useWindowCoordinates: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     var expanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
 
-    val cells = actions.size + if (moreActions.isNotEmpty()) 1 else 0
-    val menuWidthPx = with(density) { (CELL_WIDTH * cells + MENU_H_PADDING * 2).roundToPx() }
-    val menuHeightPx = with(density) { (if (expanded) 168.dp else 84.dp).toPx() }
-    val gapPx = with(density) { 8.dp.toPx() }
-    val maxX = (screenWidthPx - menuWidthPx - gapPx).coerceAtLeast(gapPx)
-    // 水平以手指为中心并同时夹紧左右边界；垂直压在手指上方。
-    val offset =
-        IntOffset(
-            x = (anchor.x - menuWidthPx / 2f).coerceIn(gapPx, maxX).roundToInt(),
-            y = (anchor.y - menuHeightPx - gapPx).coerceAtLeast(gapPx).roundToInt(),
-        )
+    val statusTopPx = WindowInsets.statusBars.getTop(density)
+    val topSafePx = statusTopPx + with(density) { 64.dp.roundToPx() }
+    val bottomSafePx = with(density) { 96.dp.roundToPx() }
+    val edgeGapPx = with(density) { 10.dp.roundToPx() }
+    val verticalGapPx = with(density) { 14.dp.roundToPx() }
+
+    val positionProvider = remember(anchor, topSafePx, bottomSafePx, edgeGapPx, verticalGapPx, useWindowCoordinates) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset =
+                computeQuickMenuPopupPosition(
+                    anchorBounds = anchorBounds,
+                    localAnchor = anchor,
+                    windowSize = windowSize,
+                    popupSize = popupContentSize,
+                    topSafePx = topSafePx,
+                    bottomSafePx = bottomSafePx,
+                    edgeGapPx = edgeGapPx,
+                    verticalGapPx = verticalGapPx,
+                    useWindowCoordinates = useWindowCoordinates,
+                )
+        }
+    }
 
     Popup(
-        alignment = Alignment.TopStart,
-        offset = offset,
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
@@ -106,12 +155,19 @@ fun MessageQuickMenu(
             Column(
                 modifier =
                     modifier
+                        .width(IntrinsicSize.Max)
+                        .shadow(elevation = 14.dp, shape = shape, clip = false)
                         .clip(shape)
-                        .background(palette.groupedCard.copy(alpha = 0.97f))
+                        .background(palette.groupedCard.copy(alpha = 0.98f))
+                        .border(0.75.dp, palette.border.copy(alpha = 0.65f), shape)
                         .padding(horizontal = MENU_H_PADDING, vertical = MENU_V_PADDING),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     actions.forEach { action ->
                         QuickCell(action) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -131,17 +187,24 @@ fun MessageQuickMenu(
                     }
                 }
                 AnimatedVisibility(visible = expanded && moreActions.isNotEmpty()) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             color = palette.mutedText.copy(alpha = 0.18f),
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            moreActions.forEach { action ->
-                                QuickCell(action) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDismiss()
-                                    action.onClick()
+                        val perRow = if (moreActions.size <= 5) moreActions.size else if (moreActions.size <= 6) 3 else 4
+                        moreActions.chunked(perRow.coerceAtMost(MAX_ACTIONS_PER_ROW)).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                rowItems.forEach { action ->
+                                    QuickCell(action) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDismiss()
+                                        action.onClick()
+                                    }
                                 }
                             }
                         }

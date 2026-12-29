@@ -292,4 +292,68 @@ class ClipboardHelperTest {
     fun normalizeCopiedTextConvertsLineEndingsAndStripsThinSpaces() {
         assertEquals("a\nb\ncode", normalizeCopiedText("a\r\nb\r\u2009code\u200A"))
     }
+
+    @Test
+    fun computeQuickMenuPopupPositionFlipsBelowTopBarAndClampsToViewport() {
+        val window = androidx.compose.ui.unit.IntSize(width = 1080, height = 2400)
+        val popup = androidx.compose.ui.unit.IntSize(width = 600, height = 180)
+        val topSafe = 260
+        val bottomSafe = 220
+
+        // 1. 屏幕中部空间充足 -> 弹在手指上方并水平居中
+        val mid = computeQuickMenuPopupPosition(
+            anchorBounds = androidx.compose.ui.unit.IntRect(100, 900, 980, 1300),
+            localAnchor = androidx.compose.ui.geometry.Offset(440f, 150f),
+            windowSize = window,
+            popupSize = popup,
+            topSafePx = topSafe,
+            bottomSafePx = bottomSafe,
+            edgeGapPx = 24,
+            verticalGapPx = 24,
+        )
+        assertEquals(240, mid.x)
+        assertEquals(1050 - 180 - 24, mid.y)
+
+        // 2. 贴近顶栏上方放不下 -> 自动翻转到手指下方，绝不压住顶栏
+        val nearTop = computeQuickMenuPopupPosition(
+            anchorBounds = androidx.compose.ui.unit.IntRect(100, 180, 980, 800),
+            localAnchor = androidx.compose.ui.geometry.Offset(40f, 120f),
+            windowSize = window,
+            popupSize = popup,
+            topSafePx = topSafe,
+            bottomSafePx = bottomSafe,
+            edgeGapPx = 24,
+            verticalGapPx = 24,
+        )
+        assertEquals(24, nearTop.x)
+        assertEquals(300 + 24, nearTop.y)
+
+        // 3. 贴右边界 -> 向左夹紧到安全边距内
+        val nearRight = computeQuickMenuPopupPosition(
+            anchorBounds = androidx.compose.ui.unit.IntRect(200, 1000, 1060, 1200),
+            localAnchor = androidx.compose.ui.geometry.Offset(840f, 100f),
+            windowSize = window,
+            popupSize = popup,
+            topSafePx = topSafe,
+            bottomSafePx = bottomSafe,
+            edgeGapPx = 24,
+            verticalGapPx = 24,
+        )
+        assertEquals(1080 - 600 - 24, nearRight.x)
+
+        // 4. LazyColumn 中 anchorBounds 为 0 时，useWindowCoordinates=true 仍能精确贴合手指
+        val winCoords = computeQuickMenuPopupPosition(
+            anchorBounds = androidx.compose.ui.unit.IntRect(0, 0, 0, 0),
+            localAnchor = androidx.compose.ui.geometry.Offset(540f, 1800f),
+            windowSize = window,
+            popupSize = popup,
+            topSafePx = topSafe,
+            bottomSafePx = bottomSafe,
+            edgeGapPx = 24,
+            verticalGapPx = 24,
+            useWindowCoordinates = true,
+        )
+        assertEquals(240, winCoords.x)
+        assertEquals(1800 - 180 - 24, winCoords.y)
+    }
 }

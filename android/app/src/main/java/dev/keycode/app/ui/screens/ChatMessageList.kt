@@ -14,6 +14,8 @@ import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
 import dev.keycode.app.ui.components.SubagentTreeCard
+import dev.keycode.app.ui.components.LocalForkFromMessage
 import dev.keycode.app.ui.components.LocalRequestStepRevert
 import dev.keycode.app.ui.components.extractSubagentRootIds
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -125,7 +128,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -250,6 +252,7 @@ internal fun ChatScrollOverlay(
         }
     }
 
+    val animationsActive = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
     val workingActive = isRunning || isStreaming
     val startedAtMs = remember(runningStartedAtIso, workingActive) {
         if (workingActive) parseIsoTimestampMs(runningStartedAtIso) else null
@@ -257,8 +260,8 @@ internal fun ChatScrollOverlay(
     var nowMs by remember(workingActive, startedAtMs) {
         mutableLongStateOf(System.currentTimeMillis())
     }
-    LaunchedEffect(workingActive, startedAtMs) {
-        if (!workingActive || startedAtMs == null) return@LaunchedEffect
+    LaunchedEffect(workingActive, startedAtMs, animationsActive) {
+        if (!workingActive || startedAtMs == null || !animationsActive) return@LaunchedEffect
         while (true) {
             nowMs = System.currentTimeMillis()
             delay(1_000L)
@@ -572,14 +575,15 @@ private fun UserMessageBubbleItem(
     }
     var menuAnchor by remember { mutableStateOf<Offset?>(null) }
     var segmentText by remember { mutableStateOf<String?>(null) }
-    val msgWidthPx = remember { FloatArray(1) }
+    var segmentInitialMode by remember { mutableIntStateOf(0) }
+    val lastPressOffset = remember { FloatArray(2) }
+    val bubbleWindowOrigin = remember { FloatArray(2) }
     var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
     val activeBubblePack = LocalActiveThemePack.current
     val envController = LocalThemePackEnvironment.current
     val haptic = LocalHapticFeedback.current
     val bubbleInteraction = remember { MutableInteractionSource() }
     var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
-    var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
     val isDarkBubble = palette.canvas.luminance() < 0.18f
     val resolvedBubbleStyle = activeBubblePack?.effectiveBubbleStyle ?: dev.keycode.app.ui.theme.ThemePackBubbleStyle.DEFAULT
     val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp)
@@ -624,10 +628,7 @@ private fun UserMessageBubbleItem(
         else -> 13.dp
     }
     Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .onSizeChanged { msgWidthPx[0] = it.width.toFloat() },
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
     ) {
         Surface(
@@ -652,17 +653,42 @@ private fun UserMessageBubbleItem(
                     accent3Color = activeBubblePack?.effectiveAccent3Color,
                     hasCustomCrest = hasCustomBubbleCrest,
                     isSoftTint = dslUserBubble?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT,
-                    onCenterChanged = { bubbleCenter = it },
                 )
+                .onGloballyPositioned { coords ->
+                    val pos = coords.positionInWindow()
+                    bubbleWindowOrigin[0] = pos.x
+                    bubbleWindowOrigin[1] = pos.y
+                }
+                .pointerInput(message.id) {
+                    // 在 Initial 阶段仅记录真实按下坐标，不消费事件，保留内嵌链接可点与系统触感。
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                            if (down != null) {
+                                lastPressOffset[0] = down.position.x
+                                lastPressOffset[1] = down.position.y
+                            }
+                        }
+                    }
+                }
                 .combinedClickable(
                     interactionSource = bubbleInteraction,
                     indication = null,
                     onClick = {
                         tapTriggerSeq += 1L
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
+                        if (activeBubblePack != null) {
+                            envController?.triggerBurst(effect = "POKE")
+                        }
                     },
-                    onLongClick = { menuAnchor = Offset(msgWidthPx[0] * 0.55f, 0f) },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuAnchor = Offset(
+                            bubbleWindowOrigin[0] + lastPressOffset[0],
+                            bubbleWindowOrigin[1] + lastPressOffset[1],
+                        )
+                    },
                 ),
         ) {
             Box {
@@ -718,17 +744,17 @@ private fun UserMessageBubbleItem(
                             val userAnnotatedText = remember(parsedUserMsg.body, userLinkColor) {
                                 dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(parsedUserMsg.body, userLinkColor)
                             }
-                            SelectionContainer {
-                                Text(
-                                    text = userAnnotatedText,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = fontSize,
-                                        lineHeight = (fontSize.value * 1.45f).sp,
-                                        fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
-                                    ),
-                                    color = if (isZenBubble) palette.foreground else palette.userBubbleText,
-                                )
-                            }
+                            // 移除常驻 SelectionContainer，避免长按时系统选词浮条与自定义快捷菜单双层打架；
+                            // 自由拖选通过菜单首行「选字」一键打开纯净选字面板。
+                            Text(
+                                text = userAnnotatedText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = fontSize,
+                                    lineHeight = (fontSize.value * 1.45f).sp,
+                                    fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
+                                ),
+                                color = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                            )
                         }
                     }
                     if (message.status != null) {
@@ -741,11 +767,18 @@ private fun UserMessageBubbleItem(
     menuAnchor?.let { anchor ->
         MessageQuickMenu(
             anchor = anchor,
+            useWindowCoordinates = true,
             actions =
                 buildList {
                     add(
                         QuickAction(Icons.Rounded.ContentCopy, "复制") {
                             copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "选字") {
+                            segmentInitialMode = 1
+                            segmentText = copyableText
                         },
                     )
                     val editHandler = onInsertToInput ?: onQuoteText
@@ -779,13 +812,14 @@ private fun UserMessageBubbleItem(
             moreActions =
                 buildList {
                     add(
-                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                        QuickAction(Icons.Rounded.Notes, "按段选") {
+                            segmentInitialMode = 0
                             segmentText = copyableText
                         },
                     )
                     add(
-                        QuickAction(Icons.Rounded.Notes, "纯文本") {
-                            copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
+                        QuickAction(Icons.Rounded.DataObject, "纯文本") {
+                            copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "已复制纯文本")
                         },
                     )
                     add(
@@ -793,10 +827,19 @@ private fun UserMessageBubbleItem(
                             sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
                         },
                     )
+                    val forkCb = LocalForkFromMessage.current
+                    if (forkCb != null && message.id.isNotBlank() && message.status == null) {
+                        add(
+                            QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
+                                menuAnchor = null
+                                forkCb(message.id, copyableText.take(80))
+                            },
+                        )
+                    }
                     val revertCb = LocalRequestStepRevert.current
                     if (revertCb != null && message.id.isNotBlank()) {
                         add(
-                            QuickAction(Icons.Rounded.Refresh, "回退到此步") {
+                            QuickAction(Icons.Rounded.Refresh, "回退") {
                                 menuAnchor = null
                                 revertCb(message.id, copyableText.take(80))
                             },
@@ -810,6 +853,7 @@ private fun UserMessageBubbleItem(
         MessageSegmentSheet(
             rawMarkdown = raw,
             segments = MessageSegments.splitRich(raw),
+            initialMode = segmentInitialMode,
             onDismiss = { segmentText = null },
             onCopyMarkdown = { picked ->
                 copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
@@ -966,19 +1010,15 @@ private fun StandaloneAssistantMessageItem(
     val palette = LocalKeyCodePalette.current
     var menuAnchor by remember { mutableStateOf<Offset?>(null) }
     var segmentText by remember { mutableStateOf<String?>(null) }
+    var segmentInitialMode by remember { mutableIntStateOf(0) }
+    val replyWindowOrigin = remember { FloatArray(2) }
     // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
     // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
     val copyableText = remember(message.text) {
         NextStepExtractor.stripNextStepComments(message.text)
     }
     Column(
-        // 长按弹微信式悬浮菜单；「部分选中」才把正文切成可选，避免两个手势互抢。
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .pointerInput(message.id) {
-                    detectTapGestures(onLongPress = { menuAnchor = it })
-                },
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -1028,7 +1068,18 @@ private fun StandaloneAssistantMessageItem(
             LivingAiReplySurface(
                 activePack = activeStandalonePack,
                 isStreaming = false,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val pos = coords.positionInWindow()
+                        replyWindowOrigin[0] = pos.x
+                        replyWindowOrigin[1] = pos.y
+                    }
+                    .pointerInput(message.id) {
+                        detectTapGestures(onLongPress = {
+                            menuAnchor = Offset(replyWindowOrigin[0] + it.x, replyWindowOrigin[1] + it.y)
+                        })
+                    },
             ) {
                 if (agyUsageReport != null) {
                     AgyUsageMessageCard(
@@ -1061,7 +1112,10 @@ private fun StandaloneAssistantMessageItem(
             usageAnimDurationMs = 620,
             isBookmarked = message.id in bookmarkedIds,
             onToggleBookmark = toggleBookmark?.let { cb -> { cb(message.id) } },
-            onOpenSegment = { segmentText = copyableText },
+            onOpenSegment = {
+                segmentInitialMode = 0
+                segmentText = copyableText
+            },
             onQuoteText = onQuoteText,
             onRevert = revertFromMsg?.let { cb -> { cb(message.id, copyableText.trim().take(80)) } },
         )
@@ -1070,15 +1124,21 @@ private fun StandaloneAssistantMessageItem(
     AssistantReplyMenuAndSegmentOverlays(
         menuAnchor = menuAnchor,
         segmentText = segmentText,
+        segmentInitialMode = segmentInitialMode,
         copyableText = copyableText,
         includeQuoteQuickAction = false,
         onDismissMenu = { menuAnchor = null },
-        onOpenSegment = { segmentText = it },
+        onOpenSegment = { raw, mode ->
+            segmentInitialMode = mode
+            segmentText = raw
+        },
         onDismissSegment = { segmentText = null },
         onQuoteText = onQuoteText,
         onDirectQuote = onDirectQuote,
         onInsertToInput = onInsertToInput,
-        onForkFromMessage = null,
+        onForkFromMessage = LocalForkFromMessage.current?.let { cb ->
+            { cb(message.id, copyableText.trim().take(80)) }
+        },
         onRevertFromMessage = revertFromMsg?.let { cb -> { cb(message.id, copyableText.trim().take(80)) } },
     )
 }
@@ -1112,31 +1172,19 @@ private fun AssistantReplyFooterRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         if (inputTokens != null && cachedTokens != null && outputTokens != null) {
-            val animInput by animateIntAsState(
-                inputTokens,
-                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
-                label = "reply-usage-input",
-            )
-            val animCached by animateIntAsState(
-                cachedTokens,
-                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
-                label = "reply-usage-cached",
-            )
-            val animOutput by animateIntAsState(
-                outputTokens,
-                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
-                label = "reply-usage-output",
-            )
-            val denom = inputTokens + cachedTokens
-            val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
-            Text(
-                text = String.format(
+            val usageLabel = remember(inputTokens, cachedTokens, outputTokens) {
+                val denom = inputTokens + cachedTokens
+                val hitRate = if (denom > 0) (cachedTokens * 100.0 / denom) else 0.0
+                String.format(
                     Locale.US,
                     "%s · %.0f%% · %s",
-                    fmtTokenNum(animInput),
+                    fmtTokenNum(inputTokens),
                     hitRate,
-                    fmtTokenNum(animOutput),
-                ),
+                    fmtTokenNum(outputTokens),
+                )
+            }
+            Text(
+                text = usageLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = if (isBentoFooter) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else MaterialTheme.typography.labelSmall.fontFamily,
                     fontSize = 10.5.sp,
@@ -1151,8 +1199,8 @@ private fun AssistantReplyFooterRow(
         if (copyableText.isNotBlank()) {
             val actionHaptic = LocalHapticFeedback.current
             var copiedRecently by remember(itemKey, copyableText) { mutableStateOf(false) }
-            LaunchedEffect(copiedRecently) {
-                if (copiedRecently) {
+            if (copiedRecently) {
+                LaunchedEffect(Unit) {
                     delay(1600L)
                     copiedRecently = false
                 }
@@ -1282,7 +1330,7 @@ private fun AssistantReplyFooterRow(
                                         context,
                                         copyableText,
                                         label = "Markdown",
-                                        toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                        toastMessage = "已复制 Markdown",
                                     )
                                     copiedRecently = true
                                 },
@@ -1386,7 +1434,7 @@ private fun AssistantReplyFooterRow(
                                         context,
                                         copyableText,
                                         label = "Markdown",
-                                        toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                        toastMessage = "已复制 Markdown",
                                     )
                                     copiedRecently = true
                                 },
@@ -1403,26 +1451,20 @@ private fun AssistantReplyFooterRow(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AnimatedContent(
-                            targetState = copiedRecently,
-                            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                            label = "reply-copy-check",
-                        ) { copied ->
-                            if (copied) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已复制",
-                                    tint = palette.success,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            } else {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_copy,
-                                    contentDescription = "复制回复（长按复制纯文本）",
-                                    tint = palette.mutedText,
-                                    size = 15.dp,
-                                )
-                            }
+                        if (copiedRecently) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已复制",
+                                tint = palette.success,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            KcIcon(
+                                resId = R.drawable.ic_kc_copy,
+                                contentDescription = "复制回复（长按复制纯文本）",
+                                tint = palette.mutedText,
+                                size = 15.dp,
+                            )
                         }
                     }
                 }
@@ -1435,10 +1477,11 @@ private fun AssistantReplyFooterRow(
 private fun AssistantReplyMenuAndSegmentOverlays(
     menuAnchor: Offset?,
     segmentText: String?,
+    segmentInitialMode: Int = 0,
     copyableText: String,
     includeQuoteQuickAction: Boolean,
     onDismissMenu: () -> Unit,
-    onOpenSegment: (String) -> Unit,
+    onOpenSegment: (String, Int) -> Unit,
     onDismissSegment: () -> Unit,
     onQuoteText: ((String) -> Unit)?,
     onDirectQuote: ((String) -> Unit)?,
@@ -1453,6 +1496,7 @@ private fun AssistantReplyMenuAndSegmentOverlays(
         val insertTarget = onInsertToInput ?: onQuoteText
         MessageQuickMenu(
             anchor = anchor,
+            useWindowCoordinates = true,
             actions =
                 buildList {
                     add(
@@ -1460,6 +1504,44 @@ private fun AssistantReplyMenuAndSegmentOverlays(
                             copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown")
                         },
                     )
+                    add(
+                        QuickAction(Icons.Rounded.Notes, "纯文本") {
+                            copyPlainTextToClipboard(context, replyPlain, toastMessage = "已复制纯文本")
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "选字") {
+                            onOpenSegment(copyableText, 1)
+                        },
+                    )
+                    if (includeQuoteQuickAction && onQuoteText != null) {
+                        add(
+                            QuickAction(Icons.Rounded.FormatQuote, "引用") {
+                                onQuoteText(copyableText)
+                            },
+                        )
+                    }
+                },
+            moreActions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "按段选") {
+                            onOpenSegment(copyableText, 0)
+                        },
+                    )
+                    if (codeBlocks.isNotEmpty()) {
+                        val codeLabel = if (codeBlocks.size == 1) "代码" else "代码(${codeBlocks.size})"
+                        add(
+                            QuickAction(Icons.Rounded.DataObject, codeLabel) {
+                                copyPlainTextToClipboard(
+                                    context,
+                                    joinExtractedCodeBlocks(codeBlocks),
+                                    label = "Code",
+                                    toastMessage = if (codeBlocks.size == 1) "已复制代码" else "已复制 ${codeBlocks.size} 段代码",
+                                )
+                            },
+                        )
+                    }
                     add(
                         QuickAction(Icons.Rounded.Forward, "转发") {
                             if (insertTarget != null) {
@@ -1471,18 +1553,6 @@ private fun AssistantReplyMenuAndSegmentOverlays(
                         },
                     )
                     add(
-                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                            onOpenSegment(copyableText)
-                        },
-                    )
-                    if (includeQuoteQuickAction && onQuoteText != null) {
-                        add(
-                            QuickAction(Icons.Rounded.FormatQuote, "引用") {
-                                onQuoteText(copyableText)
-                            },
-                        )
-                    }
-                    add(
                         QuickAction(Icons.Rounded.Translate, "翻译") {
                             val prompt = translationPrompt(copyableText)
                             if (insertTarget != null) {
@@ -1493,27 +1563,6 @@ private fun AssistantReplyMenuAndSegmentOverlays(
                             }
                         },
                     )
-                },
-            moreActions =
-                buildList {
-                    add(
-                        QuickAction(Icons.Rounded.Notes, "纯文本") {
-                            copyPlainTextToClipboard(context, replyPlain, toastMessage = "纯文本已复制")
-                        },
-                    )
-                    if (codeBlocks.isNotEmpty()) {
-                        val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
-                        add(
-                            QuickAction(Icons.Rounded.DataObject, codeLabel) {
-                                copyPlainTextToClipboard(
-                                    context,
-                                    joinExtractedCodeBlocks(codeBlocks),
-                                    label = "Code",
-                                    toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码",
-                                )
-                            },
-                        )
-                    }
                     add(
                         QuickAction(Icons.Rounded.Share, "分享") {
                             sharePlainText(context, "Apsis 回复", replyPlain)
@@ -1528,7 +1577,7 @@ private fun AssistantReplyMenuAndSegmentOverlays(
                     }
                     if (onRevertFromMessage != null) {
                         add(
-                            QuickAction(Icons.Rounded.Refresh, "回退到此步") {
+                            QuickAction(Icons.Rounded.Refresh, "回退") {
                                 onRevertFromMessage()
                             },
                         )
@@ -1541,6 +1590,7 @@ private fun AssistantReplyMenuAndSegmentOverlays(
         MessageSegmentSheet(
             rawMarkdown = raw,
             segments = MessageSegments.splitRich(raw),
+            initialMode = segmentInitialMode,
             onDismiss = onDismissSegment,
             onCopyMarkdown = { picked ->
                 copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
@@ -1630,6 +1680,14 @@ private fun DeliveryStatusRow(
     }
 }
 
+private val HUB_AGY_EXCLUDE_TOOLS = setOf("update_steps", "manage_steps", "invoke_subagent")
+private val AGY_EXCLUDE_TOOLS = setOf("update_steps", "manage_steps")
+private val HUB_AGY_EXCLUDE_PREDICATE: (ToolCallRecord) -> Boolean = { tc ->
+    tc.taskKind == "subagent" ||
+        dev.keycode.app.ui.components.isHubAgentReplyTool(tc) ||
+        dev.keycode.app.ui.components.isHubSystemNoticeTool(tc)
+}
+
 @Composable
 internal fun AssistantTurnItem(
     turn: ChatTimelineItem.AssistantTurn,
@@ -1664,6 +1722,8 @@ internal fun AssistantTurnItem(
 
     var menuAnchor by remember(turn.id) { mutableStateOf<Offset?>(null) }
     var segmentText by remember(turn.id) { mutableStateOf<String?>(null) }
+    var segmentInitialMode by remember(turn.id) { mutableIntStateOf(0) }
+    val turnReplyWindowOrigin = remember { FloatArray(2) }
     val copyableAnswerText = remember(turn.finalAnswerText) {
         NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
     }
@@ -1675,8 +1735,11 @@ internal fun AssistantTurnItem(
             turn.finalAnswerText
         }
 
-    val changedFiles = remember(turn.steps, workspaceRoot) {
-        extractTurnChangedFiles(turn.steps.flatMap { it.toolCalls }, workspaceRoot)
+    val allTurnToolCalls = remember(turn.steps) {
+        if (turn.steps.isEmpty()) emptyList() else turn.steps.flatMap { it.toolCalls }
+    }
+    val changedFiles = remember(allTurnToolCalls, workspaceRoot) {
+        extractTurnChangedFiles(allTurnToolCalls, workspaceRoot)
     }
 
     val activeTurnPack = LocalActiveThemePack.current
@@ -1695,13 +1758,7 @@ internal fun AssistantTurnItem(
     }
 
     Column(
-        // 长按弹悬浮菜单；「部分选中」后才把正文变可选，别的时侯长按不会被选择抢走。
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .pointerInput(turn.id) {
-                    detectTapGestures(onLongPress = { menuAnchor = it })
-                },
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // 回合唯一模型品牌头（禅意手稿流隐藏头像缩进以拉满阅读幅宽）
@@ -1752,30 +1809,12 @@ internal fun AssistantTurnItem(
         val isHubTransport = dev.keycode.app.ui.components.LocalIsHubTransport.current
         val isHubAgy = driver == "agy" && isHubTransport
         val toolExcludeNames = when {
-            isHubAgy -> setOf("update_steps", "manage_steps", "invoke_subagent")
-            driver == "agy" -> setOf("update_steps", "manage_steps")
+            isHubAgy -> HUB_AGY_EXCLUDE_TOOLS
+            driver == "agy" -> AGY_EXCLUDE_TOOLS
             else -> emptySet()
         }
-        val toolExcludePredicate: ((dev.keycode.app.data.ToolCallRecord) -> Boolean)? = if (isHubAgy) {
-            { tc ->
-                tc.taskKind == "subagent" ||
-                    dev.keycode.app.ui.components.isHubAgentReplyTool(tc) ||
-                    dev.keycode.app.ui.components.isHubSystemNoticeTool(tc)
-            }
-        } else {
-            null
-        }
-        val nonPlanTraceSteps = if (driver == "agy") {
-            turn.steps.mapNotNull { s ->
-                val tools = s.toolCalls.filterNot { tc ->
-                    tc.toolName in toolExcludeNames || (toolExcludePredicate?.invoke(tc) == true)
-                }
-                if (s.thinking == null && s.commentaryText == null && tools.isEmpty()) null else s.copy(toolCalls = tools)
-            }
-        } else {
-            turn.steps
-        }
-        if (nonPlanTraceSteps.isNotEmpty()) {
+        val toolExcludePredicate = if (isHubAgy) HUB_AGY_EXCLUDE_PREDICATE else null
+        if (turn.steps.isNotEmpty()) {
             AssistantExecutionTree(
                 turn = turn,
                 toolDisplayMode = toolDisplayMode,
@@ -1786,14 +1825,16 @@ internal fun AssistantTurnItem(
                 excludeToolPredicate = toolExcludePredicate,
             )
         }
-        if (isHubAgy) {
+        if (isHubAgy && allTurnToolCalls.isNotEmpty()) {
             dev.keycode.app.ui.components.HubSubagentWebInlineSection(
-                toolCalls = turn.steps.flatMap { it.toolCalls },
+                toolCalls = allTurnToolCalls,
                 isTurnStreaming = turn.isStreaming,
                 onOpenSubagent = onOpenSubagent,
             )
         }
-        val turnSubRootIds = remember(turn.steps) { extractSubagentRootIds(turn.steps.flatMap { it.toolCalls }) }
+        val turnSubRootIds = remember(allTurnToolCalls, isHubTransport) {
+            if (isHubTransport || allTurnToolCalls.isEmpty()) emptySet() else extractSubagentRootIds(allTurnToolCalls)
+        }
         if (!isHubTransport && turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
             SubagentTreeCard(
                 rootChildIds = turnSubRootIds,
@@ -1810,7 +1851,18 @@ internal fun AssistantTurnItem(
             LivingAiReplySurface(
                 activePack = activeTurnPack,
                 isStreaming = turn.isStreamingText,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val pos = coords.positionInWindow()
+                        turnReplyWindowOrigin[0] = pos.x
+                        turnReplyWindowOrigin[1] = pos.y
+                    }
+                    .pointerInput(turn.id) {
+                        detectTapGestures(onLongPress = {
+                            menuAnchor = Offset(turnReplyWindowOrigin[0] + it.x, turnReplyWindowOrigin[1] + it.y)
+                        })
+                    },
             ) {
                 if (turn.isStreamingText) {
                     Row(verticalAlignment = Alignment.Bottom) {
@@ -1916,7 +1968,10 @@ internal fun AssistantTurnItem(
                 usageAnimDurationMs = 520,
                 isBookmarked = bookmarkTargetId in bookmarkedIds,
                 onToggleBookmark = toggleBookmark?.let { cb -> { cb(bookmarkTargetId) } },
-                onOpenSegment = { segmentText = copyableAnswerText },
+                onOpenSegment = {
+                    segmentInitialMode = 0
+                    segmentText = copyableAnswerText
+                },
                 onQuoteText = onQuoteText,
                 onRevert = turn.finalAnswerMessageId?.let { mid -> revertFromMsg?.let { cb -> { cb(mid, copyableAnswerText.trim().take(80)) } } },
             )
@@ -1926,10 +1981,14 @@ internal fun AssistantTurnItem(
     AssistantReplyMenuAndSegmentOverlays(
         menuAnchor = menuAnchor,
         segmentText = segmentText,
+        segmentInitialMode = segmentInitialMode,
         copyableText = copyableAnswerText,
         includeQuoteQuickAction = true,
         onDismissMenu = { menuAnchor = null },
-        onOpenSegment = { segmentText = it },
+        onOpenSegment = { raw, mode ->
+            segmentInitialMode = mode
+            segmentText = raw
+        },
         onDismissSegment = { segmentText = null },
         onQuoteText = onQuoteText,
         onDirectQuote = onDirectQuote,
@@ -2050,22 +2109,27 @@ internal fun LiveStreamItem(
 @Composable
 internal fun StreamingCursor() {
     val palette = LocalKeyCodePalette.current
-    val infiniteTransition = rememberInfiniteTransition(label = "cursor-pulse")
-    val alphaState = infiniteTransition.animateFloat(
-        initialValue = 0.18f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(520, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "cursor-alpha",
-    )
+    val active = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
+    val alphaState = if (active) {
+        val infiniteTransition = rememberInfiniteTransition(label = "cursor-pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.18f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(520, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "cursor-alpha",
+        )
+    } else {
+        null
+    }
     Box(
         modifier = Modifier
             .padding(start = 3.dp, bottom = 4.dp)
             .size(width = 7.dp, height = 15.dp)
             .graphicsLayer {
-                val a = alphaState.value
+                val a = alphaState?.value ?: 0.72f
                 alpha = a
                 scaleY = 0.90f + 0.10f * a
             }

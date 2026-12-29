@@ -299,7 +299,7 @@ sqlite3 ~/.keycode/keycode.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"
 
 ### 版本与验证基线
 
-- **当前基线**：`v0.10.1`（`versionCode 126` · 包名 `dev.apsis.app`），维护于 [`android/app/build.gradle.kts`](./android/app/build.gradle.kts)。
+- **当前基线**：`v0.10.2`（`versionCode 127` · 包名 `dev.apsis.app`），维护于 [`android/app/build.gradle.kts`](./android/app/build.gradle.kts)。
 - **Daemon 验证**（Node ≥ 24 类型检查 + 全量单测）：
   ```bash
   cd daemon && pnpm run typecheck && pnpm test

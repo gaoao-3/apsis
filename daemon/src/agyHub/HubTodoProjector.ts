@@ -190,7 +190,7 @@ export function mapUpdateStepsToolCard(
     [];
   const md = extractStepRenderMarkdown(step);
   const status: ToolCallRecord["status"] =
-    statusStr === "CORTEX_STEP_STATUS_DONE"
+    statusStr === "CORTEX_STEP_STATUS_DONE" || statusStr === "CORTEX_STEP_STATUS_CLEARED"
       ? "completed"
       : statusStr === "CORTEX_STEP_STATUS_ERROR" || statusStr === "CORTEX_STEP_STATUS_CANCELED" || statusStr === "CORTEX_STEP_STATUS_INTERRUPTED"
         ? "error"

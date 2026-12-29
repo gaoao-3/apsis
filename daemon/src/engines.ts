@@ -1410,9 +1410,14 @@ const SEED_MAX_CHARS = 6_000;
 const SEED_MESSAGE_CHARS = 400;
 const SEED_HEADER =
   "下面是这段会话在你接手之前的记录（来自另一个引擎）。请把它当作既有上下文，不要逐条复述；继续任务时直接接着做。";
+export const FORK_SEED_HEADER =
+  "以下是分叉前的会话历史（从原会话分支而来）。请把它当作既有上下文，不要逐条复述；继续任务时直接从此处展开。";
 
 /** 把最近若干条消息压成交接摘要；超长时保留尾部（最近的更相关）。 */
-export function buildContextSeed(messages: readonly ThreadMessage[]): string | null {
+export function buildContextSeed(
+  messages: readonly ThreadMessage[],
+  options?: { readonly header?: string },
+): string | null {
   const lines: string[] = [];
   for (const message of messages) {
     if (message.role === "system") continue;
@@ -1429,7 +1434,7 @@ export function buildContextSeed(messages: readonly ThreadMessage[]): string | n
   if (body.length > SEED_MAX_CHARS) {
     body = `…（更早的内容已省略）\n\n${body.slice(-SEED_MAX_CHARS)}`;
   }
-  return `${SEED_HEADER}\n\n${body}`;
+  return `${options?.header ?? SEED_HEADER}\n\n${body}`;
 }
 
 /** 本地回退 Markdown 导出：供非 Hub 引擎或 Hub 离线时使用。 */

@@ -165,6 +165,12 @@ export class HubSubagentRegistry {
             tracker.updatedAt = new Date().toISOString();
             // Discover any grandchildren spawned by this subagent.
             this.observeSteps(tracker.reducer, tracker.childId, tracker.depth + 1);
+            // Stop holding open long-lived streams for already-finished subagents;
+            // `ensureActiveChildStream` re-subscribes immediately if the user sends a follow-up.
+            if (tracker.status === "CASCADE_RUN_STATUS_IDLE" && this.computeStatus(tracker).status === "completed") {
+              ctrl.abort();
+              return;
+            }
           }
         } catch {
           if (tracker.disposed || ctrl.signal.aborted || this.disposed) break;
@@ -172,6 +178,9 @@ export class HubSubagentRegistry {
           backoff = Math.min(backoff * 2, 10_000);
         }
         if (tracker.disposed || this.disposed) break;
+        if (tracker.status === "CASCADE_RUN_STATUS_IDLE" && this.computeStatus(tracker).status === "completed") {
+          break;
+        }
         await sleep(1500);
       }
     })().finally(() => {
@@ -265,6 +274,8 @@ export class HubSubagentRegistry {
       }
     }
     tracker.disposed = false;
+    tracker.status = "CASCADE_RUN_STATUS_RUNNING";
+    tracker.finishedAtMs = null;
     (tracker as { lastDispatchAtMs?: number }).lastDispatchAtMs = Date.now() - 1000;
     this.ensureChildStream(tracker);
     return true;

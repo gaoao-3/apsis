@@ -375,9 +375,84 @@ test("forkThread 截断到带 acpMessageId 的助手消息时走原生轮次分�
       context_seed: string | null;
     };
     assert.ok(seed3.context_seed);
+    assert.ok(!seed3.context_seed.includes("来自另一个引擎"), "同引擎分叉不应复用跨引擎提示文案");
+    assert.ok(seed3.context_seed.includes("分叉前"));
+    assert.equal(fallback.thread.parentThreadId, src.id);
+    assert.equal(fallback.thread.forkedFromMessageId, a2.id);
+    const clonedA2 = db.listMessages(fallback.thread.id).find((m) => m.text === "回复二");
+    assert.equal(clonedA2?.acpMessageId, "step-5", "克隆回落路径应保留 acpMessageId");
   } finally {
     db.sqlite.close();
     fs.rmSync(dbPath, { force: true });
+  }
+});
+
+test("forkThread 请求 Hub 原生 Worktree 分叉失败时绝不静默绑回原 cwd，而是显式回退本地 Git Worktree 或报错", async () => {
+  const repoDir = initTempGitRepo();
+  const worktreesBaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-p2-hub-wt-fb-"));
+  const dbPath = path.join(os.tmpdir(), `apsis-p2-hub-wt-fb-${crypto.randomUUID()}.db`);
+  const db = new KeyCodeDatabase(dbPath);
+  try {
+    const src = db.createThread({
+      projectId: null,
+      title: "主分支方案",
+      cwd: repoDir,
+      engine: "agy",
+      channelId: "agy-hub",
+    });
+    db.appendMessage(makeMessage(src.id, "user", "hi"));
+    db.appendMessage(makeMessage(src.id, "assistant", "hello"));
+
+    // 1. Hub 原生分叉返回 null 且有 worktreesBaseDir -> 显式回退本地 Git Worktree
+    const fb1 = await forkThread(db, {
+      sourceThreadId: src.id,
+      createWorktree: true,
+      hubNewWorktree: true,
+      worktreesBaseDir,
+      nativeFork: async () => null,
+    });
+    assert.equal(fb1.worktreeCreated, true);
+    assert.equal(fb1.hubWorktreeCreated, false);
+    assert.equal(fb1.worktreeFallback, true);
+    assert.equal(fb1.nativeForked, false);
+    assert.equal(fb1.thread.agySessionId, null);
+    assert.notEqual(path.resolve(fb1.thread.cwd), path.resolve(repoDir));
+    assert.equal(fb1.thread.title, "主分支方案 (分叉)");
+
+    // 2. 连续分叉标题自动递增为 (分叉 2)
+    const fb2 = await forkThread(db, {
+      sourceThreadId: src.id,
+      createWorktree: true,
+      hubNewWorktree: true,
+      worktreesBaseDir,
+      nativeFork: async () => "hub-cid-same-cwd",
+      hydrateNativeFork: async () => 2,
+    });
+    assert.equal(fb2.thread.title, "主分支方案 (分叉 2)");
+    assert.equal(fb2.worktreeCreated, true);
+    assert.equal(fb2.hubWorktreeCreated, false);
+    assert.equal(fb2.worktreeFallback, true, "Hub 未真正产出不同目录时也必须回退本地隔离 Worktree 并解绑旧 Hub 会话");
+    assert.equal(fb2.thread.agySessionId, null);
+    assert.notEqual(path.resolve(fb2.thread.cwd), path.resolve(repoDir));
+
+    // 3. Hub 失败且没有 worktreesBaseDir -> 直接抛错且不残留脏线程
+    const countBefore = db.listThreadSummaries(true).length;
+    await assert.rejects(
+      () =>
+        forkThread(db, {
+          sourceThreadId: src.id,
+          createWorktree: true,
+          hubNewWorktree: true,
+          nativeFork: async () => null,
+        }),
+      /未返回隔离目录|worktrees/,
+    );
+    assert.equal(db.listThreadSummaries(true).length, countBefore);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dbPath, { force: true });
+    fs.rmSync(worktreesBaseDir, { recursive: true, force: true });
+    fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
 

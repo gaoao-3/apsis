@@ -247,6 +247,8 @@ interface ThreadRow {
   snoozed_until: string | null;
   auto_resume_json: string | null;
   running_started_at: string | null;
+  parent_thread_id: string | null;
+  forked_from_message_id: string | null;
   created_at: string;
   updated_at: string;
   context_json: string | null;
@@ -536,6 +538,15 @@ export class KeyCodeDatabase {
         thread_id TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS hub_side_questions (
+        side_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        parent_cascade_id TEXT,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_hub_side_questions_thread ON hub_side_questions(thread_id, created_at ASC);
     `);
 
     // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
@@ -588,6 +599,12 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("auto_resume_json")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN auto_resume_json TEXT");
+    }
+    if (!threadColumns.has("parent_thread_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN parent_thread_id TEXT");
+    }
+    if (!threadColumns.has("forked_from_message_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN forked_from_message_id TEXT");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
 
@@ -966,6 +983,8 @@ export class KeyCodeDatabase {
     readonly channelId?: string | null;
     readonly agyMode?: string | null;
     readonly agyPermission?: "follow" | "auto" | "ask" | null;
+    readonly parentThreadId?: string | null;
+    readonly forkedFromMessageId?: string | null;
   }): ThreadSummary {
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
@@ -974,8 +993,9 @@ export class KeyCodeDatabase {
         `INSERT INTO threads (
           id, project_id, title, cwd, worktree_path, branch,
           status, is_compacting, provider, model_id, thinking_level,
-          engine, channel_id, agy_account, agy_mode, agy_permission, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          engine, channel_id, agy_account, agy_mode, agy_permission,
+          parent_thread_id, forked_from_message_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -992,6 +1012,8 @@ export class KeyCodeDatabase {
         input.agyAccount ?? null,
         input.agyMode ?? null,
         input.agyPermission ?? null,
+        input.parentThreadId ?? null,
+        input.forkedFromMessageId ?? null,
         now,
         now,
       );
@@ -1157,7 +1179,7 @@ export class KeyCodeDatabase {
    */
   ignoreHubCascade(
     cascadeId: string,
-    reason: "compacted" | "cleared" | "switched" | "deleted" | "retired" = "retired",
+    reason: "compacted" | "cleared" | "switched" | "deleted" | "retired" | "side_question" = "retired",
     threadId: string | null = null,
   ): void {
     const clean = cascadeId.trim().toLowerCase();
@@ -1212,6 +1234,66 @@ export class KeyCodeDatabase {
       threadId: r.thread_id,
       createdAt: r.created_at,
     }));
+  }
+
+  upsertHubSideQuestion(input: {
+    readonly sideId: string;
+    readonly threadId: string;
+    readonly parentCascadeId: string | null;
+    readonly title: string;
+    readonly createdAt?: string;
+  }): void {
+    const sideId = input.sideId.trim();
+    if (!sideId) return;
+    this.sqlite
+      .prepare(
+        `INSERT INTO hub_side_questions (side_id, thread_id, parent_cascade_id, title, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(side_id) DO UPDATE SET
+           title = excluded.title,
+           parent_cascade_id = COALESCE(excluded.parent_cascade_id, hub_side_questions.parent_cascade_id)`,
+      )
+      .run(
+        sideId,
+        input.threadId,
+        input.parentCascadeId ?? null,
+        input.title.trim() || "侧聊",
+        input.createdAt ?? new Date().toISOString(),
+      );
+  }
+
+  listHubSideQuestions(threadId: string): Array<{
+    readonly sideId: string;
+    readonly threadId: string;
+    readonly parentCascadeId: string | null;
+    readonly title: string;
+    readonly createdAt: string;
+  }> {
+    const rows = this.sqlite
+      .prepare(
+        `SELECT side_id, thread_id, parent_cascade_id, title, created_at
+         FROM hub_side_questions WHERE thread_id = ? ORDER BY created_at ASC`,
+      )
+      .all(threadId) as Array<{
+      side_id: string;
+      thread_id: string;
+      parent_cascade_id: string | null;
+      title: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      sideId: r.side_id,
+      threadId: r.thread_id,
+      parentCascadeId: r.parent_cascade_id,
+      title: r.title,
+      createdAt: r.created_at,
+    }));
+  }
+
+  deleteHubSideQuestion(threadId: string, sideId: string): void {
+    this.sqlite
+      .prepare("DELETE FROM hub_side_questions WHERE thread_id = ? AND side_id = ?")
+      .run(threadId, sideId.trim());
   }
 
   listThreadSummaries(includeArchived = false): ThreadSummary[] {
@@ -1322,6 +1404,8 @@ export class KeyCodeDatabase {
       snoozedUntil: row.snoozed_until ?? null,
       autoResume,
       runningStartedAt: row.running_started_at ?? null,
+      parentThreadId: row.parent_thread_id ?? null,
+      forkedFromMessageId: row.forked_from_message_id ?? null,
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     };
@@ -3487,7 +3571,7 @@ export class KeyCodeDatabase {
   ): ThreadMessage[] {
     const rows = this.sqlite
       .prepare(
-        `SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+        `SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at, acp_message_id
          FROM messages WHERE thread_id = ? ORDER BY rowid ASC`,
       )
       .all(sourceThreadId) as MessageRow[];
@@ -3503,8 +3587,8 @@ export class KeyCodeDatabase {
 
     const insert = this.sqlite.prepare(
       `INSERT INTO messages (
-        id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at, acp_message_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const cloned: ThreadMessage[] = [];
     let lastAssistantPreview: string | null = null;
@@ -3520,6 +3604,7 @@ export class KeyCodeDatabase {
         row.attachments_json,
         null, // 历史消息已在原会话计费，克隆消息不再携带 usage 以防二次统计
         row.created_at,
+        row.acp_message_id ?? null,
       );
       if (row.role === "assistant" && row.text.trim()) {
         lastAssistantPreview = row.text.trim().slice(0, 140);

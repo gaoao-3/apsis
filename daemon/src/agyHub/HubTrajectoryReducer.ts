@@ -119,6 +119,7 @@ function hasPlannerSubstantiveOutput(step: HubStep): boolean {
 function isStepTerminalStatus(status: string | null): boolean {
   return (
     status === "CORTEX_STEP_STATUS_DONE" ||
+    status === "CORTEX_STEP_STATUS_CLEARED" ||
     status === "CORTEX_STEP_STATUS_ERROR" ||
     status === "CORTEX_STEP_STATUS_CANCELED"
   );
@@ -371,8 +372,10 @@ export class HubTrajectoryReducer {
       interaction: Record<string, unknown>;
     }> = [];
     for (const { index, step } of this.getSortedSteps()) {
+      const statusStr = asStr(step.status);
+      if (isStepTerminalStatus(statusStr)) continue;
       const req = asObj(step.requestedInteraction);
-      const isWaiting = asStr(step.status) === "CORTEX_STEP_STATUS_WAITING";
+      const isWaiting = statusStr === "CORTEX_STEP_STATUS_WAITING";
       if (req || (isWaiting && asStr(step.type) === "CORTEX_STEP_TYPE_ASK_QUESTION")) {
         const aq = asObj(step.askQuestion) ?? {};
         out.push({ index, step, interaction: req ?? { askQuestion: aq } });
@@ -455,8 +458,8 @@ export class HubTrajectoryReducer {
         accCreatedAt = null;
         accAcpId = null;
         hasSubstantiveAssistant = false;
-        return;
         resetAccUsage();
+        return;
       }
       segments.push({
         kind: "assistant",
@@ -578,12 +581,18 @@ export class HubTrajectoryReducer {
       // Skip pure internal noise that would clutter chat history.
       if (isSkippableSystemStep(step)) continue;
 
-      if (accStart === null) {
-        accStart = index;
-        accCreatedAt = stepCreatedAt(step);
-      }
-      accEndIndex = index;
       if (type === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
+        // 多步代理循环中，一旦当前段已包含可见正文（如阶段进度播报、等待后台任务提示或瞬态错误），
+        // 后续新的有效 PLANNER_RESPONSE 开启独立步骤段，使客户端执行树将前序播报折叠为 commentaryText，
+        // 仅把最后一轮回复作为最终正文，避免十余段过渡播报全部粘连在最终回复顶部。
+        if (accText.length > 0 && hasPlannerSubstantiveOutput(step)) {
+          flushAssistant();
+        }
+        if (accStart === null) {
+          accStart = index;
+          accCreatedAt = stepCreatedAt(step);
+        }
+        accEndIndex = index;
         const pr = asObj(step.plannerResponse);
         if (pr) {
           const resp = asStr(pr.response);
@@ -618,6 +627,11 @@ export class HubTrajectoryReducer {
       }
 
       if (type === "CORTEX_STEP_TYPE_ERROR_MESSAGE") {
+        if (accStart === null) {
+          accStart = index;
+          accCreatedAt = stepCreatedAt(step);
+        }
+        accEndIndex = index;
         const em = asObj(step.errorMessage);
         const errObj = em ? asObj(em.error) : null;
         const msg =
@@ -633,6 +647,11 @@ export class HubTrajectoryReducer {
 
       const tool = mapStepToToolCall(index, step);
       if (tool) {
+        if (accStart === null) {
+          accStart = index;
+          accCreatedAt = stepCreatedAt(step);
+        }
+        accEndIndex = index;
         accTools.push(tool);
         hasSubstantiveAssistant = true;
       }
@@ -1089,6 +1108,7 @@ export function mapStepStatusToToolStatus(
 ): ToolCallRecord["status"] {
   switch (status) {
     case "CORTEX_STEP_STATUS_DONE":
+    case "CORTEX_STEP_STATUS_CLEARED":
       return "completed";
     case "CORTEX_STEP_STATUS_ERROR":
     case "CORTEX_STEP_STATUS_CANCELED":
@@ -1144,6 +1164,10 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     if (toolName === "update_steps" || toolName === "manage_steps") {
       return mapUpdateStepsToolCard(toolCallId, statusStr, durationMs, step);
     }
+    // `update_focus` 仅用于更新折叠态实时状态文案，不作为工具卡片污染执行树。
+    if (toolName === "update_focus") {
+      return null;
+    }
   }
   if (type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const aq = asObj(step.askQuestion) ?? {};
@@ -1160,9 +1184,19 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
         const found = opts.map((o) => asObj(o)).find((o) => o && String(o.id) === String(id));
         return (found && asStr(found.text)) || String(id);
       });
-      lines.push(
-        `${asStr(qo.question) ?? ""}: ${chosen.length > 0 ? chosen.join(", ") : statusStr === "CORTEX_STEP_STATUS_WAITING" ? "（等待你的回答…）" : ""}`,
-      );
+      const writeIn = asStr(qo.writeInResponse);
+      if (writeIn) chosen.push(writeIn);
+      const answerLabel =
+        chosen.length > 0
+          ? chosen.join(", ")
+          : qo.skipped === true
+            ? "（已跳过）"
+            : aq.cancelled === true
+              ? "（已取消）"
+              : statusStr === "CORTEX_STEP_STATUS_WAITING"
+                ? "（等待你的回答…）"
+                : "";
+      lines.push(`${asStr(qo.question) ?? ""}: ${answerLabel}`);
     }
     const isWaiting = statusStr === "CORTEX_STEP_STATUS_WAITING";
     return {
@@ -1368,9 +1402,11 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
   if (!payloadKey && type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") return null;
 
   const body = payloadKey ? (asObj(step[payloadKey]) ?? {}) : {};
-  const mappedName = friendlyToolName(type, body);
+  const metaToolName = tcObj ? asStr(tcObj.name) : null;
+  const mappedName = friendlyToolName(type, body, metaToolName);
   if (!mappedName) return null;
 
+  const genericArgs = asObj(body.args);
   const summary =
     asStr(body.commandLine) ??
     asStr(body.query) ??
@@ -1380,7 +1416,13 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     asStr(body.targetFile) ??
     asStr(body.title) ??
     asStr(body.description) ??
-    (payloadKey ?? type.replace("CORTEX_STEP_TYPE_", "").toLowerCase());
+    asStr(genericArgs?.commandLine) ??
+    asStr(genericArgs?.path) ??
+    asStr(genericArgs?.query) ??
+    asStr(genericArgs?.description) ??
+    asStr(genericArgs?.title) ??
+    asStr(genericArgs?.focus) ??
+    (metaToolName ?? payloadKey ?? type.replace("CORTEX_STEP_TYPE_", "").toLowerCase());
 
   const resultCandidate =
     body.combinedOutput && typeof body.combinedOutput === "object"
@@ -1495,8 +1537,12 @@ export function extractSubagentChildDescriptors(step: HubStep): SubagentChildDes
   return out;
 }
 
-function friendlyToolName(type: string, body: Record<string, unknown>): string {
-  const explicit = asStr(body.toolName) ?? asStr(body.tool_name) ?? asStr(body.name);
+function friendlyToolName(
+  type: string,
+  body: Record<string, unknown>,
+  metaToolName?: string | null,
+): string {
+  const explicit = asStr(body.toolName) ?? asStr(body.tool_name) ?? asStr(body.name) ?? asStr(metaToolName);
   const t = type.replace("CORTEX_STEP_TYPE_", "");
   switch (t) {
     case "EDIT_FILE":

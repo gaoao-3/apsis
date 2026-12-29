@@ -484,6 +484,162 @@ test("AgyHubSessionManager.hydrateForkedHubThread never steals source clientMess
   assert.equal(forkMsgs.length, 2);
   assert.equal(forkMsgs[0]?.id, `${forkThreadRec.id}:hub-u:0`);
   assert.equal(forkMsgs[1]?.usage, null);
+
+  // Even after the source thread is deleted, re-projecting the forked thread must keep the scoped user ID
+  const forkedWithParent = db.createThread({
+    projectId: proj.id,
+    title: "Source (分叉 2)",
+    cwd,
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+    parentThreadId: srcThread.id,
+  });
+  db.updateThread(forkedWithParent.id, { agySessionId: "cid-forked-new" });
+  await mgr.hydrateForkedHubThread(forkedWithParent.id, "cid-forked-new");
+  db.deleteThread(srcThread.id);
+  const pred = (mgr as unknown as {
+    projectTurnsForThread: (r: unknown, tid: string) => { settledMessages: Array<{ id: string; role: string }> };
+  }).projectTurnsForThread;
+  const subMap = (mgr as unknown as { subscriptions: Map<string, { reducer: unknown }> }).subscriptions;
+  const reProj = pred.call(mgr, subMap.get("cid-forked-new")!.reducer, forkedWithParent.id);
+  assert.equal(reProj.settledMessages.find((m) => m.role === "user")?.id, `${forkedWithParent.id}:hub-u:0`);
+});
+
+test("AgyHubSessionManager.forkHubSession respects multi-segment hubStepEndIndex and falls back on trailing USER_INPUT", async (t) => {
+  const db = makeTempDb(t);
+  const bus = makeStubBus();
+  let steps: Array<Record<string, unknown>> = [
+    { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE", userInput: { items: [{ text: "do task" }] } },
+    { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE", plannerResponse: { response: "Step 1 progress" } },
+    { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE", plannerResponse: { response: "Final answer" } },
+  ];
+  const { client, recorded } = await startMockHub(t, (method) => {
+    if (method === "GetCascadeTrajectory") {
+      return { json: { trajectory: { trajectoryId: "tr-multi", status: "CASCADE_RUN_STATUS_IDLE", steps } } };
+    }
+    if (method === "ForkConversation") return { json: { newCascadeId: "forked-multi-1" } };
+    return { json: {} };
+  });
+  const mgr = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr.shutdown());
+  const cwd = os.tmpdir();
+  const thread = db.createThread({
+    projectId: null,
+    title: "Multi-seg fork",
+    cwd,
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+  });
+  db.updateThread(thread.id, { agySessionId: "cid-multi-src" });
+
+  // Truncate at first assistant segment (index 1) -> must fork at step 1, NOT swallow final segment at step 2
+  const segRes = await mgr.forkHubSession(thread.id, cwd, `${thread.id}:hub-a:1`);
+  assert.equal(segRes, "forked-multi-1");
+  assert.equal(recorded.find((r) => r.method === "ForkConversation")?.body.forkAtStepIndex, 1);
+
+  // Full fork when trailing step is an unanswered USER_INPUT -> must return null to fall back cleanly
+  recorded.length = 0;
+  steps = [
+    ...steps,
+    { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE", userInput: { items: [{ text: "unanswered tail" }] } },
+  ];
+  const tailUserRes = await mgr.forkHubSession(thread.id, cwd, null);
+  assert.equal(tailUserRes, null);
+  assert.equal(recorded.filter((r) => r.method === "ForkConversation").length, 0);
+});
+
+test("AgyHubSessionManager side-chat persists locally, ignores cascade from sidebar sync, avoids follow-up flicker, and cleans up failures", async (t) => {
+  const db = makeTempDb(t);
+  const bus = makeStubBus();
+  let failSend = false;
+  let trajectoryById: Record<string, Record<string, unknown>> = {};
+  const deletedIds: string[] = [];
+  const { client } = await startMockHub(t, (method, body) => {
+    if (method === "Health" || method === "GetServerConfiguration") return { json: {} };
+    if (method === "GetAllCascadeTrajectories") return { json: { trajectorySummaries: {} } };
+    if (method === "StartCascade") return { json: {} };
+    if (method === "UpdateConversationAnnotations") {
+      return { status: 500, json: { message: "unknown annotation field" } };
+    }
+    if (method === "SendUserCascadeMessage") {
+      if (failSend) return { status: 500, json: { message: "boom" } };
+      return { json: {} };
+    }
+    if (method === "GetCascadeTrajectory") {
+      const cid = String(body.cascadeId ?? "");
+      return { json: trajectoryById[cid] ?? { status: "CASCADE_RUN_STATUS_RUNNING", trajectory: { steps: [] } } };
+    }
+    if (method === "DeleteCascadeTrajectory") {
+      deletedIds.push(String(body.cascadeId ?? ""));
+      return { json: {} };
+    }
+    return { json: {} };
+  });
+
+  const mgr = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr.shutdown());
+  const thread = db.createThread({
+    projectId: null,
+    title: "Side chat parent",
+    cwd: os.tmpdir(),
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+  });
+  db.updateThread(thread.id, { agySessionId: "cid-parent-sc" });
+
+  // 1. Creation succeeds even when Hub rejects custom annotations, and ignores sideId from sidebar sync
+  const created = await mgr.createHubSideQuestion(thread.id, "解释锁顺序");
+  assert.equal(db.isHubCascadeIgnored(created.sideId), true);
+  assert.equal(db.listHubSideQuestions(thread.id).length, 1);
+
+  // 2. Listing still finds the side chat via local SQLite even with empty Hub annotations
+  trajectoryById[created.sideId] = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      steps: [
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE", userInput: { items: [{ text: "解释锁顺序" }] } },
+        { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE", plannerResponse: { response: "按固定顺序加锁。" } },
+        // Terminal empty assistant step must be skipped instead of hanging on "思考中…"
+        { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE", plannerResponse: { response: "" } },
+      ],
+    },
+  };
+  const listed = await mgr.listHubSideQuestions(thread.id);
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0]?.messages.length, 2);
+  assert.equal(listed.items[0]?.status, "idle");
+
+  // 3. Follow-up optimistically keeps the user prompt when Hub trajectory lags behind
+  const sent = await mgr.sendHubSideQuestionMessage(thread.id, created.sideId, "还有别的办法吗？");
+  assert.equal(sent.status, "running");
+  assert.equal(sent.messages[sent.messages.length - 1]?.role, "user");
+  assert.equal(sent.messages[sent.messages.length - 1]?.text, "还有别的办法吗？");
+
+  // 4. Error steps surface error status & message
+  trajectoryById[created.sideId] = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      steps: [
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE", userInput: { items: [{ text: "q" }] } },
+        { type: "CORTEX_STEP_TYPE_ERROR", status: "CORTEX_STEP_STATUS_ERROR", errorMessage: { userErrorMessage: "配额不足" } },
+      ],
+    },
+  };
+  const detail = await mgr.getHubSideQuestionDetail(thread.id, created.sideId);
+  assert.equal(detail.status, "error");
+  assert.equal(detail.messages[1]?.text, "配额不足");
+
+  // 5. Delete cleans local mapping while keeping cascade ignored
+  await mgr.deleteHubSideQuestion(thread.id, created.sideId);
+  assert.equal(db.listHubSideQuestions(thread.id).length, 0);
+  assert.equal(db.isHubCascadeIgnored(created.sideId), true);
+  assert.ok(deletedIds.includes(created.sideId));
+
+  // 6. Failed create rolls back local record and deletes orphan cascade
+  failSend = true;
+  await assert.rejects(() => mgr.createHubSideQuestion(thread.id, "会失败的问题"), /boom/);
+  assert.equal(db.listHubSideQuestions(thread.id).length, 0);
+  assert.equal(deletedIds.length, 2);
 });
 
 test("formatThreadMessagesAsMarkdown formats local fallback with metadata, thinking, and tools", () => {
@@ -649,4 +805,230 @@ test("AgyHubSessionManager injects Apsis artifact context once and extracts inli
   const preview = db.getThreadSummary(thread.id)?.latestAssistantPreview ?? "";
   assert.ok(!preview.includes("<!DOCTYPE html>"), `unexpected HTML in preview: ${preview}`);
   assert.ok(!preview.includes("<!--apsis-artifact:"), `unexpected raw marker in preview: ${preview}`);
+});
+
+test("AgyHubSessionManager maps multi-question ask_question to form, clears desktop-resolved cards, and fixes chapters/snapshots", async (t) => {
+  const db = makeTempDb(t);
+  const bus = makeStubBus();
+  let releaseSecondPass = false;
+  let capturedChapterRanges: unknown = null;
+  let sentClientMsgId = "";
+
+  const { client, recorded } = await startMockHub(t, (method, body) => {
+    if (method === "SendUserCascadeMessage") {
+      if (typeof body.clientMessageId === "string") sentClientMsgId = body.clientMessageId;
+      return { json: {} };
+    }
+    if (method === "GetCascadeModelConfigData") {
+      return {
+        json: {
+          clientModelConfigs: [
+            { label: "Gemini Neon (Medium)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M533" } },
+          ],
+        },
+      };
+    }
+    if (method === "GetChapterTitles") {
+      capturedChapterRanges = body.ranges;
+      return { json: { titles: ["首轮排查", "二轮回归"] } };
+    }
+    if (method === "GetArtifactSnapshots") {
+      return {
+        json: {
+          artifactSnapshots: [
+            {
+              artifactName: "report.md",
+              artifactAbsoluteUri: "file:///tmp/report.md",
+              lastEdited: "2026-12-29T10:00:00Z",
+            },
+          ],
+        },
+      };
+    }
+    if (method === "StreamAgentStateUpdates") {
+      if (!sentClientMsgId) return { stream: [] };
+      if (!releaseSecondPass) {
+        return {
+          stream: [
+            {
+              update: {
+                trajectoryId: "traj-ask-1",
+                status: "CASCADE_RUN_STATUS_RUNNING",
+                fullyIdle: true,
+                mainTrajectoryUpdate: {
+                  stepsUpdate: {
+                    totalLength: 2,
+                    indices: [0, 1],
+                    steps: [
+                      {
+                        type: "CORTEX_STEP_TYPE_USER_INPUT",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2026-12-29T10:00:00Z" },
+                        userInput: {
+                          userResponse: "帮我配置",
+                          ...(sentClientMsgId ? { clientMessageId: sentClientMsgId } : {}),
+                        },
+                      },
+                      {
+                        type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+                        status: "CORTEX_STEP_STATUS_WAITING",
+                        metadata: { createdAt: "2026-12-29T10:00:01Z" },
+                        requestedInteraction: {
+                          askQuestion: {
+                            questions: [
+                              {
+                                question: "选哪个主题？",
+                                isMultiSelect: false,
+                                options: [
+                                  { id: "opt_a", text: "浅色" },
+                                  { id: "opt_b", text: "深色" },
+                                ],
+                              },
+                              {
+                                question: "开启哪些功能？",
+                                isMultiSelect: true,
+                                options: [
+                                  { id: "feat_1", text: "推送" },
+                                  { id: "feat_2", text: "语音" },
+                                ],
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        };
+      }
+      // Second pass simulates desktop answering the pending interaction + adding turn 2 (step index 4)
+      return {
+        stream: [
+          {
+            update: {
+              trajectoryId: "traj-ask-1",
+              status: "CASCADE_RUN_STATUS_IDLE",
+              fullyIdle: true,
+              mainTrajectoryUpdate: {
+                stepsUpdate: {
+                  totalLength: 6,
+                  indices: [1, 2, 3, 4, 5],
+                  steps: [
+                    {
+                      type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      metadata: { createdAt: "2026-12-29T10:00:01Z" },
+                      askQuestion: { questions: [] },
+                    },
+                    {
+                      type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      metadata: { createdAt: "2026-12-29T10:00:02Z" },
+                      plannerResponse: { response: "首轮完成" },
+                    },
+                    {
+                      type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      metadata: { createdAt: "2026-12-29T10:00:03Z" },
+                      runCommand: { commandLine: "echo ok", exitCode: 0 },
+                    },
+                    {
+                      type: "CORTEX_STEP_TYPE_USER_INPUT",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      metadata: { createdAt: "2026-12-29T10:00:10Z" },
+                      userInput: { userResponse: "再跑测试" },
+                    },
+                    {
+                      type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                      status: "CORTEX_STEP_STATUS_DONE",
+                      metadata: { createdAt: "2026-12-29T10:00:12Z" },
+                      plannerResponse: { response: "全部通过" },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      };
+    }
+    return { json: {} };
+  });
+
+  const mgr = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr.shutdown());
+
+  const proj = db.upsertProject({ name: "demo", rootPath: os.tmpdir() });
+  const thread = db.createThread({
+    projectId: proj.id,
+    title: "Ask Form & Hub Fixes",
+    cwd: os.tmpdir(),
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+  });
+
+  await mgr.sendMessage({ threadId: thread.id, text: "帮我配置", mode: "auto" });
+
+  let pending = db.getLatestPendingRequest(thread.id);
+  for (let i = 0; i < 60 && !pending; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+    pending = db.getLatestPendingRequest(thread.id);
+  }
+  assert.ok(pending, "multi-question ask_question should produce PendingUiRequest");
+  assert.equal(pending!.method, "form");
+  assert.equal(pending!.fields?.length, 2);
+  assert.equal(pending!.fields?.[0]?.kind, "single");
+  assert.equal(pending!.fields?.[1]?.kind, "multi");
+  assert.equal(pending!.fields?.[1]?.allowOther, true);
+
+  // Submit atomic form response with both selected option id + custom write-in on Q2
+  const handled = mgr.respondUiRequest(thread.id, pending!.id, {
+    value: JSON.stringify({ q0: "opt_b", q1: ["feat_1", "自动重试"] }),
+  });
+  assert.equal(handled, true);
+
+  for (let i = 0; i < 40 && !recorded.some((r) => r.method === "HandleCascadeUserInteraction"); i += 1) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const interactionCall = recorded.find((r) => r.method === "HandleCascadeUserInteraction");
+  assert.ok(interactionCall, "HandleCascadeUserInteraction must be sent");
+  const aqResp = (interactionCall!.body.interaction as Record<string, unknown>).askQuestion as {
+    responses: Array<{ selectedOptionIds: string[]; writeInResponse?: string; skipped: boolean }>;
+    cancelled: boolean;
+  };
+  assert.equal(aqResp.cancelled, false);
+  assert.equal(aqResp.responses.length, 2);
+  assert.deepEqual(aqResp.responses[0]!.selectedOptionIds, ["opt_b"]);
+  assert.deepEqual(aqResp.responses[1]!.selectedOptionIds, ["feat_1"]);
+  assert.equal(aqResp.responses[1]!.writeInResponse, "自动重试");
+
+  // Re-insert a stale pending request in DB and release pass 2 (desktop-resolved DONE) to auto-clear it
+  db.savePendingRequest(pending!);
+  releaseSecondPass = true;
+  for (let i = 0; i < 80 && db.getLatestPendingRequest(thread.id) !== null; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(db.getLatestPendingRequest(thread.id), null, "resolved interaction must auto-clear even when interactionMeta existed");
+
+  // Verify getHubChapterTitles sends real Hub step ranges [0,4) and [4,6) instead of DB message indices
+  const chapters = await mgr.getHubChapterTitles(thread.id);
+  assert.equal(chapters.hubConnected, true);
+  assert.equal(chapters.chapters.length, 2);
+  assert.equal(chapters.chapters[0]!.title, "首轮排查");
+  assert.equal(chapters.chapters[1]!.title, "二轮回归");
+  assert.deepEqual(capturedChapterRanges, [
+    { startStepIndex: 0, endStepIndex: 4 },
+    { startStepIndex: 4, endStepIndex: 6 },
+  ]);
+
+  // Verify getHubArtifactSnapshots parses Hub's real artifactName / artifactAbsoluteUri / lastEdited fields
+  const snaps = await mgr.getHubArtifactSnapshots(thread.id);
+  assert.equal(snaps.hubConnected, true);
+  assert.equal(snaps.snapshots.length, 1);
+  assert.equal(snaps.snapshots[0]!.name, "report.md");
+  assert.equal(snaps.snapshots[0]!.uri, "file:///tmp/report.md");
+  assert.equal(snaps.snapshots[0]!.updatedAt, "2026-12-29T10:00:00Z");
 });

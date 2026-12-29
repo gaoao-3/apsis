@@ -299,6 +299,10 @@ export interface ThreadSummary {
   readonly prBadge?: ThreadPrBadge | null;
   /** 最近一次进入 running 状态的时间戳（ISO-8601），非 running 时为 null。 */
   readonly runningStartedAt?: string | null;
+  /** 分叉来源会话 ID（非分叉会话为 null）。 */
+  readonly parentThreadId?: string | null;
+  /** 分叉截断节点消息 ID（全量分叉或非分叉会话为 null）。 */
+  readonly forkedFromMessageId?: string | null;
   readonly updatedAt: string;
   readonly createdAt: string;
 }

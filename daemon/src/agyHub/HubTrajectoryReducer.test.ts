@@ -721,3 +721,149 @@ test("projectTurns classifies agent_message into from_subagent, system_event, an
   assert.match(replies[1]!.argsSummary, /后台通知：APK build finished/);
   assert.match(replies[2]!.argsSummary, /来自会话 bbbbbbbb 的消息/);
 });
+
+test("multi-step turn splits intermediate progress PLANNER_RESPONSE into separate drafts so only final reply stays at tail", () => {
+  const ROOT = "4f7a2f3f-0efb-4ef1-b587-256b008e5d70";
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_RUNNING",
+    fullyIdle: false,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 8,
+        indices: [0, 1, 2, 3, 4, 5, 6, 7],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "继续优化优化" }, "2026-12-29T03:40:00.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { thinking: "先审计瓶颈", response: "已完成全链路热路径审计，接下来分批修复。" }, "2026-12-29T03:40:02.000Z"),
+          step("CORTEX_STEP_TYPE_RUN_COMMAND", "CORTEX_STEP_STATUS_DONE", "runCommand", { commandLine: "./gradlew test", exitCode: 0, combinedOutput: { full: "OK" } }, "2026-12-29T03:40:05.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { thinking: "等待后台构建", response: "正在后台执行 10 组单元测试与 APK 构建…" }, "2026-12-29T03:41:00.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2026-12-29T03:43:00.000Z" },
+            systemMessage: {
+              eventType: "agent_message",
+              renderInfo: { title: "Task finished", contentBlocks: [{ markdown: "BUILD SUCCESSFUL" }] },
+              agentMessage: { sender: ROOT, recipient: ROOT },
+            },
+          },
+          // Silent intermediate planner step after background completion -> should immediately settle step 3!
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { thinking: "准备装机复测" }, "2026-12-29T03:43:02.000Z"),
+          step("CORTEX_STEP_TYPE_RUN_COMMAND", "CORTEX_STEP_STATUS_RUNNING", "runCommand", { commandLine: "adb install -r app-debug.apk" }, "2026-12-29T03:43:03.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_GENERIC",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2026-12-29T03:43:04.000Z", toolCall: { id: "tc-focus", name: "update_focus" } },
+            generic: { args: { focus: "Installing APK" }, result: { ok: true } },
+          },
+        ],
+      },
+    },
+  });
+
+  // While step 5..6 is actively running, steps 1 & 3 are already settled and liveStream does NOT carry stale progress text!
+  const midProj = r.projectTurns("t-multi", { cascadeId: ROOT });
+  assert.equal(midProj.settledMessages.length, 3); // user + hub-a:1 + hub-a:3
+  assert.equal(midProj.settledMessages[1]?.id, "t-multi:hub-a:1");
+  assert.equal(midProj.settledMessages[1]?.text, "已完成全链路热路径审计，接下来分批修复。");
+  assert.equal(midProj.settledMessages[1]?.toolCalls.length, 1);
+  assert.equal(midProj.settledMessages[2]?.id, "t-multi:hub-a:3");
+  assert.equal(midProj.settledMessages[2]?.text, "正在后台执行 10 组单元测试与 APK 构建…");
+  assert.equal(midProj.settledMessages[2]?.toolCalls[0]?.toolName, "send_message");
+  assert.ok(midProj.liveStream);
+  assert.equal(midProj.liveStream!.activeMessageId, "t-multi:hub-a:5");
+  assert.equal(midProj.liveStream!.text, "");
+  assert.equal(midProj.liveStream!.toolCalls.length, 1); // update_focus filtered out!
+  assert.equal(midProj.liveStream!.toolCalls[0]?.toolName, "run_command");
+
+  // Finish tool and emit final report -> becomes last assistant message & sidebar preview
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 9,
+        indices: [6, 8],
+        steps: [
+          step("CORTEX_STEP_TYPE_RUN_COMMAND", "CORTEX_STEP_STATUS_DONE", "runCommand", { commandLine: "adb install -r app-debug.apk", exitCode: 0, combinedOutput: { full: "Success" } }, "2026-12-29T03:43:03.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { thinking: "整理最终对比表", response: "已完成两轮优化，P99 下降 65%。" }, "2026-12-29T03:44:00.000Z"),
+        ],
+      },
+    },
+  });
+
+  const doneProj = r.projectTurns("t-multi", { cascadeId: ROOT });
+  assert.equal(doneProj.liveStream, null);
+  assert.equal(doneProj.settledMessages.length, 4); // user + hub-a:1 + hub-a:3 + hub-a:5
+  assert.equal(doneProj.settledMessages[3]?.text, "已完成两轮优化，P99 下降 65%。");
+  assert.equal(doneProj.settledMessages[3]?.toolCalls.length, 1);
+  assert.equal(doneProj.latestAssistantPreview, "已完成两轮优化，P99 下降 65%。");
+});
+
+test("mapStepToToolCall skips update_focus noise and preserves real generic tool name from metadata", () => {
+  const focusCard = mapStepToToolCall(10, {
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { id: "call-focus", name: "update_focus" } },
+    generic: { args: { focus: "Inspecting code" } },
+  });
+  assert.equal(focusCard, null);
+
+  const realGeneric = mapStepToToolCall(11, {
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { id: "call-task", name: "manage_task" } },
+    generic: { args: { description: "Check background gradle task" } },
+  });
+  assert.ok(realGeneric);
+  assert.equal(realGeneric!.toolName, "manage_task");
+  assert.equal(realGeneric!.argsSummary, "Check background gradle task");
+});
+
+test("getPendingInteractions ignores terminal steps and ask_question renders writeInResponse/skipped cleanly", () => {
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 2,
+        indices: [0, 1],
+        steps: [
+          {
+            type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+            status: "CORTEX_STEP_STATUS_DONE",
+            requestedInteraction: { askQuestion: { questions: [{ question: "stale?" }] } },
+            askQuestion: {
+              questions: [
+                {
+                  question: "选哪个方案？",
+                  options: [{ id: "1", text: "A" }, { id: "2", text: "B" }],
+                  selectedOptionIds: ["1"],
+                  writeInResponse: "顺便加单测",
+                },
+                {
+                  question: "要跳过吗？",
+                  options: [{ id: "1", text: "要" }],
+                  skipped: true,
+                },
+              ],
+            },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+            status: "CORTEX_STEP_STATUS_CLEARED",
+            requestedInteraction: { askQuestion: { questions: [{ question: "cleared?" }] } },
+          },
+        ],
+      },
+    },
+  });
+
+  assert.equal(r.getPendingInteractions().length, 0);
+  const tc = mapStepToToolCall(0, r.getSortedSteps()[0]!.step);
+  assert.ok(tc);
+  assert.equal(tc!.toolName, "ask_question");
+  assert.match(tc!.resultText ?? "", /A, 顺便加单测/);
+  assert.match(tc!.resultText ?? "", /（已跳过）/);
+});

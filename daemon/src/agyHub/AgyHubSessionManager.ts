@@ -18,6 +18,8 @@ import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
   AttachmentRef,
   LiveStreamState,
+  PendingUiFormField,
+  PendingUiFormOption,
   PendingUiRequest,
   SlashCommandDescriptor,
   ThreadMessage,
@@ -108,6 +110,7 @@ interface PendingInteractionMeta {
 }
 
 interface LocalQueueItem {
+  readonly messageId: string;
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
 }
@@ -624,7 +627,7 @@ export class AgyHubSessionManager {
     const isBusy = this.isCascadeBusy(sub);
     if (isBusy && input.mode === "follow_up") {
       const q = this.localQueues.get(threadId) ?? [];
-      q.push({ text: input.text, attachments });
+      q.push({ messageId: userMsg.id, text: input.text, attachments });
       this.localQueues.set(threadId, q);
       return { disposition: "queued", message: userMsg };
     }
@@ -634,7 +637,7 @@ export class AgyHubSessionManager {
       if (cpSettings.queuedMessageDeliveryStrategy !== "steer") {
         // Queue follow-up locally so turns never collide in hub; flushed when idle.
         const q = this.localQueues.get(threadId) ?? [];
-        q.push({ text: input.text, attachments });
+        q.push({ messageId: userMsg.id, text: input.text, attachments });
         this.localQueues.set(threadId, q);
         return { disposition: "queued", message: userMsg };
       }
@@ -1031,55 +1034,123 @@ export class AgyHubSessionManager {
       if (!meta) return false;
     }
 
-    // Handle multi-question wizard step-by-step.
+    // Handle askQuestion: supports both atomic multi-question/multi-select `form` JSON payloads
+    // (`{"q0": "1", "q1": ["2", "自定义"]}`) and single-question/legacy step-by-step string replies.
     if (meta.kind === "askQuestion" && !input.cancelled) {
-      const currentQ = meta.questions[meta.questionIndex];
-      if (!currentQ) return false;
-      const qOptions = Array.isArray(currentQ.options) ? (currentQ.options as unknown[]) : [];
-      const labelToId: Record<string, string> = {};
-      for (const opt of qOptions) {
-        const oo = asObj(opt);
-        if (!oo) continue;
-        const id = asStr(oo.id) ?? "";
-        const text = asStr(oo.text) ?? id;
-        if (id) labelToId[text] = id;
-      }
-
-      let selectedIds: string[] = [];
-      let writeIn: string | undefined;
-
-      if (input.value !== undefined) {
-        const wanted = input.value.trim();
-        const directId = labelToId[wanted];
-        if (directId) {
-          selectedIds = [directId];
-        } else {
-          // Try comma-separated labels for multi-select or free-text write-in.
-          const parts = wanted.split(",").map((s) => s.trim()).filter(Boolean);
-          const idsFromParts = parts.map((p) => labelToId[p]).filter((x): x is string => Boolean(x));
-          if (idsFromParts.length > 0) {
-            selectedIds = idsFromParts;
-          } else if (qOptions.length === 0) {
-            writeIn = input.value;
-          } else {
-            // Option id passed directly (e.g. "1") or free text
-            const idMatch = qOptions
-              .map((o) => asObj(o))
-              .find((o) => o && asStr(o.id) === wanted);
-            if (idMatch) selectedIds = [wanted];
-            else writeIn = input.value;
+      const resolveQuestionResponse = (
+        q: Record<string, unknown>,
+        rawAnswer: unknown,
+        confirmedFallback = false,
+      ): Record<string, unknown> => {
+        const qOptions = Array.isArray(q.options) ? (q.options as unknown[]) : [];
+        const labelToId: Record<string, string> = {};
+        const validIds = new Set<string>();
+        for (const opt of qOptions) {
+          const oo = asObj(opt);
+          if (!oo) continue;
+          const id = asStr(oo.id) ?? "";
+          const text = asStr(oo.text) ?? id;
+          if (id) {
+            validIds.add(id);
+            labelToId[text] = id;
           }
         }
-      } else if (input.confirmed === true) {
-        const firstId = Object.values(labelToId)[0];
-        if (firstId) selectedIds = [firstId];
+
+        const selectedIds: string[] = [];
+        const writeIns: string[] = [];
+        const pushUniqueId = (id: string) => {
+          if (!selectedIds.includes(id)) selectedIds.push(id);
+        };
+
+        const matchToken = (rawToken: string): boolean => {
+          const t = rawToken.trim();
+          if (!t) return false;
+          if (validIds.has(t)) {
+            pushUniqueId(t);
+            return true;
+          }
+          const byLabel = labelToId[t];
+          if (byLabel) {
+            pushUniqueId(byLabel);
+            return true;
+          }
+          return false;
+        };
+
+        if (Array.isArray(rawAnswer)) {
+          for (const item of rawAnswer) {
+            const str = typeof item === "string" ? item : String(item ?? "");
+            if (!str.trim()) continue;
+            if (!matchToken(str)) {
+              writeIns.push(str.trim());
+            }
+          }
+        } else if (typeof rawAnswer === "string") {
+          const wanted = rawAnswer.trim();
+          if (wanted) {
+            if (!matchToken(wanted)) {
+              // Try comma-separated labels/ids for multi-select or free-text write-in.
+              const parts = wanted.split(",").map((s) => s.trim()).filter(Boolean);
+              const matchedAll =
+                parts.length > 1 &&
+                parts.every((p) => validIds.has(p) || Boolean(labelToId[p]));
+              if (matchedAll) {
+                for (const p of parts) matchToken(p);
+              } else {
+                writeIns.push(rawAnswer);
+              }
+            }
+          }
+        } else if (confirmedFallback) {
+          const firstId = Object.values(labelToId)[0];
+          if (firstId) pushUniqueId(firstId);
+        }
+
+        const entry: Record<string, unknown> = {
+          selectedOptionIds: selectedIds,
+          skipped: selectedIds.length === 0 && writeIns.length === 0,
+        };
+        if (writeIns.length > 0) {
+          entry.writeInResponse = writeIns.join(", ");
+        }
+        return entry;
+      };
+
+      // Check for atomic `method: "form"` JSON object payload containing all questions (`q0`, `q1`, ...).
+      const trimmedVal = input.value?.trim() ?? "";
+      let parsedFormObj: Record<string, unknown> | null = null;
+      if (trimmedVal.startsWith("{") && trimmedVal.endsWith("}")) {
+        try {
+          const parsed = JSON.parse(trimmedVal);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const obj = parsed as Record<string, unknown>;
+            const hasQuestionKey = meta.questions.some((_, idx) => `q${idx}` in obj);
+            if (hasQuestionKey) parsedFormObj = obj;
+          }
+        } catch {
+          // Not JSON; fall back to plain string answer.
+        }
       }
 
-      const responseEntry: Record<string, unknown> = {
-        selectedOptionIds: selectedIds,
-        skipped: false,
-      };
-      if (writeIn !== undefined) responseEntry.writeInResponse = writeIn;
+      if (parsedFormObj) {
+        const responses = meta.questions.map((q, idx) =>
+          resolveQuestionResponse(q, parsedFormObj![`q${idx}`], false),
+        );
+        void this.sendInteractionResponse(
+          cascadeId,
+          meta.trajectoryId,
+          meta.stepIndex,
+          { askQuestion: { responses, cancelled: false } },
+          threadId,
+          requestId,
+        );
+        return true;
+      }
+
+      // Single-question or legacy step-by-step response path.
+      const currentQ = meta.questions[meta.questionIndex];
+      if (!currentQ) return false;
+      const responseEntry = resolveQuestionResponse(currentQ, input.value, input.confirmed === true);
       const newCollected = [...meta.collectedResponses, responseEntry];
 
       this.db.deletePendingRequest(requestId);
@@ -1279,6 +1350,53 @@ export class AgyHubSessionManager {
       };
     }
 
+    // Multi-question or multi-select ask_question: emit native `method: "form"` with all fields
+    // so Android renders client-side step navigation ("上一题/下一题"), checkboxes, and custom "其他" write-in
+    // without extra round-trips or stale requestId collisions.
+    const firstQ = meta.questions[0] ?? {};
+    const useFormWizard =
+      meta.questionIndex === 0 &&
+      (meta.questions.length > 1 || Boolean(firstQ.isMultiSelect));
+
+    if (useFormWizard) {
+      const fields: PendingUiFormField[] = meta.questions.map((rawQ, idx) => {
+        const qText = asStr(rawQ.question) ?? `问题 ${idx + 1}`;
+        const rawOpts = Array.isArray(rawQ.options) ? rawQ.options : [];
+        const options: PendingUiFormOption[] = [];
+        for (const o of rawOpts) {
+          const oo = asObj(o);
+          if (!oo) continue;
+          const label = asStr(oo.text) ?? asStr(oo.label) ?? asStr(oo.id);
+          if (!label) continue;
+          const value = asStr(oo.id) ?? label;
+          options.push({ value, label });
+        }
+        const isMulti = Boolean(rawQ.isMultiSelect);
+        return {
+          id: `q${idx}`,
+          label: qText,
+          description: asStr(rawQ.description),
+          kind: options.length === 0 ? "text" : isMulti ? "multi" : "single",
+          required: true,
+          options,
+          allowOther: true,
+        };
+      });
+      const firstLabel = fields[0]?.label ?? "请回答";
+      return {
+        id: meta.requestId,
+        threadId: meta.threadId,
+        method: "form",
+        title: "Antigravity 提问",
+        message: fields.length === 1 ? firstLabel : null,
+        options: [],
+        fields,
+        placeholder: null,
+        prefill: null,
+        createdAt: new Date().toISOString(),
+      };
+    }
+
     const q = meta.questions[meta.questionIndex] ?? {};
     const qText = asStr(q.question) ?? "请回答";
     const opts = Array.isArray(q.options) ? q.options : [];
@@ -1435,7 +1553,11 @@ export class AgyHubSessionManager {
 
     const cascadeId = source.agySessionId;
     const sub = this.getOrCreateSubscription(cascadeId, sourceThreadId);
-    await this.ensureHubReducerLoaded(sub, cascadeId);
+    try {
+      await this.ensureHubReducerLoaded(sub, cascadeId, true);
+    } catch (err) {
+      if (sub.reducer.totalSteps === 0) throw err;
+    }
     const sorted = sub.reducer.getSortedSteps();
     if (sorted.length === 0) return null;
 
@@ -1448,25 +1570,26 @@ export class AgyHubSessionManager {
       // fall back cleanly to cloned history + contextSeed for user-message truncation.
       if (target.role === "user") return null;
 
-      const targetStepIndex = target.hubStepIndex;
-      // Keep the full assistant turn up through the last step before the next user input.
-      let endIdx = targetStepIndex;
-      for (const { index, step } of sorted) {
-        if (index <= targetStepIndex) continue;
-        if (step.type === "CORTEX_STEP_TYPE_USER_INPUT") break;
-        endIdx = index;
-      }
-      forkAtStepIndex = endIdx;
-    } else {
-      // Proto3 defaults omitted forkAtStepIndex to 0 (which is always USER_INPUT and rejected by Hub).
-      // Explicitly pick the last non-USER_INPUT step index for full-conversation native fork.
-      for (let i = sorted.length - 1; i >= 0; i -= 1) {
-        const entry = sorted[i]!;
-        if (entry.step.type !== "CORTEX_STEP_TYPE_USER_INPUT") {
-          forkAtStepIndex = entry.index;
-          break;
+      // 多段 PLANNER_RESPONSE 已按段落拆分，截断时严格停在该段的 hubStepEndIndex，
+      // 避免向后扫到下一条 USER_INPUT 而误吞后续步骤段。
+      if (target.hubStepEndIndex != null && target.hubStepEndIndex >= target.hubStepIndex) {
+        forkAtStepIndex = target.hubStepEndIndex;
+      } else {
+        const targetStepIndex = target.hubStepIndex;
+        let endIdx = targetStepIndex;
+        for (const { index, step } of sorted) {
+          if (index <= targetStepIndex) continue;
+          if (step.type === "CORTEX_STEP_TYPE_USER_INPUT") break;
+          endIdx = index;
         }
+        forkAtStepIndex = endIdx;
       }
+    } else {
+      // 全量分叉时若末尾恰好是未回答的 USER_INPUT，直接回落到克隆历史 + contextSeed，
+      // 避免跳过末尾步导致用户最后一条提问静默丢失。
+      const lastEntry = sorted[sorted.length - 1]!;
+      if (lastEntry.step.type === "CORTEX_STEP_TYPE_USER_INPUT") return null;
+      forkAtStepIndex = lastEntry.index;
     }
     if (forkAtStepIndex === undefined) return null;
 
@@ -1489,15 +1612,29 @@ export class AgyHubSessionManager {
     sub.threadIds.add(threadId);
     await this.ensureHubReducerLoaded(sub, cascadeId);
     // If Hub forked into a new worktree (targetForkWorkspace=2), bind thread cwd/worktreePath from Hub metadata.
+    // Query GetAllCascadeTrajectories first, then fall back to GetConversationMetadata which reflects fresh forks sooner.
     try {
-      const all = await this.client.getAllCascadeTrajectories();
+      const extractWorkspaceFromMeta = (obj: Record<string, unknown> | null): { uri: string | null; branch: string | null } => {
+        if (!obj) return { uri: null, branch: null };
+        const wss = Array.isArray(obj.workspaces) ? obj.workspaces : [];
+        const ws0 = wss.length > 0 ? asObj(wss[0]) : null;
+        const uri =
+          (ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null) ??
+          asStr(obj.workspaceFolderAbsoluteUri) ??
+          asStr(obj.workspaceUri);
+        const branch = ws0 ? asStr(ws0.branchName) : null;
+        return { uri, branch };
+      };
+
+      const all = await this.client.getAllCascadeTrajectories().catch((): Record<string, unknown> => ({}));
       const summaries = asObj(all.trajectorySummaries);
-      const sumObj = summaries ? asObj(summaries[cascadeId]) : null;
-      const wss = Array.isArray(sumObj?.workspaces) ? sumObj.workspaces : [];
-      const ws0 = wss.length > 0 ? asObj(wss[0]) : null;
-      const uri = ws0 ? asStr(ws0.workspaceFolderAbsoluteUri) : null;
-      if (uri) {
-        const resolvedCwd = uri.startsWith("file://") ? decodeURIComponent(uri.slice(7)) : uri;
+      let wsInfo = extractWorkspaceFromMeta(summaries ? asObj(summaries[cascadeId]) : null);
+      if (!wsInfo.uri) {
+        const metaRes = await this.client.getConversationMetadata(cascadeId).catch((): Record<string, unknown> => ({}));
+        wsInfo = extractWorkspaceFromMeta(asObj(metaRes.metadata));
+      }
+      if (wsInfo.uri) {
+        const resolvedCwd = decodeWorkspaceUri(wsInfo.uri);
         const cur = this.db.getThreadSummary(threadId);
         if (
           cur &&
@@ -1505,16 +1642,15 @@ export class AgyHubSessionManager {
           fs.existsSync(resolvedCwd) &&
           path.resolve(resolvedCwd) !== path.resolve(cur.worktreePath || cur.cwd)
         ) {
-          const branch = asStr(ws0?.branchName) ?? cur.branch;
           this.db.updateThread(threadId, {
             cwd: resolvedCwd,
             worktreePath: resolvedCwd,
-            branch,
+            branch: wsInfo.branch ?? cur.branch,
           });
         }
       }
     } catch {
-      // Best-effort worktree binding; falls back to existing thread cwd.
+      // Best-effort worktree binding; forkThread verifies whether an isolated path was actually bound.
     }
     const proj = this.projectTurnsForThread(sub.reducer, threadId);
     const knownIds = new Set<string>();
@@ -1546,17 +1682,39 @@ export class AgyHubSessionManager {
     return count;
   }
 
-  private foreignMessageIdPredicate(threadId: string): (id: string) => boolean {
+  private foreignMessageIdPredicate(threadId: string, reducer?: HubTrajectoryReducer): (id: string) => boolean {
+    const summary = this.db.getThreadSummary(threadId);
+    const isForkedThread = Boolean(summary?.parentThreadId);
+    let scopedUserIdsByCmid: Map<string, string> | null = null;
+    if (isForkedThread && reducer) {
+      scopedUserIdsByCmid = new Map<string, string>();
+      const prefix = `${threadId}:hub-u:`;
+      for (const { index, step } of reducer.getSortedSteps()) {
+        if (asStr(step.type) !== "CORTEX_STEP_TYPE_USER_INPUT") continue;
+        const ui = asObj(step.userInput);
+        const cmid = ui ? asStr(ui.clientMessageId) : null;
+        if (cmid) scopedUserIdsByCmid.set(cmid, `${prefix}${index}`);
+      }
+    }
     return (id: string) => {
       const owner = this.db.getMessageThreadId(id);
-      return owner !== null && owner !== threadId;
+      if (owner !== null && owner !== threadId) return true;
+      // 分叉会话即使源会话日后被删/清空/压缩，只要 DB 里已存在 scoped `${threadId}:hub-u:<idx>`，
+      // 就继续把该继承 clientMessageId 视作外部 ID，防止同一条用户消息重复插入。
+      if (owner === null && scopedUserIdsByCmid) {
+        const scopedId = scopedUserIdsByCmid.get(id);
+        if (scopedId && this.db.getMessageThreadId(scopedId) === threadId) {
+          return true;
+        }
+      }
+      return false;
     };
   }
 
   private projectTurnsForThread(reducer: HubTrajectoryReducer, threadId: string, cascadeId?: string) {
     const resolvedCascadeId = cascadeId ?? this.db.getThreadSummary(threadId)?.agySessionId ?? undefined;
     return reducer.projectTurns(threadId, {
-      isForeignMessageId: this.foreignMessageIdPredicate(threadId),
+      isForeignMessageId: this.foreignMessageIdPredicate(threadId, reducer),
       cascadeId: resolvedCascadeId,
     });
   }
@@ -2292,6 +2450,32 @@ export class AgyHubSessionManager {
         }
       }
       if (isInitialLoad) {
+        // 仅在加载了连续步窗口时清理窗口内已过期的旧 `:hub-a:<idx>` 投影行（避免稀疏增量补丁误删中间步），
+        // 绝不误删窗口之前的历史消息或本地 system / user 消息。
+        const loadedSteps = sub.reducer.getSortedSteps();
+        if (loadedSteps.length > 0) {
+          const minLoadedIdx = loadedSteps[0]!.index;
+          const maxLoadedIdx = loadedSteps[loadedSteps.length - 1]!.index;
+          const isContiguousWindow = loadedSteps.length === maxLoadedIdx - minLoadedIdx + 1;
+          if (isContiguousWindow) {
+            const validInitialIds = new Set<string>([
+              ...proj.settledMessages.map((d) => d.id),
+              ...(proj.activeAssistantId ? [proj.activeAssistantId] : []),
+            ]);
+            const hubAssistantPrefix = `${threadId}:hub-a:`;
+            for (const existingId of [...knownIds]) {
+              if (!existingId.startsWith(hubAssistantPrefix) || validInitialIds.has(existingId)) continue;
+              const rawIdx = existingId.slice(hubAssistantPrefix.length);
+              if (!/^\d+$/.test(rawIdx)) continue;
+              const stepIdx = Number(rawIdx);
+              if (stepIdx >= minLoadedIdx && stepIdx <= maxLoadedIdx) {
+                this.db.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, existingId);
+                knownIds.delete(existingId);
+                fpMap.delete(existingId);
+              }
+            }
+          }
+        }
         for (const draft of proj.settledMessages) {
           const msg = this.draftToThreadMessageWithArtifacts(threadId, draft, workspaceCwd);
           this.db.appendMessage(msg);
@@ -2325,7 +2509,7 @@ export class AgyHubSessionManager {
               const p = formatArtifactPreview(msg.text);
               if (p) latestPreview = p;
             }
-            if (draft.id === prevLiveId && proj.liveStream === null && !needsFullReset) {
+            if (draft.id === prevLiveId && committedTailMessage === null && !needsFullReset) {
               committedTailMessage = msg;
             } else {
               needsFullReset = true;
@@ -2394,15 +2578,39 @@ export class AgyHubSessionManager {
 
   private syncPendingInteractions(sub: SubscriptionState, threadId: string, permissionPolicy: "follow" | "auto" | "ask"): void {
     const pendingInteractions = sub.reducer.getPendingInteractions();
-    const activeRequestIds = new Set<string>();
+    const activeRequestIds = new Set<string>(
+      pendingInteractions.map((p) => `hub-req-${threadId}-${p.index}`),
+    );
     const existingDbRequests = this.db.listPendingRequests(threadId).filter((r) => r.id.startsWith("hub-req-"));
-    const existingById = new Map(existingDbRequests.map((r) => [r.id, r]));
+
+    // Clean up resolved/cancelled interactions first (including ones answered from desktop/Web CLI),
+    // so stale cards never stay stuck on mobile or block newer interactions from surfacing.
+    let cleanedAny = false;
+    for (const r of existingDbRequests) {
+      if (!activeRequestIds.has(r.id)) {
+        this.db.deletePendingRequest(r.id);
+        this.interactionMeta.delete(r.id);
+        sub.notifiedRequestIds.delete(r.id);
+        cleanedAny = true;
+      }
+    }
+    for (const [reqId, meta] of [...this.interactionMeta.entries()]) {
+      if (meta.threadId === threadId && !activeRequestIds.has(reqId)) {
+        this.interactionMeta.delete(reqId);
+      }
+    }
+
+    const survivingById = new Map(
+      this.db
+        .listPendingRequests(threadId)
+        .filter((r) => r.id.startsWith("hub-req-"))
+        .map((r) => [r.id, r]),
+    );
 
     let createdNewRequest = false;
 
     for (const p of pendingInteractions) {
       const requestId = `hub-req-${threadId}-${p.index}`;
-      activeRequestIds.add(requestId);
       const meta =
         this.interactionMeta.get(requestId) ??
         this.buildMetaForInteraction(threadId, sub.cascadeId, p.index, sub.reducer.trajectoryId, p.interaction, requestId);
@@ -2422,21 +2630,11 @@ export class AgyHubSessionManager {
         continue;
       }
 
-      if (!existingById.has(requestId) && !this.db.getLatestPendingRequest(threadId)) {
+      if (!survivingById.has(requestId) && !this.db.getLatestPendingRequest(threadId)) {
         const req = this.buildPendingRequestFromMeta(meta);
         this.db.savePendingRequest(req);
         this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: req } });
         createdNewRequest = true;
-      }
-    }
-
-    let cleanedAny = false;
-    for (const r of existingDbRequests) {
-      if (!activeRequestIds.has(r.id) && !this.interactionMeta.has(r.id)) {
-        this.db.deletePendingRequest(r.id);
-        this.interactionMeta.delete(r.id);
-        sub.notifiedRequestIds.delete(r.id);
-        cleanedAny = true;
       }
     }
 
@@ -2595,11 +2793,8 @@ export class AgyHubSessionManager {
     if (q.length === 0) this.localQueues.delete(threadId);
     else this.localQueues.set(threadId, q);
 
-    // Local queue items were already appended to DB on initial sendMessage.
-    // Find their most recent user message id to reuse as clientMessageId so dedup works.
-    const msgs = this.db.listMessagesTail(threadId, 20);
-    const match = [...msgs].reverse().find((m) => m.role === "user" && m.text === (next.text.trim() || "[附件]"));
-    const cmid = match?.id ?? crypto.randomUUID();
+    // Reuse the exact userMsg.id captured at enqueue time as clientMessageId so dedup never collides.
+    const cmid = next.messageId || crypto.randomUUID();
     void this.dispatchToHub(sub, threadId, next.text, next.attachments, cmid).catch((err) => {
       console.warn(`[AgyHubSessionManager] queued dispatch failed:`, err instanceof Error ? err.message : err);
     });
@@ -3425,8 +3620,8 @@ export class AgyHubSessionManager {
     return summary as ThreadSummary & { agySessionId: string };
   }
 
-  private async ensureHubReducerLoaded(sub: SubscriptionState, cascadeId: string): Promise<void> {
-    if (sub.reducer.totalSteps > 0) return;
+  private async ensureHubReducerLoaded(sub: SubscriptionState, cascadeId: string, forceRefresh = false): Promise<void> {
+    if (!forceRefresh && sub.reducer.totalSteps > 0) return;
     const full = await this.client.getCascadeTrajectory(cascadeId);
     const tr = asObj(full.trajectory) ?? full;
     sub.reducer.loadTrajectory({ ...(tr as Record<string, unknown>), status: asStr((tr as Record<string, unknown>).status) ?? "CASCADE_RUN_STATUS_IDLE" });
@@ -3549,8 +3744,8 @@ export class AgyHubSessionManager {
   } {
     const traj = asObj(rawTrajectory.trajectory) ?? rawTrajectory;
     const rawStatus = (asStr(rawTrajectory.status) ?? asStr(traj.status) ?? "").toUpperCase();
-    const status: "running" | "idle" | "error" =
-      rawStatus.includes("RUNNING")
+    let status: "running" | "idle" | "error" =
+      rawStatus.includes("RUNNING") || rawStatus.includes("BUSY")
         ? "running"
         : rawStatus.includes("ERROR") || rawStatus.includes("FAIL")
           ? "error"
@@ -3569,6 +3764,7 @@ export class AgyHubSessionManager {
       if (!st) continue;
       const meta = asObj(st.metadata);
       const createdAt = asStr(meta?.createdAt);
+      const stepStatus = (asStr(st.status) ?? "").toUpperCase();
       const userInput = asObj(st.userInput);
       if (userInput) {
         const items = Array.isArray(userInput.items) ? userInput.items : [];
@@ -3583,16 +3779,38 @@ export class AgyHubSessionManager {
         }
         continue;
       }
-      const planner = asObj(st.plannerResponse);
-      if (planner) {
-        const text = asStr(planner.modifiedResponse) ?? asStr(planner.response) ?? "";
-        const thinking = asStr(planner.thinking);
-        if (text.trim() || thinking) {
+      const errorObj = asObj(st.errorMessage) ?? asObj(st.error);
+      if (errorObj || stepStatus.includes("ERROR") || stepStatus.includes("FAIL")) {
+        const errText =
+          asStr(errorObj?.userErrorMessage) ??
+          asStr(errorObj?.shortError) ??
+          asStr(errorObj?.message) ??
+          asStr(st.error) ??
+          "";
+        if (errText.trim()) {
           messages.push({
             id: `sq-a-${i}`,
             role: "assistant",
-            text: text.trim(),
-            thinking,
+            text: errText.trim(),
+            thinking: null,
+            createdAt,
+          });
+        }
+        status = "error";
+        continue;
+      }
+      const planner = asObj(st.plannerResponse);
+      if (planner) {
+        const text = (asStr(planner.modifiedResponse) ?? asStr(planner.response) ?? "").trim();
+        const thinking = (asStr(planner.thinking) ?? asStr(planner.thought) ?? null);
+        const stepTerminal =
+          stepStatus.includes("DONE") || stepStatus.includes("COMPLETE") || stepStatus.includes("CANCEL");
+        if (text || (thinking && thinking.trim()) || !stepTerminal) {
+          messages.push({
+            id: `sq-a-${i}`,
+            role: "assistant",
+            text,
+            thinking: thinking && thinking.trim() ? thinking.trim() : null,
             createdAt,
           });
         }
@@ -3625,31 +3843,64 @@ export class AgyHubSessionManager {
     if (!(await this.client.checkHealth().catch(() => false))) {
       return { hubConnected: false, items: [] };
     }
+    const localRows = this.db.listHubSideQuestions(threadId);
+    const localById = new Map(localRows.map((r) => [r.sideId, r]));
+
     const all = await this.client.getAllCascadeTrajectories().catch((): Record<string, unknown> => ({}));
     const summariesMap = asObj(all.trajectorySummaries) ?? {};
     const parentMeta = asObj(summariesMap[summary.agySessionId]);
     const ann = asObj(parentMeta?.annotations);
     const rawIds = Array.isArray(ann?.sideQuestionCascadeIds) ? ann.sideQuestionCascadeIds : [];
     const titlesMap = asObj(ann?.sideQuestionTitles) ?? {};
-    const ids = rawIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    const remoteIds = rawIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+
+    // Merge local SQLite records (source of truth when Hub omits custom annotations) with Hub annotations.
+    const mergedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const row of localRows) {
+      if (!seen.has(row.sideId)) {
+        seen.add(row.sideId);
+        mergedIds.push(row.sideId);
+      }
+    }
+    for (const remoteId of remoteIds) {
+      if (!seen.has(remoteId)) {
+        seen.add(remoteId);
+        mergedIds.push(remoteId);
+        this.db.ignoreHubCascade(remoteId, "side_question", threadId);
+        this.db.upsertHubSideQuestion({
+          sideId: remoteId,
+          threadId,
+          parentCascadeId: summary.agySessionId,
+          title: asStr(titlesMap[remoteId]) ?? "侧聊",
+        });
+      }
+    }
 
     const items = await Promise.all(
-      ids.map(async (sideId) => {
+      mergedIds.map(async (sideId) => {
+        let fetchFailed = false;
         const raw = await this.client
           .getCascadeTrajectory(sideId)
-          .catch((): Record<string, unknown> => ({}));
+          .catch((): Record<string, unknown> => {
+            fetchFailed = true;
+            return {};
+          });
         const parsed = this.extractSideQuestionTurns(raw);
         const title =
           asStr(titlesMap[sideId]) ??
+          localById.get(sideId)?.title ??
           parsed.messages.find((m) => m.role === "user")?.text.slice(0, 48) ??
-          "侧边追问";
+          "侧聊";
         const lastAssistant = [...parsed.messages].reverse().find((m) => m.role === "assistant");
         return {
           sideId,
           title,
-          status: parsed.status,
+          status: fetchFailed && parsed.messages.length === 0 ? ("error" as const) : parsed.status,
           messageCount: parsed.messages.length,
-          lastAssistantPreview: lastAssistant?.text.slice(0, 140) ?? "",
+          lastAssistantPreview:
+            lastAssistant?.text.slice(0, 140) ??
+            (fetchFailed ? "无法读取该侧聊记录" : ""),
           messages: parsed.messages,
         };
       }),
@@ -3683,26 +3934,47 @@ export class AgyHubSessionManager {
     const cwd = summary.worktreePath ?? summary.cwd;
     const workspaceUri = pathToFileURL(cwd).href;
 
-    await this.client.startCascade({
-      cascadeId: sideId,
-      source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
-      workspaceUris: [workspaceUri],
-      baseTrajectoryIdentifier: { cascadeId: summary.agySessionId },
+    // 先登记到忽略表与本地关联表：确保 Hub summaries 流绝不会把侧聊晋升为左侧边栏主会话，
+    // 且即便 Hub 不持久化自定义 annotations，侧聊记录在重开弹窗/重启后仍可找回。
+    this.db.ignoreHubCascade(sideId, "side_question", threadId);
+    this.db.upsertHubSideQuestion({
+      sideId,
+      threadId,
+      parentCascadeId: summary.agySessionId,
+      title,
     });
 
-    await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
+    try {
+      await this.client.startCascade({
+        cascadeId: sideId,
+        source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+        workspaceUris: [workspaceUri],
+        baseTrajectoryIdentifier: { cascadeId: summary.agySessionId },
+      });
 
-    await this.client
-      .updateConversationAnnotations({
-        cascadeId: summary.agySessionId,
-        cascadeIds: [summary.agySessionId],
-        annotations: {
-          addSideQuestionCascadeId: sideId,
-          sideQuestionTitles: { [sideId]: title },
-        },
-        mergeAnnotations: true,
-      })
-      .catch(() => {});
+      await this.client
+        .updateConversationAnnotations({
+          cascadeId: summary.agySessionId,
+          cascadeIds: [summary.agySessionId],
+          annotations: {
+            addSideQuestionCascadeId: sideId,
+            sideQuestionTitles: { [sideId]: title },
+          },
+          mergeAnnotations: true,
+        })
+        .catch((err) => {
+          console.warn(
+            `[AgyHubSessionManager] 侧聊 annotations 同步失败（已保留本地关联）side=${sideId.slice(0, 8)}:`,
+            err instanceof Error ? err.message : err,
+          );
+        });
+
+      await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
+    } catch (err) {
+      this.db.deleteHubSideQuestion(threadId, sideId);
+      await this.client.deleteCascadeTrajectory(sideId).catch(() => undefined);
+      throw err;
+    }
 
     return {
       sideId,
@@ -3767,7 +4039,23 @@ export class AgyHubSessionManager {
     await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
     const raw = await this.client.getCascadeTrajectory(sideId).catch((): Record<string, unknown> => ({}));
     const parsed = this.extractSideQuestionTurns(raw);
-    return { sideId, status: "running", messages: parsed.messages };
+    const hasRecentMatchingUser = parsed.messages
+      .slice(-2)
+      .some((m) => m.role === "user" && m.text === trimmed);
+    // Hub 轨迹落盘可能有短暂延迟；若刚发出的追问尚未出现在返回结果中，乐观补齐避免 UI 闪消。
+    const messages = hasRecentMatchingUser
+      ? parsed.messages
+      : [
+          ...parsed.messages,
+          {
+            id: `sq-u-pending-${Date.now()}`,
+            role: "user" as const,
+            text: trimmed,
+            thinking: null,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+    return { sideId, status: "running", messages };
   }
 
   async getHubSideQuestionDetail(
@@ -3792,6 +4080,8 @@ export class AgyHubSessionManager {
 
   async deleteHubSideQuestion(threadId: string, sideId: string): Promise<{ readonly ok: true }> {
     const summary = this.requireHubSummary(threadId);
+    this.db.deleteHubSideQuestion(threadId, sideId);
+    this.db.ignoreHubCascade(sideId, "side_question", threadId);
     await this.client
       .updateConversationAnnotations({
         cascadeId: summary.agySessionId,
@@ -3799,8 +4089,18 @@ export class AgyHubSessionManager {
         annotations: { removeSideQuestionCascadeId: sideId },
         mergeAnnotations: true,
       })
-      .catch(() => {});
-    await this.client.deleteCascadeTrajectory(sideId).catch(() => {});
+      .catch((err) => {
+        console.warn(
+          `[AgyHubSessionManager] 删除侧聊 annotation 失败 side=${sideId.slice(0, 8)}:`,
+          err instanceof Error ? err.message : err,
+        );
+      });
+    await this.client.deleteCascadeTrajectory(sideId).catch((err) => {
+      console.warn(
+        `[AgyHubSessionManager] 删除侧聊轨迹失败 side=${sideId.slice(0, 8)}:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
     return { ok: true };
   }
 
@@ -3824,17 +4124,49 @@ export class AgyHubSessionManager {
       return { hubConnected: Boolean(summary?.agySessionId), chapters: [] };
     }
 
-    // Build natural turn ranges for Hub `GetChapterTitles`
-    const ranges = userMsgs.map((entry, i) => {
+    // Map user messages to real Hub trajectory step ranges when available (fallback to DB indices).
+    let hubTitles: string[] = [];
+    let hubConnected = false;
+    let ranges = userMsgs.map((entry, i) => {
       const nextIdx = i + 1 < userMsgs.length ? userMsgs[i + 1]!.idx : messages.length;
       return { startStepIndex: entry.idx, endStepIndex: Math.max(entry.idx + 1, nextIdx) };
     });
 
-    let hubTitles: string[] = [];
-    let hubConnected = false;
     if (summary?.agySessionId && this.isHubChannelId(summary.channelId)) {
       hubConnected = await this.client.checkHealth().catch(() => false);
       if (hubConnected) {
+        const sub = this.getOrCreateSubscription(summary.agySessionId, threadId);
+        await this.ensureHubReducerLoaded(sub, summary.agySessionId).catch(() => undefined);
+        const proj = this.projectTurnsForThread(sub.reducer, threadId, summary.agySessionId);
+        const stepByMsgId = new Map<string, number>();
+        for (const d of proj.settledMessages) {
+          if (d.role === "user" && d.hubStepIndex !== undefined) {
+            stepByMsgId.set(d.id, d.hubStepIndex);
+          }
+        }
+        const totalHubSteps = Math.max(sub.reducer.totalSteps, 1);
+        const hubStarts = userMsgs.map((entry) => {
+          const fromProj = stepByMsgId.get(entry.m.id);
+          if (fromProj !== undefined) return fromProj;
+          const m = /:hub-u:(\d+)$/.exec(entry.m.id);
+          return m ? Number(m[1]) : null;
+        });
+        if (hubStarts.some((s) => s !== null)) {
+          ranges = hubStarts.map((start, i) => {
+            const safeStart = start ?? (i > 0 ? (hubStarts[i - 1] ?? 0) + 1 : 0);
+            let nextStart = totalHubSteps;
+            for (let j = i + 1; j < hubStarts.length; j += 1) {
+              if (hubStarts[j] !== null) {
+                nextStart = hubStarts[j]!;
+                break;
+              }
+            }
+            return {
+              startStepIndex: safeStart,
+              endStepIndex: Math.max(safeStart + 1, nextStart),
+            };
+          });
+        }
         const res = await this.client
           .getChapterTitles({ cascadeId: summary.agySessionId, ranges })
           .catch((): Record<string, unknown> => ({}));
@@ -3889,12 +4221,24 @@ export class AgyHubSessionManager {
       : Array.isArray(raw.artifactSnapshots)
         ? raw.artifactSnapshots
         : [];
-    const snapshots = list
+    const fallbackCached =
+      list.length === 0 ? (this.subscriptions.get(summary.agySessionId)?.reducer.artifactSnapshots ?? []) : [];
+    const sourceList: readonly unknown[] = list.length > 0 ? list : fallbackCached;
+    const snapshots = sourceList
       .map((entry, idx) => {
         const o = asObj(entry);
         if (!o) return null;
-        const uri = asStr(o.uri) ?? asStr(o.fileUri) ?? asStr(o.path) ?? "";
-        const name = asStr(o.name) ?? asStr(o.title) ?? (uri ? uri.split("/").pop() ?? uri : `快照 #${idx + 1}`);
+        const uri =
+          asStr(o.artifactAbsoluteUri) ??
+          asStr(o.uri) ??
+          asStr(o.fileUri) ??
+          asStr(o.path) ??
+          "";
+        const name =
+          asStr(o.artifactName) ??
+          asStr(o.name) ??
+          asStr(o.title) ??
+          (uri ? uri.split("/").pop() ?? uri : `快照 #${idx + 1}`);
         const stepIdx = typeof o.stepIndex === "number" ? o.stepIndex : null;
         const content = asStr(o.content) ?? asStr(o.text);
         return {
@@ -3902,7 +4246,7 @@ export class AgyHubSessionManager {
           uri,
           name,
           stepIndex: stepIdx,
-          updatedAt: asStr(o.updatedAt) ?? asStr(o.timestamp),
+          updatedAt: asStr(o.lastEdited) ?? asStr(o.updatedAt) ?? asStr(o.timestamp),
           contentPreview: content ? content.slice(0, 600) : null,
         };
       })

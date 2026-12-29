@@ -3279,6 +3279,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (existing?.agySessionId) {
       ctx.db.ignoreHubCascade(existing.agySessionId, "deleted", existing.id);
     }
+    for (const sq of ctx.db.listHubSideQuestions(id)) {
+      ctx.db.ignoreHubCascade(sq.sideId, "side_question", id);
+    }
     ctx.db.deleteThread(id);
     ctx.sseHub.clearThread(id);
 

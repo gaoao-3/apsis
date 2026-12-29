@@ -101,3 +101,37 @@ test("Hub Todo: last update_steps wins, skipped/failed annotations, args fallbac
   // No update_steps at all -> null
   assert.equal(projectHubTodosFromSteps([{ index: 0, step: { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" } }]), null);
 });
+
+test("CORTEX_STEP_STATUS_CLEARED maps update_steps tool card to completed instead of stuck running", () => {
+  const r = new HubTrajectoryReducer();
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 2,
+        indices: [0, 1],
+        steps: [
+          {
+            type: "CORTEX_STEP_TYPE_GENERIC",
+            status: "CORTEX_STEP_STATUS_CLEARED",
+            metadata: { toolCall: { id: "tc-cleared-steps", name: "update_steps" } },
+            generic: { result: { stepRenderInfo: { markdown: "- [x] Step A\n- [>] Step B\n" } } },
+          },
+          {
+            type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+            status: "CORTEX_STEP_STATUS_CLEARED",
+            runCommand: { commandLine: "echo hi", exitCode: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const proj = r.projectTurns("t-cleared");
+  const tools = proj.settledMessages[0]?.toolCalls ?? [];
+  assert.equal(tools.length, 2);
+  assert.equal(tools[0]?.toolName, "update_steps");
+  assert.equal(tools[0]?.status, "completed");
+  assert.equal(tools[1]?.toolName, "run_command");
+  assert.equal(tools[1]?.status, "completed");
+});

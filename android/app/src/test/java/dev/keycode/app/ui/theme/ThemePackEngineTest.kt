@@ -1076,11 +1076,26 @@ class ThemePackEngineTest {
         assertEquals("Y2K_ACRYLIC", roundTripped.materialStyle)
         assertEquals("Y2K_WINDOW", roundTripped.composer.style)
 
-        // Unspecified theme falls back cleanly to LIQUID_GLASS + DEFAULT capsule composer
+        // Unspecified theme falls back cleanly to ColorOS 17 LUMINOUS_GLASS + DEFAULT capsule composer
         val defaultManifest = parseThemePackManifestJson("""{"id":"plain","name":"Plain"}""", fallbackId = "plain")
         val defaultState = ActiveThemePackState(pack = ResolvedThemePack(manifest = defaultManifest, isBuiltIn = false), overrides = ThemePackOverrides())
-        assertEquals(dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS, defaultState.effectiveMaterialStyle)
+        assertEquals(dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS, defaultState.effectiveMaterialStyle)
         assertEquals(ThemePackComposerStyle.DEFAULT, defaultState.effectiveComposerStyle)
+
+        // Legacy LIQUID_GLASS manifests map seamlessly to LUMINOUS_GLASS without breaking deserialization
+        val legacyLiquidManifest = parseThemePackManifestJson(
+            """{"id":"legacy-liquid","name":"Legacy Liquid","materialStyle":"LIQUID_GLASS"}""",
+            fallbackId = "legacy-liquid",
+        )
+        val legacyLiquidState = ActiveThemePackState(
+            pack = ResolvedThemePack(manifest = legacyLiquidManifest, isBuiltIn = false),
+            overrides = ThemePackOverrides(),
+        )
+        assertEquals(dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS, legacyLiquidState.effectiveMaterialStyle)
+        assertEquals(
+            dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS,
+            dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull("GLASS_LIGHT"),
+        )
     }
 
     @Test

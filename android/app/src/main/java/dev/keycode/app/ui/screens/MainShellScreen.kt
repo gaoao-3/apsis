@@ -238,6 +238,7 @@ import dev.keycode.app.ui.components.liquidGlassComposer
 import dev.keycode.app.ui.components.liquidGlassDrawer
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.liquidGlassPopover
+import dev.keycode.app.ui.components.luminousAmbientCanvas
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.rounded.Schedule
@@ -760,18 +761,7 @@ fun MainShellScreen(
                                     dotColor = palette.mutedText.copy(alpha = if (shellDark) 0.14f else 0.12f),
                                 )
                                 shellSameWallpaper -> Modifier
-                                else -> Modifier
-                                    .background(palette.canvas)
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = listOf(
-                                                palette.accent.copy(alpha = if (shellDark) 0.12f else 0.07f),
-                                                Color.Transparent,
-                                            ),
-                                            center = Offset(260f, 80f),
-                                            radius = 980f,
-                                        ),
-                                    )
+                                else -> Modifier.luminousAmbientCanvas(palette = palette, dark = shellDark)
                             },
                         ),
                 ) {
@@ -4266,18 +4256,7 @@ private fun GeminiWelcomeCanvas(
                 when {
                     useSharedShellBackdrop -> Modifier
                     hasHomePackWallpaper -> Modifier.background(palette.canvas)
-                    else -> Modifier
-                        .background(palette.canvas)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    palette.accent.copy(alpha = if (dark) 0.13f else 0.08f),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(240f, 0f),
-                                radius = 960f,
-                            ),
-                        )
+                    else -> Modifier.luminousAmbientCanvas(palette = palette, dark = dark)
                 },
             ),
     ) {
@@ -4499,6 +4478,29 @@ private fun GeminiWelcomeCanvas(
                     onLaunchPrompt = { launchWithPrompt(it) },
                     unseenCompletedThreadIds = state.unseenCompletedThreadIds,
                     unsentDraftThreadIds = state.unsentDraftThreadIds,
+                    activeThemeLabel = remember(
+                        dark,
+                        state.preferences.darkThemePresetId,
+                        state.preferences.lightThemePresetId,
+                        state.preferences.dynamicColors,
+                    ) {
+                        val presetId = if (dark) {
+                            state.preferences.darkThemePresetId
+                        } else {
+                            state.preferences.lightThemePresetId
+                        }
+                        if (state.preferences.dynamicColors && presetId.isBlank()) {
+                            "动态取色"
+                        } else {
+                            val preset = dev.keycode.app.ui.theme.findMinimalThemePreset(presetId, dark)
+                            when (preset.id) {
+                                dev.keycode.app.ui.theme.DEFAULT_DARK_PRESET_ID,
+                                dev.keycode.app.ui.theme.DEFAULT_LIGHT_PRESET_ID,
+                                -> "默认主题"
+                                else -> preset.name
+                            }
+                        }
+                    },
                 )
             }
         }

@@ -34,14 +34,14 @@ data class ConnectionCredentials(
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
 /**
- * 面板玻璃与亚克力材质风格（由主题包 manifest `materialStyle` 绑定，未声明或无主题包时默认 `LIQUID_GLASS`）：
- * - LIQUID_GLASS：Android 13+ 实时光学凸透镜折射 + 色散 + 方向性高光棱（极高通透度）
+ * 面板玻璃与亚克力材质风格（由主题包 manifest `materialStyle` 绑定，未声明或无主题包时默认 `LUMINOUS_GLASS`）：
+ * - LUMINOUS_GLASS：ColorOS 17 柔雾磨砂与漫反射凝光微棱（零凸透镜畸变、高可读性光场玻璃）
  * - Y2K_WINDOW：Y2K 双层硬质亚克力边线（外白硬框 + 内缩主题细线）+ 轻柔磨砂，清透零壁纸畸变
- * - FROSTED_BLUR：顺滑雾化背景毛玻璃（无边缘折射，沉静护眼）
+ * - FROSTED_BLUR：顺滑雾化背景毛玻璃（沉静护眼阅读）
  * - TRANSLUCENT：零模糊轻透半透明材质（最低 GPU 开销）
  */
 enum class GlassMaterialMode(val key: String, val label: String, val subtitle: String) {
-    LIQUID_GLASS("LIQUID_GLASS", "液态玻璃", "Android 13+ 实时光学透镜折射 + 方向性流光高光棱"),
+    LUMINOUS_GLASS("LUMINOUS_GLASS", "光场玻璃", "ColorOS 17 柔雾磨砂与漫反射凝光微棱，零透镜畸变"),
     Y2K_WINDOW("Y2K_ACRYLIC", "Y2K 亚克力", "双层硬质亚克力边线 + 轻柔磨砂，清透零壁纸畸变"),
     FROSTED_BLUR("FROSTED_BLUR", "背景模糊", "顺滑雾化毛玻璃，沉静护眼阅读"),
     TRANSLUCENT("TRANSLUCENT", "半透明", "零模糊轻透材质，极致省电与 120Hz"),
@@ -53,7 +53,8 @@ enum class GlassMaterialMode(val key: String, val label: String, val subtitle: S
             if (clean.isEmpty()) return null
             return when (clean) {
                 "Y2K_ACRYLIC", "Y2K_WINDOW", "Y2K", "CANDY_ACRYLIC", "ACRYLIC_FRAME" -> Y2K_WINDOW
-                "LIQUID_GLASS", "GLASS_LIGHT", "LIQUID", "GLASS" -> LIQUID_GLASS
+                "LUMINOUS_GLASS", "COLOROS_GLASS", "OPTICAL_FROST",
+                "LIQUID_GLASS", "GLASS_LIGHT", "LIQUID", "GLASS" -> LUMINOUS_GLASS
                 "FROSTED_BLUR", "FROST_GLASS", "FROSTED", "BLUR", "WASHI_FROST" -> FROSTED_BLUR
                 "TRANSLUCENT", "FLAT", "MINIMAL" -> TRANSLUCENT
                 else -> entries.firstOrNull { it.name == clean || it.key == clean }

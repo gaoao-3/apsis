@@ -358,7 +358,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val effectiveGlassMaterial = activeThemePack?.effectiveMaterialStyle
-                ?: dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+                ?: dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS
             val effectiveComposerStyle = activeThemePack?.effectiveComposerStyle
                 ?: dev.keycode.app.ui.theme.ThemePackComposerStyle.DEFAULT
 

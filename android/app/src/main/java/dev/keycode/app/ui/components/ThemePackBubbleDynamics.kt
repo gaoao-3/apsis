@@ -303,7 +303,7 @@ fun Modifier.livingUserBubble(
                     cap = StrokeCap.Round,
                 )
             } else {
-                // 3. 克制 0.85dp 融合折射边（按尺寸静态缓存画刷，零动态重建）
+                // 3. 克制 0.85dp 顶向漫反射凝光边（按尺寸静态缓存画刷，零动态重建）
                 val rimBrush = if (drawCache.cachedRimBrush != null &&
                     drawCache.lastRimWidth == w &&
                     drawCache.lastRimHeight == h
@@ -313,24 +313,24 @@ fun Modifier.livingUserBubble(
                     val isOrbit = bubbleStyle == ThemePackBubbleStyle.ORBIT_PRISM
                     val isWashi = bubbleStyle == ThemePackBubbleStyle.WASHI_FOLIO
                     val topSpec = when {
-                        isOrbit -> if (isDark) 0.38f else 0.64f
-                        isWashi -> if (isDark) 0.30f else 0.50f
-                        else -> if (isDark) 0.24f else 0.44f
+                        isOrbit -> if (isDark) 0.34f else 0.62f
+                        isWashi -> if (isDark) 0.28f else 0.50f
+                        else -> if (isDark) 0.18f else 0.54f
                     }
                     val midTint = when {
-                        isOrbit && isDark -> accentColor.copy(alpha = 0.52f)
-                        isWashi && !isDark -> goldAccent.copy(alpha = 0.55f)
-                        isWashi && isDark -> secondaryAccent.copy(alpha = 0.44f)
-                        else -> accentColor.copy(alpha = if (isDark) 0.26f else 0.22f)
+                        isOrbit && isDark -> accentColor.copy(alpha = 0.48f)
+                        isWashi && !isDark -> goldAccent.copy(alpha = 0.52f)
+                        isWashi && isDark -> secondaryAccent.copy(alpha = 0.42f)
+                        else -> accentColor.copy(alpha = if (isDark) 0.18f else 0.15f)
                     }
-                    Brush.linearGradient(
+                    Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to Color.White.copy(alpha = topSpec),
-                            0.42f to midTint,
-                            1.0f to Color.Black.copy(alpha = if (isDark) 0.22f else 0.08f),
+                            0.38f to midTint,
+                            1.0f to Color.Black.copy(alpha = if (isDark) 0.16f else 0.06f),
                         ),
-                        start = Offset(-w * 0.08f, 0f),
-                        end = Offset(w * 1.08f, h),
+                        startY = 0f,
+                        endY = h,
                     ).also {
                         drawCache.lastRimWidth = w
                         drawCache.lastRimHeight = h

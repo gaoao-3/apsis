@@ -294,9 +294,9 @@ fun deriveMinimalPalette(
     val accentSoft = lerp(card, accent, if (isDark) 0.20f else 0.12f)
     val onAccentSoft = ensureMinimalContrast(safeFg, accentSoft, minRatio = 4.5f, fallbackDark = white, fallbackLight = darkInk, isDark = isDark)
 
-    // 用户气泡采用 Onyx 柔和选中层，保持整屏极简克制
-    val userBubble = selected
-    val userBubbleText = safeFg
+    // 用户气泡在选中阶柔和混入少量强调色，保持整屏克制同时提升与 AI 正文的扫读区分度
+    val userBubble = lerp(selected, accent, if (isDark) 0.11f else 0.08f)
+    val userBubbleText = ensureMinimalContrast(safeFg, userBubble, minRatio = 7.0f, fallbackDark = white, fallbackLight = darkInk, isDark = isDark)
     val codeBackground = if (isDark) lerp(canvas, white, 0.035f) else lerp(canvas, darkInk, 0.035f)
 
     val success = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)

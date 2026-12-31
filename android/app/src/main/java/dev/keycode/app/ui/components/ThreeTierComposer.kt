@@ -804,7 +804,6 @@ fun ThreeTierComposer(
                 .onGloballyPositioned { coords ->
                     composerBoundsHolder.coords = coords
                 }
-                .background(palette.canvas.copy(alpha = if (dark) 0.95f else 0.97f), composerShape)
                 .then(
                     when {
                         dslComp != null -> Modifier.dslSurface(
@@ -3025,13 +3024,13 @@ private fun ComposerTopTelemetryHeader(
     val isCompactTelemetry = dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.COMPACT_TELEMETRY
     val isY2k = !bareStrip && ((dslHeaderStyle == null && LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW) ||
         dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR)
-    val isLiquidGlass = glassMode == dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+    val isLuminousGlass = glassMode == dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS
     val headerBg = if (bareStrip) {
         Color.Transparent
     } else if (quotaDrawerExpanded) {
         palette.accent.copy(alpha = if (dark) 0.16f else 0.11f)
-    } else if (isLiquidGlass) {
-        palette.cardAlt.copy(alpha = if (dark) 0.14f else 0.10f)
+    } else if (isLuminousGlass) {
+        palette.cardAlt.copy(alpha = if (dark) 0.24f else 0.18f)
     } else {
         palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.30f)
     }

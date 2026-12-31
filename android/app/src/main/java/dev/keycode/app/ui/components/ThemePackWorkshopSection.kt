@@ -730,7 +730,7 @@ private fun ThemePackLinkageTabContent(
         ?: if (ThemePackComposerStyle.fromKeyOrNull(composerSpec.style) == ThemePackComposerStyle.Y2K_WINDOW) {
             dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
         } else {
-            dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+            dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS
         }
     val boundComposer = ThemePackComposerStyle.fromKeyOrNull(composerSpec.style)
         ?: if (boundMaterial == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {

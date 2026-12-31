@@ -304,6 +304,7 @@ internal fun WelcomeClassicScrollBody(
     onLaunchPrompt: (String) -> Unit,
     unseenCompletedThreadIds: Set<String> = emptySet(),
     unsentDraftThreadIds: Set<String> = emptySet(),
+    activeThemeLabel: String = "默认主题",
 ) {
     val palette = LocalKeyCodePalette.current
 
@@ -328,6 +329,7 @@ internal fun WelcomeClassicScrollBody(
             onLaunchPrompt = onLaunchPrompt,
             unseenCompletedThreadIds = unseenCompletedThreadIds,
             unsentDraftThreadIds = unsentDraftThreadIds,
+            activeThemeLabel = activeThemeLabel,
         )
         return
     }
@@ -471,6 +473,7 @@ private fun WelcomeOnyxMinimalScrollBody(
     onLaunchPrompt: (String) -> Unit,
     unseenCompletedThreadIds: Set<String> = emptySet(),
     unsentDraftThreadIds: Set<String> = emptySet(),
+    activeThemeLabel: String = "默认主题",
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -494,47 +497,58 @@ private fun WelcomeOnyxMinimalScrollBody(
                 }
         }.take(7)
     }
+    val groupedCardShape = RoundedCornerShape(16.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // 顶部无框快捷行（对齐 agy web 移动端极简列表骨架）
-        MinimalHomeNavRow(
-            icon = Icons.Rounded.AutoAwesome,
-            label = "能力与插件",
-            trailing = selectedProject?.name,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenCapabilities()
-            },
-        )
-        MinimalHomeNavRow(
-            icon = Icons.Rounded.Schedule,
-            label = "定时巡检",
-            trailing = null,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenScheduledTasks()
-            },
-        )
-        MinimalHomeNavRow(
-            icon = Icons.Rounded.Palette,
-            label = "外观与主题",
-            trailing = "静墨",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenAppearance()
-            },
-        )
-
-        // 轻量化单行状态与用量微条（替代厚重 Bento 卡片）
+        // 顶部紧凑三列光场工具胶囊：释放首屏纵深，让进行中/近期会话直接成为主角
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 10.dp),
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MinimalHomeQuickTile(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "能力插件",
+                meta = selectedProject?.name ?: "工作区",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenCapabilities()
+                },
+                modifier = Modifier.weight(1f),
+            )
+            MinimalHomeQuickTile(
+                icon = Icons.Rounded.Schedule,
+                label = "定时巡检",
+                meta = "自动化",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenScheduledTasks()
+                },
+                modifier = Modifier.weight(1f),
+            )
+            MinimalHomeQuickTile(
+                icon = Icons.Rounded.Palette,
+                label = "外观主题",
+                meta = activeThemeLabel,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenAppearance()
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // 轻量化单行主机状态与用量胶囊
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp, bottom = 6.dp, start = 2.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -582,63 +596,114 @@ private fun WelcomeOnyxMinimalScrollBody(
                 color = palette.secondaryText,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(palette.well)
+                    .background(palette.card)
                     .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onOpenUsage()
                     }
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
             )
         }
 
-        EditorialHairline()
-
         if (activeThreads.isNotEmpty()) {
-            Text(
-                text = "进行中",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 12.sp,
-                ),
-                color = palette.mutedText,
-                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp, start = 2.dp),
-            )
-            activeThreads.forEach { thread ->
-                MinimalHomeThreadRow(
-                    thread = thread,
-                    highlightRecent = false,
-                    hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
-                    hasUnsentDraft = thread.id in unsentDraftThreadIds,
-                    onClick = { onOpenExistingThread(thread.id) },
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "进行中",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    ),
+                    color = palette.secondaryText,
                 )
+                Text(
+                    text = activeThreads.size.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                    ),
+                    color = palette.accent,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(groupedCardShape)
+                    .background(palette.card)
+                    .border(0.75.dp, palette.hairline, groupedCardShape),
+            ) {
+                activeThreads.forEachIndexed { index, thread ->
+                    MinimalHomeThreadRow(
+                        thread = thread,
+                        highlightRecent = false,
+                        hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                        hasUnsentDraft = thread.id in unsentDraftThreadIds,
+                        onClick = { onOpenExistingThread(thread.id) },
+                    )
+                    if (index < activeThreads.lastIndex) {
+                        EditorialHairline(startIndent = 38.dp, endIndent = 12.dp)
+                    }
+                }
             }
         }
 
         if (quietRecent.isNotEmpty()) {
-            Text(
-                text = "近期",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 12.sp,
-                ),
-                color = palette.mutedText,
-                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp, start = 2.dp),
-            )
-            quietRecent.forEach { thread ->
-                MinimalHomeThreadRow(
-                    thread = thread,
-                    highlightRecent = lastVisitedThread != null && thread.id == lastVisitedThread.id,
-                    hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
-                    hasUnsentDraft = thread.id in unsentDraftThreadIds,
-                    onClick = { onOpenExistingThread(thread.id) },
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "近期",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    ),
+                    color = palette.mutedText,
                 )
+                Text(
+                    text = quietRecent.size.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        fontSize = 11.sp,
+                    ),
+                    color = palette.mutedText.copy(alpha = 0.72f),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(groupedCardShape)
+                    .background(palette.card)
+                    .border(0.75.dp, palette.hairline, groupedCardShape),
+            ) {
+                quietRecent.forEachIndexed { index, thread ->
+                    MinimalHomeThreadRow(
+                        thread = thread,
+                        highlightRecent = lastVisitedThread != null && thread.id == lastVisitedThread.id,
+                        hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                        hasUnsentDraft = thread.id in unsentDraftThreadIds,
+                        onClick = { onOpenExistingThread(thread.id) },
+                    )
+                    if (index < quietRecent.lastIndex) {
+                        EditorialHairline(startIndent = 38.dp, endIndent = 12.dp)
+                    }
+                }
             }
         } else if (activeThreads.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 36.dp),
+                    .padding(top = 32.dp, start = 2.dp, end = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 KcIcon(
@@ -673,11 +738,12 @@ private fun WelcomeOnyxMinimalScrollBody(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.well)
-                            .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .springPress(0.98f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
                             .clickable { onLaunchPrompt(prompt) }
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -703,52 +769,62 @@ private fun WelcomeOnyxMinimalScrollBody(
 }
 
 @Composable
-private fun MinimalHomeNavRow(
+private fun MinimalHomeQuickTile(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    trailing: String?,
+    meta: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .springPress(0.96f)
+            .clip(shape)
+            .background(palette.card)
+            .border(0.75.dp, palette.hairline, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = palette.secondaryText,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Normal,
-                fontSize = 15.sp,
-            ),
-            color = palette.foreground,
-            modifier = Modifier.weight(1f),
-        )
-        if (!trailing.isNullOrBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = palette.mutedText.copy(alpha = 0.55f),
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = palette.mutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = palette.mutedText.copy(alpha = 0.65f),
-            modifier = Modifier.size(16.dp),
-        )
     }
 }
 
@@ -787,11 +863,10 @@ private fun MinimalHomeThreadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Box(
             modifier = Modifier
@@ -2269,14 +2344,6 @@ internal fun WelcomeHeroComposerDock(
                             innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                             borderWidthDp = 1.5.dp,
                         )
-                        isOnyxMinimalHomeComp -> Modifier
-                            .clip(heroComposerShape)
-                            .background(palette.composer)
-                            .border(
-                                width = 0.75.dp,
-                                color = if (heroFocused || heroVoiceState.isActive) palette.border else palette.hairline,
-                                shape = heroComposerShape,
-                            )
                         else -> Modifier.liquidGlassComposer(
                             shape = heroComposerShape,
                             focused = heroFocused || heroVoiceState.isActive,

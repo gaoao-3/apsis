@@ -44,8 +44,11 @@ enum class DslSurfaceKind(val key: String) {
     ;
 
     companion object {
-        fun fromKey(raw: String?, default: DslSurfaceKind): DslSurfaceKind =
-            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: default
+        fun fromKey(raw: String?, default: DslSurfaceKind): DslSurfaceKind {
+            val clean = raw?.trim()?.uppercase(java.util.Locale.US) ?: return default
+            if (clean == "LUMINOUS_GLASS" || clean == "COLOROS_GLASS") return LIQUID_GLASS
+            return entries.firstOrNull { it.key.equals(clean, ignoreCase = true) } ?: default
+        }
     }
 }
 

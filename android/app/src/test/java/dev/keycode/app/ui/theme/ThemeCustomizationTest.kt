@@ -105,6 +105,10 @@ class ThemeCustomizationTest {
                 "Preset ${preset.name} accent contrast too low",
                 minimalContrastRatio(p.accent, p.card) >= 3.0f,
             )
+            org.junit.Assert.assertTrue(
+                "Preset ${preset.name} userBubble text contrast too low",
+                minimalContrastRatio(p.userBubbleText, p.userBubble) >= 7.0f,
+            )
         }
 
         val vesperCustom = resolveMinimalBasePalette(

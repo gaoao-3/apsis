@@ -923,14 +923,14 @@ data class ActiveThemePackState(
     fun effectiveBackdropFor(section: String): DslBackdropSpec? =
         layoutDsl?.effectiveBackdrop(section, isDark)
 
-    /** 仅按 manifest 显式材质风格与输入框风格解析面板渲染材质（未声明时默认原生液态玻璃）。 */
+    /** 仅按 manifest 显式材质风格与输入框风格解析面板渲染材质（未声明时默认 ColorOS 17 光场玻璃）。 */
     val effectiveMaterialStyle: dev.keycode.app.data.GlassMaterialMode
         get() {
             dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(pack.manifest.materialStyle)?.let { return it }
             if (ThemePackComposerStyle.fromKeyOrNull(pack.manifest.composer.style) == ThemePackComposerStyle.Y2K_WINDOW) {
                 return dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
             }
-            return dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+            return dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS
         }
 
     /** 仅按 manifest `composer.style` 解析输入框形制（若仅声明了 Y2K 视窗材质则自动联动，默认标准液态胶囊）。 */

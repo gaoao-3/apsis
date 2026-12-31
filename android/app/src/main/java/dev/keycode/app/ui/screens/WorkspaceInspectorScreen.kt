@@ -2,8 +2,7 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -45,8 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -198,16 +199,19 @@ fun WorkspaceInspectorScreen(
                 .padding(3.dp),
         ) {
             val segmentWidth = maxWidth / 3
-            val thumbOffset by animateDpAsState(
-                targetValue = segmentWidth * activeIndex,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+            val segmentWidthPx = with(LocalDensity.current) { segmentWidth.toPx() }
+            val thumbIndexState = animateFloatAsState(
+                targetValue = activeIndex.toFloat(),
+                animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
                 label = "inspector-tab-offset",
             )
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
                     .width(segmentWidth)
                     .height(34.dp)
+                    .graphicsLayer {
+                        translationX = thumbIndexState.value * segmentWidthPx
+                    }
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.selected)
                     .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp)),

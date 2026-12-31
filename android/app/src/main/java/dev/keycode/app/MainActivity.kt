@@ -312,12 +312,9 @@ class MainActivity : ComponentActivity() {
             val activeThemePack = remember(
                 installedThemePacks,
                 state.preferences.activeThemePackId,
-                state.preferences.themePackShowComposerPeek,
                 state.preferences.themePackUseAltAvatar,
                 state.preferences.themePackApplyPalette,
                 state.preferences.themePackApplyTypography,
-                state.preferences.themePackEnvironmentLevel,
-                state.preferences.themePackParallaxEnabled,
             ) {
                 val id = state.preferences.activeThemePackId
                 val pack = if (id.isNotBlank()) installedThemePacks.firstOrNull { it.id == id } else null
@@ -326,12 +323,9 @@ class MainActivity : ComponentActivity() {
                         pack = it,
                         overrides = dev.keycode.app.ui.theme.ThemePackOverrides(
                             activePackId = id,
-                            showComposerPeek = state.preferences.themePackShowComposerPeek,
                             useAltAvatar = state.preferences.themePackUseAltAvatar,
                             applyPalette = state.preferences.themePackApplyPalette,
                             applyTypography = state.preferences.themePackApplyTypography,
-                            environmentLevel = state.preferences.themePackEnvironmentLevel,
-                            parallaxEnabled = state.preferences.themePackParallaxEnabled,
                         ),
                     )
                 }
@@ -356,11 +350,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            val themeEnvController = remember { dev.keycode.app.ui.components.ThemePackEnvironmentController() }
-            dev.keycode.app.ui.components.ThemePackGyroSensorHost(
-                controller = themeEnvController,
-                enabled = activeThemePack != null && state.preferences.themePackParallaxEnabled,
-            )
             // 根节点单点同步调度器保真度到 Draw 阶段快照，避免每个 liquidGlass 组件各自 collectAsState 引发批量重组
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 KeyCodeMotionScheduler.Global.fidelity.collect { fidelity ->
@@ -377,7 +366,6 @@ class MainActivity : ComponentActivity() {
                 LocalMotionScheduler provides KeyCodeMotionScheduler.Global,
                 dev.keycode.app.ui.components.LocalGlassMaterialMode provides effectiveGlassMaterial,
                 dev.keycode.app.ui.components.LocalComposerStyle provides effectiveComposerStyle,
-                dev.keycode.app.ui.components.LocalThemePackEnvironment provides themeEnvController,
             ) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
@@ -434,31 +422,35 @@ class MainActivity : ComponentActivity() {
                     ) { isPaired ->
                     if (!isPaired) {
                         val parsed = deepLink?.let { store.parsePairingInput(it) }
-                        PairingScreen(
-                            store = store,
-                            initialUrl = parsed?.first.orEmpty(),
-                            initialCode = parsed?.second.orEmpty(),
-                        )
+                        dev.keycode.app.ui.components.LifecycleRunningAnimationGate {
+                            PairingScreen(
+                                store = store,
+                                initialUrl = parsed?.first.orEmpty(),
+                                initialCode = parsed?.second.orEmpty(),
+                            )
+                        }
                     } else {
                         dev.keycode.app.ui.components.PredictiveBackNavHost(navController = navController, startDestination = "home") {
                             composable("home") {
-                                MainShellScreen(
-                                    store = store,
-                                    onOpenThread = { tid -> navigateSingle("chat/${Uri.encode(tid)}") },
-                                    onOpenBrowser = { navigateSingle("browser") },
-                                    onOpenWorkspace = { tid -> navigateSingle("files/${Uri.encode(tid)}") },
-                                    onOpenGit = { tid -> navigateSingle("git/${Uri.encode(tid)}") },
-                                    onOpenGitWorktrees = { tid -> navigateSingle("git/${Uri.encode(tid)}?tab=worktrees") },
-                                    onOpenHost = { navigateSingle("host") },
-                                    onOpenUsage = { navigateSingle("usage") },
-                                    onOpenPullRequests = { navigateSingle("pulls") },
-                                    onOpenProjectVcs = { tab, pid ->
-                                        navigateSingle("pulls?tab=${Uri.encode(tab)}&projectId=${Uri.encode(pid)}")
-                                    },
-                                    onOpenSettings = { navigateSingle("settings") },
-                                    onOpenSettingsSubPage = { section -> navigateSingle("settings/${Uri.encode(section)}") },
-                                    onNavigateToWorktrees = { navigateSingle("worktrees") },
-                                )
+                                dev.keycode.app.ui.components.LifecycleRunningAnimationGate {
+                                    MainShellScreen(
+                                        store = store,
+                                        onOpenThread = { tid -> navigateSingle("chat/${Uri.encode(tid)}") },
+                                        onOpenBrowser = { navigateSingle("browser") },
+                                        onOpenWorkspace = { tid -> navigateSingle("files/${Uri.encode(tid)}") },
+                                        onOpenGit = { tid -> navigateSingle("git/${Uri.encode(tid)}") },
+                                        onOpenGitWorktrees = { tid -> navigateSingle("git/${Uri.encode(tid)}?tab=worktrees") },
+                                        onOpenHost = { navigateSingle("host") },
+                                        onOpenUsage = { navigateSingle("usage") },
+                                        onOpenPullRequests = { navigateSingle("pulls") },
+                                        onOpenProjectVcs = { tab, pid ->
+                                            navigateSingle("pulls?tab=${Uri.encode(tab)}&projectId=${Uri.encode(pid)}")
+                                        },
+                                        onOpenSettings = { navigateSingle("settings") },
+                                        onOpenSettingsSubPage = { section -> navigateSingle("settings/${Uri.encode(section)}") },
+                                        onNavigateToWorktrees = { navigateSingle("worktrees") },
+                                    )
+                                }
                             }
                             composable("usage") {
                                 UsageScreen(
@@ -504,15 +496,17 @@ class MainActivity : ComponentActivity() {
                                 arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
                             ) { entry ->
                                 val tid = entry.arguments?.getString("threadId") ?: return@composable
-                                ChatScreen(
-                                    store = store,
-                                    threadId = tid,
-                                    onBack = { navController.popBackStack() },
-                                    onOpenFiles = { navigateSingle("files/${Uri.encode(it)}") },
-                                    onOpenGit = { navigateSingle("git/${Uri.encode(it)}") },
-                                    onOpenGitWorktrees = { navigateSingle("git/${Uri.encode(it)}?tab=worktrees") },
-                                    onOpenThread = { openThreadInHomeShell(it) },
-                                )
+                                dev.keycode.app.ui.components.LifecycleRunningAnimationGate {
+                                    ChatScreen(
+                                        store = store,
+                                        threadId = tid,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenFiles = { navigateSingle("files/${Uri.encode(it)}") },
+                                        onOpenGit = { navigateSingle("git/${Uri.encode(it)}") },
+                                        onOpenGitWorktrees = { navigateSingle("git/${Uri.encode(it)}?tab=worktrees") },
+                                        onOpenThread = { openThreadInHomeShell(it) },
+                                    )
+                                }
                             }
                             composable(
                                 route = "files/{threadId}",

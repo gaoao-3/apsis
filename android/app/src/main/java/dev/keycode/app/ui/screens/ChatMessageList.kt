@@ -8,7 +8,13 @@ import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Brush
@@ -103,7 +109,6 @@ import androidx.compose.ui.geometry.Offset
 import dev.keycode.app.ui.components.LivingAiAvatarBadge
 import dev.keycode.app.ui.components.LivingAiReplySurface
 import dev.keycode.app.ui.components.LivingStreamingDot
-import dev.keycode.app.ui.components.LocalThemePackEnvironment
 import dev.keycode.app.ui.components.livingUserBubble
 import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.components.AttachmentMediaKind
@@ -580,7 +585,6 @@ private fun UserMessageBubbleItem(
     val bubbleWindowOrigin = remember { FloatArray(2) }
     var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
     val activeBubblePack = LocalActiveThemePack.current
-    val envController = LocalThemePackEnvironment.current
     val haptic = LocalHapticFeedback.current
     val bubbleInteraction = remember { MutableInteractionSource() }
     var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
@@ -678,9 +682,6 @@ private fun UserMessageBubbleItem(
                     onClick = {
                         tapTriggerSeq += 1L
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (activeBubblePack != null) {
-                            envController?.triggerBurst(effect = "POKE")
-                        }
                     },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2329,16 +2330,21 @@ internal fun LiveCompactionTimelineRow(
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.5f
     val lineColor = palette.separator.copy(alpha = if (isDark) 0.50f else 0.65f)
-    val shimmerInf = rememberInfiniteTransition(label = "live-compaction-shimmer")
-    val shimmerPhase by shimmerInf.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "live-compaction-phase",
-    )
+    val animationsActive = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
+    val shimmerPhaseState = if (animationsActive) {
+        val shimmerInf = rememberInfiniteTransition(label = "live-compaction-shimmer")
+        shimmerInf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "live-compaction-phase",
+        )
+    } else {
+        null
+    }
     val usageSuffix = remember(contextStats) {
         if (contextStats != null && contextStats.contextTokens > 0 && contextStats.contextWindow > 0) {
             " · ${dev.keycode.app.ui.components.formatTelemetryTokens(contextStats.contextTokens)} / ${dev.keycode.app.ui.components.formatTelemetryTokens(contextStats.contextWindow)}"
@@ -2346,15 +2352,7 @@ internal fun LiveCompactionTimelineRow(
             ""
         }
     }
-    val textBrush = Brush.linearGradient(
-        colorStops = arrayOf(
-            (shimmerPhase - 0.24f).coerceIn(0f, 1f) to palette.mutedText,
-            shimmerPhase.coerceIn(0f, 1f) to palette.foreground.copy(alpha = 0.88f),
-            (shimmerPhase + 0.24f).coerceIn(0f, 1f) to palette.mutedText,
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(520f, 0f),
-    )
+    val shimmerHighlightColor = palette.foreground.copy(alpha = 0.88f)
 
     Row(
         modifier = modifier
@@ -2384,10 +2382,37 @@ internal fun LiveCompactionTimelineRow(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Normal,
-                    brush = textBrush,
                 ),
+                color = palette.mutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (shimmerPhaseState != null) {
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val bandW = (size.width * 0.44f).coerceAtLeast(36.dp.toPx())
+                            val bandBrush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, shimmerHighlightColor, Color.Transparent),
+                                startX = 0f,
+                                endX = bandW,
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                val x = -bandW + shimmerPhaseState.value * (size.width + bandW)
+                                clipRect {
+                                    withTransform({ translate(left = x) }) {
+                                        drawRect(
+                                            brush = bandBrush,
+                                            size = Size(bandW, size.height),
+                                            blendMode = BlendMode.SrcAtop,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                },
             )
         }
         Box(

@@ -396,8 +396,11 @@ internal fun formatTreeDuration(ms: Long): String =
 private fun formatCharCount(length: Int): String =
     if (length >= 1000) String.format(Locale.US, "%.1fk", length / 1000.0) else "$length"
 
+private val TOOL_EQ_PHASES = floatArrayOf(0f, 1.9f, 3.7f)
+private val WORKING_DOT_OFFSETS = floatArrayOf(0f, 0.22f, 0.44f, 0.66f)
+
 /**
- * 16×12dp 实时工具执行遥测波形指示器（100% Draw 阶段直绘，0 重组）：
+ * 16×12dp 实时工具执行遥测波形指示器（100% Draw 阶段直绘，0 重组、0 每帧分配）：
  * 3 根圆头谐波微条，按工具语义色平滑呼吸律动。
  */
 @Composable
@@ -426,13 +429,12 @@ internal fun ToolActivityEqualizer(
             .size(width = 16.dp, height = 12.dp)
             .drawBehind {
                 val p = phaseState?.value ?: 0.8f
-                val phases = floatArrayOf(0f, 1.9f, 3.7f)
                 val cols = 3
                 val gapPx = 2.dp.toPx()
                 val barW = ((size.width - gapPx * (cols - 1)) / cols).coerceAtLeast(1.5.dp.toPx())
                 val radius = barW * 0.5f
                 for (c in 0 until cols) {
-                    val norm = (0.28f + 0.72f * (0.5f + 0.5f * sin(p + phases[c]))).coerceIn(0.24f, 1f)
+                    val norm = (0.28f + 0.72f * (0.5f + 0.5f * sin(p + TOOL_EQ_PHASES[c]))).coerceIn(0.24f, 1f)
                     val h = (size.height * norm).coerceAtLeast(barW)
                     val x = c * (barW + gapPx) + radius
                     val topY = (size.height - h) * 0.5f
@@ -483,11 +485,10 @@ internal fun WorkingDotGrid(
                 val dPx = dotSize.toPx()
                 val gPx = gap.toPx()
                 val cr = CornerRadius(dPx * 0.28f, dPx * 0.28f)
-                val offsets = floatArrayOf(0f, 0.22f, 0.44f, 0.66f)
                 for (i in 0 until 4) {
                     val col = i % 2
                     val row = i / 2
-                    val local = (p - offsets[i] + 1f) % 1f
+                    val local = (p - WORKING_DOT_OFFSETS[i] + 1f) % 1f
                     // 对应 Alma @keyframes workingDotBlink：6% 时瞬暗至 0.14，其余柔和常亮 0.90
                     val alpha =
                         when {
@@ -1050,7 +1051,7 @@ internal fun ChangedFilesSummaryCard(
     var expanded by rememberSaveable("changed-files:${files.first().fullPath}:${files.size}") {
         mutableStateOf(false)
     }
-    val chevronRot by animateFloatAsState(
+    val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "changed-files-chevron",
@@ -1104,7 +1105,7 @@ internal fun ChangedFilesSummaryCard(
                 modifier =
                     Modifier
                         .size(14.dp)
-                        .graphicsLayer { rotationZ = chevronRot },
+                        .graphicsLayer { rotationZ = chevronRotState.value },
             )
         }
 

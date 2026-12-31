@@ -35,8 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -734,7 +735,11 @@ internal fun HubWebChangedFilesCard(
     var expanded by rememberSaveable("hub-changed-files:$anchorStepIndex:${fallbackEntries.first().path}") {
         mutableStateOf(false)
     }
-    val chevronRot by animateFloatAsState(targetValue = if (expanded) 90f else 0f, label = "hub-cf-chev")
+    val chevronRotState = animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "hub-cf-chev",
+    )
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.5f
     val borderColor = HubDiffColors.cardBorder(isDark)
@@ -782,7 +787,7 @@ internal fun HubWebChangedFilesCard(
                     pathData = PATH_CHEVRON_RIGHT,
                     iconSize = 14.dp,
                     color = palette.mutedText,
-                    modifier = Modifier.size(14.dp).rotate(chevronRot),
+                    modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = chevronRotState.value },
                 )
             }
 

@@ -147,8 +147,6 @@ fun BentoPortraitHeroCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val haptic = LocalHapticFeedback.current
-    val env = LocalThemePackEnvironment.current
     val model = activePack.pack.modelFor(ThemePackSlot.HOME_BG, isDark = activePack.isDark)
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200)
     val shape = RoundedCornerShape(16.dp)
@@ -162,14 +160,7 @@ fun BentoPortraitHeroCard(
                 bgColor = palette.card,
                 borderColor = bentoPrimaryBezelColor(activePack.isDark, palette.border),
                 borderWidthDp = 1.5.dp,
-            )
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                env?.pokeCompanion(
-                    quotes = activePack.effectiveCompanionQuotes,
-                    comboQuote = activePack.effectiveComboQuote,
-                )
-            },
+            ),
     ) {
         if (request != null) {
             AsyncImage(

@@ -52,8 +52,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -430,8 +430,9 @@ internal fun HubDiffWebSheet(
                         } else {
                             loadedFiles.forEachIndexed { idx, file ->
                                 val isExpanded = accordionState[file.path] ?: true
-                                val chevRot by animateFloatAsState(
+                                val chevRotState = animateFloatAsState(
                                     targetValue = if (isExpanded) 90f else 0f,
+                                    animationSpec = dev.keycode.app.ui.theme.MotionTokens.MicroSpring,
                                     label = "diff-acc-chev-$idx",
                                 )
                                 if (idx > 0) {
@@ -505,7 +506,7 @@ internal fun HubDiffWebSheet(
                                         pathData = PATH_CHEVRON_RIGHT,
                                         iconSize = 14.dp,
                                         color = palette.mutedText,
-                                        modifier = Modifier.size(14.dp).rotate(chevRot),
+                                        modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = chevRotState.value },
                                     )
                                 }
                                 Box(
@@ -516,8 +517,10 @@ internal fun HubDiffWebSheet(
                                 )
                                 AnimatedVisibility(
                                     visible = isExpanded,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut(),
+                                    enter = expandVertically(animationSpec = dev.keycode.app.ui.theme.MotionTokens.ExpandSpring) +
+                                        fadeIn(dev.keycode.app.ui.theme.MotionTokens.FadeTween),
+                                    exit = shrinkVertically(animationSpec = dev.keycode.app.ui.theme.MotionTokens.SheetCollapseSpring) +
+                                        fadeOut(dev.keycode.app.ui.theme.MotionTokens.ExitFadeTween),
                                 ) {
                                     HubCodeDiffView(
                                         filePath = file.path,

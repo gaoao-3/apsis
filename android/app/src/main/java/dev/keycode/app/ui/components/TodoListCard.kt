@@ -67,6 +67,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -388,18 +392,32 @@ internal fun TodoSegmentedProgressBar(
                         "in_progress" -> palette.accent
                         else -> palette.border.copy(alpha = 0.85f)
                     }
-                val segColor by animateColorAsState(
+                val segColorState = animateColorAsState(
                     targetValue = targetColor,
                     animationSpec = tween(220, easing = FastOutSlowInEasing),
                     label = "todo-seg-$index",
                 )
-                Box(
+                val segHeightFactorState = animateFloatAsState(
+                    targetValue = if (item.isInProgress) 1f else 0f,
+                    animationSpec = MotionTokens.MicroSpring,
+                    label = "todo-seg-h-$index",
+                )
+                Spacer(
                     modifier =
                         Modifier
                             .weight(1f)
-                            .height(if (item.isInProgress) 4.5.dp else 3.5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(segColor),
+                            .height(4.5.dp)
+                            .drawBehind {
+                                val hPx = (3.5.dp + 1.dp * segHeightFactorState.value.coerceIn(0f, 1f)).toPx()
+                                val topY = (size.height - hPx) * 0.5f
+                                val r = hPx * 0.5f
+                                drawRoundRect(
+                                    color = segColorState.value,
+                                    topLeft = Offset(0f, topY),
+                                    size = Size(size.width, hPx),
+                                    cornerRadius = CornerRadius(r, r),
+                                )
+                            },
                 )
             }
         }

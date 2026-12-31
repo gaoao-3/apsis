@@ -269,7 +269,6 @@ import dev.keycode.app.ui.components.bentoPrimaryBezelColor
 import dev.keycode.app.ui.components.dslBackdropCanvas
 import dev.keycode.app.ui.components.dslSurface
 import dev.keycode.app.ui.components.resolveDslToneColor
-import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.liquidGlassPopover
@@ -1290,26 +1289,11 @@ fun ChatScreen(
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
         label = "folio-top-safe",
     )
-    val chatEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
-    val chatActivePack = activeThemePack
-    val isChatRunningForEnv = isActiveInShell && (thread?.status == "running" || thread?.status == "waiting")
-    var prevChatRunningForEnv by remember(threadId) { mutableStateOf(isChatRunningForEnv) }
-    LaunchedEffect(isChatRunningForEnv, chatEnvController) {
-        chatEnvController?.updateAiThinking(isChatRunningForEnv)
-        if (prevChatRunningForEnv && !isChatRunningForEnv) {
-            chatEnvController?.onAiTurnFinished()
-        }
-        prevChatRunningForEnv = isChatRunningForEnv
-    }
-    DisposableEffect(chatEnvController) {
-        onDispose { chatEnvController?.updateAiThinking(false) }
-    }
 
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .themePackEnvironmentTouchPassThrough(if (chatActivePack != null) chatEnvController else null)
                 .then(if (useSharedShellBackdrop) Modifier else Modifier.background(palette.canvas)),
     ) {
         // 底层内容区：仅在开启实时玻璃模糊且未复用共享底布时被 chatBackdrop 捕获，半透明模式跳过额外全屏离屏拷贝。
@@ -1344,10 +1328,6 @@ fun ChatScreen(
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
                     applyScrim = chatDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
-                )
-            } else if (!useSharedShellBackdrop) {
-                dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
-                    modifier = Modifier.fillMaxSize(),
                 )
             }
             if (chatDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasChatPackWallpaper) {
@@ -1850,8 +1830,6 @@ fun ChatScreen(
                 currentDriver = currentDriver,
                 isThreadBusy = isThreadBusy,
                 activeThemePack = activeThemePack,
-                chatActivePack = chatActivePack,
-                chatEnvController = chatEnvController,
                 chatDslStage = chatDslStage,
                 isInsetChatStage = isInsetChatStage,
                 attachOverlayExtraHeightPx = attachOverlayExtraHeightPx,

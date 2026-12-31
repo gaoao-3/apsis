@@ -321,7 +321,7 @@ fun ReconnectionBanner(
     ) {
         val palette = LocalKeyCodePalette.current
         val isConnecting = connectionState == ConnectionState.CONNECTING
-        val rotationState = if (isConnecting) {
+        val rotationState = if (isConnecting && LocalRunningAnimationsActive.current) {
             val infiniteTransition = rememberInfiniteTransition(label = "reconnect-spinner")
             infiniteTransition.animateFloat(
                 initialValue = 0f,

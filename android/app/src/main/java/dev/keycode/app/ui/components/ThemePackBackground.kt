@@ -153,7 +153,6 @@ fun ThemePackWallpaperLayer(
     slot: ThemePackSlot,
     modifier: Modifier = Modifier,
     applyScrim: Boolean = true,
-    includeEnvironmentOverlay: Boolean = true,
 ) {
     val active = LocalActiveThemePack.current ?: return
     val model = active.pack.modelFor(slot, isDark = active.isDark) ?: return
@@ -167,9 +166,6 @@ fun ThemePackWallpaperLayer(
         "BOTTOM" -> Alignment.BottomCenter
         else -> Alignment.TopCenter
     }
-    val env = LocalThemePackEnvironment.current
-    val parallaxPx = with(LocalDensity.current) { active.effectiveParallaxDp.dp.toPx() }
-    val useParallax = env != null && parallaxPx > 0f && (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG)
 
     Box(modifier = modifier.fillMaxSize()) {
         AsyncImage(
@@ -177,20 +173,7 @@ fun ThemePackWallpaperLayer(
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alignment = align,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (useParallax) {
-                        Modifier.graphicsLayer {
-                            scaleX = 1.07f
-                            scaleY = 1.07f
-                            translationX = -env!!.gyroX * parallaxPx
-                            translationY = -env.gyroY * parallaxPx * 0.72f
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+            modifier = Modifier.fillMaxSize(),
         )
 
         // 零实时模糊护眼遮罩：按 (slot, canvas, scrimAlpha) 记忆化渐变画刷，避免重组重复分配数组
@@ -240,11 +223,6 @@ fun ThemePackWallpaperLayer(
                     .background(scrimBrush),
             )
         }
-
-        // 120Hz 原生 Canvas 昼夜互动氛围层（仅在主页与聊天页背景启用，置于文字卡片底层保证 100% 可读性）
-        if (includeEnvironmentOverlay && (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG)) {
-            ThemePackEnvironmentOverlay(modifier = Modifier.fillMaxSize())
-        }
     }
 }
 
@@ -270,8 +248,6 @@ fun ThemePackChatWatermarkLayer(
         animationSpec = tween(durationMillis = 220),
         label = "chat-watermark-alpha",
     )
-    val env = LocalThemePackEnvironment.current
-    val parallaxPx = with(LocalDensity.current) { (activePack.effectiveParallaxDp * 0.45f).dp.toPx() }
     val alignment = remember(spec.verticalBias) {
         androidx.compose.ui.BiasAlignment(0f, spec.verticalBias)
     }
@@ -288,10 +264,6 @@ fun ThemePackChatWatermarkLayer(
                 .fillMaxWidth(spec.widthFraction)
                 .graphicsLayer {
                     alpha = animatedAlphaState.value
-                    if (env != null && parallaxPx > 0f) {
-                        translationX = -env.gyroX * parallaxPx
-                        translationY = -env.gyroY * parallaxPx * 0.65f
-                    }
                 },
         )
     }
@@ -387,136 +359,6 @@ fun ThemePackComposerBackgroundLayer(
                 .fillMaxSize()
                 .background(composerBrush),
         )
-    }
-}
-
-/**
- * 底栏上沿互动扒栏挂件（支持轻戳 Q 弹跳动 + 主题专属随机台词气泡 + 5 连戳隐藏彩蛋 + AI 思考律动）：
- * 即使当前包没有扒栏图，命中关键词彩蛋时也会在底栏右上方优雅浮现台词气泡。
- */
-@Composable
-fun ThemePackComposerPeekSticker(
-    modifier: Modifier = Modifier,
-    heightOverride: Dp? = null,
-) {
-    val active = LocalActiveThemePack.current ?: return
-    val env = LocalThemePackEnvironment.current
-    val palette = LocalKeyCodePalette.current
-    val haptic = LocalHapticFeedback.current
-    val model = active.effectiveComposerPeekModel
-    val speech = env?.companionSpeech
-    if (model == null && speech.isNullOrBlank()) return
-
-    val peekHeight = heightOverride ?: active.pack.manifest.composer.peekHeightDp.dp
-    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180)
-    val hopAnim = remember { Animatable(0f) }
-    val hopSeq = env?.companionHopSeq ?: 0L
-
-    if (hopSeq > 0L) {
-        LaunchedEffect(hopSeq) {
-            hopAnim.snapTo(0f)
-            hopAnim.animateTo(1f, animationSpec = tween(durationMillis = 110))
-            hopAnim.animateTo(0f, animationSpec = spring(dampingRatio = 0.42f, stiffness = 420f))
-        }
-    }
-
-    val isThinking = env?.isAiThinking == true
-    val swayDegState = if (isThinking) {
-        val swayTransition = rememberInfiniteTransition(label = "peek-sway")
-        swayTransition.animateFloat(
-            initialValue = -2.6f,
-            targetValue = 2.6f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "peek-sway-deg",
-        )
-    } else {
-        null
-    }
-    val fgShiftPx = with(LocalDensity.current) { 3.5.dp.toPx() }
-
-    Column(
-        modifier = modifier
-            .zIndex(3f)
-            .offset(y = if (model != null) 6.dp else (-4).dp)
-            .padding(end = 18.dp),
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        AnimatedVisibility(
-            visible = !speech.isNullOrBlank(),
-            enter = fadeIn(tween(160)) + scaleIn(
-                initialScale = 0.88f,
-                transformOrigin = TransformOrigin(0.9f, 1f),
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
-            ),
-            exit = fadeOut(tween(180)) + scaleOut(
-                targetScale = 0.90f,
-                transformOrigin = TransformOrigin(0.9f, 1f),
-            ),
-        ) {
-            val bubbleShape = RoundedCornerShape(
-                topStart = 13.dp,
-                topEnd = 13.dp,
-                bottomStart = 13.dp,
-                bottomEnd = 4.dp,
-            )
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 228.dp)
-                    .clip(bubbleShape)
-                    .background(palette.card.copy(alpha = 0.95f))
-                    .border(0.9.dp, palette.accent.copy(alpha = 0.55f), bubbleShape)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = speech.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.5.sp,
-                    ),
-                    color = palette.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        if (request != null) {
-            val interactionSource = remember { MutableInteractionSource() }
-            AsyncImage(
-                model = request,
-                contentDescription = "轻戳互动挂件",
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomEnd,
-                modifier = Modifier
-                    .height(peekHeight)
-                    .wrapContentWidth()
-                    .graphicsLayer {
-                        val hop = hopAnim.value
-                        translationY = -hop * 14f * density
-                        translationX = if (env != null && active.effectiveParallaxDp > 0) env.gyroX * fgShiftPx else 0f
-                        scaleX = 1f + hop * 0.08f
-                        scaleY = 1f + hop * 0.08f
-                        rotationZ = (swayDegState?.value ?: 0f) - hop * 5f
-                        transformOrigin = TransformOrigin(0.5f, 1f)
-                    }
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                    ) {
-                        val isCombo = env?.pokeCompanion(
-                            quotes = active.effectiveCompanionQuotes,
-                            comboQuote = active.effectiveComboQuote,
-                        ) == true
-                        haptic.performHapticFeedback(
-                            if (isCombo) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
-                        )
-                    },
-            )
-        }
     }
 }
 

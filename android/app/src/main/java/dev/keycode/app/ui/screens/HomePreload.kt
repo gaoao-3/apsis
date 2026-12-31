@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.ui.components.LocalRunningAnimationsActive
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 /**
@@ -41,17 +42,22 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 @Composable
 fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
     val palette = LocalKeyCodePalette.current
-    val transition = rememberInfiniteTransition(label = "home-preload")
-    val breatheState = transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.80f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "home-preload-breathe",
-    )
+    val active = LocalRunningAnimationsActive.current
+    val breatheState = if (active) {
+        val transition = rememberInfiniteTransition(label = "home-preload")
+        transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.80f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "home-preload-breathe",
+        )
+    } else {
+        null
+    }
 
     fun bar(
         width: Modifier,
@@ -61,7 +67,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
     ): Modifier =
         width
             .height(height.dp)
-            .graphicsLayer { alpha = breatheState.value * weight }
+            .graphicsLayer { alpha = (breatheState?.value ?: 0.58f) * weight }
             .clip(RoundedCornerShape(height / 2))
             .background(color)
 
@@ -80,7 +86,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
                         modifier =
                             Modifier
                                 .size(14.dp)
-                                .graphicsLayer { alpha = breatheState.value * 0.25f }
+                                .graphicsLayer { alpha = (breatheState?.value ?: 0.58f) * 0.25f }
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(palette.foreground),
                     )
@@ -96,7 +102,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .graphicsLayer { alpha = breatheState.value * 0.9f }
+                            .graphicsLayer { alpha = (breatheState?.value ?: 0.58f) * 0.9f }
                             .clip(RoundedCornerShape(12.dp))
                             .background(palette.foreground.copy(alpha = 0.06f))
                             .padding(13.dp),

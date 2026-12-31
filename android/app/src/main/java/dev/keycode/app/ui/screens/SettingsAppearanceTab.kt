@@ -454,7 +454,7 @@ internal fun AppearanceTab(
                             color = palette.foreground,
                         )
                         Text(
-                            text = "Schema v4 骨架 · 壁纸、图标与双模氛围，自动继承 7 阶表面",
+                            text = "Schema v4 骨架 · 壁纸、图标与昼夜配色，自动继承 7 阶表面",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.mutedText,
                         )

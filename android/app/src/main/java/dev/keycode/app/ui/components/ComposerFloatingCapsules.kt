@@ -338,7 +338,6 @@ fun ComposerFloatingCapsulesRow(
     onOpenSubagent: (String) -> Unit,
     showTodoPill: Boolean = false,
     showSubagentPill: Boolean = false,
-    endReservedDp: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val showTodos = showTodoPill && todos.isNotEmpty()
@@ -362,7 +361,7 @@ fun ComposerFloatingCapsulesRow(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp + endReservedDp, top = 3.dp, bottom = 3.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
                 .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,

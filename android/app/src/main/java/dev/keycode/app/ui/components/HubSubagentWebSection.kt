@@ -23,7 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AgySubagentSummary
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -246,7 +247,11 @@ internal fun HubWebCollapsibleRow(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
-    val chevronRotation by animateFloatAsState(targetValue = if (expanded) 90f else 0f, label = "pW-chevron")
+    val chevronRotationState = animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "pW-chevron",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -278,7 +283,7 @@ internal fun HubWebCollapsibleRow(
             pathData = PATH_CHEVRON_RIGHT,
             iconSize = 14.dp,
             color = palette.secondaryText,
-            modifier = Modifier.size(14.dp).rotate(chevronRotation),
+            modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = chevronRotationState.value },
         )
     }
 }

@@ -39,8 +39,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.ui.components.LocalRunningAnimationsActive
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -60,38 +62,48 @@ fun ChatPreloadSkeleton(
     val palette = LocalKeyCodePalette.current
     val backdropSoften = if (dev.keycode.app.ui.theme.LocalActiveThemePack.current != null) 0.46f else 1f
     var showSlowHint by remember { mutableStateOf(false) }
+    val active = LocalRunningAnimationsActive.current
     val introAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        introAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        )
-    }
-    LaunchedEffect(Unit) {
-        delay(3_500L)
-        showSlowHint = true
+        launch {
+            introAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+            )
+        }
+        launch {
+            delay(3_500L)
+            showSlowHint = true
+        }
     }
     val introState = introAnim.asState()
-    val transition = rememberInfiniteTransition(label = "chat-preload")
-    val breatheState = transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.80f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "chat-preload-breathe",
-    )
-    val phaseState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 1100, easing = LinearEasing),
-            ),
-        label = "chat-preload-phase",
-    )
+    val breatheState: State<Float>?
+    val phaseState: State<Float>?
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "chat-preload")
+        breatheState = transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.80f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "chat-preload-breathe",
+        )
+        phaseState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 1100, easing = LinearEasing),
+                ),
+            label = "chat-preload-phase",
+        )
+    } else {
+        breatheState = null
+        phaseState = null
+    }
 
     Column(
         modifier =
@@ -169,8 +181,13 @@ fun ChatPreloadSkeleton(
                         Modifier
                             .size(6.dp)
                             .graphicsLayer {
-                                val local = (phaseState.value + index * 0.22f) % 1f
-                                val dotAlpha = 0.20f + 0.80f * (1f - abs(local * 2f - 1f))
+                                val phase = phaseState?.value
+                                val dotAlpha = if (phase != null) {
+                                    val local = (phase + index * 0.22f) % 1f
+                                    0.20f + 0.80f * (1f - abs(local * 2f - 1f))
+                                } else {
+                                    0.55f
+                                }
                                 alpha = dotAlpha * preloadRevealAt(introState.value, 8)
                             }
                             .clip(CircleShape)
@@ -214,7 +231,7 @@ private fun PreloadLine(
     index: Int,
     weight: Float,
     introState: State<Float>,
-    breatheState: State<Float>,
+    breatheState: State<Float>?,
 ) {
     Box(
         modifier =
@@ -223,7 +240,7 @@ private fun PreloadLine(
                 .height(13.dp)
                 .graphicsLayer {
                     val rev = preloadRevealAt(introState.value, index)
-                    alpha = breatheState.value * rev * weight
+                    alpha = (breatheState?.value ?: 0.58f) * rev * weight
                     translationY = (1f - rev) * 6.dp.toPx()
                 }.clip(RoundedCornerShape(7.dp))
                 .background(color),
@@ -239,7 +256,7 @@ private fun PreloadPill(
     index: Int,
     weight: Float,
     introState: State<Float>,
-    breatheState: State<Float>,
+    breatheState: State<Float>?,
 ) {
     val sized =
         if (width == Dp.Unspecified) {
@@ -253,7 +270,7 @@ private fun PreloadPill(
                 .height(height)
                 .graphicsLayer {
                     val rev = preloadRevealAt(introState.value, index)
-                    alpha = breatheState.value * rev * weight
+                    alpha = (breatheState?.value ?: 0.58f) * rev * weight
                     translationY = (1f - rev) * 6.dp.toPx()
                 }.clip(RoundedCornerShape(radius))
                 .background(color),

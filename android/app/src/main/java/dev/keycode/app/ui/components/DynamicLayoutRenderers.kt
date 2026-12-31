@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1021,8 +1023,6 @@ private fun DslHomeHeroCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = activePack.isDark
-    val haptic = LocalHapticFeedback.current
-    val env = LocalThemePackEnvironment.current
     val model = activePack.pack.modelFor(ThemePackSlot.HOME_BG, isDark = dark)
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200)
     val brandTag = (activePack.effectiveDrawerBrand ?: activePack.pack.manifest.name).ifBlank { "APSIS" }
@@ -1040,14 +1040,7 @@ private fun DslHomeHeroCard(
                 borderColor = borderColor,
                 innerBezelColor = palette.accent.copy(alpha = 0.42f),
                 dark = dark,
-            )
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                env?.pokeCompanion(
-                    quotes = activePack.effectiveCompanionQuotes,
-                    comboQuote = activePack.effectiveComboQuote,
-                )
-            },
+            ),
     ) {
         if (request != null) {
             AsyncImage(
@@ -1206,7 +1199,7 @@ fun DslChatHeaderStage(
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200)
     val borderColor = resolveDslToneColor(spec.bezelTone, palette, activePack, dark)
     val targetH = if (collapsed) spec.collapsedHeightDp.dp else spec.expandedHeightDp.dp
-    val animatedH by animateDpAsState(
+    val animatedHeightState = animateDpAsState(
         targetValue = targetH,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
         label = "dsl-chat-canopy-height",
@@ -1218,7 +1211,13 @@ fun DslChatHeaderStage(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(animatedH)
+            .layout { measurable, constraints ->
+                val h = animatedHeightState.value.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
             .dslSurface(
                 kind = spec.surface,
                 cornerDp = corner,
@@ -1241,18 +1240,20 @@ fun DslChatHeaderStage(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        val scrim = if (collapsed) {
-            Brush.horizontalGradient(
-                listOf(palette.card.copy(alpha = 0.94f), palette.card.copy(alpha = 0.86f)),
-            )
-        } else {
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color.Transparent,
-                    0.46f to palette.canvas.copy(alpha = 0.16f),
-                    1.0f to palette.canvas.copy(alpha = 0.93f),
-                ),
-            )
+        val scrim = remember(collapsed, palette.card, palette.canvas) {
+            if (collapsed) {
+                Brush.horizontalGradient(
+                    listOf(palette.card.copy(alpha = 0.94f), palette.card.copy(alpha = 0.86f)),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.46f to palette.canvas.copy(alpha = 0.16f),
+                        1.0f to palette.canvas.copy(alpha = 0.93f),
+                    ),
+                )
+            }
         }
         Box(
             modifier = Modifier

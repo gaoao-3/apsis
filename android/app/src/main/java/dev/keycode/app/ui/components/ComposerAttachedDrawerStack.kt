@@ -324,7 +324,7 @@ fun ConnectionStatusDrawerRow(
     val palette = LocalKeyCodePalette.current
     val isConnecting = connectionState == ConnectionState.CONNECTING
     val contentColor = if (isConnecting) palette.secondaryText else palette.danger
-    val rotationState = if (isConnecting) {
+    val rotationState = if (isConnecting && LocalRunningAnimationsActive.current) {
         val infiniteTransition = rememberInfiniteTransition(label = "drawer-reconnect-spin")
         infiniteTransition.animateFloat(
             initialValue = 0f,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -143,12 +145,14 @@ internal fun CacheHitRatePill(
     }
     val spec = remember(contextStats, nowMs) { resolveCacheHitPillSpec(contextStats, nowMs) } ?: return
 
+    val animationsActive = LocalRunningAnimationsActive.current
     LaunchedEffect(
         contextStats.lastRequestAt,
         contextStats.cacheTtlMs,
+        animationsActive,
         spec.state == CachePillState.WARM_HIGH || spec.state == CachePillState.WARM_MID,
     ) {
-        if (spec.state == CachePillState.WARM_HIGH || spec.state == CachePillState.WARM_MID) {
+        if (animationsActive && (spec.state == CachePillState.WARM_HIGH || spec.state == CachePillState.WARM_MID)) {
             while (true) {
                 delay(15_000L)
                 nowMs = System.currentTimeMillis()
@@ -156,13 +160,12 @@ internal fun CacheHitRatePill(
         }
     }
 
-    val shape = RoundedCornerShape(
-        when {
-            isBento -> 4.dp
-            isY2k -> 5.dp
-            else -> 6.dp
-        },
-    )
+    val cornerDp = when {
+        isBento -> 4.dp
+        isY2k -> 5.dp
+        else -> 6.dp
+    }
+    val shape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
 
     val targetBg = when (spec.state) {
         CachePillState.WARM_HIGH -> palette.success.copy(alpha = if (dark) 0.14f else 0.10f)
@@ -189,10 +192,10 @@ internal fun CacheHitRatePill(
         CachePillState.NEUTRAL -> palette.mutedText
     }
 
-    val bgColor by animateColorAsState(targetBg, MotionTokens.ColorFadeTween, label = "cache-pill-bg")
-    val borderColor by animateColorAsState(targetBorder, MotionTokens.ColorFadeTween, label = "cache-pill-border")
-    val valueColor by animateColorAsState(targetValueColor, MotionTokens.ColorFadeTween, label = "cache-pill-val")
-    val labelColor by animateColorAsState(targetLabelColor, MotionTokens.ColorFadeTween, label = "cache-pill-lbl")
+    val bgColorState = animateColorAsState(targetBg, MotionTokens.ColorFadeTween, label = "cache-pill-bg")
+    val borderColorState = animateColorAsState(targetBorder, MotionTokens.ColorFadeTween, label = "cache-pill-border")
+    val valueColorState = animateColorAsState(targetValueColor, MotionTokens.ColorFadeTween, label = "cache-pill-val")
+    val labelColorState = animateColorAsState(targetLabelColor, MotionTokens.ColorFadeTween, label = "cache-pill-lbl")
     val ttlProgressState = animateFloatAsState(
         targetValue = spec.ttlFraction.coerceIn(0f, 1f),
         animationSpec = MotionTokens.ContainerSpring,
@@ -214,24 +217,41 @@ internal fun CacheHitRatePill(
         modifier = modifier
             .then(if (onClick != null) Modifier.springPress(0.94f) else Modifier)
             .clip(shape)
-            .background(bgColor)
-            .border(borderWidth, borderColor, shape)
             .drawWithContent {
+                val radiusPx = cornerDp.toPx()
+                val cr = CornerRadius(radiusPx, radiusPx)
+                val bg = bgColorState.value
+                if (bg.alpha > 0.005f) {
+                    drawRoundRect(color = bg, cornerRadius = cr)
+                }
                 drawContent()
+                val border = borderColorState.value
+                if (border.alpha > 0.005f) {
+                    val strokePx = borderWidth.toPx()
+                    val half = strokePx * 0.5f
+                    drawRoundRect(
+                        color = border,
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = cr,
+                        style = Stroke(width = strokePx),
+                    )
+                }
                 // 在 Draw 阶段直接绘制底边 1.75dp TTL 进度细条，避免 Box 子节点 fillMaxWidth() 撑满整行
                 if (isWarm) {
                     val barH = 1.75.dp.toPx()
                     val topY = (size.height - barH).coerceAtLeast(0f)
                     val p = ttlProgressState.value.coerceIn(0f, 1f)
+                    val valColor = valueColorState.value
                     drawRect(
-                        color = valueColor.copy(alpha = 0.14f),
+                        color = valColor.copy(alpha = 0.14f),
                         topLeft = Offset(0f, topY),
                         size = Size(size.width, barH),
                     )
                     if (p > 0f) {
                         val fillW = (size.width * p).coerceAtLeast(2.dp.toPx().coerceAtMost(size.width))
                         drawRoundRect(
-                            color = valueColor.copy(alpha = 0.78f),
+                            color = valColor.copy(alpha = 0.78f),
                             topLeft = Offset(0f, topY),
                             size = Size(fillW, barH),
                             cornerRadius = CornerRadius(barH * 0.5f, barH * 0.5f),
@@ -265,60 +285,83 @@ internal fun CacheHitRatePill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            // 语义圆点：温热态实心亮色，冷却态镂空暗灰
-            Canvas(modifier = Modifier.size(5.dp)) {
-                val r = size.minDimension * 0.5f
-                if (dotIsHollow) {
-                    val strokeW = 1.15.dp.toPx()
-                    drawCircle(
-                        color = valueColor.copy(alpha = 0.72f),
-                        radius = (r - strokeW * 0.5f).coerceAtLeast(1f),
-                        style = Stroke(width = strokeW),
-                    )
-                } else {
-                    drawCircle(
-                        color = valueColor,
-                        radius = r,
-                    )
-                }
-            }
-            Text(
-                text = "缓存",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 9.5.sp,
-                    lineHeight = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = labelColor,
-                maxLines = 1,
+            // 语义圆点：单节点 drawBehind 直绘，温热态实心亮色，冷却态镂空暗灰
+            Spacer(
+                modifier = Modifier
+                    .size(5.dp)
+                    .drawBehind {
+                        val r = size.minDimension * 0.5f
+                        val valColor = valueColorState.value
+                        if (dotIsHollow) {
+                            val strokeW = 1.15.dp.toPx()
+                            drawCircle(
+                                color = valColor.copy(alpha = 0.72f),
+                                radius = (r - strokeW * 0.5f).coerceAtLeast(1f),
+                                style = Stroke(width = strokeW),
+                            )
+                        } else {
+                            drawCircle(
+                                color = valColor,
+                                radius = r,
+                            )
+                        }
+                    },
             )
-            Text(
-                text = spec.valueText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.5.sp,
-                    lineHeight = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = mono,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = valueColor,
-                maxLines = 1,
+            CachePillLabels(
+                valueText = spec.valueText,
+                compactStatusText = if (showStatusText) spec.compactStatusText else null,
+                valueColorState = valueColorState,
+                labelColorState = labelColorState,
             )
-            if (showStatusText && !spec.compactStatusText.isNullOrBlank()) {
-                Text(
-                    text = "· ${spec.compactStatusText}",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
-                        lineHeight = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = mono,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = labelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun CachePillLabels(
+    valueText: String,
+    compactStatusText: String?,
+    valueColorState: androidx.compose.runtime.State<Color>,
+    labelColorState: androidx.compose.runtime.State<Color>,
+) {
+    val mono = LocalCodeFontFamily.current
+    val labelColor = labelColorState.value
+    val valueColor = valueColorState.value
+    Text(
+        text = "缓存",
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.Medium,
+        ),
+        color = labelColor,
+        maxLines = 1,
+    )
+    Text(
+        text = valueText,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = mono,
+            fontFeatureSettings = "tnum",
+        ),
+        color = valueColor,
+        maxLines = 1,
+    )
+    if (!compactStatusText.isNullOrBlank()) {
+        Text(
+            text = "· $compactStatusText",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = mono,
+                fontFeatureSettings = "tnum",
+            ),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

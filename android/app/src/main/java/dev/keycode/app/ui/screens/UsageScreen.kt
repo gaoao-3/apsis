@@ -74,6 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -86,11 +88,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -791,16 +795,19 @@ private fun UsageSlidingTabs(
             .padding(3.dp),
     ) {
         val segmentWidth = maxWidth / 3
-        val thumbOffset by animateDpAsState(
-            targetValue = segmentWidth * activeIndex,
-            animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        val segmentWidthPx = with(LocalDensity.current) { segmentWidth.toPx() }
+        val thumbIndexState = animateFloatAsState(
+            targetValue = activeIndex.toFloat(),
+            animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
             label = "usage-seg-offset",
         )
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
                 .width(segmentWidth)
                 .height(36.dp)
+                .graphicsLayer {
+                    translationX = thumbIndexState.value * segmentWidthPx
+                }
                 .clip(RoundedCornerShape(11.dp))
                 .background(palette.selected)
                 .border(0.75.dp, palette.hairline, RoundedCornerShape(11.dp)),
@@ -2359,26 +2366,34 @@ private fun UsageBreakdownCard(
                                 color = palette.foreground,
                             )
                         }
-                        val animShare by animateFloatAsState(
+                        val animShareState = animateFloatAsState(
                             targetValue = row.shareFraction.coerceIn(0.03f, 1f),
                             animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
                             label = "usage-breakdown-bar",
                         )
-                        Box(
+                        val trackColor = palette.cardAlt
+                        Spacer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(5.dp)
-                                .clip(CircleShape)
-                                .background(palette.cardAlt),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(animShare)
-                                    .fillMaxHeight()
-                                    .clip(CircleShape)
-                                    .background(Brush.horizontalGradient(listOf(row.startColor, row.endColor))),
-                            )
-                        }
+                                .drawWithCache {
+                                    val radius = size.height * 0.5f
+                                    val cr = CornerRadius(radius, radius)
+                                    val fillBrush = Brush.horizontalGradient(listOf(row.startColor, row.endColor))
+                                    onDrawBehind {
+                                        drawRoundRect(color = trackColor, cornerRadius = cr)
+                                        val fillW = (size.width * animShareState.value.coerceIn(0f, 1f))
+                                            .coerceAtLeast(size.height.coerceAtMost(size.width))
+                                        if (fillW > 0f) {
+                                            drawRoundRect(
+                                                brush = fillBrush,
+                                                size = Size(fillW, size.height),
+                                                cornerRadius = cr,
+                                            )
+                                        }
+                                    }
+                                },
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3267,7 +3282,7 @@ private fun RefinedBucketMeter(
     modifier: Modifier = Modifier,
 ) {
     val fraction = bucket.remainingFraction.coerceIn(0.0, 1.0)
-    val animFraction by animateFloatAsState(
+    val animFractionState = animateFloatAsState(
         targetValue = fraction.toFloat(),
         animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "quota-bucket-fill",
@@ -3308,23 +3323,26 @@ private fun RefinedBucketMeter(
                 color = color,
             )
         }
-        Box(
+        val trackColor = palette.foreground.copy(alpha = 0.09f)
+        Spacer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(5.dp)
-                .clip(CircleShape)
-                .background(palette.foreground.copy(alpha = 0.09f)),
-        ) {
-            if (animFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(animFraction.coerceIn(0.03f, 1f))
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(color),
-                )
-            }
-        }
+                .drawBehind {
+                    val radius = size.height * 0.5f
+                    val cr = CornerRadius(radius, radius)
+                    drawRoundRect(color = trackColor, cornerRadius = cr)
+                    val f = animFractionState.value
+                    if (f > 0f) {
+                        val clamped = f.coerceIn(0.03f, 1f)
+                        drawRoundRect(
+                            color = color,
+                            size = Size(size.width * clamped, size.height),
+                            cornerRadius = cr,
+                        )
+                    }
+                },
+        )
         Text(
             text = reset,
             style = MaterialTheme.typography.labelSmall.copy(
@@ -3348,7 +3366,7 @@ private fun MiniCircularGauge(
     size: Dp,
     strokeWidth: Dp,
 ) {
-    val animFraction by animateFloatAsState(
+    val animFractionState = animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
         label = "mini-gauge-sweep",
@@ -3357,32 +3375,40 @@ private fun MiniCircularGauge(
         modifier = Modifier.size(size),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
-            val inset = strokeWidth.toPx() / 2f
-            val arcSize = Size(this.size.width - strokeWidth.toPx(), this.size.height - strokeWidth.toPx())
-            drawArc(
-                color = trackColor,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = stroke,
-            )
-            val sweep = animFraction * 360f
-            if (sweep > 0f) {
-                drawArc(
-                    color = color,
-                    startAngle = -90f,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = stroke,
-                )
-            }
-        }
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val strokePx = strokeWidth.toPx()
+                    val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    val inset = strokePx / 2f
+                    val topLeft = Offset(inset, inset)
+                    val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+                    onDrawBehind {
+                        drawArc(
+                            color = trackColor,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = stroke,
+                        )
+                        val sweep = animFractionState.value * 360f
+                        if (sweep > 0f) {
+                            drawArc(
+                                color = color,
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke,
+                            )
+                        }
+                    }
+                },
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(

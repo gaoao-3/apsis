@@ -163,8 +163,6 @@ import dev.keycode.app.ui.components.QueuedMessagesDrawerRow
 import dev.keycode.app.ui.components.SubagentCapsuleEntry
 import dev.keycode.app.ui.components.ThemePackAvatarOrFallback
 import dev.keycode.app.ui.components.ThemePackChatWatermarkLayer
-import dev.keycode.app.ui.components.ThemePackComposerPeekSticker
-import dev.keycode.app.ui.components.ThemePackEnvironmentController
 import dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.WebPageParserDialog
@@ -1525,8 +1523,6 @@ internal fun ChatBottomDockContainer(
     currentDriver: String,
     isThreadBusy: Boolean,
     activeThemePack: ActiveThemePackState?,
-    chatActivePack: ActiveThemePackState?,
-    chatEnvController: ThemePackEnvironmentController?,
     chatDslStage: DslChatStageSpec?,
     isInsetChatStage: Boolean,
     attachOverlayExtraHeightPx: IntArray,
@@ -1722,8 +1718,6 @@ internal fun ChatBottomDockContainer(
             currentChannel = currentChannel,
             currentDriver = currentDriver,
             activeThemePack = activeThemePack,
-            chatActivePack = chatActivePack,
-            chatEnvController = chatEnvController,
             chatDslStage = chatDslStage,
             isInsetChatStage = isInsetChatStage,
             attachOverlayExtraHeightPx = attachOverlayExtraHeightPx,
@@ -1787,8 +1781,6 @@ private fun ChatComposerDockSection(
     currentChannel: AgentChannel?,
     currentDriver: String,
     activeThemePack: ActiveThemePackState?,
-    chatActivePack: ActiveThemePackState?,
-    chatEnvController: ThemePackEnvironmentController?,
     chatDslStage: DslChatStageSpec?,
     isInsetChatStage: Boolean,
     attachOverlayExtraHeightPx: IntArray,
@@ -1823,27 +1815,18 @@ private fun ChatComposerDockSection(
                 }
             },
     ) {
-        val hasComposerPeek = activeThemePack?.effectiveComposerPeekModel != null
         val hasFloatingCapsules = queuedForThread.isNotEmpty()
-        if (hasFloatingCapsules || hasComposerPeek) {
+        if (hasFloatingCapsules) {
             Box(modifier = Modifier.fillMaxWidth().zIndex(2f)) {
-                if (hasFloatingCapsules) {
-                    ComposerFloatingCapsulesRow(
-                        expandedDrawer = expandedCapsuleDrawer,
-                        onChangeDrawer = onExpandedCapsuleDrawerChange,
-                        todos = todos,
-                        subagents = subagentEntries,
-                        queuedMessages = queuedForThread,
-                        onOpenSubagent = onOpenSubagent,
-                        endReservedDp = if (hasComposerPeek) 92.dp else 0.dp,
-                        modifier = Modifier.align(Alignment.BottomStart),
-                    )
-                }
-                if (hasComposerPeek) {
-                    ThemePackComposerPeekSticker(
-                        modifier = Modifier.align(Alignment.BottomEnd),
-                    )
-                }
+                ComposerFloatingCapsulesRow(
+                    expandedDrawer = expandedCapsuleDrawer,
+                    onChangeDrawer = onExpandedCapsuleDrawerChange,
+                    todos = todos,
+                    subagents = subagentEntries,
+                    queuedMessages = queuedForThread,
+                    onOpenSubagent = onOpenSubagent,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
             }
         }
 
@@ -1933,7 +1916,6 @@ private fun ChatComposerDockSection(
             } else {
                 null
             },
-            showPeekSticker = false,
             horizontalMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
                 (chatDslStage.insetHorizontalDp + 10).dp
             } else {
@@ -2105,8 +2087,6 @@ private fun ChatComposerDockSection(
                     supportsHarnessModes = supportsHarnessModes,
                     onDaemonQueueItemsChange = onDaemonQueueItemsChange,
                     onSentHistoryChange = onSentHistoryChange,
-                    chatEnvController = chatEnvController,
-                    chatActivePack = chatActivePack,
                     onTriggerScrollToBottom = onTriggerScrollToBottom,
                     onOpenGit = onOpenGit,
                     onOpenFiles = onOpenFiles,
@@ -2439,8 +2419,6 @@ private fun handleChatComposerSend(
     supportsHarnessModes: Boolean,
     onDaemonQueueItemsChange: (List<DaemonQueuedMessageItem>) -> Unit,
     onSentHistoryChange: (List<PromptStashItem>) -> Unit,
-    chatEnvController: ThemePackEnvironmentController?,
-    chatActivePack: ActiveThemePackState?,
     onTriggerScrollToBottom: () -> Unit,
     onOpenGit: (String) -> Unit,
     onOpenFiles: (String) -> Unit,
@@ -2540,7 +2518,6 @@ private fun handleChatComposerSend(
     pendingCitations.clear()
     if (outgoing.isNotBlank() && !outgoing.startsWith("/")) {
         onSentHistoryChange(PromptStashStore.recordHistory(context, outgoing))
-        chatEnvController?.onUserMessageSent(outgoing, chatActivePack?.pack?.manifest)
     }
     val shouldQueueLocally =
         (thread?.status == "running" || thread?.status == "waiting") &&

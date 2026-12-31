@@ -63,12 +63,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
@@ -597,17 +599,22 @@ private fun HubVoiceAnimatedOrb(
     phase: HubVoiceCallPhase,
     energy: Float,
 ) {
-    val infinite = rememberInfiniteTransition(label = "voice-orb-idle")
-    val breath by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "voice-orb-breath",
-    )
-    val smoothEnergy by animateFloatAsState(
+    val active = LocalRunningAnimationsActive.current
+    val breathState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "voice-orb-idle")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "voice-orb-breath",
+        )
+    } else {
+        null
+    }
+    val smoothEnergyState = animateFloatAsState(
         targetValue = energy.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 85),
         label = "voice-orb-energy",
@@ -618,57 +625,95 @@ private fun HubVoiceAnimatedOrb(
             phase == HubVoiceCallPhase.CONNECTING ||
             phase == HubVoiceCallPhase.RETRYING
 
-    Canvas(modifier = Modifier.size(144.dp)) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val baseRadius = size.minDimension * 0.27f
-        val pulseBoost = if (!isLive) {
-            breath * 3.dp.toPx()
-        } else {
-            (breath * 4.5.dp.toPx()) + (smoothEnergy * 18.dp.toPx())
-        }
-        val outerR = baseRadius + pulseBoost + 22.dp.toPx()
-        val ringR = baseRadius + pulseBoost * 0.7f + 10.dp.toPx()
+    Spacer(
+        modifier = Modifier
+            .size(144.dp)
+            .drawWithCache {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val baseRadius = size.minDimension * 0.27f
+                val maxOuterR = (baseRadius + 44.5.dp.toPx()).coerceAtLeast(1f)
+                val outerGlowBrush = Brush.radialGradient(
+                    colors = listOf(coreColor, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = maxOuterR,
+                )
+                val coreBrush = Brush.radialGradient(
+                    colors = listOf(glintColor, coreColor, deepColor),
+                    center = Offset(-baseRadius * 0.30f, -baseRadius * 0.26f),
+                    radius = (baseRadius * 1.45f).coerceAtLeast(1f),
+                )
+                val rimColor = glintColor.copy(alpha = 0.38f)
+                val rimStroke = Stroke(width = 0.9.dp.toPx())
+                val dp3 = 3.dp.toPx()
+                val dp4_5 = 4.5.dp.toPx()
+                val dp5 = 5.dp.toPx()
+                val dp10 = 10.dp.toPx()
+                val dp18 = 18.dp.toPx()
+                val dp22 = 22.dp.toPx()
+                val dp1_1 = 1.1.dp.toPx()
+                val dp1_4 = 1.4.dp.toPx()
 
-        // Outer soft radial glow
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(coreColor.copy(alpha = 0.28f + smoothEnergy * 0.24f), Color.Transparent),
-                center = center,
-                radius = outerR,
-            ),
-            radius = outerR,
-            center = center,
-        )
-        // Crisp acoustic wave ring when live
-        if (isLive) {
-            drawCircle(
-                color = glintColor.copy(alpha = 0.22f + smoothEnergy * 0.35f),
-                radius = ringR,
-                center = center,
-                style = Stroke(width = (1.1f + smoothEnergy * 1.4f).dp.toPx()),
-            )
-        }
-        // Main pure 3-stop luminous voice orb
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(glintColor, coreColor, deepColor),
-                center = Offset(
-                    center.x - baseRadius * (0.28f + breath * 0.06f),
-                    center.y - baseRadius * (0.28f - breath * 0.04f),
-                ),
-                radius = baseRadius * 1.45f,
-            ),
-            radius = baseRadius + smoothEnergy * 5.dp.toPx(),
-            center = center,
-        )
-        // Subtle specular glass rim
-        drawCircle(
-            color = glintColor.copy(alpha = 0.38f),
-            radius = baseRadius + smoothEnergy * 5.dp.toPx(),
-            center = center,
-            style = Stroke(width = 0.9.dp.toPx()),
-        )
-    }
+                onDrawBehind {
+                    val breath = breathState?.value ?: 0.5f
+                    val smoothEnergy = smoothEnergyState.value
+                    val pulseBoost = if (!isLive) {
+                        breath * dp3
+                    } else {
+                        (breath * dp4_5) + (smoothEnergy * dp18)
+                    }
+                    val outerR = baseRadius + pulseBoost + dp22
+                    val outerScale = (outerR / maxOuterR).coerceAtLeast(0.01f)
+                    val outerAlpha = (0.28f + smoothEnergy * 0.24f).coerceIn(0f, 1f)
+                    val ringR = baseRadius + pulseBoost * 0.7f + dp10
+                    val orbRadius = baseRadius + smoothEnergy * dp5
+                    val orbScale = (orbRadius / baseRadius.coerceAtLeast(1f)).coerceAtLeast(0.01f)
+
+                    // Outer soft radial glow (cached brush + GPU transform, 0 per-frame Brush alloc)
+                    withTransform({
+                        translate(left = center.x, top = center.y)
+                        scale(scaleX = outerScale, scaleY = outerScale, pivot = Offset.Zero)
+                    }) {
+                        drawCircle(
+                            brush = outerGlowBrush,
+                            radius = maxOuterR,
+                            center = Offset.Zero,
+                            alpha = outerAlpha,
+                        )
+                    }
+
+                    // Crisp acoustic wave ring when live
+                    if (isLive) {
+                        drawCircle(
+                            color = glintColor.copy(alpha = (0.22f + smoothEnergy * 0.35f).coerceIn(0f, 1f)),
+                            radius = ringR,
+                            center = center,
+                            style = Stroke(width = dp1_1 + smoothEnergy * dp1_4),
+                        )
+                    }
+
+                    // Main pure 3-stop luminous voice orb (cached brush + subtle breathing tilt)
+                    withTransform({
+                        translate(left = center.x, top = center.y)
+                        scale(scaleX = orbScale, scaleY = orbScale, pivot = Offset.Zero)
+                        rotate(degrees = (breath - 0.5f) * 14f, pivot = Offset.Zero)
+                    }) {
+                        drawCircle(
+                            brush = coreBrush,
+                            radius = baseRadius,
+                            center = Offset.Zero,
+                        )
+                    }
+
+                    // Subtle specular glass rim
+                    drawCircle(
+                        color = rimColor,
+                        radius = orbRadius,
+                        center = center,
+                        style = rimStroke,
+                    )
+                }
+            },
+    )
 }
 
 @Composable

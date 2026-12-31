@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -85,7 +87,6 @@ fun Modifier.livingUserBubble(
     hasCustomCrest: Boolean = false,
     isSoftTint: Boolean = false,
 ): Modifier = composed {
-    val env = LocalThemePackEnvironment.current
     val dslUserBubble = dev.keycode.app.ui.theme.LocalActiveThemePack.current?.layoutDsl?.chat?.userBubble
     val pressed by interactionSource.collectIsPressedAsState()
 
@@ -140,7 +141,6 @@ fun Modifier.livingUserBubble(
             var cachedOutline: Outline? = null
             var lastRimWidth: Float = -1f
             var lastRimHeight: Float = -1f
-            var lastQuantizedShift: Int = Int.MIN_VALUE
             var cachedRimBrush: Brush? = null
             var cachedFillBrush: Brush? = null
             var cachedDepthBrush: Brush? = null
@@ -303,13 +303,10 @@ fun Modifier.livingUserBubble(
                     cap = StrokeCap.Round,
                 )
             } else {
-                // 3. 克制 0.85dp 融合折射边（仅主题包启用时随 2.5D 陀螺仪按 6px 量化漂移，避免微抖频繁重建画刷）
-                val gyroShift = if (layoutArchetype != null) (env?.gyroX ?: 0f) * w * 0.22f else 0f
-                val quantizedShift = (gyroShift / 6f).roundToInt() * 6
+                // 3. 克制 0.85dp 融合折射边（按尺寸静态缓存画刷，零动态重建）
                 val rimBrush = if (drawCache.cachedRimBrush != null &&
                     drawCache.lastRimWidth == w &&
-                    drawCache.lastRimHeight == h &&
-                    drawCache.lastQuantizedShift == quantizedShift
+                    drawCache.lastRimHeight == h
                 ) {
                     drawCache.cachedRimBrush!!
                 } else {
@@ -332,12 +329,11 @@ fun Modifier.livingUserBubble(
                             0.42f to midTint,
                             1.0f to Color.Black.copy(alpha = if (isDark) 0.22f else 0.08f),
                         ),
-                        start = Offset(-w * 0.08f + quantizedShift, 0f),
-                        end = Offset(w * 1.08f + quantizedShift, h),
+                        start = Offset(-w * 0.08f, 0f),
+                        end = Offset(w * 1.08f, h),
                     ).also {
                         drawCache.lastRimWidth = w
                         drawCache.lastRimHeight = h
-                        drawCache.lastQuantizedShift = quantizedShift
                         drawCache.cachedRimBrush = it
                     }
                 }
@@ -761,7 +757,7 @@ fun LivingAiAvatarBadge(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    if (!isStreaming) {
+    if (!isStreaming || !LocalRunningAnimationsActive.current) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             content()
         }
@@ -817,61 +813,50 @@ fun LivingAiAvatarBadge(
 }
 
 /**
- * AI 流式呼吸状态圆点（取代静止圆点，给流式输出柔和的呼吸生命感）。
+ * AI 流式呼吸状态圆点（单节点 Draw 阶段直绘，0 重组、0 离屏裁剪，隐藏层自动暂停）。
  */
 @Composable
 fun LivingStreamingDot(
     color: Color = LocalKeyCodePalette.current.accent,
     modifier: Modifier = Modifier,
 ) {
-    if (!LocalRunningAnimationsActive.current) {
-        Box(
-            modifier = modifier.size(12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(color),
-            )
-        }
-        return
+    val active = LocalRunningAnimationsActive.current
+    val phaseState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "ai-streaming-dot")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dot-phase",
+        )
+    } else {
+        null
     }
-    val infinite = rememberInfiniteTransition(label = "ai-streaming-dot")
-    val phaseState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dot-phase",
-    )
-    Box(
-        modifier = modifier.size(12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(11.dp)
-                .graphicsLayer {
-                    val phase = phaseState.value
-                    val s = 0.65f + phase * 0.55f
-                    scaleX = s
-                    scaleY = s
-                    alpha = (1f - phase * 0.65f) * 0.45f
+    Spacer(
+        modifier = modifier
+            .size(12.dp)
+            .drawBehind {
+                val phase = phaseState?.value
+                if (phase != null) {
+                    val haloRadius = (11.dp.toPx() * 0.5f) * (0.65f + phase * 0.55f)
+                    val haloAlpha = (1f - phase * 0.65f) * 0.45f
+                    if (haloAlpha > 0.005f) {
+                        drawCircle(
+                            color = color,
+                            radius = haloRadius,
+                            alpha = haloAlpha,
+                        )
+                    }
                 }
-                .clip(CircleShape)
-                .background(color),
-        )
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
-    }
+                drawCircle(
+                    color = color,
+                    radius = 3.dp.toPx(),
+                )
+            },
+    )
 }
 
 /**

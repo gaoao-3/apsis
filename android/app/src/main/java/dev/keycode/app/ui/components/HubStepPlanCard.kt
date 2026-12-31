@@ -47,6 +47,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -320,43 +321,56 @@ private fun DashedCircleIcon(color: Color) {
     }
 }
 
-/** `UMc` agent-state-dot spinner: 2x2 grid of 4px dots with 2px gap and 1.4s staggered phase animation (PMc delays). */
+// PMc = ["0s", "-1.05s", "-0.35s", "-0.7s"] on a 1.4s period -> phases [0, 0.75, 0.25, 0.5]
+private val AGENT_STATE_DOT_OFFSETS = floatArrayOf(0f, 0.75f, 0.25f, 0.5f)
+
+/** `UMc` agent-state-dot spinner: 单节点 2x2 圆点 Draw 阶段直绘（0 重组、0 离屏裁剪、响应隐藏层暂停）。 */
 @Composable
 internal fun AgentStateDots(color: Color) {
-    val transition = rememberInfiniteTransition(label = "umc-dots")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 1400, easing = LinearEasing)),
-        label = "umc-phase",
-    )
-    // PMc = ["0s", "-1.05s", "-0.35s", "-0.7s"] on a 1.4s period -> phases [0, 0.75, 0.25, 0.5]
-    val offsets = remember { listOf(0f, 0.75f, 0.25f, 0.5f) }
-    Column(
+    val active = LocalRunningAnimationsActive.current
+    val phaseState = if (active) {
+        val transition = rememberInfiniteTransition(label = "umc-dots")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 1400, easing = LinearEasing)),
+            label = "umc-phase",
+        )
+    } else {
+        null
+    }
+    Spacer(
         modifier = Modifier
             .size(16.dp)
-            .semantics { contentDescription = "status-loading-spinner" },
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        for (row in 0..1) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
-                for (col in 0..1) {
-                    val offset = offsets[row * 2 + col]
-                    val p = ((phase + offset) % 1f)
-                    // Smooth ease-in-out alpha pulse between 0.2 and 1.0
-                    val wave = 0.5f - 0.5f * kotlin.math.cos((2.0 * PI * p).toFloat())
-                    val alpha = 0.2f + 0.8f * wave
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(color.copy(alpha = alpha)),
+            .semantics { contentDescription = "status-loading-spinner" }
+            .drawBehind {
+                val phase = phaseState?.value
+                val dotSizePx = 4.dp.toPx()
+                val gapPx = 2.dp.toPx()
+                val radius = dotSizePx * 0.5f
+                val gridSpan = dotSizePx * 2f + gapPx
+                val startX = (size.width - gridSpan) * 0.5f + radius
+                val startY = (size.height - gridSpan) * 0.5f + radius
+                val step = dotSizePx + gapPx
+                for (i in 0 until 4) {
+                    val col = i % 2
+                    val row = i / 2
+                    val alpha = if (phase != null) {
+                        val p = (phase + AGENT_STATE_DOT_OFFSETS[i]) % 1f
+                        val wave = 0.5f - 0.5f * kotlin.math.cos((2.0 * PI * p).toFloat())
+                        0.2f + 0.8f * wave
+                    } else {
+                        0.68f
+                    }
+                    drawCircle(
+                        color = color,
+                        radius = radius,
+                        center = Offset(startX + col * step, startY + row * step),
+                        alpha = alpha,
                     )
                 }
-            }
-        }
-    }
+            },
+    )
 }
 
 @Composable

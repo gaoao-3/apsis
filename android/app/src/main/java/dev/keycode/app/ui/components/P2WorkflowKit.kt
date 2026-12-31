@@ -867,7 +867,7 @@ fun DoctorHealthCard(
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val spinAngleState = if (loading) {
+    val spinAngleState = if (loading && LocalRunningAnimationsActive.current) {
         val spinTransition = rememberInfiniteTransition(label = "doctor-spin")
         spinTransition.animateFloat(
             initialValue = 0f,

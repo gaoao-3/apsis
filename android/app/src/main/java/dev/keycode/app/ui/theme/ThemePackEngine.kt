@@ -137,7 +137,7 @@ data class ThemePackIconsSpec(
 }
 
 /**
- * 子主题包昼夜互动氛围类型（120Hz 原生 Compose Canvas 轻量粒子层，零模糊）。
+ * 子主题包昼夜氛围枚举（保留以向后兼容已发布主题包 manifest.json 的反序列化，运行时不再渲染粒子层）。
  */
 enum class ThemePackAtmosphereKind(val key: String, val label: String) {
     NONE("NONE", "关闭"),
@@ -153,21 +153,6 @@ enum class ThemePackAtmosphereKind(val key: String, val label: String) {
     companion object {
         fun fromKey(raw: String?): ThemePackAtmosphereKind =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: NONE
-    }
-}
-
-/**
- * 用户全局互动氛围强度档位。
- */
-enum class ThemePackEnvironmentLevel(val key: String, val label: String, val densityScale: Float) {
-    OFF("OFF", "关闭", 0f),
-    GENTLE("GENTLE", "轻柔", 0.72f),
-    VIVID("VIVID", "生动", 1.15f),
-    ;
-
-    companion object {
-        fun fromKey(raw: String?): ThemePackEnvironmentLevel =
-            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: GENTLE
     }
 }
 
@@ -863,12 +848,9 @@ data class ResolvedThemePack(
 @Immutable
 data class ThemePackOverrides(
     val activePackId: String = "",
-    val showComposerPeek: Boolean = true,
     val useAltAvatar: Boolean = false,
     val applyPalette: Boolean = true,
     val applyTypography: Boolean = true,
-    val environmentLevel: String = ThemePackEnvironmentLevel.GENTLE.key,
-    val parallaxEnabled: Boolean = true,
 )
 
 @Immutable
@@ -900,9 +882,6 @@ data class ActiveThemePackState(
     val effectiveComposerBgModel: Any?
         get() = pack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark)
 
-    val effectiveComposerPeekModel: Any?
-        get() = if (overrides.showComposerPeek) pack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) else null
-
     /** 聊天页透明前景水印贴图（居中 Q 版/徽纹，支持昼夜双模独立配置）。 */
     val effectiveChatFgModel: Any?
         get() = pack.modelFor(ThemePackSlot.CHAT_FG, isDark = isDark)
@@ -915,36 +894,6 @@ data class ActiveThemePackState(
 
     val effectiveAppIconModel: Any?
         get() = pack.appIconModelFor(isDark = isDark)
-
-    val effectiveEnvironmentLevel: ThemePackEnvironmentLevel
-        get() = ThemePackEnvironmentLevel.fromKey(overrides.environmentLevel)
-
-    val effectiveAtmosphere: ThemePackAtmosphereKind
-        get() {
-            if (effectiveEnvironmentLevel == ThemePackEnvironmentLevel.OFF) return ThemePackAtmosphereKind.NONE
-            val env = pack.manifest.environment
-            val rawExplicit = if (isDark && env.darkAtmosphere.isNotBlank()) env.darkAtmosphere else env.atmosphere
-            if (rawExplicit.isNotBlank()) return ThemePackAtmosphereKind.fromKey(rawExplicit)
-            // 未显式声明互动氛围的旧包默认赋予极克制的昼夜微光氛围，避免空荡
-            return if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
-        }
-
-    val effectiveParallaxDp: Int
-        get() = if (overrides.parallaxEnabled) pack.manifest.environment.parallaxDp.coerceIn(0, 18) else 0
-
-    val effectiveCompanionQuotes: List<String>
-        get() = pack.manifest.environment.quotesFor(isDark).ifEmpty {
-            if (isDark) {
-                listOf("夜深了，注意护眼哦～", "灵感正在运转中 ✨", "轻轻划动背景试试看！")
-            } else {
-                listOf("今天想一起构建些什么？", "点我一下，陪你写代码～", "试着倾斜手机看看景深变化！")
-            }
-        }
-
-    val effectiveComboQuote: String
-        get() = pack.manifest.environment.comboQuoteFor(isDark).ifBlank {
-            if (isDark) "隐藏彩蛋触发！夜幕星光全开 ✨" else "隐藏彩蛋触发！今日好运拉满 ✨"
-        }
 
     val effectiveComposerHint: String?
         get() = pack.manifest.composerHintFor(isDark).takeIf { it.isNotBlank() }

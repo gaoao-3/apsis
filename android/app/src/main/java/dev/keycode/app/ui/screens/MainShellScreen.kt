@@ -127,6 +127,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -252,7 +253,6 @@ import dev.keycode.app.voice.VoicePhase
 import dev.keycode.app.voice.VoiceTextMerger
 import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ThemePackIconOrFallback
-import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackIconSlot
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -779,22 +779,18 @@ fun MainShellScreen(
                         dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                             slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
                             applyScrim = shellHomeDslBg?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
-                            includeEnvironmentOverlay = false,
                         )
                     }
                 }
-                // 氛围粒子层独立于 layerBackdrop 之外、前景卡片/消息之下，避免粒子刷新每帧标脏玻璃模糊缓冲
-                dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
 
+            val parentAnimationsActive = LocalRunningAnimationsActive.current
             CompositionLocalProvider(
                 LocalLiquidBackdrop provides if (captureSharedShellBackdrop) shellSharedBackdrop else LocalLiquidBackdrop.current,
             ) {
-                // Layer 0：主页常驻并由 GPU GraphicsLayer 驱动进出，完全被会话遮挡时跳过放置与呼吸动画
+                // Layer 0：主页常驻并由 GPU GraphicsLayer 驱动进出，完全被会话遮挡或切后台时跳过放置与呼吸动画
                 CompositionLocalProvider(
-                    LocalRunningAnimationsActive provides !homeSettledHidden,
+                    LocalRunningAnimationsActive provides (parentAnimationsActive && !homeSettledHidden),
                 ) {
                     Box(
                         modifier = Modifier
@@ -883,7 +879,7 @@ fun MainShellScreen(
                 val mountedChatTid = activeThreadId ?: parkedThreadId
                 if (mountedChatTid != null) {
                     CompositionLocalProvider(
-                        LocalRunningAnimationsActive provides (activeThreadId != null || !chatSettledHidden),
+                        LocalRunningAnimationsActive provides (parentAnimationsActive && (activeThreadId != null || !chatSettledHidden)),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1508,12 +1504,6 @@ private fun GeminiFloatingDrawerContent(
     }
     val orphanThreads = threadsByProject["__no_project__"].orEmpty()
 
-    val searchBorderColor by animateColorAsState(
-        targetValue = if (searchFocused) palette.border else palette.hairline,
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
-        label = "drawer-search-border",
-    )
-
     val drawerShape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
     val activeDrawerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasDrawerPackWallpaper = activeDrawerPack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG) != null
@@ -1717,7 +1707,6 @@ private fun GeminiFloatingDrawerContent(
                     },
                     searchFocused = searchFocused,
                     onSearchFocusChange = { searchFocused = it },
-                    searchBorderColor = searchBorderColor,
                     drawerCardShape = drawerCardShape,
                     dark = dark,
                     attentionCount = attentionCount,
@@ -2770,7 +2759,6 @@ private fun DrawerSearchAndAttentionHeader(
     onCloseSearch: () -> Unit,
     searchFocused: Boolean,
     onSearchFocusChange: (Boolean) -> Unit,
-    searchBorderColor: Color,
     drawerCardShape: RoundedCornerShape,
     dark: Boolean,
     attentionCount: Int,
@@ -2780,23 +2768,40 @@ private fun DrawerSearchAndAttentionHeader(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
+    val searchBorderColorState = animateColorAsState(
+        targetValue = if (searchFocused) palette.border else palette.hairline,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "drawer-search-border",
+    )
     LaunchedEffect(searchVisible) {
         if (searchVisible && searchQuery.isEmpty()) {
             runCatching { focusRequester.requestFocus() }
         }
     }
-    // 可折叠极简搜索栏（默认收起，点击顶栏放大镜丝滑展开）
+    // 可折叠极简搜索栏（默认收起，点击顶栏放大镜丝滑展开；边框色在 Draw 阶段读取，聚焦动效零重组）
     AnimatedVisibility(
         visible = searchVisible,
         enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
         exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
     ) {
+        val searchBoxShape = remember { RoundedCornerShape(10.dp) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(searchBoxShape)
                 .background(palette.well)
-                .border(0.75.dp, searchBorderColor, RoundedCornerShape(10.dp))
+                .drawBehind {
+                    val strokePx = 0.75.dp.toPx()
+                    val half = strokePx * 0.5f
+                    val radiusPx = 10.dp.toPx()
+                    drawRoundRect(
+                        color = searchBorderColorState.value,
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = strokePx),
+                    )
+                }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3442,13 +3447,13 @@ private fun DrawerThreadRow(
     val maxSwipePx = with(density) { 104.dp.toPx() }
     val swipeOffset = remember(thread.id, isArchived) { Animatable(0f) }
     var lastDetentAction by remember(thread.id, isArchived) { mutableStateOf(DrawerSwipeAction.NONE) }
-    val currentAction = resolveDrawerSwipeAction(
-        offsetPx = swipeOffset.value,
-        thresholdPx = thresholdPx,
-        isArchived = isArchived,
-    )
-    val swipeProgress = (abs(swipeOffset.value) / thresholdPx).coerceIn(0f, 1f)
-    val isSwiping = abs(swipeOffset.value) > 1f
+    // 仅在越过 1px / 切换左右方向时翻转，拖拽与回弹期间的连续偏移全部延迟到 Layout/Draw 阶段读取（0 重组）
+    val isSwiping by remember(swipeOffset) {
+        derivedStateOf { abs(swipeOffset.value) > 1f }
+    }
+    val isStartSwipe by remember(swipeOffset) {
+        derivedStateOf { swipeOffset.value > 0f }
+    }
 
     val rowBgState = animateColorAsState(
         targetValue = when {
@@ -3543,7 +3548,6 @@ private fun DrawerThreadRow(
             .clip(rowShape),
     ) {
         if (isSwiping) {
-            val isStartSwipe = swipeOffset.value > 0f
             val revealColor = when {
                 isStartSwipe && isArchived -> palette.success
                 isStartSwipe -> palette.accent
@@ -3560,18 +3564,29 @@ private fun DrawerThreadRow(
                 isStartSwipe -> Icons.Rounded.PushPin
                 else -> Icons.Rounded.Archive
             }
-            val reached = currentAction != DrawerSwipeAction.NONE
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(revealColor.copy(alpha = if (reached) 0.24f else 0.12f * swipeProgress))
+                    .drawBehind {
+                        val rawOffset = swipeOffset.value
+                        val progress = (abs(rawOffset) / thresholdPx).coerceIn(0f, 1f)
+                        val reached = resolveDrawerSwipeAction(
+                            offsetPx = rawOffset,
+                            thresholdPx = thresholdPx,
+                            isArchived = isArchived,
+                        ) != DrawerSwipeAction.NONE
+                        drawRect(color = revealColor.copy(alpha = if (reached) 0.24f else 0.12f * progress))
+                    }
                     .padding(horizontal = 12.dp),
                 contentAlignment = if (isStartSwipe) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.graphicsLayer { alpha = (0.35f + 0.65f * swipeProgress).coerceIn(0f, 1f) },
+                    modifier = Modifier.graphicsLayer {
+                        val progress = (abs(swipeOffset.value) / thresholdPx).coerceIn(0f, 1f)
+                        alpha = (0.35f + 0.65f * progress).coerceIn(0f, 1f)
+                    },
                 ) {
                     if (!isStartSwipe) {
                         Text(
@@ -3638,7 +3653,7 @@ private fun DrawerThreadRow(
                     val radiusPx = rowCornerDp.toPx()
                     val cr = CornerRadius(radiusPx, radiusPx)
                     val bg = rowBgState.value
-                    if (isSwiping && bg.alpha < 0.95f) {
+                    if (abs(swipeOffset.value) > 1f && bg.alpha < 0.95f) {
                         drawRoundRect(color = palette.shell, cornerRadius = cr)
                     }
                     if (bg.alpha > 0.005f) {
@@ -4025,12 +4040,13 @@ private fun DrawerRunningAnimationGate(
     drawerState: DrawerState,
     content: @Composable () -> Unit,
 ) {
-    val active by remember(drawerState) {
+    val parentActive = LocalRunningAnimationsActive.current
+    val drawerVisible by remember(drawerState) {
         derivedStateOf {
             drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
         }
     }
-    CompositionLocalProvider(LocalRunningAnimationsActive provides active) {
+    CompositionLocalProvider(LocalRunningAnimationsActive provides (parentActive && drawerVisible)) {
         content()
     }
 }
@@ -4243,12 +4259,9 @@ private fun GeminiWelcomeCanvas(
         liveWelcomeBackdropReady = true
     }
 
-    val homeEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .themePackEnvironmentTouchPassThrough(if (activeHomePack != null) homeEnvController else null)
             .then(
                 when {
                     useSharedShellBackdrop -> Modifier
@@ -4365,10 +4378,6 @@ private fun GeminiWelcomeCanvas(
             dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                 slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
                 applyScrim = homeDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
-            )
-        } else if (!useSharedShellBackdrop) {
-            dev.keycode.app.ui.components.ThemePackEnvironmentOverlay(
-                modifier = Modifier.fillMaxSize(),
             )
         }
         if (homeDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasHomePackWallpaper) {

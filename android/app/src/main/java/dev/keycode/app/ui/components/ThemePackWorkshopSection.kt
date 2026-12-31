@@ -90,8 +90,6 @@ import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ResolvedThemePack
 import dev.keycode.app.ui.theme.ThemePackComposerStyle
-import dev.keycode.app.ui.theme.ThemePackAtmosphereKind
-import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
 import dev.keycode.app.ui.theme.ThemePackIconSlot
 import dev.keycode.app.ui.theme.ThemePackIconTintMode
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
@@ -664,7 +662,7 @@ private fun ThemePackLinkageTabContent(
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    // Tab 0: 主题联动开关 + 互动氛围 + 绑定骨架与内置参数铭牌
+    // Tab 0: 主题联动开关 + 绑定骨架与内置参数铭牌
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -701,26 +699,6 @@ private fun ThemePackLinkageTabContent(
         )
     }
 
-    if (activePack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) != null) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("显示底栏扒栏挂件", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                Text("在输入框上沿展示主题包自带的透明角色/装饰挂件", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-            }
-            Switch(
-                checked = prefs.themePackShowComposerPeek,
-                onCheckedChange = { enabled ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch { store.prefs.setThemePackShowComposerPeek(enabled) }
-                },
-            )
-        }
-    }
-
     if (activePack.hasAltAvatar) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -739,91 +717,6 @@ private fun ThemePackLinkageTabContent(
                 },
             )
         }
-    }
-
-    HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
-
-    val currentEnvLevel = ThemePackEnvironmentLevel.fromKey(prefs.themePackEnvironmentLevel)
-    val packAtmo = activePack.manifest.environment.atmosphereFor(isDark).let {
-        if (it != ThemePackAtmosphereKind.NONE) it
-        else if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "互动氛围 · ${packAtmo.label}",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = palette.foreground,
-            )
-            Text(
-                text = "触控风场 + 彩蛋联动",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mutedText,
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.well)
-                .border(0.75.dp, palette.hairline, RoundedCornerShape(10.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            ThemePackEnvironmentLevel.entries.forEach { lvl ->
-                val selected = currentEnvLevel == lvl
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) palette.card else Color.Transparent)
-                        .border(
-                            width = if (selected) 0.75.dp else 0.dp,
-                            color = if (selected) palette.hairline else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp),
-                        )
-                        .clickable {
-                            if (!selected) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.prefs.setThemePackEnvironmentLevel(lvl.key) }
-                            }
-                        }
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = lvl.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) palette.foreground else palette.mutedText,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("2.5D 陀螺仪视差", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-            Text("倾斜手机时壁纸与挂件产生立体景深微动（息屏自动停止）", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-        }
-        Switch(
-            checked = prefs.themePackParallaxEnabled,
-            onCheckedChange = { enabled ->
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                scope.launch { store.prefs.setThemePackParallaxEnabled(enabled) }
-            },
-        )
     }
 
     HorizontalDivider(color = palette.hairline, thickness = 0.75.dp)
@@ -948,7 +841,7 @@ private fun ThemePackAssetsTabContent(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ThemePackSlot.entries.forEach { slot ->
+        ThemePackSlot.entries.filter { it != ThemePackSlot.COMPOSER_PEEK }.forEach { slot ->
             val hasSlotImage = activePack.modelFor(slot, isDark = isDark) != null
             FilterChip(
                 selected = hasSlotImage && slot.optional,

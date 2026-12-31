@@ -146,6 +146,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -153,6 +154,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -2865,7 +2868,8 @@ private fun ArtifactTelemetryBar(
         wasActive = active
     }
 
-    val flowState = if (active) {
+    val animationsActive = LocalRunningAnimationsActive.current
+    val flowState = if (active && animationsActive) {
         val inf = rememberInfiniteTransition(label = "artifact-telemetry-bar")
         inf.animateFloat(
             initialValue = 0f,
@@ -2886,37 +2890,49 @@ private fun ArtifactTelemetryBar(
         modifier = modifier
             .fillMaxWidth()
             .height(2.5.dp)
-            .drawBehind {
-                val flow = flowState?.value
-                val sweep = sweepState.value
-                if (flow != null) {
-                    drawRect(color = palette.accent.copy(alpha = 0.14f))
-                    if (progress != null && progress > 0f) {
+            .drawWithCache {
+                val trackColor = palette.accent.copy(alpha = 0.14f)
+                val progressColor = palette.accent.copy(alpha = 0.45f)
+                val cometW = (size.width * 0.34f).coerceAtLeast(1f)
+                val cometBrush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        palette.accent.copy(alpha = 0.92f),
+                        palette.accent.copy(alpha = 0.35f),
+                        Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = cometW,
+                )
+                onDrawBehind {
+                    val flow = flowState?.value
+                    val sweep = sweepState.value
+                    if (active) {
+                        drawRect(color = trackColor)
+                        if (progress != null && progress > 0f) {
+                            drawRect(
+                                color = progressColor,
+                                size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
+                            )
+                        }
+                        if (flow != null) {
+                            val cx = -cometW + flow * (size.width + cometW * 1.4f)
+                            clipRect {
+                                withTransform({ translate(left = cx) }) {
+                                    drawRect(
+                                        brush = cometBrush,
+                                        size = Size(cometW, size.height),
+                                    )
+                                }
+                            }
+                        }
+                    } else if (sweep > 0.001f && sweep < 0.999f) {
+                        val fade = (1f - sweep).coerceIn(0f, 1f)
                         drawRect(
-                            color = palette.accent.copy(alpha = 0.45f),
-                            size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
+                            color = palette.success.copy(alpha = 0.85f * fade),
+                            size = Size(size.width * sweep, size.height),
                         )
                     }
-                    val cometW = size.width * 0.34f
-                    val cx = -cometW + flow * (size.width + cometW * 1.4f)
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                palette.accent.copy(alpha = 0.92f),
-                                palette.accent.copy(alpha = 0.35f),
-                                Color.Transparent,
-                            ),
-                            startX = cx,
-                            endX = cx + cometW,
-                        ),
-                    )
-                } else if (sweep > 0.001f && sweep < 0.999f) {
-                    val fade = (1f - sweep).coerceIn(0f, 1f)
-                    drawRect(
-                        color = palette.success.copy(alpha = 0.85f * fade),
-                        size = Size(size.width * sweep, size.height),
-                    )
                 }
             },
     )

@@ -46,7 +46,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -54,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
+import dev.keycode.app.ui.components.LocalRunningAnimationsActive
 import dev.keycode.app.ui.components.liquidGlass
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
@@ -77,19 +81,24 @@ internal fun PairingSpatialBackdrop(
     mood: PairingOrbitalMood,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "pairing-spatial-bg")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (mood == PairingOrbitalMood.ACTIVE) 9000 else 18000,
-                easing = LinearEasing,
+    val active = LocalRunningAnimationsActive.current
+    val phaseState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "pairing-spatial-bg")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (mood == PairingOrbitalMood.ACTIVE) 9000 else 18000,
+                    easing = LinearEasing,
+                ),
+                repeatMode = RepeatMode.Restart,
             ),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "bg-phase",
-    )
+            label = "bg-phase",
+        )
+    } else {
+        null
+    }
     val moodTint = when (mood) {
         PairingOrbitalMood.ONLINE -> Color(0xFF34D399)
         PairingOrbitalMood.TAILNET -> Color(0xFF60A5FA)
@@ -97,146 +106,148 @@ internal fun PairingSpatialBackdrop(
         PairingOrbitalMood.IDLE -> Color(0xFF38BDF8)
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-
-        // 1. 底层空间梯度画布
-        val baseBrush = Brush.verticalGradient(
-            colors = if (dark) {
-                listOf(Color(0xFF060913), Color(0xFF0B1224), Color(0xFF080C17))
-            } else {
-                listOf(Color(0xFFEAF1FF), Color(0xFFF7FAFF), Color(0xFFE8EFFC))
-            },
-        )
-        drawRect(baseBrush)
-
-        // 2. 顶部棱镜折射光束（呼应方案 B「棱镜折跃」）
-        val beamA = Path().apply {
-            moveTo(w * 0.34f, 0f)
-            lineTo(w * 0.56f, 0f)
-            lineTo(w * 0.86f, h * 0.44f)
-            lineTo(w * 0.46f, h * 0.44f)
-            close()
-        }
-        drawPath(
-            path = beamA,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    (if (dark) Color(0xFF38BDF8) else Color(0xFF60A5FA)).copy(alpha = if (dark) 0.12f else 0.14f),
-                    Color.Transparent,
-                ),
-                startY = 0f,
-                endY = h * 0.44f,
-            ),
-        )
-        val beamB = Path().apply {
-            moveTo(w * 0.50f, 0f)
-            lineTo(w * 0.68f, 0f)
-            lineTo(w * 0.32f, h * 0.38f)
-            lineTo(w * 0.14f, h * 0.38f)
-            close()
-        }
-        drawPath(
-            path = beamB,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF818CF8).copy(alpha = if (dark) 0.10f else 0.10f),
-                    Color.Transparent,
-                ),
-                startY = 0f,
-                endY = h * 0.38f,
-            ),
-        )
-
-        // 3. 三团流动棱镜焦散极光（供前景 Liquid Glass 面板实时光学模糊折射）
-        val orb1 = Offset(
-            x = w * (0.20f + 0.10f * cos(phase)),
-            y = h * (0.16f + 0.05f * sin(phase)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    moodTint.copy(alpha = if (dark) 0.34f else 0.30f),
-                    Color.Transparent,
-                ),
-                center = orb1,
-                radius = w * 0.68f,
-            ),
-            radius = w * 0.68f,
-            center = orb1,
-        )
-
-        val orb2 = Offset(
-            x = w * (0.84f + 0.09f * cos(phase + 2.1f)),
-            y = h * (0.36f + 0.07f * sin(phase + 2.1f)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF6366F1).copy(alpha = if (dark) 0.30f else 0.24f),
-                    Color.Transparent,
-                ),
-                center = orb2,
-                radius = w * 0.64f,
-            ),
-            radius = w * 0.64f,
-            center = orb2,
-        )
-
-        val orb3 = Offset(
-            x = w * (0.48f + 0.14f * cos(phase + 4.2f)),
-            y = h * (0.64f + 0.06f * sin(phase + 4.2f)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFFA855F7).copy(alpha = if (dark) 0.20f else 0.16f),
-                    Color.Transparent,
-                ),
-                center = orb3,
-                radius = w * 0.72f,
-            ),
-            radius = w * 0.72f,
-            center = orb3,
-        )
-
-        // 4. 精密星图微点阵与大半径地平弧线
-        val gridColor = (if (dark) Color.White else Color(0xFF334155)).copy(alpha = if (dark) 0.06f else 0.065f)
-        val dotStep = 34.dp.toPx()
-        val maxY = h * 0.60f
-        var y = dotStep * 0.7f
-        var row = 0
-        while (y < maxY) {
-            val fade = (1f - y / maxY).coerceIn(0f, 1f)
-            var x = dotStep * 0.5f + if (row % 2 == 1) dotStep * 0.5f else 0f
-            while (x < w) {
-                drawCircle(
-                    color = gridColor.copy(alpha = gridColor.alpha * fade),
-                    radius = 1.1.dp.toPx(),
-                    center = Offset(x, y),
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val baseBrush = Brush.verticalGradient(
+                    colors = if (dark) {
+                        listOf(Color(0xFF060913), Color(0xFF0B1224), Color(0xFF080C17))
+                    } else {
+                        listOf(Color(0xFFEAF1FF), Color(0xFFF7FAFF), Color(0xFFE8EFFC))
+                    },
                 )
-                x += dotStep
-            }
-            y += dotStep
-            row++
-        }
+                val beamA = Path().apply {
+                    moveTo(w * 0.34f, 0f)
+                    lineTo(w * 0.56f, 0f)
+                    lineTo(w * 0.86f, h * 0.44f)
+                    lineTo(w * 0.46f, h * 0.44f)
+                    close()
+                }
+                val beamABrush = Brush.verticalGradient(
+                    colors = listOf(
+                        (if (dark) Color(0xFF38BDF8) else Color(0xFF60A5FA)).copy(alpha = if (dark) 0.12f else 0.14f),
+                        Color.Transparent,
+                    ),
+                    startY = 0f,
+                    endY = h * 0.44f,
+                )
+                val beamB = Path().apply {
+                    moveTo(w * 0.50f, 0f)
+                    lineTo(w * 0.68f, 0f)
+                    lineTo(w * 0.32f, h * 0.38f)
+                    lineTo(w * 0.14f, h * 0.38f)
+                    close()
+                }
+                val beamBBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF818CF8).copy(alpha = 0.10f),
+                        Color.Transparent,
+                    ),
+                    startY = 0f,
+                    endY = h * 0.38f,
+                )
+                val orb1R = (w * 0.68f).coerceAtLeast(1f)
+                val orb1Brush = Brush.radialGradient(
+                    colors = listOf(
+                        moodTint.copy(alpha = if (dark) 0.34f else 0.30f),
+                        Color.Transparent,
+                    ),
+                    center = Offset.Zero,
+                    radius = orb1R,
+                )
+                val orb2R = (w * 0.64f).coerceAtLeast(1f)
+                val orb2Brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF6366F1).copy(alpha = if (dark) 0.30f else 0.24f),
+                        Color.Transparent,
+                    ),
+                    center = Offset.Zero,
+                    radius = orb2R,
+                )
+                val orb3R = (w * 0.72f).coerceAtLeast(1f)
+                val orb3Brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFA855F7).copy(alpha = if (dark) 0.20f else 0.16f),
+                        Color.Transparent,
+                    ),
+                    center = Offset.Zero,
+                    radius = orb3R,
+                )
+                val gridColor = (if (dark) Color.White else Color(0xFF334155)).copy(alpha = if (dark) 0.06f else 0.065f)
+                val dotStep = 34.dp.toPx()
+                val dotRadius = 1.1.dp.toPx()
+                val maxY = h * 0.60f
+                val arcStroke = Stroke(width = 0.85.dp.toPx())
+                val arcCenter = Offset(w * 0.5f, h * 0.18f)
+                val arcColor1 = gridColor.copy(alpha = if (dark) 0.08f else 0.09f)
+                val arcColor2 = gridColor.copy(alpha = if (dark) 0.055f else 0.065f)
 
-        val arcStroke = Stroke(width = 0.85.dp.toPx())
-        val arcCenter = Offset(w * 0.5f, h * 0.18f)
-        drawCircle(
-            color = gridColor.copy(alpha = if (dark) 0.08f else 0.09f),
-            radius = w * 0.56f,
-            center = arcCenter,
-            style = arcStroke,
-        )
-        drawCircle(
-            color = gridColor.copy(alpha = if (dark) 0.055f else 0.065f),
-            radius = w * 0.82f,
-            center = arcCenter,
-            style = arcStroke,
-        )
-    }
+                onDrawBehind {
+                    val phase = phaseState?.value ?: 0f
+
+                    // 1. 底层空间梯度画布
+                    drawRect(baseBrush)
+
+                    // 2. 顶部棱镜折射光束（缓存 Path & Brush，零每帧分配）
+                    drawPath(path = beamA, brush = beamABrush)
+                    drawPath(path = beamB, brush = beamBBrush)
+
+                    // 3. 三团流动棱镜焦散极光（平移预缓存径向画刷，零每帧分配）
+                    val orb1X = w * (0.20f + 0.10f * cos(phase))
+                    val orb1Y = h * (0.16f + 0.05f * sin(phase))
+                    withTransform({ translate(left = orb1X, top = orb1Y) }) {
+                        drawCircle(brush = orb1Brush, radius = orb1R, center = Offset.Zero)
+                    }
+
+                    val orb2X = w * (0.84f + 0.09f * cos(phase + 2.1f))
+                    val orb2Y = h * (0.36f + 0.07f * sin(phase + 2.1f))
+                    withTransform({ translate(left = orb2X, top = orb2Y) }) {
+                        drawCircle(brush = orb2Brush, radius = orb2R, center = Offset.Zero)
+                    }
+
+                    val orb3X = w * (0.48f + 0.14f * cos(phase + 4.2f))
+                    val orb3Y = h * (0.64f + 0.06f * sin(phase + 4.2f))
+                    withTransform({ translate(left = orb3X, top = orb3Y) }) {
+                        drawCircle(brush = orb3Brush, radius = orb3R, center = Offset.Zero)
+                    }
+
+                    // 4. 精密星图微点阵与大半径地平弧线
+                    var y = dotStep * 0.7f
+                    var row = 0
+                    while (y < maxY) {
+                        val fade = (1f - y / maxY).coerceIn(0f, 1f)
+                        val rowColor = gridColor.copy(alpha = gridColor.alpha * fade)
+                        var x = dotStep * 0.5f + if (row % 2 == 1) dotStep * 0.5f else 0f
+                        while (x < w) {
+                            drawCircle(
+                                color = rowColor,
+                                radius = dotRadius,
+                                center = Offset(x, y),
+                            )
+                            x += dotStep
+                        }
+                        y += dotStep
+                        row++
+                    }
+
+                    drawCircle(
+                        color = arcColor1,
+                        radius = w * 0.56f,
+                        center = arcCenter,
+                        style = arcStroke,
+                    )
+                    drawCircle(
+                        color = arcColor2,
+                        radius = w * 0.82f,
+                        center = arcCenter,
+                        style = arcStroke,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -249,29 +260,39 @@ internal fun PairingPrismaticHeroStage(
     val palette = LocalKeyCodePalette.current
     val scope = rememberCoroutineScope()
     val pulseAnim = remember { Animatable(0f) }
+    val active = LocalRunningAnimationsActive.current
 
-    val infinite = rememberInfiniteTransition(label = "pairing-hero-orbit")
-    val orbitDeg by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (mood == PairingOrbitalMood.ACTIVE) 6500 else 15000,
-                easing = LinearEasing,
+    val orbitDegState = if (active) {
+        val infinite = rememberInfiniteTransition(label = "pairing-hero-orbit")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (mood == PairingOrbitalMood.ACTIVE) 6500 else 15000,
+                    easing = LinearEasing,
+                ),
+                repeatMode = RepeatMode.Restart,
             ),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "orbit-deg",
-    )
-    val dotAlpha by infinite.animateFloat(
-        initialValue = 0.48f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = MotionTokens.ColorOsLuminousEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "status-dot-alpha",
-    )
+            label = "orbit-deg",
+        )
+    } else {
+        null
+    }
+    val dotAlphaState = if (active && mood == PairingOrbitalMood.ACTIVE) {
+        val dotInf = rememberInfiniteTransition(label = "pairing-status-dot")
+        dotInf.animateFloat(
+            initialValue = 0.48f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = MotionTokens.ColorOsLuminousEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "status-dot-alpha",
+        )
+    } else {
+        null
+    }
 
     val primaryGlow = when (mood) {
         PairingOrbitalMood.ONLINE -> Color(0xFF34D399)
@@ -284,12 +305,14 @@ internal fun PairingPrismaticHeroStage(
         else -> Color(0xFF818CF8)
     }
 
-    val badgeShape = RoundedCornerShape(26.dp)
-    val badgeBg = Brush.linearGradient(
-        colors = listOf(Color(0xFF0B0F1A), Color(0xFF141B2E), Color(0xFF1C2540)),
-        start = Offset.Zero,
-        end = Offset(180f, 180f),
-    )
+    val badgeShape = remember { RoundedCornerShape(26.dp) }
+    val badgeBg = remember {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF0B0F1A), Color(0xFF141B2E), Color(0xFF1C2540)),
+            start = Offset.Zero,
+            end = Offset(180f, 180f),
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -297,61 +320,37 @@ internal fun PairingPrismaticHeroStage(
             .padding(top = 2.dp, bottom = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 动态双层星轨遥测环 + 居中 84dp 棱镜折跃悬浮主徽章
+        // 动态双层星轨遥测环 + 居中 84dp 棱镜折跃悬浮主徽章（Draw 阶段读取，0 重组）
         Box(
             modifier = Modifier.size(134.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                val baseRadius = size.minDimension * 0.45f
-
-                // 底部柔和主光晕
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primaryGlow.copy(alpha = if (dark) 0.30f else 0.24f),
-                            secondaryGlow.copy(alpha = if (dark) 0.12f else 0.09f),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = baseRadius * 1.18f,
-                    ),
-                    radius = baseRadius * 1.18f,
-                    center = center,
-                )
-
-                // 点击冲击波涟漪
-                val p = pulseAnim.value
-                if (p > 0.01f && p < 0.99f) {
-                    val rippleR = baseRadius * (0.68f + p * 0.48f)
-                    drawCircle(
-                        color = primaryGlow.copy(alpha = (1f - p) * 0.65f),
-                        radius = rippleR,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx() * (1f - p * 0.6f)),
-                    )
-                }
-
-                // 外层精密虚线刻度环（顺时针缓旋）
-                rotate(degrees = orbitDeg, pivot = center) {
-                    drawCircle(
-                        color = (if (dark) Color.White else Color(0xFF1E3A8A)).copy(alpha = if (dark) 0.18f else 0.18f),
-                        radius = baseRadius * 1.02f,
-                        center = center,
-                        style = Stroke(
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val baseRadius = size.minDimension * 0.45f
+                        val glowRadius = (baseRadius * 1.18f).coerceAtLeast(1f)
+                        val glowBrush = Brush.radialGradient(
+                            colors = listOf(
+                                primaryGlow.copy(alpha = if (dark) 0.30f else 0.24f),
+                                secondaryGlow.copy(alpha = if (dark) 0.12f else 0.09f),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = glowRadius,
+                        )
+                        val dashColor = (if (dark) Color.White else Color(0xFF1E3A8A)).copy(alpha = 0.18f)
+                        val dashStroke = Stroke(
                             width = 1.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 10f), 0f),
-                        ),
-                    )
-                }
-
-                // 中层倾斜椭圆星轨（逆向微旋）+ 2 颗发光遥测卫星点
-                rotate(degrees = -18f - orbitDeg * 0.35f, pivot = center) {
-                    val rx = baseRadius * 0.96f
-                    val ry = baseRadius * 0.56f
-                    drawOval(
-                        brush = Brush.sweepGradient(
+                        )
+                        val rx = baseRadius * 0.96f
+                        val ry = baseRadius * 0.56f
+                        val ovalTopLeft = Offset(center.x - rx, center.y - ry)
+                        val ovalSize = Size(rx * 2f, ry * 2f)
+                        val ovalBrush = Brush.sweepGradient(
                             colors = listOf(
                                 primaryGlow.copy(alpha = 0.08f),
                                 primaryGlow.copy(alpha = 0.56f),
@@ -359,31 +358,78 @@ internal fun PairingPrismaticHeroStage(
                                 primaryGlow.copy(alpha = 0.08f),
                             ),
                             center = center,
-                        ),
-                        topLeft = Offset(center.x - rx, center.y - ry),
-                        size = Size(rx * 2f, ry * 2f),
-                        style = Stroke(width = 1.15.dp.toPx()),
-                    )
+                        )
+                        val ovalStroke = Stroke(width = 1.15.dp.toPx())
+                        val sat1GlowColor = primaryGlow.copy(alpha = 0.32f)
+                        val sat2GlowColor = secondaryGlow.copy(alpha = 0.30f)
+                        val sat1GlowR = 6.dp.toPx()
+                        val sat1CoreR = 2.6.dp.toPx()
+                        val sat2GlowR = 5.dp.toPx()
+                        val sat2CoreR = 2.1.dp.toPx()
+                        val pulseStrokeBasePx = 2.dp.toPx()
 
-                    val a1 = (orbitDeg * 1.4f) * (PI / 180.0)
-                    val sat1 = Offset(
-                        center.x + (rx * cos(a1)).toFloat(),
-                        center.y + (ry * sin(a1)).toFloat(),
-                    )
-                    drawCircle(primaryGlow.copy(alpha = 0.32f), radius = 6.dp.toPx(), center = sat1)
-                    drawCircle(Color.White, radius = 2.6.dp.toPx(), center = sat1)
+                        onDrawBehind {
+                            val orbitDeg = orbitDegState?.value ?: 0f
 
-                    val a2 = a1 + PI
-                    val sat2 = Offset(
-                        center.x + (rx * cos(a2)).toFloat(),
-                        center.y + (ry * sin(a2)).toFloat(),
-                    )
-                    drawCircle(secondaryGlow.copy(alpha = 0.30f), radius = 5.dp.toPx(), center = sat2)
-                    drawCircle(secondaryGlow, radius = 2.1.dp.toPx(), center = sat2)
-                }
-            }
+                            // 底部柔和主光晕
+                            drawCircle(
+                                brush = glowBrush,
+                                radius = glowRadius,
+                                center = center,
+                            )
 
-            // 居中悬浮主徽章 + 旋转 SweepGradient 棱镜流光描边
+                            // 点击冲击波涟漪
+                            val p = pulseAnim.value
+                            if (p > 0.01f && p < 0.99f) {
+                                val rippleR = baseRadius * (0.68f + p * 0.48f)
+                                drawCircle(
+                                    color = primaryGlow.copy(alpha = (1f - p) * 0.65f),
+                                    radius = rippleR,
+                                    center = center,
+                                    style = Stroke(width = pulseStrokeBasePx * (1f - p * 0.6f)),
+                                )
+                            }
+
+                            // 外层精密虚线刻度环（顺时针缓旋）
+                            rotate(degrees = orbitDeg, pivot = center) {
+                                drawCircle(
+                                    color = dashColor,
+                                    radius = baseRadius * 1.02f,
+                                    center = center,
+                                    style = dashStroke,
+                                )
+                            }
+
+                            // 中层倾斜椭圆星轨（逆向微旋）+ 2 颗发光遥测卫星点
+                            rotate(degrees = -18f - orbitDeg * 0.35f, pivot = center) {
+                                drawOval(
+                                    brush = ovalBrush,
+                                    topLeft = ovalTopLeft,
+                                    size = ovalSize,
+                                    style = ovalStroke,
+                                )
+
+                                val a1 = (orbitDeg * 1.4f) * (PI / 180.0)
+                                val sat1 = Offset(
+                                    center.x + (rx * cos(a1)).toFloat(),
+                                    center.y + (ry * sin(a1)).toFloat(),
+                                )
+                                drawCircle(sat1GlowColor, radius = sat1GlowR, center = sat1)
+                                drawCircle(Color.White, radius = sat1CoreR, center = sat1)
+
+                                val a2 = a1 + PI
+                                val sat2 = Offset(
+                                    center.x + (rx * cos(a2)).toFloat(),
+                                    center.y + (ry * sin(a2)).toFloat(),
+                                )
+                                drawCircle(sat2GlowColor, radius = sat2GlowR, center = sat2)
+                                drawCircle(secondaryGlow, radius = sat2CoreR, center = sat2)
+                            }
+                        }
+                    },
+            )
+
+            // 居中悬浮主徽章 + 旋转棱镜流光描边
             val interactionSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
@@ -398,35 +444,42 @@ internal fun PairingPrismaticHeroStage(
                         val cy = size.height * 0.5f
                         val r = size.maxDimension * 0.55f
                         val baseRimColor = Color.White.copy(alpha = if (dark) 0.14f else 0.22f)
+                        val baseRimStroke = Stroke(width = 0.9.dp.toPx())
+                        val rimStroke = Stroke(width = strokeW)
+                        val rectTopLeft = Offset(strokeW * 0.5f, strokeW * 0.5f)
+                        val rectSize = Size(size.width - strokeW, size.height - strokeW)
+                        val cr = CornerRadius(cornerPx, cornerPx)
+                        val rimStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.92f),
+                            0.28f to primaryGlow.copy(alpha = 0.85f),
+                            0.58f to secondaryGlow.copy(alpha = 0.42f),
+                            0.82f to primaryGlow.copy(alpha = 0.22f),
+                            1.0f to Color.White.copy(alpha = 0.82f),
+                        )
                         onDrawWithContent {
                             drawContent()
+                            val orbitDeg = orbitDegState?.value ?: 0f
                             val rad = orbitDeg * (PI / 180.0)
                             val dx = (r * cos(rad)).toFloat()
                             val dy = (r * sin(rad)).toFloat()
                             val rimBrush = Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = 0.92f),
-                                    0.28f to primaryGlow.copy(alpha = 0.85f),
-                                    0.58f to secondaryGlow.copy(alpha = 0.42f),
-                                    0.82f to primaryGlow.copy(alpha = 0.22f),
-                                    1.0f to Color.White.copy(alpha = 0.82f),
-                                ),
+                                colorStops = rimStops,
                                 start = Offset(cx - dx, cy - dy),
                                 end = Offset(cx + dx, cy + dy),
                             )
                             drawRoundRect(
                                 color = baseRimColor,
-                                topLeft = Offset(strokeW * 0.5f, strokeW * 0.5f),
-                                size = Size(size.width - strokeW, size.height - strokeW),
-                                cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                style = Stroke(width = 0.9.dp.toPx()),
+                                topLeft = rectTopLeft,
+                                size = rectSize,
+                                cornerRadius = cr,
+                                style = baseRimStroke,
                             )
                             drawRoundRect(
                                 brush = rimBrush,
-                                topLeft = Offset(strokeW * 0.5f, strokeW * 0.5f),
-                                size = Size(size.width - strokeW, size.height - strokeW),
-                                cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                style = Stroke(width = strokeW),
+                                topLeft = rectTopLeft,
+                                size = rectSize,
+                                cornerRadius = cr,
+                                style = rimStroke,
                             )
                         }
                     }
@@ -486,10 +539,15 @@ internal fun PairingPrismaticHeroStage(
             Box(
                 modifier = Modifier
                     .size(6.dp)
+                    .graphicsLayer {
+                        alpha = if (mood == PairingOrbitalMood.ACTIVE) {
+                            dotAlphaState?.value ?: 1f
+                        } else {
+                            1f
+                        }
+                    }
                     .clip(CircleShape)
-                    .background(
-                        primaryGlow.copy(alpha = if (mood == PairingOrbitalMood.ACTIVE) dotAlpha else 1f),
-                    ),
+                    .background(primaryGlow),
             )
             Text(
                 text = statusTag,
@@ -538,25 +596,32 @@ internal fun AnimatedQrViewfinderBox(
     connecting: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "qr-laser-scan")
-    val scanY by infinite.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.86f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = MotionTokens.ColorOsLuminousEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "scan-y",
-    )
+    val active = LocalRunningAnimationsActive.current
+    val scanYState = if (!connecting && active) {
+        val infinite = rememberInfiniteTransition(label = "qr-laser-scan")
+        infinite.animateFloat(
+            initialValue = 0.14f,
+            targetValue = 0.86f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = MotionTokens.ColorOsLuminousEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "scan-y",
+        )
+    } else {
+        null
+    }
 
-    val boxShape = RoundedCornerShape(16.dp)
-    val boxBg = Brush.linearGradient(
-        colors = if (dark) {
-            listOf(Color(0xFF0A162E), Color(0xFF0F2145))
-        } else {
-            listOf(Color(0xFF102247), Color(0xFF173164))
-        },
-    )
+    val boxShape = remember { RoundedCornerShape(16.dp) }
+    val boxBg = remember(dark) {
+        Brush.linearGradient(
+            colors = if (dark) {
+                listOf(Color(0xFF0A162E), Color(0xFF0F2145))
+            } else {
+                listOf(Color(0xFF102247), Color(0xFF173164))
+            },
+        )
+    }
 
     Box(
         modifier = modifier
@@ -573,67 +638,81 @@ internal fun AnimatedQrViewfinderBox(
                 modifier = Modifier.size(26.dp),
             )
         }
-        Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
-            val w = size.width
-            val h = size.height
-            val cornerLen = w * 0.24f
-            val cornerStroke = 2.2.dp.toPx()
-            val cornerColor = Color(0xFF7DD3FC)
-
-            // 四角 L 型取景框
-            // 左上
-            drawLine(cornerColor, Offset(0f, 0f), Offset(cornerLen, 0f), cornerStroke, StrokeCap.Round)
-            drawLine(cornerColor, Offset(0f, 0f), Offset(0f, cornerLen), cornerStroke, StrokeCap.Round)
-            // 右上
-            drawLine(cornerColor, Offset(w, 0f), Offset(w - cornerLen, 0f), cornerStroke, StrokeCap.Round)
-            drawLine(cornerColor, Offset(w, 0f), Offset(w, cornerLen), cornerStroke, StrokeCap.Round)
-            // 左下
-            drawLine(cornerColor, Offset(0f, h), Offset(cornerLen, h), cornerStroke, StrokeCap.Round)
-            drawLine(cornerColor, Offset(0f, h), Offset(0f, h - cornerLen), cornerStroke, StrokeCap.Round)
-            // 右下
-            drawLine(cornerColor, Offset(w, h), Offset(w - cornerLen, h), cornerStroke, StrokeCap.Round)
-            drawLine(cornerColor, Offset(w, h), Offset(w, h - cornerLen), cornerStroke, StrokeCap.Round)
-
-            if (!connecting) {
-                // 中心极简 QR 定位块与数据点阵
-                val pad = w * 0.20f
-                val cell = w * 0.24f
-                val stroke = Stroke(width = 1.6.dp.toPx())
-                val fg = Color(0xFFE0F2FE).copy(alpha = 0.88f)
-                drawRoundRect(fg, Offset(pad, pad), Size(cell, cell), CornerRadius(2.dp.toPx()), style = stroke)
-                drawRoundRect(fg, Offset(w - pad - cell, pad), Size(cell, cell), CornerRadius(2.dp.toPx()), style = stroke)
-                drawRoundRect(fg, Offset(pad, h - pad - cell), Size(cell, cell), CornerRadius(2.dp.toPx()), style = stroke)
-
-                val dotR = 1.7.dp.toPx()
-                val rightX = w - pad - cell * 0.65f
-                val botY = h - pad - cell * 0.65f
-                drawCircle(fg, dotR, Offset(rightX, botY))
-                drawCircle(fg.copy(alpha = 0.6f), dotR, Offset(rightX + cell * 0.48f, botY))
-                drawCircle(fg, dotR, Offset(rightX + cell * 0.48f, botY + cell * 0.48f))
-                drawCircle(fg.copy(alpha = 0.6f), dotR, Offset(rightX, botY + cell * 0.48f))
-
-                // 往复激光扫描线 + 渐变拖尾
-                val ly = h * scanY
-                drawRect(
-                    brush = Brush.verticalGradient(
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(7.dp)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val cornerLen = w * 0.24f
+                    val cornerStroke = 2.2.dp.toPx()
+                    val cornerColor = Color(0xFF7DD3FC)
+                    val pad = w * 0.20f
+                    val cell = w * 0.24f
+                    val qrStroke = Stroke(width = 1.6.dp.toPx())
+                    val qrCorner = CornerRadius(2.dp.toPx())
+                    val fg = Color(0xFFE0F2FE).copy(alpha = 0.88f)
+                    val fgDim = fg.copy(alpha = 0.6f)
+                    val dotR = 1.7.dp.toPx()
+                    val rightX = w - pad - cell * 0.65f
+                    val botY = h - pad - cell * 0.65f
+                    val insetX = 2.dp.toPx()
+                    val tailH = 10.dp.toPx()
+                    val laserW = (w - insetX * 2f).coerceAtLeast(1f)
+                    val laserTailBrush = Brush.verticalGradient(
                         colors = listOf(Color.Transparent, Color(0xFF38BDF8).copy(alpha = 0.30f)),
-                        startY = (ly - 10.dp.toPx()).coerceAtLeast(0f),
-                        endY = ly,
-                    ),
-                    topLeft = Offset(2.dp.toPx(), (ly - 10.dp.toPx()).coerceAtLeast(0f)),
-                    size = Size(w - 4.dp.toPx(), (ly - (ly - 10.dp.toPx()).coerceAtLeast(0f)).coerceAtLeast(0f)),
-                )
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color(0xFFBAE6FD), Color(0xFFFFFFFF), Color(0xFFBAE6FD), Color.Transparent),
-                    ),
-                    start = Offset(2.dp.toPx(), ly),
-                    end = Offset(w - 2.dp.toPx(), ly),
-                    strokeWidth = 1.8.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
+                        startY = 0f,
+                        endY = tailH,
+                    )
+                    val laserLineBrush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color(0xFFBAE6FD), Color(0xFFFFFFFF), Color(0xFFBAE6FD), Color.Transparent),
+                        startX = insetX,
+                        endX = w - insetX,
+                    )
+                    val laserLineStroke = 1.8.dp.toPx()
+
+                    onDrawBehind {
+                        // 四角 L 型取景框
+                        drawLine(cornerColor, Offset(0f, 0f), Offset(cornerLen, 0f), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(0f, 0f), Offset(0f, cornerLen), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(w, 0f), Offset(w - cornerLen, 0f), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(w, 0f), Offset(w, cornerLen), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(0f, h), Offset(cornerLen, h), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(0f, h), Offset(0f, h - cornerLen), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(w, h), Offset(w - cornerLen, h), cornerStroke, StrokeCap.Round)
+                        drawLine(cornerColor, Offset(w, h), Offset(w, h - cornerLen), cornerStroke, StrokeCap.Round)
+
+                        if (!connecting) {
+                            drawRoundRect(fg, Offset(pad, pad), Size(cell, cell), qrCorner, style = qrStroke)
+                            drawRoundRect(fg, Offset(w - pad - cell, pad), Size(cell, cell), qrCorner, style = qrStroke)
+                            drawRoundRect(fg, Offset(pad, h - pad - cell), Size(cell, cell), qrCorner, style = qrStroke)
+
+                            drawCircle(fg, dotR, Offset(rightX, botY))
+                            drawCircle(fgDim, dotR, Offset(rightX + cell * 0.48f, botY))
+                            drawCircle(fg, dotR, Offset(rightX + cell * 0.48f, botY + cell * 0.48f))
+                            drawCircle(fgDim, dotR, Offset(rightX, botY + cell * 0.48f))
+
+                            val ly = h * (scanYState?.value ?: 0.50f)
+                            clipRect {
+                                withTransform({ translate(left = insetX, top = ly - tailH) }) {
+                                    drawRect(
+                                        brush = laserTailBrush,
+                                        size = Size(laserW, tailH),
+                                    )
+                                }
+                            }
+                            drawLine(
+                                brush = laserLineBrush,
+                                start = Offset(insetX, ly),
+                                end = Offset(w - insetX, ly),
+                                strokeWidth = laserLineStroke,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                },
+        )
     }
 }
 

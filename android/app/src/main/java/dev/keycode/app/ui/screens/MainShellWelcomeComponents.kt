@@ -111,7 +111,6 @@ import dev.keycode.app.ui.components.RunningPulse
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.ThemePackAvatarOrFallback
 import dev.keycode.app.ui.components.ThemePackComposerBackgroundLayer
-import dev.keycode.app.ui.components.ThemePackComposerPeekSticker
 import dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer
 import dev.keycode.app.ui.components.VoiceFloatingPreviewIsland
 import dev.keycode.app.ui.components.VoiceInlineBarCenter
@@ -2229,12 +2228,6 @@ internal fun WelcomeHeroComposerDock(
             onRetry = { heroVoiceHandle.retryTranscription() },
             onDismiss = { heroVoiceHandle.cancel() },
         )
-
-        if (!heroVoiceState.isActive) {
-            ThemePackComposerPeekSticker(
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
 
         val isY2kHome = LocalComposerStyle.current == ThemePackComposerStyle.Y2K_WINDOW
         val homeDslComp = homeDsl?.chat?.composer

@@ -70,10 +70,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import dev.keycode.app.R
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -165,8 +173,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -357,7 +366,6 @@ fun ThreeTierComposer(
     onStashCurrentDraft: (() -> Unit)? = null,
     onOpenStashSheet: (() -> Unit)? = null,
     onOpenWebParse: ((prefillUrl: String?) -> Unit)? = null,
-    showPeekSticker: Boolean = true,
     horizontalMarginOverrideDp: Dp? = null,
     bottomMarginOverrideDp: Dp? = null,
     /** t3code 风格贴合式顶部抽屉栈（环境通知 / 待发队列 / 极简审批与问答），自然贴合在悬浮输入框顶边。 */
@@ -712,11 +720,6 @@ fun ThreeTierComposer(
             drawerMotionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
         }
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (showPeekSticker && !showAttachedTop && !showAttachDrawer && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
-                ThemePackComposerPeekSticker(
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
         ComposerAttachedSurfaceHost(
             hasAttachedTop = showAttachedTop,
             tuckOverlapDp = 14.dp,
@@ -1716,19 +1719,33 @@ private fun T3SuggestionMicroDots(
     ) {
         repeat(count.coerceAtMost(4)) { idx ->
             val isActive = idx == activeIndex
-            val dotWidth by animateDpAsState(
+            val dotWidthState = animateDpAsState(
                 targetValue = if (isActive) 10.dp else 3.5.dp,
-                animationSpec = tween(180),
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
                 label = "suggestion-dot-width",
             )
-            Box(
+            val dotColorState = animateColorAsState(
+                targetValue = palette.mutedText.copy(alpha = if (isActive) 0.55f else 0.22f),
+                animationSpec = MotionTokens.ColorFadeTween,
+                label = "suggestion-dot-color",
+            )
+            Spacer(
                 modifier = Modifier
-                    .width(dotWidth)
                     .height(3.5.dp)
-                    .clip(CircleShape)
-                    .background(
-                        palette.mutedText.copy(alpha = if (isActive) 0.55f else 0.22f),
-                    ),
+                    .layout { measurable, constraints ->
+                        val w = dotWidthState.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+                        val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                        layout(placeable.width, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                    .drawBehind {
+                        val r = size.height * 0.5f
+                        drawRoundRect(
+                            color = dotColorState.value,
+                            cornerRadius = CornerRadius(r, r),
+                        )
+                    },
             )
         }
     }
@@ -4132,25 +4149,22 @@ private fun ContextUsageRingPill(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (isCompacting) {
-            val shimmerInf = rememberInfiniteTransition(label = "ctx-strip-compact-shimmer")
-            val shimmerPhase by shimmerInf.animateFloat(
-                initialValue = -0.35f,
-                targetValue = 1.35f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1700, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "ctx-strip-compact-phase",
-            )
-            val compactBrush = Brush.linearGradient(
-                colorStops = arrayOf(
-                    (shimmerPhase - 0.28f).coerceIn(0f, 1f) to palette.mutedText,
-                    shimmerPhase.coerceIn(0f, 1f) to palette.foreground.copy(alpha = 0.85f),
-                    (shimmerPhase + 0.28f).coerceIn(0f, 1f) to palette.mutedText,
-                ),
-                start = androidx.compose.ui.geometry.Offset(0f, 0f),
-                end = androidx.compose.ui.geometry.Offset(180f, 0f),
-            )
+            val animationsActive = LocalRunningAnimationsActive.current
+            val shimmerPhaseState = if (animationsActive) {
+                val shimmerInf = rememberInfiniteTransition(label = "ctx-strip-compact-shimmer")
+                shimmerInf.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1700, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                    label = "ctx-strip-compact-phase",
+                )
+            } else {
+                null
+            }
+            val shimmerHighlightColor = palette.foreground.copy(alpha = 0.85f)
             KcIcon(
                 resId = R.drawable.ic_t3_compact,
                 size = 12.5.dp,
@@ -4161,9 +4175,36 @@ private fun ContextUsageRingPill(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Normal,
-                    brush = compactBrush,
                 ),
+                color = palette.mutedText,
                 maxLines = 1,
+                modifier = if (shimmerPhaseState != null) {
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val bandW = (size.width * 0.54f).coerceAtLeast(28.dp.toPx())
+                            val bandBrush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, shimmerHighlightColor, Color.Transparent),
+                                startX = 0f,
+                                endX = bandW,
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                val x = -bandW + shimmerPhaseState.value * (size.width + bandW)
+                                clipRect {
+                                    withTransform({ translate(left = x) }) {
+                                        drawRect(
+                                            brush = bandBrush,
+                                            size = Size(bandW, size.height),
+                                            blendMode = BlendMode.SrcAtop,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                },
             )
         } else {
             Box(contentAlignment = Alignment.BottomEnd) {

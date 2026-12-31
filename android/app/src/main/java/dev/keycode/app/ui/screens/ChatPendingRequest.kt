@@ -1204,7 +1204,7 @@ private fun MinimalQuestionHeaderRow(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val mono = LocalCodeFontFamily.current
-    val chevronRot by animateFloatAsState(
+    val chevronRotState = animateFloatAsState(
         targetValue = if (collapsed) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "q-header-chev",
@@ -1259,7 +1259,7 @@ private fun MinimalQuestionHeaderRow(
             tint = palette.mutedText,
             modifier = Modifier
                 .size(16.dp)
-                .graphicsLayer { rotationZ = chevronRot },
+                .graphicsLayer { rotationZ = chevronRotState.value },
         )
         Box(
             modifier = Modifier

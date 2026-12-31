@@ -384,7 +384,7 @@ class ThemePackEngineTest {
         assertEquals(Color(0xFF0D1518L), darkApplied.canvas)
         assertEquals(Color(0xFFF5A623L), darkApplied.accent)
 
-        // ActiveThemePackState swaps slots live with fallback for shared slots like composerPeek
+        // ActiveThemePackState swaps slots live with fallback for shared slots
         val resolved = ResolvedThemePack(
             manifest = manifest,
             isBuiltIn = true,
@@ -397,8 +397,8 @@ class ThemePackEngineTest {
         val nightState = ActiveThemePackState(resolved, ThemePackOverrides(), isDark = true)
         assertEquals("light_home", resolved.modelFor(ThemePackSlot.HOME_BG, isDark = false))
         assertEquals("dark_home", resolved.modelFor(ThemePackSlot.HOME_BG, isDark = true))
-        assertEquals("shared_peek", dayState.effectiveComposerPeekModel)
-        assertEquals("shared_peek", nightState.effectiveComposerPeekModel)
+        assertEquals("shared_peek", resolved.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = false))
+        assertEquals("shared_peek", resolved.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = true))
         assertEquals("展卷落墨", dayState.effectiveHomeGreeting)
         assertEquals("听雨煮茶", nightState.effectiveHomeGreeting)
         assertEquals("落笔提问…", dayState.effectiveComposerHint)
@@ -623,20 +623,8 @@ class ThemePackEngineTest {
         assertNull(manifest.icons.pathFor(ThemePackIconSlot.MENU))
         assertEquals("icons/send.svg", manifest.icons.pathFor(ThemePackIconSlot.SEND))
         assertNull(manifest.icons.appIcon)
-
-        val resolved = ResolvedThemePack(manifest = manifest, isBuiltIn = false)
-        val activeLight = ActiveThemePackState(
-            pack = resolved,
-            isDark = false,
-            overrides = ThemePackOverrides(environmentLevel = "VIVID"),
-        )
-        val activeDark = ActiveThemePackState(
-            pack = resolved,
-            isDark = true,
-            overrides = ThemePackOverrides(environmentLevel = "VIVID"),
-        )
-        assertEquals(ThemePackAtmosphereKind.NONE, activeLight.effectiveAtmosphere)
-        assertEquals(ThemePackAtmosphereKind.NONE, activeDark.effectiveAtmosphere)
+        assertEquals(ThemePackAtmosphereKind.NONE, manifest.environment.atmosphereFor(isDark = false))
+        assertEquals(ThemePackAtmosphereKind.NONE, manifest.environment.atmosphereFor(isDark = true))
     }
 
     @Test

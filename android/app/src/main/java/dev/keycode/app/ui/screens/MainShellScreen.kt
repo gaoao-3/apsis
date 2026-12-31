@@ -954,6 +954,13 @@ fun MainShellScreen(
             onDismiss = { showNewThreadSheet = false },
             onCreated = { created ->
                 showNewThreadSheet = false
+                store.upsertThreadLocally(created)
+                val createdPid = created.projectId
+                if (createdPid != null && createdPid in state.collapsedProjects) {
+                    scope.launch {
+                        store.prefs.setCollapsedProjects(state.collapsedProjects - createdPid)
+                    }
+                }
                 activeThreadId = created.id
                 lastVisitedThreadId = created.id
                 allowHomeExit = false
@@ -968,9 +975,11 @@ fun MainShellScreen(
             store = store,
             initialPath = state.homeDir,
             onDismiss = { showAddProjectSheet = false },
-            onAdded = {
+            onAdded = { added ->
                 showAddProjectSheet = false
-                Toast.makeText(context, "已添加项目：${it.name}", Toast.LENGTH_SHORT).show()
+                store.upsertProjectLocally(added)
+                scope.launch { runCatching { store.refreshBootstrap() } }
+                Toast.makeText(context, "已添加项目：${added.name}", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -4145,10 +4154,30 @@ private fun GeminiWelcomeCanvas(
     var projectWtOptions by remember(selectedProject?.id) {
         mutableStateOf<ProjectWorktreeOptionsResponse?>(null)
     }
-    var lastLoadedProjectId by rememberSaveable { mutableStateOf<String?>(selectedProject?.id) }
-    LaunchedEffect(selectedProject?.id, state.preferences.credentials?.baseUrl) {
+    var wtOptionsRefreshTick by remember { mutableStateOf(0) }
+    val projectWtSignature = remember(threads, selectedProject?.id) {
         val pid = selectedProject?.id
-        if (pid != lastLoadedProjectId) {
+        if (pid == null) {
+            ""
+        } else {
+            threads
+                .asSequence()
+                .filter { it.projectId == pid && !it.worktreePath.isNullOrBlank() }
+                .joinToString("|") { "${it.id}:${it.worktreePath}:${it.branch}" }
+        }
+    }
+    var lastLoadedProjectId by rememberSaveable { mutableStateOf<String?>(selectedProject?.id) }
+    LaunchedEffect(
+        selectedProject?.id,
+        state.preferences.credentials?.baseUrl,
+        isActiveInShell,
+        heroWorktreeMenuOpen,
+        projectWtSignature,
+        wtOptionsRefreshTick,
+    ) {
+        val pid = selectedProject?.id
+        val projectChanged = pid != lastLoadedProjectId
+        if (projectChanged) {
             lastLoadedProjectId = pid
             heroBaseRef = null
             heroAttachWorktreePath = null
@@ -4162,7 +4191,11 @@ private fun GeminiWelcomeCanvas(
             projectWtOptions = null
             return@LaunchedEffect
         }
-        projectWtOptions = runCatching { store.api.getProjectWorktreeOptions(creds, pid) }.getOrNull()
+        if (!isActiveInShell && !heroWorktreeMenuOpen && !projectChanged) {
+            return@LaunchedEffect
+        }
+        runCatching { store.api.getProjectWorktreeOptions(creds, pid) }
+            .onSuccess { projectWtOptions = it }
     }
 
     var heroText by remember { mutableStateOf("") }
@@ -4222,10 +4255,22 @@ private fun GeminiWelcomeCanvas(
             }.onSuccess { result ->
                 val created = result.thread
                 heroText = ""
+                store.upsertThreadLocally(created)
+                wtOptionsRefreshTick += 1
                 store.refreshBootstrap()
                 onCreatedAndSent(created.id)
-                summarizeWorktreeMetaFeedback(result.worktreeMeta)?.let { fb ->
-                    Toast.makeText(context, fb, Toast.LENGTH_SHORT).show()
+                val wtFeedback = summarizeWorktreeMetaFeedback(result.worktreeMeta)
+                if (!created.worktreePath.isNullOrBlank()) {
+                    val label = created.branch?.takeIf { it.isNotBlank() }
+                        ?: formatWorktreeFolderName(created.worktreePath)
+                    val msg = if (!wtFeedback.isNullOrBlank()) {
+                        "已创建隔离 Worktree: $label ($wtFeedback)"
+                    } else {
+                        "已创建隔离 Worktree: $label"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                } else if (!wtFeedback.isNullOrBlank()) {
+                    Toast.makeText(context, wtFeedback, Toast.LENGTH_SHORT).show()
                 }
                 store.sendOptimistic(created.id, trimmed, "auto", emptyList()) { err ->
                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()

@@ -63,7 +63,7 @@ import {
 } from "./git/worktreeExtras.ts";
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
-import type { EngineRouter } from "./engines.ts";
+import { buildContextSeed, type EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import { HubCapabilitiesBridge } from "./agyHub/HubCapabilitiesBridge.ts";
 import { fetchHubVoiceHealth } from "./agyHub/HubVoiceBridge.ts";
@@ -2575,6 +2575,35 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   // --- Host folder browser & projects ---
 
+  const broadcastProjectsUpdated = () => {
+    const projects = ctx.db.listProjects().map((p) => ({
+      ...p,
+      hasFavicon: hasProjectFavicon(p.rootPath),
+    }));
+    ctx.wsHub.broadcastAll({
+      type: "projects.updated",
+      payload: { projects },
+    });
+  };
+
+  /**
+   * 切换或解绑会话工作区（Worktree）时清理绑定在旧目录上的底层引擎句柄，
+   * 并按近期历史生成交接 contextSeed，避免 Hub/CLI 会话下一轮继续写入旧目录。
+   */
+  const unbindThreadWorkspaceSession = (target: ThreadSummary) => {
+    ctx.engines.disposeSession(target.id);
+    if (target.agySessionId) {
+      ctx.db.ignoreHubCascade(target.agySessionId, "switched", target.id);
+    }
+    const seed = buildContextSeed(ctx.db.listMessagesTail(target.id, 40));
+    return {
+      agySessionId: null as null,
+      harnessSessionId: null as null,
+      piSessionFile: null as null,
+      ...(seed ? { contextSeed: seed } : {}),
+    };
+  };
+
   app.get("/api/fs/browse", (c) => {
     const dir = c.req.query("path");
     return c.json(browseHostFolders(dir));
@@ -2598,6 +2627,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       defaultProvider: body.defaultProvider,
       defaultModelId: body.defaultModelId,
     });
+    broadcastProjectsUpdated();
     return c.json({ project: { ...project, hasFavicon: hasProjectFavicon(project.rootPath) } });
   });
 
@@ -2630,6 +2660,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       });
       ctx.pullRequests?.invalidateCache();
       ctx.issues?.invalidateCache();
+      broadcastProjectsUpdated();
       return c.json(
         {
           project: { ...project, hasFavicon: hasProjectFavicon(project.rootPath) },
@@ -2685,6 +2716,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!updated) return c.json({ error: "更新项目失败" }, 400);
     ctx.pullRequests?.invalidateCache();
     ctx.issues?.invalidateCache();
+    broadcastProjectsUpdated();
     return c.json({ project: { ...updated, hasFavicon: hasProjectFavicon(updated.rootPath) } });
   });
 
@@ -2692,6 +2724,11 @@ export function createApiRouter(ctx: AppContext): Hono {
     ctx.db.deleteProject(c.req.param("id"));
     ctx.pullRequests?.invalidateCache();
     ctx.issues?.invalidateCache();
+    broadcastProjectsUpdated();
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
     return c.json({ ok: true });
   });
 
@@ -4255,11 +4292,16 @@ export function createApiRouter(ctx: AppContext): Hono {
       if (!matched) {
         return c.json({ error: "指定的 Worktree 不属于当前仓库" }, 400);
       }
-      ctx.engines.disposeSession(id);
+      const workspaceChanged = !sameResolvedPath(activeCwd, matched.path);
+      const sessionReset = workspaceChanged ? unbindThreadWorkspaceSession(thread) : {};
+      if (!workspaceChanged) {
+        ctx.engines.disposeSession(id);
+      }
       ctx.db.updateThread(id, {
         cwd: matched.path,
         worktreePath: matched.isMain ? null : matched.path,
         branch: matched.branch,
+        ...sessionReset,
       });
       const updated = ctx.db.getThreadSummary(id)!;
       ctx.wsHub.broadcastAll({
@@ -4293,11 +4335,12 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
 
-    ctx.engines.disposeSession(id);
+    const sessionReset = unbindThreadWorkspaceSession(thread);
     ctx.db.updateThread(id, {
       cwd: res.worktreePath,
       worktreePath: res.worktreePath,
       branch: res.branch,
+      ...sessionReset,
     });
     const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
@@ -4543,15 +4586,31 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
 
-    // 若有会话仍绑定到被移除的 Worktree，自动安全回退到主工作区
+    // 若有会话仍绑定到被移除的 Worktree，自动安全回退到主工作区并解绑旧目录会话句柄
+    let detachedAny = false;
     for (const t of ctx.db.listThreadSummaries(true)) {
       if (t.worktreePath && sameResolvedPath(t.worktreePath, res.removedPath)) {
-        ctx.engines.disposeSession(t.id);
+        const sessionReset = unbindThreadWorkspaceSession(t);
         ctx.db.updateThread(t.id, {
           cwd: res.mainRoot,
           worktreePath: null,
+          ...sessionReset,
         });
+        detachedAny = true;
+        const refreshed = ctx.db.getThreadSummary(t.id);
+        if (refreshed && ctx.sseHub.listenerCount(t.id) > 0) {
+          ctx.sseHub.publish(t.id, {
+            type: "thread.updated",
+            payload: { threadId: t.id, thread: refreshed },
+          });
+        }
       }
+    }
+    if (detachedAny) {
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
     }
     return c.json(res);
   });

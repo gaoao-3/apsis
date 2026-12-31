@@ -1444,6 +1444,7 @@ internal fun NewThreadSheet(
         projectWtOptions?.worktrees.orEmpty().filter { !it.isMain }
     }
     val canUseWorktree = selectedProjectId != null && (projectWtOptions?.isRepo != false)
+    var workspaceModeTouched by remember { mutableStateOf(false) }
     var workspaceMode by remember {
         mutableStateOf(
             if (prefs.defaultWorkspaceMode == "worktree" && selectedProjectId != null) {
@@ -1452,6 +1453,15 @@ internal fun NewThreadSheet(
                 "root"
             },
         )
+    }
+    LaunchedEffect(selectedProjectId, prefs.defaultWorkspaceMode) {
+        if (selectedProjectId == null) {
+            workspaceMode = "root"
+        } else if (!workspaceModeTouched) {
+            workspaceMode = if (prefs.defaultWorkspaceMode == "worktree") "new_worktree" else "root"
+        } else if (workspaceMode == "attach_worktree") {
+            workspaceMode = if (prefs.defaultWorkspaceMode == "worktree") "new_worktree" else "root"
+        }
     }
     var worktreeBranch by remember { mutableStateOf("") }
     var selectedBaseRef by remember(selectedProjectId) { mutableStateOf<String?>(null) }
@@ -1605,13 +1615,19 @@ internal fun NewThreadSheet(
             ) {
                 FilterChip(
                     selected = workspaceMode == "root" || !canUseWorktree,
-                    onClick = { workspaceMode = "root" },
+                    onClick = {
+                        workspaceModeTouched = true
+                        workspaceMode = "root"
+                    },
                     label = { Text("本地") },
                 )
                 FilterChip(
                     selected = workspaceMode == "new_worktree" && canUseWorktree,
                     enabled = canUseWorktree,
-                    onClick = { workspaceMode = "new_worktree" },
+                    onClick = {
+                        workspaceModeTouched = true
+                        workspaceMode = "new_worktree"
+                    },
                     leadingIcon = {
                         Icon(Icons.Rounded.AccountTree, null, modifier = Modifier.size(16.dp))
                     },
@@ -1621,6 +1637,7 @@ internal fun NewThreadSheet(
                     FilterChip(
                         selected = workspaceMode == "attach_worktree",
                         onClick = {
+                            workspaceModeTouched = true
                             workspaceMode = "attach_worktree"
                             if (selectedAttachPath == null) {
                                 selectedAttachPath = existingNonMain.firstOrNull()?.path
@@ -1815,10 +1832,21 @@ internal fun NewThreadSheet(
                                 agyAccount = null,
                             )
                         }.onSuccess { result ->
+                            store.upsertThreadLocally(result.thread)
                             runCatching { store.refreshBootstrap() }
                             creating = false
-                            summarizeWorktreeMetaFeedback(result.worktreeMeta)?.let { fb ->
-                                Toast.makeText(context, fb, Toast.LENGTH_SHORT).show()
+                            val wtFeedback = summarizeWorktreeMetaFeedback(result.worktreeMeta)
+                            if (createWt && !result.thread.worktreePath.isNullOrBlank()) {
+                                val label = result.thread.branch?.takeIf { it.isNotBlank() }
+                                    ?: formatWorktreeFolderName(result.thread.worktreePath)
+                                val msg = if (!wtFeedback.isNullOrBlank()) {
+                                    "已创建隔离 Worktree: $label ($wtFeedback)"
+                                } else {
+                                    "已创建隔离 Worktree: $label"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            } else if (!wtFeedback.isNullOrBlank()) {
+                                Toast.makeText(context, wtFeedback, Toast.LENGTH_SHORT).show()
                             }
                             onCreated(result.thread)
                         }.onFailure { err ->
@@ -1910,6 +1938,7 @@ internal fun AddProjectSheet(
 
     var mode by remember { mutableStateOf("browse") } // "browse" | "clone"
     var folderData by remember { mutableStateOf<BrowseFoldersResponse?>(null) }
+    var browseError by remember { mutableStateOf<String?>(null) }
     var customName by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
 
@@ -1923,9 +1952,16 @@ internal fun AddProjectSheet(
     fun loadDir(path: String?) {
         scope.launch {
             loading = true
-            val creds = store.currentCreds() ?: return@launch
+            browseError = null
+            val creds = store.currentCreds()
+            if (creds == null) {
+                browseError = "未连接到宿主机"
+                loading = false
+                return@launch
+            }
             runCatching { store.api.browseHostFolders(creds, path) }
                 .onSuccess { folderData = it }
+                .onFailure { browseError = it.message ?: "无法浏览宿主机目录" }
             loading = false
         }
     }
@@ -2117,6 +2153,7 @@ internal fun AddProjectSheet(
                                 )
                             }.onSuccess { res ->
                                 cloning = false
+                                store.upsertProjectLocally(res.project)
                                 store.refreshBootstrap()
                                 val msg = if (res.alreadyExisted) {
                                     "目录已是 Git 仓库，已直接注册：${res.project.name}"
@@ -2144,10 +2181,31 @@ internal fun AddProjectSheet(
                 }
             } else {
                 Text(
-                    text = folderData?.currentPath ?: "正在浏览主机目录…",
+                    text = folderData?.currentPath ?: if (browseError != null) "宿主机目录加载失败" else "正在浏览主机目录…",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (browseError != null) palette.danger else MaterialTheme.colorScheme.primary,
                 )
+
+                if (!browseError.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = browseError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { loadDir(folderData?.currentPath ?: initialPath.ifBlank { null }) },
+                            enabled = !loading,
+                        ) {
+                            Text("重试")
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = customName,
@@ -2174,7 +2232,10 @@ internal fun AddProjectSheet(
                                 val creds = store.currentCreds() ?: return@launch
                                 runCatching {
                                     store.api.createProject(creds, currentPath, customName.trim().ifBlank { null })
-                                }.onSuccess { onAdded(it) }
+                                }.onSuccess {
+                                    store.upsertProjectLocally(it)
+                                    onAdded(it)
+                                }
                                     .onFailure { Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show() }
                             }
                         },

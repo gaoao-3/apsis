@@ -3495,6 +3495,7 @@ private fun ChatWorkspaceAndAttachmentModals(
                             if (!summary.isNullOrBlank()) append(" ($summary)")
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        store.upsertThreadLocally(res.thread)
                         store.refreshBootstrap()
                         store.openThread(threadId)
                     }.onFailure { err ->
@@ -3520,6 +3521,7 @@ private fun ChatWorkspaceAndAttachmentModals(
                             "已切换到 ${res.thread.branch ?: "工作区"}",
                             Toast.LENGTH_SHORT,
                         ).show()
+                        store.upsertThreadLocally(res.thread)
                         store.refreshBootstrap()
                         store.openThread(threadId)
                     }.onFailure { err ->

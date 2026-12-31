@@ -1110,6 +1110,31 @@ class KeyCodeStore(private val appContext: Context) {
         refreshActivity()
     }
 
+    fun upsertProjectLocally(project: ProjectRecord) {
+        _state.update { s ->
+            val next = s.projects.filterNot { it.id == project.id || it.rootPath == project.rootPath } + project
+            s.copy(projects = next)
+        }
+    }
+
+    fun upsertThreadLocally(thread: ThreadSummary) {
+        _state.update { s ->
+            if (thread.archivedAt != null) {
+                val nextArchived = listOf(thread) + s.archivedThreads.filterNot { it.id == thread.id }
+                s.copy(
+                    threads = s.threads.filterNot { it.id == thread.id },
+                    archivedThreads = nextArchived,
+                )
+            } else {
+                val nextActive = listOf(thread) + s.threads.filterNot { it.id == thread.id }
+                s.copy(
+                    threads = nextActive,
+                    archivedThreads = s.archivedThreads.filterNot { it.id == thread.id },
+                )
+            }
+        }
+    }
+
     suspend fun refreshBootstrap(includeArchived: Boolean = true) {
         val creds = activeCredentials ?: return
         val start = SystemClock.elapsedRealtime()
@@ -1684,6 +1709,16 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 scope.launch {
                     _state.update { it.copy(channels = list) }
+                }
+            }
+
+            "projects.updated" -> {
+                val arr = payload["projects"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(ProjectRecord.serializer(), it) }.getOrNull()
+                }
+                scope.launch {
+                    _state.update { it.copy(projects = list) }
                 }
             }
 

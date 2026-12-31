@@ -2005,7 +2005,7 @@ internal fun WelcomeTopChromeBar(
                     .clickable { onOpenNewThreadSheet(selectedProjectId) },
                 contentAlignment = Alignment.Center,
             ) {
-                if (!homeBareTitle && activeHomePack != null) {
+                if (!homeBareTitle && homeDslTop == null && !isBentoHome && activeHomePack != null) {
                     ThemePackTopbarBackgroundLayer(
                         shape = homeTopBarCapsuleShape,
                         modifier = Modifier.matchParentSize(),

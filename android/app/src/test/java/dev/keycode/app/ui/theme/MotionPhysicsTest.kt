@@ -163,4 +163,114 @@ class MotionPhysicsTest {
             ),
         )
     }
+
+    @Test
+    fun `resolvePredictiveBackLayerSpec is continuous across drag to commit handoff`() {
+        val dragged = MotionPhysics.resolvePredictiveBackLayerSpec(
+            backProgress = 0.55f,
+            commitProgress = 0f,
+            isRightEdge = false,
+            touchDeltaYPx = 40f,
+            viewportWidthPx = 1080f,
+            maxVerticalDriftPx = 66f,
+            originYFraction = 0.35f,
+        )
+        val commitStart = MotionPhysics.resolvePredictiveBackLayerSpec(
+            backProgress = 0.55f,
+            commitProgress = 0.00001f,
+            isRightEdge = false,
+            touchDeltaYPx = 40f,
+            viewportWidthPx = 1080f,
+            maxVerticalDriftPx = 66f,
+            originYFraction = 0.35f,
+        )
+        assertEquals(dragged.chatScale, commitStart.chatScale, 1e-4f)
+        assertEquals(dragged.chatTranslationX, commitStart.chatTranslationX, 1e-2f)
+        assertEquals(dragged.chatTranslationY, commitStart.chatTranslationY, 1e-2f)
+        assertEquals(dragged.chatAlpha, commitStart.chatAlpha, 1e-4f)
+        assertEquals(dragged.homeScale, commitStart.homeScale, 1e-4f)
+        assertEquals(dragged.homeAlpha, commitStart.homeAlpha, 1e-4f)
+
+        // Left edge peels right (+tx); right edge peels left (-tx)
+        val rightEdge = MotionPhysics.resolvePredictiveBackLayerSpec(
+            backProgress = 0.55f,
+            commitProgress = 0f,
+            isRightEdge = true,
+            touchDeltaYPx = 0f,
+            viewportWidthPx = 1080f,
+            maxVerticalDriftPx = 66f,
+        )
+        assertTrue(dragged.chatTranslationX > 0f)
+        assertTrue(rightEdge.chatTranslationX < 0f)
+        assertEquals(-dragged.chatTranslationX, rightEdge.chatTranslationX, 1e-3f)
+        assertTrue(dragged.chatCornerDp in 1..28)
+
+        // Commit completion leaves Home at 1.0x full opacity with zero scrim and Chat faded out
+        val commitEnd = MotionPhysics.resolvePredictiveBackLayerSpec(
+            backProgress = 0.55f,
+            commitProgress = 1f,
+            isRightEdge = false,
+            touchDeltaYPx = 40f,
+            viewportWidthPx = 1080f,
+            maxVerticalDriftPx = 66f,
+        )
+        assertEquals(0f, commitEnd.chatAlpha, 1e-5f)
+        assertEquals(1f, commitEnd.homeScale, 1e-5f)
+        assertEquals(0f, commitEnd.homeTranslationX, 1e-5f)
+        assertEquals(1f, commitEnd.homeAlpha, 1e-5f)
+        assertEquals(0f, commitEnd.homeScrimAlpha, 1e-5f)
+    }
+
+    @Test
+    fun `resolveShellOriginLayerSpec anchors vertical bloom to tapped Home card and settles cleanly`() {
+        val midTopCard = MotionPhysics.resolveShellOriginLayerSpec(
+            chatProgress = 0.35f,
+            hasCardOrigin = true,
+            originYFraction = 0.22f,
+            viewportWidthPx = 1080f,
+            maxOriginShiftYPx = 160f,
+            useSharedShellBackdrop = true,
+        )
+        val midBottomCard = MotionPhysics.resolveShellOriginLayerSpec(
+            chatProgress = 0.35f,
+            hasCardOrigin = true,
+            originYFraction = 0.78f,
+            viewportWidthPx = 1080f,
+            maxOriginShiftYPx = 160f,
+            useSharedShellBackdrop = true,
+        )
+        assertTrue(midTopCard.chatTranslationY < 0f)
+        assertTrue(midBottomCard.chatTranslationY > 0f)
+        assertTrue(midTopCard.chatCornerDp in 1..24)
+        assertTrue(midTopCard.chatScale in 0.90f..1f)
+
+        val settledChat = MotionPhysics.resolveShellOriginLayerSpec(
+            chatProgress = 1f,
+            hasCardOrigin = true,
+            originYFraction = 0.22f,
+            viewportWidthPx = 1080f,
+            maxOriginShiftYPx = 160f,
+            useSharedShellBackdrop = true,
+        )
+        assertEquals(1f, settledChat.chatScale, 1e-5f)
+        assertEquals(0f, settledChat.chatTranslationX, 1e-5f)
+        assertEquals(0f, settledChat.chatTranslationY, 1e-5f)
+        assertEquals(1f, settledChat.chatAlpha, 1e-5f)
+        assertEquals(0, settledChat.chatCornerDp)
+    }
+
+    @Test
+    fun `resolveDrawerParallaxSpec rests flat when closed and recedes smoothly when open`() {
+        val closed = MotionPhysics.resolveDrawerParallaxSpec(0f, 1080f)
+        assertEquals(1f, closed.scale, 1e-5f)
+        assertEquals(0f, closed.translationX, 1e-5f)
+        assertEquals(0, closed.cornerDp)
+
+        val mid = MotionPhysics.resolveDrawerParallaxSpec(0.5f, 1080f)
+        val open = MotionPhysics.resolveDrawerParallaxSpec(1f, 1080f)
+        assertTrue(mid.scale in open.scale..1f)
+        assertTrue(mid.translationX > 0f && mid.translationX < open.translationX)
+        assertTrue(open.scale < 0.97f && open.scale > 0.95f)
+        assertEquals(22, open.cornerDp)
+    }
 }

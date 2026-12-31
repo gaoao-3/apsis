@@ -1,7 +1,9 @@
 package dev.keycode.app.ui.components
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,25 +51,41 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPhysics
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import dev.keycode.app.ui.theme.ThemePackIconSlot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * 聊天页右上角 38dp 工作区拓展按钮（单行极简顶栏的对称右球）。
@@ -222,9 +242,39 @@ fun ChatWorkspaceExtensionOverlay(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val motionScheduler = LocalMotionScheduler.current
+    val predictiveBackProgress = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 46.dp.toPx() }
+    val downwardRubberLimitPx = with(density) { 20.dp.toPx() }
 
-    BackHandler(enabled = visible) {
-        onDismiss()
+    LaunchedEffect(visible) {
+        if (!visible) {
+            predictiveBackProgress.snapTo(0f)
+            dragOffsetY.snapTo(0f)
+        } else {
+            motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+        }
+    }
+
+    PredictiveBackHandler(enabled = visible) { backEvents: Flow<BackEventCompat> ->
+        var hadEvents = false
+        try {
+            backEvents.collect { event ->
+                hadEvents = true
+                predictiveBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            onDismiss()
+        } catch (ce: CancellationException) {
+            if (hadEvents && visible) {
+                scope.launch {
+                    predictiveBackProgress.animateTo(0f, animationSpec = MotionTokens.ColorOsFluidBackSpring)
+                }
+            }
+            throw ce
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -257,12 +307,119 @@ fun ChatWorkspaceExtensionOverlay(
                 transformOrigin = TransformOrigin(0.92f, 0f),
             ),
         ) {
-            val panelModifier = Modifier.liquidGlass(
-                shape = RoundedCornerShape(20.dp),
-                dark = dark,
-                baseColor = palette.card,
-                surfaceAlpha = if (dark) 0.74f else 0.86f,
-            )
+            val sectionReveal0 = remember { Animatable(0f) }
+            val sectionReveal1 = remember { Animatable(0f) }
+            val sectionReveal2 = remember { Animatable(0f) }
+            val cascadeLiftPx = with(density) { 8.dp.toPx() }
+            LaunchedEffect(Unit) {
+                launch { sectionReveal0.animateTo(1f, animationSpec = MotionTokens.ColorOsPopoverRevealSpring) }
+                launch {
+                    delay(18L)
+                    sectionReveal1.animateTo(1f, animationSpec = MotionTokens.ColorOsPopoverRevealSpring)
+                }
+                launch {
+                    delay(36L)
+                    sectionReveal2.animateTo(1f, animationSpec = MotionTokens.ColorOsPopoverRevealSpring)
+                }
+            }
+            val panelModifier = Modifier
+                .pointerInput(onDismiss) {
+                    var rawDragY = 0f
+                    var seededStart = false
+                    val velocityTracker = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            rawDragY = dragOffsetY.value
+                            seededStart = false
+                            velocityTracker.resetTracking()
+                            GlassMotion.beginGesture()
+                            motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+                        },
+                        onDragEnd = {
+                            val vy = MotionPhysics.clampInitialVelocity(velocityTracker.calculateVelocity().y)
+                            val shouldClose = MotionPhysics.shouldDismissWithVelocity(
+                                offsetPx = -dragOffsetY.value,
+                                velocityPxPerSec = -vy,
+                                distanceThresholdPx = dismissThresholdPx,
+                                velocityThresholdPxPerSec = 780f,
+                            )
+                            if (shouldClose) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    try {
+                                        dragOffsetY.animateTo(
+                                            targetValue = -dismissThresholdPx * 1.6f,
+                                            animationSpec = MotionTokens.GestureDismissSpring,
+                                            initialVelocity = vy.coerceAtMost(0f),
+                                        )
+                                        onDismiss()
+                                    } finally {
+                                        GlassMotion.endGesture()
+                                    }
+                                }
+                            } else {
+                                scope.launch {
+                                    try {
+                                        dragOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = MotionTokens.GestureSnapBackSpring,
+                                            initialVelocity = vy,
+                                        )
+                                    } finally {
+                                        GlassMotion.endGesture()
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                try {
+                                    dragOffsetY.animateTo(0f, animationSpec = MotionTokens.GestureSnapBackSpring)
+                                } finally {
+                                    GlassMotion.endGesture()
+                                }
+                            }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            if (!seededStart) {
+                                seededStart = true
+                                velocityTracker.addPosition(change.previousUptimeMillis, Offset(0f, rawDragY))
+                            }
+                            rawDragY += dragAmount
+                            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, rawDragY))
+                            val mapped = if (rawDragY <= 0f) {
+                                rawDragY
+                            } else {
+                                MotionPhysics.rubberBandOffset(
+                                    rawOffsetPx = rawDragY,
+                                    limitPx = downwardRubberLimitPx,
+                                    coefficient = 0.36f,
+                                )
+                            }
+                            scope.launch { dragOffsetY.snapTo(mapped) }
+                        },
+                    )
+                }
+                .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+                .graphicsLayer {
+                    val bp = predictiveBackProgress.value.coerceIn(0f, 1f)
+                    val upDragFrac = (-dragOffsetY.value / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f)
+                    val combined = maxOf(bp, upDragFrac)
+                    if (combined > 0.001f) {
+                        transformOrigin = TransformOrigin(0.92f, 0f)
+                        val s = 1f - 0.12f * combined
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - 0.55f * combined).coerceIn(0.35f, 1f)
+                    }
+                }
+                .liquidGlass(
+                    shape = RoundedCornerShape(20.dp),
+                    dark = dark,
+                    baseColor = palette.card,
+                    surfaceAlpha = if (dark) 0.74f else 0.86f,
+                )
 
             val hasArtifacts = artifactCount > 0
             val isHubMenu = onOpenVoiceCall != null || onOpenSideQuestions != null || onOpenHubTerminal != null
@@ -415,7 +572,13 @@ fun ChatWorkspaceExtensionOverlay(
                 // Hero Interactive Strip (Hub Live Voice + Side Question)
                 if (onOpenVoiceCall != null || onOpenSideQuestions != null) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val r = sectionReveal0.value
+                                alpha = r.coerceIn(0f, 1f)
+                                translationY = (1f - r) * cascadeLiftPx
+                            },
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (onOpenVoiceCall != null) {
@@ -446,7 +609,14 @@ fun ChatWorkspaceExtensionOverlay(
                 }
 
                 // Section 1: Workspace (3-column compact vertical icon tiles)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.graphicsLayer {
+                        val r = sectionReveal1.value
+                        alpha = r.coerceIn(0f, 1f)
+                        translationY = (1f - r) * cascadeLiftPx
+                    },
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         text = "工作区",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -472,7 +642,14 @@ fun ChatWorkspaceExtensionOverlay(
 
                 // Section 2: Session & Hub Collaboration
                 if (sessionTiles.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.graphicsLayer {
+                            val r = sectionReveal2.value
+                            alpha = r.coerceIn(0f, 1f)
+                            translationY = (1f - r) * cascadeLiftPx
+                        },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
                             text = if (isHubMenu) "会话与协作" else "会话工具",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),

@@ -90,4 +90,183 @@ object MotionPhysics {
         val cap = abs(maxAbsVelocity)
         return velocityPxPerSec.coerceIn(-cap, cap)
     }
+
+    /**
+     * 主页 <-> 会话 120Hz 预测性返回（Predictive Back）纯 GPU 图层变换参数。
+     * - 拖拽阶段（`commitProgress == 0f`）：前景会话随手指边缘方向剥离、轻缩并浮现圆角，背景主页从景深浮现；
+     * - 松手提交阶段（`commitProgress: 0f -> 1f`）：从松手瞬间精确状态连续承接位移、缩放、圆角与淡出，零 1 帧跳变。
+     */
+    data class PredictiveBackLayerSpec(
+        val chatScale: Float,
+        val chatTranslationX: Float,
+        val chatTranslationY: Float,
+        val chatAlpha: Float,
+        val chatCornerDp: Int,
+        val homeScale: Float,
+        val homeTranslationX: Float,
+        val homeAlpha: Float,
+        val homeScrimAlpha: Float,
+    )
+
+    fun resolvePredictiveBackLayerSpec(
+        backProgress: Float,
+        commitProgress: Float,
+        isRightEdge: Boolean,
+        touchDeltaYPx: Float,
+        viewportWidthPx: Float,
+        maxVerticalDriftPx: Float,
+        originYFraction: Float = 0.5f,
+    ): PredictiveBackLayerSpec {
+        val p = backProgress.coerceIn(0f, 1f)
+        val c = commitProgress.coerceIn(0f, 1f)
+        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+        val edgeSign = if (isRightEdge) -1f else 1f
+        // 前段灵敏、后段渐阻的跟手曲线，与 ColorOS 17 / Android 16 预测返回阻尼一致
+        val eased = p * 0.52f + (1f - (1f - p) * (1f - p)) * 0.48f
+
+        val baseChatScale = 1f - 0.115f * eased
+        val baseChatTx = edgeSign * safeWidth * 0.095f * eased
+        val baseChatTy = rubberBandOffset(
+            rawOffsetPx = touchDeltaYPx,
+            limitPx = maxVerticalDriftPx.coerceAtLeast(0f),
+            coefficient = 0.24f,
+        )
+        val baseCornerDp = (28f * (eased * 1.45f).coerceIn(0f, 1f))
+        val baseHomeScale = 0.945f + 0.055f * eased
+        val baseHomeTx = -edgeSign * safeWidth * 0.045f * (1f - eased)
+        val baseHomeAlpha = (0.58f + 0.42f * eased).coerceIn(0f, 1f)
+        val baseScrimAlpha = (0.24f * (1f - eased)).coerceIn(0f, 0.24f)
+
+        if (c <= 0.0001f) {
+            return PredictiveBackLayerSpec(
+                chatScale = baseChatScale,
+                chatTranslationX = baseChatTx,
+                chatTranslationY = baseChatTy,
+                chatAlpha = 1f,
+                chatCornerDp = baseCornerDp.toInt().coerceIn(0, 28),
+                homeScale = baseHomeScale,
+                homeTranslationX = baseHomeTx,
+                homeAlpha = baseHomeAlpha,
+                homeScrimAlpha = baseScrimAlpha,
+            )
+        }
+
+        val targetCommitScale = (baseChatScale - 0.075f).coerceAtLeast(0.80f)
+        val chatScale = baseChatScale + (targetCommitScale - baseChatScale) * c
+        val chatTx = baseChatTx + edgeSign * safeWidth * 0.11f * c
+        val originPullY = (originYFraction.coerceIn(0.14f, 0.86f) - 0.5f) * maxVerticalDriftPx * 1.6f
+        val chatTy = baseChatTy + (originPullY - baseChatTy) * c
+        val chatAlpha = (1f - c / 0.78f).coerceIn(0f, 1f)
+        val cornerDp = (baseCornerDp + (28f - baseCornerDp) * c).toInt().coerceIn(0, 28)
+
+        val homeScale = baseHomeScale + (1f - baseHomeScale) * c
+        val homeTx = baseHomeTx * (1f - c)
+        val homeAlpha = (baseHomeAlpha + (1f - baseHomeAlpha) * c).coerceIn(0f, 1f)
+        val scrimAlpha = (baseScrimAlpha * (1f - c)).coerceIn(0f, 0.24f)
+
+        return PredictiveBackLayerSpec(
+            chatScale = chatScale,
+            chatTranslationX = chatTx,
+            chatTranslationY = chatTy,
+            chatAlpha = chatAlpha,
+            chatCornerDp = cornerDp,
+            homeScale = homeScale,
+            homeTranslationX = homeTx,
+            homeAlpha = homeAlpha,
+            homeScrimAlpha = scrimAlpha,
+        )
+    }
+
+    /**
+     * 主页卡片点击进入会话 / 常规返回折叠的原点空间转场参数（纯 GPU 图层，零重排零重组）。
+     */
+    data class ShellOriginLayerSpec(
+        val chatScale: Float,
+        val chatTranslationX: Float,
+        val chatTranslationY: Float,
+        val chatAlpha: Float,
+        val chatCornerDp: Int,
+        val homeScale: Float,
+        val homeTranslationX: Float,
+        val homeAlpha: Float,
+        val homeScrimAlpha: Float,
+    )
+
+    fun resolveShellOriginLayerSpec(
+        chatProgress: Float,
+        hasCardOrigin: Boolean,
+        originYFraction: Float,
+        viewportWidthPx: Float,
+        maxOriginShiftYPx: Float,
+        useSharedShellBackdrop: Boolean,
+    ): ShellOriginLayerSpec {
+        val p = chatProgress.coerceIn(0f, 1f)
+        val inv = 1f - p
+        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+        val clampedOriginY = originYFraction.coerceIn(0.14f, 0.86f)
+
+        if (hasCardOrigin) {
+            val chatScale = 0.90f + 0.10f * p
+            val chatTx = safeWidth * 0.08f * inv
+            val chatTy = (clampedOriginY - 0.5f) * maxOriginShiftYPx.coerceAtLeast(0f) * inv
+            val chatAlpha = (p * 1.45f).coerceIn(0f, 1f)
+            val cornerDp = if (p in 0.005f..0.992f) (24f * inv).toInt().coerceIn(0, 28) else 0
+            val homeScale = 1f - 0.045f * p
+            val homeTx = -safeWidth * (if (useSharedShellBackdrop) 0.06f else 0.045f) * p
+            val homeAlpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+            val scrimAlpha = (0.16f * p * inv * 4f).coerceIn(0f, 0.18f)
+            return ShellOriginLayerSpec(
+                chatScale = chatScale,
+                chatTranslationX = chatTx,
+                chatTranslationY = chatTy,
+                chatAlpha = chatAlpha,
+                chatCornerDp = cornerDp,
+                homeScale = homeScale,
+                homeTranslationX = homeTx,
+                homeAlpha = homeAlpha,
+                homeScrimAlpha = scrimAlpha,
+            )
+        }
+
+        val chatSlideFactor = if (useSharedShellBackdrop) 0.22f else 0.16f
+        val homeSlideFactor = if (useSharedShellBackdrop) 0.13f else 0.06f
+        return ShellOriginLayerSpec(
+            chatScale = if (useSharedShellBackdrop) 0.965f + 0.035f * p else 0.955f + 0.045f * p,
+            chatTranslationX = safeWidth * chatSlideFactor * inv,
+            chatTranslationY = 0f,
+            chatAlpha = (p * 1.35f).coerceIn(0f, 1f),
+            chatCornerDp = 0,
+            homeScale = if (useSharedShellBackdrop) 1f - 0.03f * p else 1f - 0.065f * p,
+            homeTranslationX = -safeWidth * homeSlideFactor * p,
+            homeAlpha = (1f - p * 1.15f).coerceIn(0f, 1f),
+            homeScrimAlpha = 0f,
+        )
+    }
+
+    /**
+     * 侧边抽屉展开/拖拽期间主舞台（主页/会话）的纯 GPU 景深视差参数：
+     * 抽屉滑出时主内容轻推右移、微缩沉入景深并浮现圆角，稳态闭合时零缩放零裁剪。
+     */
+    data class DrawerParallaxSpec(
+        val scale: Float,
+        val translationX: Float,
+        val cornerDp: Int,
+    )
+
+    fun resolveDrawerParallaxSpec(
+        openFraction: Float,
+        viewportWidthPx: Float,
+    ): DrawerParallaxSpec {
+        val f = openFraction.coerceIn(0f, 1f)
+        if (f <= 0.001f) {
+            return DrawerParallaxSpec(scale = 1f, translationX = 0f, cornerDp = 0)
+        }
+        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+        val eased = f * 0.65f + (1f - (1f - f) * (1f - f)) * 0.35f
+        return DrawerParallaxSpec(
+            scale = 1f - 0.038f * eased,
+            translationX = safeWidth * 0.048f * eased,
+            cornerDp = (22f * eased).toInt().coerceIn(0, 28),
+        )
+    }
 }

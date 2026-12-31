@@ -1,7 +1,10 @@
 package dev.keycode.app.ui.screens
 
+import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -109,6 +112,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -133,6 +137,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -146,9 +151,13 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -165,6 +174,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPhysics
 import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import java.time.Duration
@@ -259,6 +269,9 @@ import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ThemePackIconOrFallback
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackIconSlot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -435,6 +448,8 @@ fun MainShellScreen(
 
     // 抽屉打开（无论是点菜单按钮还是左边缘手势滑出）或关闭切换瞬间，立刻清除焦点并收起软键盘；
     // 仅在状态跃迁边沿触发，保证侧边栏完全打开后仍可正常点击搜索框输入。
+    val drawerWidthFallbackPx = with(LocalDensity.current) { 312.dp.toPx() }
+    val drawerClosedSpanPxRef = remember(drawerWidthFallbackPx) { floatArrayOf(drawerWidthFallbackPx) }
     LaunchedEffect(drawerState, dismissKeyboard) {
         var closedBaselineOffset = Float.NaN
         var wasDrawerEngaged = drawerState.currentValue == DrawerValue.Open
@@ -445,6 +460,9 @@ fun MainShellScreen(
             if (cur == DrawerValue.Closed && !drawerState.isAnimationRunning && !offset.isNaN()) {
                 if (closedBaselineOffset.isNaN() || offset < closedBaselineOffset) {
                     closedBaselineOffset = offset
+                }
+                if (offset < -64f) {
+                    drawerClosedSpanPxRef[0] = abs(offset)
                 }
             }
             val draggedRightFromClosed =
@@ -517,29 +535,165 @@ fun MainShellScreen(
         }
     }
 
-    // 分层返回处理（抽屉打开 -> 关闭抽屉；会话中 -> 返回主页；主页 -> 2 秒内再滑一次退出）
-    BackHandler(enabled = drawerState.isOpen) {
-        dismissKeyboard()
-        scope.launch { drawerState.close() }
-    }
-    BackHandler(enabled = !drawerState.isOpen && activeThreadId != null) {
-        dismissKeyboard()
-        lastVisitedThreadId = activeThreadId
-        activeThreadId = null
-        allowHomeExit = false
-    }
-    BackHandler(enabled = !drawerState.isOpen && activeThreadId == null && !allowHomeExit) {
-        allowHomeExit = true
-        Toast.makeText(context, "再滑一次退出 Apsis", Toast.LENGTH_SHORT).show()
-    }
-
-    // 主页与最近会话双层常驻 + 纯 GPU 滑入滑出（0f=主页，1f=会话）：双向切换零冷创建重组，隐藏层不放置且暂停呼吸动画
+    val shellHaptic = LocalHapticFeedback.current
+    val shellDensity = LocalDensity.current
+    // 主页与最近会话双层常驻 + 纯 GPU 滑入滑出 / 原点绽放 / 120Hz 预测性跟手返回（0f=主页，1f=会话）：
+    // 双向切换零冷创建重组，隐藏层不放置且暂停呼吸动画
     val chatTransitionProgress = remember { Animatable(if (activeThreadId != null) 1f else 0f) }
+    val predictiveBackProgress = remember { Animatable(0f) }
+    val predictiveBackCommitProgress = remember { Animatable(0f) }
+    var predictiveBackMode by remember { mutableStateOf(false) }
+    var predictiveBackRightEdge by remember { mutableStateOf(false) }
+    var predictiveBackTouchDeltaY by remember { mutableFloatStateOf(0f) }
+    val lastHomeTouchOrigin = remember { floatArrayOf(0.5f, 0.5f) }
+    val threadOriginById = remember { HashMap<String, Pair<Float, Float>>() }
+    var activeOriginX by remember { mutableFloatStateOf(0.5f) }
+    var activeOriginY by remember { mutableFloatStateOf(0.5f) }
+    var activeHasCardOrigin by remember { mutableStateOf(false) }
+    var predictiveSettleJob by remember { mutableStateOf<Job?>(null) }
+    val predictiveHandledCommitRef = remember { booleanArrayOf(false) }
+    val transitionCornerShapes = remember { Array(29) { RoundedCornerShape(it.dp) } }
+    val maxPredictiveDriftYPx = with(shellDensity) { 22.dp.toPx() }
+    val maxOriginShiftYPx = with(shellDensity) { 56.dp.toPx() }
+
     var chatSettledHidden by remember { mutableStateOf(activeThreadId == null) }
     var homeSettledHidden by remember { mutableStateOf(activeThreadId != null) }
     var parkedThreadId by remember { mutableStateOf<String?>(activeThreadId) }
     val threadSwitchReveal = remember { Animatable(1f) }
     var lastRenderedThreadId by remember { mutableStateOf<String?>(activeThreadId) }
+
+    // 分层返回处理（抽屉打开 -> 关闭抽屉；会话中 -> 120Hz 预测性跟手返回主页；主页 -> 2 秒内再滑一次退出）
+    BackHandler(enabled = drawerState.isOpen) {
+        dismissKeyboard()
+        scope.launch { drawerState.close() }
+    }
+    PredictiveBackHandler(enabled = !drawerState.isOpen && activeThreadId != null) { backEvents: Flow<BackEventCompat> ->
+        predictiveSettleJob?.cancel()
+        predictiveSettleJob = null
+        var hadLiveDrag = false
+        var startTouchY = Float.NaN
+        var lastProgress = 0f
+        var lastTimeMs = 0L
+        var latestVelocityPerSec = 0f
+        var activeLease: dev.keycode.app.ui.theme.MotionLease? = null
+        var gestureHeld = false
+        try {
+            backEvents.collect { event ->
+                val nowMs = event.frameTimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
+                val clampedP = event.progress.coerceIn(0f, 1f)
+                if (!hadLiveDrag) {
+                    hadLiveDrag = true
+                    startTouchY = event.touchY
+                    dismissKeyboard()
+                    homeSettledHidden = false
+                    predictiveBackRightEdge = event.swipeEdge == BackEventCompat.EDGE_RIGHT
+                    predictiveBackTouchDeltaY = 0f
+                    predictiveBackCommitProgress.snapTo(0f)
+                    predictiveBackMode = true
+                    activeLease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+                    GlassMotion.beginGesture()
+                    gestureHeld = true
+                } else {
+                    val dtMs = (nowMs - lastTimeMs).coerceAtLeast(1L)
+                    val instVel = (clampedP - lastProgress) / (dtMs / 1000f)
+                    latestVelocityPerSec = latestVelocityPerSec * 0.45f + instVel * 0.55f
+                }
+                lastProgress = clampedP
+                lastTimeMs = nowMs
+                predictiveBackRightEdge = event.swipeEdge == BackEventCompat.EDGE_RIGHT
+                if (startTouchY.isFinite()) {
+                    predictiveBackTouchDeltaY = event.touchY - startTouchY
+                }
+                predictiveBackProgress.snapTo(clampedP)
+                chatTransitionProgress.snapTo((1f - clampedP * 0.45f).coerceIn(0.05f, 0.995f))
+            }
+            // 用户松手确认返回主页
+            dismissKeyboard()
+            val committingTid = activeThreadId
+            if (hadLiveDrag) {
+                shellHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                predictiveHandledCommitRef[0] = true
+                val releaseVel = MotionPhysics.clampInitialVelocity(latestVelocityPerSec.coerceAtLeast(0.45f), 8f)
+                val leaseToClose = activeLease
+                activeLease = null
+                val heldGlass = gestureHeld
+                gestureHeld = false
+                committingTid?.let { tid ->
+                    threadOriginById[tid]?.let { (ox, oy) ->
+                        activeOriginX = ox
+                        activeOriginY = oy
+                        activeHasCardOrigin = true
+                    }
+                }
+                lastVisitedThreadId = committingTid
+                activeThreadId = null
+                allowHomeExit = false
+                // 在主壳层独立 scope 内完成连续松手退场，防止 enabled=false 取消 PredictiveBackHandler 协程
+                predictiveSettleJob = scope.launch {
+                    try {
+                        predictiveBackCommitProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.92f,
+                                stiffness = 460f,
+                                visibilityThreshold = 0.004f,
+                            ),
+                            initialVelocity = releaseVel,
+                        )
+                        chatTransitionProgress.snapTo(0f)
+                        predictiveBackProgress.snapTo(0f)
+                        predictiveBackCommitProgress.snapTo(0f)
+                        predictiveBackTouchDeltaY = 0f
+                        predictiveBackMode = false
+                        chatSettledHidden = true
+                    } finally {
+                        predictiveHandledCommitRef[0] = false
+                        if (heldGlass) GlassMotion.endGesture()
+                        leaseToClose?.close()
+                    }
+                }
+            } else {
+                lastVisitedThreadId = committingTid
+                activeThreadId = null
+                allowHomeExit = false
+            }
+        } catch (ce: CancellationException) {
+            if (hadLiveDrag && !predictiveHandledCommitRef[0]) {
+                val cancelVel = MotionPhysics.clampInitialVelocity(latestVelocityPerSec.coerceAtMost(-0.25f), 8f)
+                val leaseToClose = activeLease
+                activeLease = null
+                val heldGlass = gestureHeld
+                gestureHeld = false
+                predictiveSettleJob = scope.launch {
+                    try {
+                        predictiveBackProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = MotionTokens.ColorOsFluidBackSpring,
+                            initialVelocity = cancelVel,
+                        )
+                        predictiveBackTouchDeltaY = 0f
+                        predictiveBackCommitProgress.snapTo(0f)
+                        predictiveBackMode = false
+                        if (activeThreadId != null) {
+                            chatTransitionProgress.snapTo(1f)
+                            homeSettledHidden = true
+                        }
+                    } finally {
+                        if (heldGlass) GlassMotion.endGesture()
+                        leaseToClose?.close()
+                    }
+                }
+            }
+            throw ce
+        } finally {
+            if (gestureHeld) GlassMotion.endGesture()
+            activeLease?.close()
+        }
+    }
+    BackHandler(enabled = !drawerState.isOpen && activeThreadId == null && !allowHomeExit) {
+        allowHomeExit = true
+        Toast.makeText(context, "再滑一次退出 Apsis", Toast.LENGTH_SHORT).show()
+    }
     LaunchedEffect(state.threads, state.archivedThreads, parkedThreadId, activeThreadId, chatSettledHidden) {
         val parked = parkedThreadId ?: return@LaunchedEffect
         if (activeThreadId == parked || !chatSettledHidden) return@LaunchedEffect
@@ -552,6 +706,18 @@ fun MainShellScreen(
         val next = activeThreadId
         val prev = lastRenderedThreadId
         lastRenderedThreadId = next
+        if (next != null) {
+            // 若用户在中途打断预测性返回提交并点击进入新会话，立即接管过渡状态
+            predictiveSettleJob?.cancel()
+            predictiveSettleJob = null
+            predictiveHandledCommitRef[0] = false
+            if (predictiveBackMode) {
+                predictiveBackMode = false
+                predictiveBackProgress.snapTo(0f)
+                predictiveBackCommitProgress.snapTo(0f)
+                predictiveBackTouchDeltaY = 0f
+            }
+        }
         if (next != null && prev != null && next != prev) {
             parkedThreadId = next
             chatSettledHidden = false
@@ -586,6 +752,17 @@ fun MainShellScreen(
         } else {
             homeSettledHidden = false
             threadSwitchReveal.snapTo(1f)
+            if (predictiveHandledCommitRef[0]) {
+                return@LaunchedEffect
+            }
+            prev?.let { tid ->
+                val savedOrigin = threadOriginById[tid]
+                if (savedOrigin != null) {
+                    activeOriginX = savedOrigin.first
+                    activeOriginY = savedOrigin.second
+                    activeHasCardOrigin = true
+                }
+            }
             if (chatTransitionProgress.value > 0.001f) {
                 val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
                 GlassMotion.beginGesture()
@@ -635,6 +812,9 @@ fun MainShellScreen(
                 onSelectThread = { tid ->
                     dismissKeyboard()
                     pendingInThreadSearch = null
+                    activeHasCardOrigin = false
+                    activeOriginX = 0.5f
+                    activeOriginY = 0.5f
                     activeThreadId = tid
                     lastVisitedThreadId = tid
                     allowHomeExit = false
@@ -644,6 +824,9 @@ fun MainShellScreen(
                     dismissKeyboard()
                     val clean = query.trim()
                     pendingInThreadSearch = if (clean.isNotEmpty()) tid to clean else null
+                    activeHasCardOrigin = false
+                    activeOriginX = 0.5f
+                    activeOriginY = 0.5f
                     activeThreadId = tid
                     lastVisitedThreadId = tid
                     allowHomeExit = false
@@ -744,6 +927,40 @@ fun MainShellScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(palette.shell),
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    // 侧栏拉出期间纯 GPU 景深视差（Draw 阶段读取 drawerState.currentOffset，零 MainShellScreen 重组）
+                    val rawOffset = drawerState.currentOffset
+                    val span = drawerClosedSpanPxRef[0].coerceAtLeast(1f)
+                    val openFraction = if (rawOffset.isNaN()) {
+                        if (drawerState.currentValue == DrawerValue.Open) 1f else 0f
+                    } else {
+                        ((rawOffset + span) / span).coerceIn(0f, 1f)
+                    }
+                    if (openFraction > 0.002f) {
+                        val parallax = MotionPhysics.resolveDrawerParallaxSpec(
+                            openFraction = openFraction,
+                            viewportWidthPx = size.width,
+                        )
+                        transformOrigin = TransformOrigin(0.85f, 0.5f)
+                        scaleX = parallax.scale
+                        scaleY = parallax.scale
+                        translationX = parallax.translationX
+                        val c = parallax.cornerDp.coerceIn(0, 28)
+                        if (c > 0) {
+                            shape = transitionCornerShapes[c]
+                            clip = true
+                        } else {
+                            clip = false
+                        }
+                    } else {
+                        clip = false
+                    }
+                }
                 .background(palette.canvas),
         ) {
             // 共享静态底布层：首页与会话共用同一套底布供液态玻璃折射，切页/拖抽屉不重绘离屏缓冲
@@ -781,31 +998,100 @@ fun MainShellScreen(
             CompositionLocalProvider(
                 LocalLiquidBackdrop provides if (captureSharedShellBackdrop) shellSharedBackdrop else LocalLiquidBackdrop.current,
             ) {
-                // Layer 0：主页常驻并由 GPU GraphicsLayer 驱动进出，完全被会话遮挡或切后台时跳过放置与呼吸动画
+                // Layer 0：主页常驻并由 GPU GraphicsLayer 驱动进出（含预测性返回景深浮现与卡片原点景深），
+                // 被动监听首次触点锚定点击卡片位置（零额外回调/零重组），隐藏态跳过放置与呼吸动画
                 CompositionLocalProvider(
                     LocalRunningAnimationsActive provides (parentAnimationsActive && !homeSettledHidden),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial,
+                                    )
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                    lastHomeTouchOrigin[0] = (down.position.x / w).coerceIn(0.15f, 0.85f)
+                                    lastHomeTouchOrigin[1] = (down.position.y / h).coerceIn(0.14f, 0.86f)
+                                }
+                            }
                             .layout { measurable, constraints ->
                                 val placeable = measurable.measure(constraints)
                                 layout(placeable.width, placeable.height) {
+                                    val inPredictive = predictiveBackMode
                                     val p = chatTransitionProgress.value.coerceIn(0f, 1f)
-                                    if (p < 0.999f) {
+                                    if (inPredictive || p < 0.999f) {
                                         placeable.placeWithLayer(0, 0) {
-                                            if (p > 0.001f) {
-                                                val slideFactor = if (useSharedShellBackdrop) 0.14f else 0.06f
-                                                translationX = -size.width * slideFactor * p
-                                                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
-                                                if (!useSharedShellBackdrop) {
-                                                    val s = 1f - 0.065f * p
-                                                    scaleX = s
-                                                    scaleY = s
+                                            if (inPredictive) {
+                                                val spec = MotionPhysics.resolvePredictiveBackLayerSpec(
+                                                    backProgress = predictiveBackProgress.value,
+                                                    commitProgress = predictiveBackCommitProgress.value,
+                                                    isRightEdge = predictiveBackRightEdge,
+                                                    touchDeltaYPx = predictiveBackTouchDeltaY,
+                                                    viewportWidthPx = size.width,
+                                                    maxVerticalDriftPx = maxPredictiveDriftYPx,
+                                                    originYFraction = activeOriginY,
+                                                )
+                                                transformOrigin = TransformOrigin.Center
+                                                scaleX = spec.homeScale
+                                                scaleY = spec.homeScale
+                                                translationX = spec.homeTranslationX
+                                                alpha = spec.homeAlpha
+                                            } else if (p > 0.001f) {
+                                                val spec = MotionPhysics.resolveShellOriginLayerSpec(
+                                                    chatProgress = p,
+                                                    hasCardOrigin = activeHasCardOrigin,
+                                                    originYFraction = activeOriginY,
+                                                    viewportWidthPx = size.width,
+                                                    maxOriginShiftYPx = maxOriginShiftYPx,
+                                                    useSharedShellBackdrop = useSharedShellBackdrop,
+                                                )
+                                                transformOrigin = if (activeHasCardOrigin) {
+                                                    TransformOrigin(activeOriginX, activeOriginY)
+                                                } else {
+                                                    TransformOrigin.Center
                                                 }
+                                                scaleX = spec.homeScale
+                                                scaleY = spec.homeScale
+                                                translationX = spec.homeTranslationX
+                                                alpha = spec.homeAlpha
                                             }
                                         }
                                     }
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val scrimAlpha = if (predictiveBackMode) {
+                                    MotionPhysics.resolvePredictiveBackLayerSpec(
+                                        backProgress = predictiveBackProgress.value,
+                                        commitProgress = predictiveBackCommitProgress.value,
+                                        isRightEdge = predictiveBackRightEdge,
+                                        touchDeltaYPx = predictiveBackTouchDeltaY,
+                                        viewportWidthPx = size.width,
+                                        maxVerticalDriftPx = maxPredictiveDriftYPx,
+                                        originYFraction = activeOriginY,
+                                    ).homeScrimAlpha
+                                } else {
+                                    val p = chatTransitionProgress.value.coerceIn(0f, 1f)
+                                    if (p in 0.001f..0.999f) {
+                                        MotionPhysics.resolveShellOriginLayerSpec(
+                                            chatProgress = p,
+                                            hasCardOrigin = activeHasCardOrigin,
+                                            originYFraction = activeOriginY,
+                                            viewportWidthPx = size.width,
+                                            maxOriginShiftYPx = maxOriginShiftYPx,
+                                            useSharedShellBackdrop = useSharedShellBackdrop,
+                                        ).homeScrimAlpha
+                                    } else {
+                                        0f
+                                    }
+                                }
+                                if (scrimAlpha > 0.002f) {
+                                    drawRect(color = Color.Black.copy(alpha = scrimAlpha))
                                 }
                             },
                     ) {
@@ -829,11 +1115,23 @@ fun MainShellScreen(
                                 showNewThreadSheet = true
                             },
                             onOpenExistingThread = { tid ->
+                                val ox = lastHomeTouchOrigin[0]
+                                val oy = lastHomeTouchOrigin[1]
+                                threadOriginById[tid] = ox to oy
+                                activeOriginX = ox
+                                activeOriginY = oy
+                                activeHasCardOrigin = true
                                 activeThreadId = tid
                                 lastVisitedThreadId = tid
                                 allowHomeExit = false
                             },
                             onCreatedAndSent = { tid ->
+                                val ox = lastHomeTouchOrigin[0]
+                                val oy = lastHomeTouchOrigin[1]
+                                threadOriginById[tid] = ox to oy
+                                activeOriginX = ox
+                                activeOriginY = oy
+                                activeHasCardOrigin = true
                                 activeThreadId = tid
                                 lastVisitedThreadId = tid
                                 allowHomeExit = false
@@ -880,28 +1178,136 @@ fun MainShellScreen(
                                 .layout { measurable, constraints ->
                                     val placeable = measurable.measure(constraints)
                                     layout(placeable.width, placeable.height) {
+                                        val inPredictive = predictiveBackMode
+                                        val commitP = predictiveBackCommitProgress.value.coerceIn(0f, 1f)
                                         val p = chatTransitionProgress.value.coerceIn(0f, 1f)
-                                        if (p > 0.001f) {
+                                        val shouldPlace = if (inPredictive) commitP < 0.995f else p > 0.001f
+                                        if (shouldPlace) {
                                             placeable.placeWithLayer(0, 0) {
                                                 val sw = threadSwitchReveal.value.coerceIn(0f, 1f)
-                                                if (p < 0.999f) {
-                                                    val slideFactor = if (useSharedShellBackdrop) 0.24f else 0.16f
-                                                    translationX = size.width * slideFactor * (1f - p)
-                                                    alpha = (p * 1.35f).coerceIn(0f, 1f)
-                                                    if (!useSharedShellBackdrop) {
-                                                        val s = 0.955f + 0.045f * p
-                                                        scaleX = s
-                                                        scaleY = s
+                                                if (inPredictive) {
+                                                    val spec = MotionPhysics.resolvePredictiveBackLayerSpec(
+                                                        backProgress = predictiveBackProgress.value,
+                                                        commitProgress = commitP,
+                                                        isRightEdge = predictiveBackRightEdge,
+                                                        touchDeltaYPx = predictiveBackTouchDeltaY,
+                                                        viewportWidthPx = size.width,
+                                                        maxVerticalDriftPx = maxPredictiveDriftYPx,
+                                                        originYFraction = activeOriginY,
+                                                    )
+                                                    transformOrigin = TransformOrigin.Center
+                                                    scaleX = spec.chatScale
+                                                    scaleY = spec.chatScale
+                                                    translationX = spec.chatTranslationX
+                                                    translationY = spec.chatTranslationY
+                                                    alpha = spec.chatAlpha
+                                                    val corner = spec.chatCornerDp.coerceIn(0, 28)
+                                                    if (corner > 0) {
+                                                        shape = transitionCornerShapes[corner]
+                                                        clip = true
+                                                        shadowElevation = 14.dp.toPx() * (corner / 28f)
+                                                    } else {
+                                                        clip = false
+                                                        shadowElevation = 0f
+                                                    }
+                                                } else if (p < 0.999f) {
+                                                    val spec = MotionPhysics.resolveShellOriginLayerSpec(
+                                                        chatProgress = p,
+                                                        hasCardOrigin = activeHasCardOrigin,
+                                                        originYFraction = activeOriginY,
+                                                        viewportWidthPx = size.width,
+                                                        maxOriginShiftYPx = maxOriginShiftYPx,
+                                                        useSharedShellBackdrop = useSharedShellBackdrop,
+                                                    )
+                                                    transformOrigin = if (activeHasCardOrigin) {
+                                                        TransformOrigin(activeOriginX, activeOriginY)
+                                                    } else {
+                                                        TransformOrigin.Center
+                                                    }
+                                                    scaleX = spec.chatScale
+                                                    scaleY = spec.chatScale
+                                                    translationX = spec.chatTranslationX
+                                                    translationY = spec.chatTranslationY
+                                                    alpha = spec.chatAlpha
+                                                    val corner = spec.chatCornerDp.coerceIn(0, 28)
+                                                    if (corner > 0) {
+                                                        shape = transitionCornerShapes[corner]
+                                                        clip = true
+                                                        shadowElevation = 10.dp.toPx() * (corner / 24f).coerceIn(0f, 1f)
+                                                    } else {
+                                                        clip = false
+                                                        shadowElevation = 0f
                                                     }
                                                 } else if (sw < 0.999f) {
+                                                    clip = false
+                                                    shadowElevation = 0f
+                                                    transformOrigin = TransformOrigin.Center
                                                     alpha = 0.65f + 0.35f * sw
                                                     translationY = (1f - sw) * 8.dp.toPx()
                                                     val s = 0.992f + 0.008f * sw
                                                     scaleX = s
                                                     scaleY = s
+                                                } else {
+                                                    clip = false
+                                                    shadowElevation = 0f
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                .drawBehind {
+                                    // 仅在预测性返回剥离或卡片原点绽放瞬间铺设实底，杜绝共享底布下主页文字穿透前景卡片，稳态零开销
+                                    if (useSharedShellBackdrop) {
+                                        val fillAlpha = when {
+                                            predictiveBackMode -> (predictiveBackProgress.value * 7f).coerceIn(0f, 1f)
+                                            activeHasCardOrigin -> {
+                                                val p = chatTransitionProgress.value.coerceIn(0f, 1f)
+                                                if (p in 0.005f..0.992f) (1f - ((p - 0.78f).coerceAtLeast(0f) / 0.22f)).coerceIn(0f, 1f) else 0f
+                                            }
+                                            else -> 0f
+                                        }
+                                        if (fillAlpha > 0.005f) {
+                                            drawRect(color = palette.canvas.copy(alpha = fillAlpha))
+                                        }
+                                    }
+                                }
+                                .drawWithContent {
+                                    drawContent()
+                                    val cornerDp = when {
+                                        predictiveBackMode -> MotionPhysics.resolvePredictiveBackLayerSpec(
+                                            backProgress = predictiveBackProgress.value,
+                                            commitProgress = predictiveBackCommitProgress.value,
+                                            isRightEdge = predictiveBackRightEdge,
+                                            touchDeltaYPx = predictiveBackTouchDeltaY,
+                                            viewportWidthPx = size.width,
+                                            maxVerticalDriftPx = maxPredictiveDriftYPx,
+                                            originYFraction = activeOriginY,
+                                        ).chatCornerDp
+                                        activeHasCardOrigin -> {
+                                            val p = chatTransitionProgress.value.coerceIn(0f, 1f)
+                                            if (p in 0.005f..0.992f) {
+                                                MotionPhysics.resolveShellOriginLayerSpec(
+                                                    chatProgress = p,
+                                                    hasCardOrigin = true,
+                                                    originYFraction = activeOriginY,
+                                                    viewportWidthPx = size.width,
+                                                    maxOriginShiftYPx = maxOriginShiftYPx,
+                                                    useSharedShellBackdrop = useSharedShellBackdrop,
+                                                ).chatCornerDp
+                                            } else {
+                                                0
+                                            }
+                                        }
+                                        else -> 0
+                                    }
+                                    if (cornerDp > 0) {
+                                        val r = cornerDp.dp.toPx()
+                                        val edgeAlpha = (cornerDp / 28f).coerceIn(0f, 1f) * if (shellDark) 0.50f else 0.36f
+                                        drawRoundRect(
+                                            color = palette.border.copy(alpha = edgeAlpha),
+                                            cornerRadius = CornerRadius(r, r),
+                                            style = Stroke(width = 0.85.dp.toPx()),
+                                        )
                                     }
                                 },
                         ) {
@@ -946,6 +1352,7 @@ fun MainShellScreen(
                     }
                 }
             }
+        }
         }
     }
 

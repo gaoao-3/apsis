@@ -1487,42 +1487,83 @@ private fun ComposerEditorRow(
                             if (text.isEmpty()) {
                                 if (activeSuggestion != null) {
                                     val density = LocalDensity.current
-                                    val swipeThresholdPx = with(density) { 26.dp.toPx() }
+                                    val swipeThresholdPx = with(density) { 28.dp.toPx() }
+                                    val suggestionRubberLimitPx = with(density) { 42.dp.toPx() }
+                                    val suggestionDragX = remember(currentSuggestionScopeKey) { Animatable(0f) }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .then(
                                                 if (promptSuggestions.size > 1) {
                                                     Modifier.pointerInput(currentSuggestionScopeKey, promptSuggestions.size) {
-                                                        var accDx = 0f
-                                                        var triggered = false
+                                                        var rawDx = 0f
+                                                        var seededStart = false
+                                                        val velocityTracker = VelocityTracker()
                                                         detectHorizontalDragGestures(
                                                             onDragStart = {
-                                                                accDx = 0f
-                                                                triggered = false
+                                                                rawDx = suggestionDragX.value
+                                                                seededStart = false
+                                                                velocityTracker.resetTracking()
                                                             },
                                                             onDragEnd = {
-                                                                accDx = 0f
-                                                                triggered = false
+                                                                val vx = MotionPhysics.clampInitialVelocity(velocityTracker.calculateVelocity().x)
+                                                                val curDx = suggestionDragX.value
+                                                                val nextTriggered = MotionPhysics.shouldDismissWithVelocity(
+                                                                    offsetPx = -curDx,
+                                                                    velocityPxPerSec = -vx,
+                                                                    distanceThresholdPx = swipeThresholdPx,
+                                                                    velocityThresholdPxPerSec = 680f,
+                                                                    minOffsetForFlingPx = 10f,
+                                                                )
+                                                                val prevTriggered = !nextTriggered && MotionPhysics.shouldDismissWithVelocity(
+                                                                    offsetPx = curDx,
+                                                                    velocityPxPerSec = vx,
+                                                                    distanceThresholdPx = swipeThresholdPx,
+                                                                    velocityThresholdPxPerSec = 680f,
+                                                                    minOffsetForFlingPx = 10f,
+                                                                )
+                                                                if (nextTriggered) {
+                                                                    suggestionSwipeDir = 1
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
+                                                                    scope.launch { suggestionDragX.snapTo(0f) }
+                                                                } else if (prevTriggered) {
+                                                                    suggestionSwipeDir = -1
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    suggestionIdx = (suggestionIdx - 1).mod(promptSuggestions.size)
+                                                                    scope.launch { suggestionDragX.snapTo(0f) }
+                                                                } else {
+                                                                    scope.launch {
+                                                                        suggestionDragX.animateTo(
+                                                                            targetValue = 0f,
+                                                                            animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                                            initialVelocity = vx,
+                                                                        )
+                                                                    }
+                                                                }
                                                             },
                                                             onDragCancel = {
-                                                                accDx = 0f
-                                                                triggered = false
+                                                                scope.launch {
+                                                                    suggestionDragX.animateTo(
+                                                                        targetValue = 0f,
+                                                                        animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                                    )
+                                                                }
                                                             },
-                                                        ) { _, dragAmount ->
-                                                            if (triggered) return@detectHorizontalDragGestures
-                                                            accDx += dragAmount
-                                                            if (accDx <= -swipeThresholdPx) {
-                                                                triggered = true
-                                                                suggestionSwipeDir = 1
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                suggestionIdx = (suggestionIdx + 1).mod(promptSuggestions.size)
-                                                            } else if (accDx >= swipeThresholdPx) {
-                                                                triggered = true
-                                                                suggestionSwipeDir = -1
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                suggestionIdx = (suggestionIdx - 1).mod(promptSuggestions.size)
+                                                        ) { change, dragAmount ->
+                                                            change.consume()
+                                                            if (!seededStart) {
+                                                                seededStart = true
+                                                                velocityTracker.addPosition(change.previousUptimeMillis, Offset(rawDx, 0f))
                                                             }
+                                                            rawDx += dragAmount
+                                                            velocityTracker.addPosition(change.uptimeMillis, Offset(rawDx, 0f))
+                                                            val damped = MotionPhysics.rubberBandOffset(
+                                                                rawOffsetPx = rawDx,
+                                                                limitPx = suggestionRubberLimitPx,
+                                                                coefficient = 0.78f,
+                                                            )
+                                                            scope.launch { suggestionDragX.snapTo(damped) }
                                                         }
                                                     }
                                                 } else {
@@ -1532,7 +1573,13 @@ private fun ComposerEditorRow(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Row(
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .offset { IntOffset(suggestionDragX.value.roundToInt(), 0) }
+                                                .graphicsLayer {
+                                                    val p = (kotlin.math.abs(suggestionDragX.value) / suggestionRubberLimitPx).coerceIn(0f, 1f)
+                                                    alpha = (1f - p * 0.35f).coerceIn(0.6f, 1f)
+                                                },
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Box(modifier = Modifier.weight(1f, fill = false)) {

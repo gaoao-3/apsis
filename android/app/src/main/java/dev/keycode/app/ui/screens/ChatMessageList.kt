@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -61,6 +62,8 @@ import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -233,6 +236,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.conflate
 import java.util.Locale
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ChatScrollOverlay(
     state: androidx.compose.foundation.lazy.LazyListState,
@@ -287,146 +291,159 @@ internal fun ChatScrollOverlay(
         val activePillRailDp = (LocalActiveThemePack.current?.layoutTokens?.chatHorizontalPaddingDp ?: 14).dp
         val dark = palette.canvas.luminance() < 0.18f
 
-        // 运行态统一悬浮工作胶囊（状态呼吸点 + 实时等宽计时 + 子代理/队列微标 + 快捷停止，脱离底部时自然并列回底按钮）
-        androidx.compose.animation.AnimatedVisibility(
-            visible = workingActive,
-            enter = fadeIn(MotionTokens.FadeTween) +
-                scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.SnappyOrbSpring) +
-                slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
-            exit = fadeOut(MotionTokens.ExitFadeTween) +
-                scaleOut(targetScale = 0.90f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
-                slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = activePillRailDp, vertical = 10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // 运行态统一悬浮工作胶囊（流体云 LookaheadScope：回底按钮或子代理/队列徽标进出时平滑横移重排，零位置跳变）
+        LookaheadScope {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = workingActive,
+                enter = fadeIn(MotionTokens.FadeTween) +
+                    scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.SnappyOrbSpring) +
+                    slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
+                exit = fadeOut(MotionTokens.ExitFadeTween) +
+                    scaleOut(targetScale = 0.90f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
+                    slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = activePillRailDp, vertical = 10.dp),
             ) {
                 Row(
-                    modifier = Modifier
-                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
-                        .height(34.dp)
-                        .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                        .then(
-                            if (scrolledAway) {
-                                Modifier.clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onJumpToBottom()
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(start = 11.dp, end = if (onAbort != null) 6.dp else 11.dp),
+                    modifier = Modifier.animateBounds(
+                        lookaheadScope = this@LookaheadScope,
+                        boundsTransform = MotionTokens.CompactBoundsTransform,
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    LivingStreamingDot(color = palette.accent)
-                    Text(
-                        text = if (isStreaming) "回复中" else "运行中",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = palette.foreground,
-                        maxLines = 1,
-                    )
-                    if (elapsedText != null) {
+                    Row(
+                        modifier = Modifier
+                            .animateBounds(
+                                lookaheadScope = this@LookaheadScope,
+                                boundsTransform = MotionTokens.CompactBoundsTransform,
+                            )
+                            .height(34.dp)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .then(
+                                if (scrolledAway) {
+                                    Modifier.clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onJumpToBottom()
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(start = 11.dp, end = if (onAbort != null) 6.dp else 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LivingStreamingDot(color = palette.accent)
                         Text(
-                            text = elapsedText,
+                            text = if (isStreaming) "回复中" else "运行中",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = mono,
-                                fontFeatureSettings = "tnum",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                             ),
-                            color = palette.secondaryText,
+                            color = palette.foreground,
                             maxLines = 1,
                         )
-                    }
-                    if (runningSubagentCount > 0) {
-                        Text(
-                            text = "· ${runningSubagentCount} 子代理",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = palette.accent,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .then(
-                                    if (onOpenSubagents != null) {
-                                        Modifier.clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onOpenSubagents()
-                                        }
-                                    } else {
-                                        Modifier
+                        if (elapsedText != null) {
+                            Text(
+                                text = elapsedText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = mono,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                        }
+                        if (runningSubagentCount > 0) {
+                            Text(
+                                text = "· ${runningSubagentCount} 子代理",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = palette.accent,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (onOpenSubagents != null) {
+                                            Modifier.clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onOpenSubagents()
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (queuedCount > 0) {
+                            Text(
+                                text = "· ${queuedCount} 排队",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                        if (onAbort != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .springPress(targetScale = 0.88f)
+                                    .clip(CircleShape)
+                                    .background(palette.dangerSoft)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onAbort()
                                     },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_stop,
+                                    size = 11.dp,
+                                    tint = palette.danger,
                                 )
-                                .padding(horizontal = 2.dp, vertical = 2.dp),
-                        )
+                            }
+                        }
                     }
-                    if (queuedCount > 0) {
-                        Text(
-                            text = "· ${queuedCount} 排队",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = palette.mutedText,
-                            maxLines = 1,
-                        )
-                    }
-                    if (onAbort != null) {
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = scrolledAway,
+                        enter = fadeIn(MotionTokens.FadeTween) +
+                            scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring),
+                        exit = fadeOut(MotionTokens.ExitFadeTween) +
+                            scaleOut(targetScale = 0.82f, animationSpec = tween(140, easing = MotionTokens.ColorOsExitEasing)),
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .springPress(targetScale = 0.88f)
-                                .clip(CircleShape)
-                                .background(palette.dangerSoft)
+                                .animateBounds(
+                                    lookaheadScope = this@LookaheadScope,
+                                    boundsTransform = MotionTokens.CompactBoundsTransform,
+                                )
+                                .size(34.dp)
+                                .springPress(targetScale = 0.90f)
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                 .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onAbort()
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onJumpToBottom()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            KcIcon(
-                                resId = R.drawable.ic_kc_stop,
-                                size = 11.dp,
-                                tint = palette.danger,
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "回到底部",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                    }
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = scrolledAway,
-                    enter = fadeIn(MotionTokens.FadeTween) +
-                        scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring),
-                    exit = fadeOut(MotionTokens.ExitFadeTween) +
-                        scaleOut(targetScale = 0.82f, animationSpec = tween(140, easing = MotionTokens.ColorOsExitEasing)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .springPress(targetScale = 0.90f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onJumpToBottom()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "回到底部",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
             }

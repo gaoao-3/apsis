@@ -580,10 +580,10 @@ fun MainShellScreen(
         try {
             backEvents.collect { event ->
                 val nowMs = event.frameTimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
-                val clampedP = event.progress.coerceIn(0f, 1f)
+                val clampedP = if (event.progress.isFinite()) event.progress.coerceIn(0f, 1f) else lastProgress
                 if (!hadLiveDrag) {
                     hadLiveDrag = true
-                    startTouchY = event.touchY
+                    startTouchY = if (event.touchY.isFinite()) event.touchY else Float.NaN
                     dismissKeyboard()
                     homeSettledHidden = false
                     predictiveBackRightEdge = event.swipeEdge == BackEventCompat.EDGE_RIGHT
@@ -596,12 +596,14 @@ fun MainShellScreen(
                 } else {
                     val dtMs = (nowMs - lastTimeMs).coerceAtLeast(1L)
                     val instVel = (clampedP - lastProgress) / (dtMs / 1000f)
-                    latestVelocityPerSec = latestVelocityPerSec * 0.45f + instVel * 0.55f
+                    if (instVel.isFinite()) {
+                        latestVelocityPerSec = latestVelocityPerSec * 0.45f + instVel * 0.55f
+                    }
                 }
                 lastProgress = clampedP
                 lastTimeMs = nowMs
                 predictiveBackRightEdge = event.swipeEdge == BackEventCompat.EDGE_RIGHT
-                if (startTouchY.isFinite()) {
+                if (startTouchY.isFinite() && event.touchY.isFinite()) {
                     predictiveBackTouchDeltaY = event.touchY - startTouchY
                 }
                 predictiveBackProgress.snapTo(clampedP)
@@ -4898,7 +4900,6 @@ private fun GeminiWelcomeCanvas(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isActiveInShell) Modifier.imeNestedScroll() else Modifier)
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(activeHomeImeInsets.union(WindowInsets.navigationBars))

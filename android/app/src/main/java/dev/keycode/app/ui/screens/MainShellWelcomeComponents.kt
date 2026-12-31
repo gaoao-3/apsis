@@ -1,8 +1,6 @@
 package dev.keycode.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -70,7 +68,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
@@ -2124,7 +2121,6 @@ internal fun WelcomeTopChromeBar(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun WelcomeRightAtelierRail(
     dark: Boolean,
@@ -2139,19 +2135,15 @@ internal fun WelcomeRightAtelierRail(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    LookaheadScope {
-        Box(
-            modifier = modifier
-                .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
-                .padding(
-                    end = if (collapsed) 0.dp else 10.dp,
-                    bottom = 132.dp,
-                )
-                .animateBounds(
-                    lookaheadScope = this@LookaheadScope,
-                    boundsTransform = MotionTokens.CompactBoundsTransform,
-                ),
-        ) {
+    Box(
+        modifier = modifier
+            .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
+            .padding(
+                end = if (collapsed) 0.dp else 10.dp,
+                bottom = 132.dp,
+            )
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+    ) {
             if (collapsed) {
                 val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
                 Box(
@@ -2248,7 +2240,6 @@ internal fun WelcomeRightAtelierRail(
             }
         }
     }
-}
 
 @Composable
 internal fun WelcomeHeroComposerDock(

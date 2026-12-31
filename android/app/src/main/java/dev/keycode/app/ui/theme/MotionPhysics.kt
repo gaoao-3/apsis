@@ -20,6 +20,7 @@ object MotionPhysics {
         limitPx: Float,
         coefficient: Float = 0.55f,
     ): Float {
+        if (!rawOffsetPx.isFinite() || !limitPx.isFinite() || !coefficient.isFinite()) return 0f
         if (rawOffsetPx == 0f || limitPx <= 0f || coefficient <= 0f) return 0f
         val d = abs(rawOffsetPx)
         val scaled = d * coefficient
@@ -44,6 +45,7 @@ object MotionPhysics {
         minOffsetForFlingPx: Float = 16f,
         projectionSeconds: Float = 0.12f,
     ): Boolean {
+        if (!offsetPx.isFinite() || !velocityPxPerSec.isFinite() || !distanceThresholdPx.isFinite()) return false
         if (distanceThresholdPx <= 0f) return false
         val safeVelocityThreshold = velocityThresholdPxPerSec.coerceAtLeast(1f)
         // 1) 强反向回甩直接取消，赋予用户中途反悔的绝对掌控感
@@ -75,7 +77,9 @@ object MotionPhysics {
     ): Float {
         val low = minOf(minBias, maxBias)
         val high = maxOf(minBias, maxBias)
-        val projected = currentBias + velocityBiasPerSec * projectionSeconds.coerceAtLeast(0f)
+        if (!currentBias.isFinite()) return low
+        val safeVel = if (velocityBiasPerSec.isFinite()) velocityBiasPerSec else 0f
+        val projected = currentBias + safeVel * projectionSeconds.coerceAtLeast(0f)
         return projected.coerceIn(low, high)
     }
 
@@ -117,9 +121,11 @@ object MotionPhysics {
         maxVerticalDriftPx: Float,
         originYFraction: Float = 0.5f,
     ): PredictiveBackLayerSpec {
-        val p = backProgress.coerceIn(0f, 1f)
-        val c = commitProgress.coerceIn(0f, 1f)
-        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+        val p = if (backProgress.isFinite()) backProgress.coerceIn(0f, 1f) else 0f
+        val c = if (commitProgress.isFinite()) commitProgress.coerceIn(0f, 1f) else 0f
+        val safeWidth = if (viewportWidthPx.isFinite()) viewportWidthPx.coerceAtLeast(1f) else 1f
+        val safeMaxDrift = if (maxVerticalDriftPx.isFinite()) maxVerticalDriftPx.coerceAtLeast(0f) else 0f
+        val safeOriginY = if (originYFraction.isFinite()) originYFraction.coerceIn(0.14f, 0.86f) else 0.5f
         val edgeSign = if (isRightEdge) -1f else 1f
         // 前段灵敏、后段渐阻的跟手曲线，与 ColorOS 17 / Android 16 预测返回阻尼一致
         val eased = p * 0.52f + (1f - (1f - p) * (1f - p)) * 0.48f
@@ -128,7 +134,7 @@ object MotionPhysics {
         val baseChatTx = edgeSign * safeWidth * 0.095f * eased
         val baseChatTy = rubberBandOffset(
             rawOffsetPx = touchDeltaYPx,
-            limitPx = maxVerticalDriftPx.coerceAtLeast(0f),
+            limitPx = safeMaxDrift,
             coefficient = 0.24f,
         )
         val baseCornerDp = (28f * (eased * 1.45f).coerceIn(0f, 1f))
@@ -154,7 +160,7 @@ object MotionPhysics {
         val targetCommitScale = (baseChatScale - 0.075f).coerceAtLeast(0.80f)
         val chatScale = baseChatScale + (targetCommitScale - baseChatScale) * c
         val chatTx = baseChatTx + edgeSign * safeWidth * 0.11f * c
-        val originPullY = (originYFraction.coerceIn(0.14f, 0.86f) - 0.5f) * maxVerticalDriftPx * 1.6f
+        val originPullY = (safeOriginY - 0.5f) * safeMaxDrift * 1.6f
         val chatTy = baseChatTy + (originPullY - baseChatTy) * c
         val chatAlpha = (1f - c / 0.78f).coerceIn(0f, 1f)
         val cornerDp = (baseCornerDp + (28f - baseCornerDp) * c).toInt().coerceIn(0, 28)
@@ -200,15 +206,16 @@ object MotionPhysics {
         maxOriginShiftYPx: Float,
         useSharedShellBackdrop: Boolean,
     ): ShellOriginLayerSpec {
-        val p = chatProgress.coerceIn(0f, 1f)
+        val p = if (chatProgress.isFinite()) chatProgress.coerceIn(0f, 1f) else 0f
         val inv = 1f - p
-        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
-        val clampedOriginY = originYFraction.coerceIn(0.14f, 0.86f)
+        val safeWidth = if (viewportWidthPx.isFinite()) viewportWidthPx.coerceAtLeast(1f) else 1f
+        val clampedOriginY = if (originYFraction.isFinite()) originYFraction.coerceIn(0.14f, 0.86f) else 0.5f
+        val safeMaxShiftY = if (maxOriginShiftYPx.isFinite()) maxOriginShiftYPx.coerceAtLeast(0f) else 0f
 
         if (hasCardOrigin) {
             val chatScale = 0.90f + 0.10f * p
             val chatTx = safeWidth * 0.08f * inv
-            val chatTy = (clampedOriginY - 0.5f) * maxOriginShiftYPx.coerceAtLeast(0f) * inv
+            val chatTy = (clampedOriginY - 0.5f) * safeMaxShiftY * inv
             val chatAlpha = (p * 1.45f).coerceIn(0f, 1f)
             val cornerDp = if (p in 0.005f..0.992f) (24f * inv).toInt().coerceIn(0, 28) else 0
             val homeScale = 1f - 0.045f * p
@@ -257,11 +264,11 @@ object MotionPhysics {
         openFraction: Float,
         viewportWidthPx: Float,
     ): DrawerParallaxSpec {
-        val f = openFraction.coerceIn(0f, 1f)
+        val f = if (openFraction.isFinite()) openFraction.coerceIn(0f, 1f) else 0f
         if (f <= 0.001f) {
             return DrawerParallaxSpec(scale = 1f, translationX = 0f, cornerDp = 0)
         }
-        val safeWidth = viewportWidthPx.coerceAtLeast(1f)
+        val safeWidth = if (viewportWidthPx.isFinite()) viewportWidthPx.coerceAtLeast(1f) else 1f
         val eased = f * 0.65f + (1f - (1f - f) * (1f - f)) * 0.35f
         return DrawerParallaxSpec(
             scale = 1f - 0.038f * eased,

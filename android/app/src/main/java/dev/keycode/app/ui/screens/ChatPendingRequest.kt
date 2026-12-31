@@ -17,11 +17,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -58,10 +62,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.PendingUiFormField
@@ -242,6 +249,44 @@ internal fun shouldStackApprovalButtons(availableWidthDp: Float, primaryLabel: S
 }
 
 /**
+ * 计算 Ask / 审批抽屉内部可滚动内容区的安全最大高度（纯函数，便于单测）：
+ * 依据屏幕总高、状态栏、IME/导航栏及顶栏+输入框常驻高度动态收紧，
+ * 确保无论软键盘是否弹起，头部、选项与底部固定操作栏绝不被顶栏或输入框遮挡。
+ */
+internal fun computeAskScrollableBodyMaxHeightDp(
+    screenHeightDp: Float,
+    topInsetDp: Float,
+    bottomInsetDp: Float,
+    imeOpen: Boolean,
+    hasActionFooter: Boolean,
+): Float {
+    val safeScreen = screenHeightDp.coerceAtLeast(320f)
+    val availableViewport = (safeScreen - topInsetDp.coerceAtLeast(0f) - bottomInsetDp.coerceAtLeast(0f)).coerceAtLeast(180f)
+    // 预留顶栏(~72dp) + 输入舱(~124dp) + 抽屉标题(~38dp) + 底部操作栏(44dp 或 14dp) + 安全呼吸边距(24dp)
+    val reservedChrome = 72f + 124f + 38f + (if (hasActionFooter) 44f else 14f) + 24f
+    val rawRemaining = (availableViewport - reservedChrome).coerceAtLeast(72f)
+    val ceiling = if (imeOpen) 200f else 280f
+    return rawRemaining.coerceIn(72f, ceiling)
+}
+
+@Composable
+private fun rememberAskScrollableBodyMaxHeightDp(hasActionFooter: Boolean): Dp {
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp().value }
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeOpen = imeBottomDp > navBottomDp + 24f
+    return computeAskScrollableBodyMaxHeightDp(
+        screenHeightDp = config.screenHeightDp.toFloat(),
+        topInsetDp = statusTopDp,
+        bottomInsetDp = maxOf(navBottomDp, imeBottomDp),
+        imeOpen = imeOpen,
+        hasActionFooter = hasActionFooter,
+    ).dp
+}
+
+/**
  * t3code 风格极简审批 / 问答面板：
  * 默认以 `attached = true` 嵌在 [dev.keycode.app.ui.components.ComposerAttachedDrawerStack] 中，
  * 零独立浮卡边框、可折叠单行头部、单选 200ms 自动推进、主操作精简为「拒绝 / 批准 + ···」。
@@ -416,11 +461,12 @@ private fun MinimalApprovalDrawerBody(
             }
         }
 
+        val previewMaxH = (rememberAskScrollableBodyMaxHeightDp(hasActionFooter = true) - 36.dp).coerceIn(56.dp, 128.dp)
         if (!presentation.detailPreview.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 92.dp)
+                    .heightIn(max = previewMaxH)
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.codeBackground.copy(alpha = if (dark) 0.72f else 0.85f))
                     .verticalScroll(rememberScrollState())
@@ -589,10 +635,18 @@ private fun MinimalSelectQuestionDrawerBody(
     var otherText by remember(contentKey) { mutableStateOf("") }
     var submitJob by remember(contentKey) { mutableStateOf<Job?>(null) }
 
+    val scrollState = rememberScrollState()
+    val maxBodyHeightDp = rememberAskScrollableBodyMaxHeightDp(hasActionFooter = otherMode)
+
+    LaunchedEffect(otherMode) {
+        if (otherMode) {
+            delay(60L)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         MinimalQuestionHeaderRow(
             header = presentation.cleanTitle,
@@ -614,104 +668,111 @@ private fun MinimalSelectQuestionDrawerBody(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 9.dp)
-                    .heightIn(max = 280.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!presentation.detailPreview.isNullOrBlank()) {
-                    Text(
-                        text = presentation.detailPreview,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                        ),
-                        color = palette.foreground.copy(alpha = 0.86f),
-                        modifier = Modifier.padding(bottom = 5.dp),
-                    )
-                }
-                request.options.forEachIndexed { idx, opt ->
-                    val selected = !otherMode && optimisticPick == opt
-                    T3OptionRow(
-                        label = opt,
-                        description = null,
-                        indexNumber = idx + 1,
-                        selected = selected,
-                        multi = false,
-                        enabled = optimisticPick == null || selected,
-                        onClick = {
-                            if (optimisticPick != null) return@T3OptionRow
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            otherMode = false
-                            optimisticPick = opt
-                            submitJob?.cancel()
-                            submitJob = scope.launch {
-                                delay(180L)
-                                val ok = onRespond(opt, null, false)
-                                if (!ok) optimisticPick = null
-                            }
-                        },
-                    )
-                }
-                if (showCustomOther) {
-                    T3OptionRow(
-                        label = "其他（自定义输入）",
-                        description = null,
-                        indexNumber = request.options.size + 1,
-                        selected = otherMode,
-                        multi = false,
-                        enabled = optimisticPick == null,
-                        onClick = {
-                            if (optimisticPick != null) return@T3OptionRow
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            otherMode = !otherMode
-                        },
-                    )
-                    if (otherMode) {
-                        FormInlineInput(
-                            value = otherText,
-                            onValueChange = { otherText = it },
-                            placeholder = "输入你的回答…",
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxBodyHeightDp)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (!presentation.detailPreview.isNullOrBlank()) {
+                        Text(
+                            text = presentation.detailPreview,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                            ),
+                            color = palette.foreground.copy(alpha = 0.86f),
+                            modifier = Modifier.padding(bottom = 5.dp),
                         )
-                        val canSubmitOther = otherText.trim().isNotEmpty() && optimisticPick == null
-                        Row(
+                    }
+                    request.options.forEachIndexed { idx, opt ->
+                        val selected = !otherMode && optimisticPick == opt
+                        T3OptionRow(
+                            label = opt,
+                            description = null,
+                            indexNumber = idx + 1,
+                            selected = selected,
+                            multi = false,
+                            enabled = optimisticPick == null || selected,
+                            onClick = {
+                                if (optimisticPick != null) return@T3OptionRow
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                otherMode = false
+                                optimisticPick = opt
+                                submitJob?.cancel()
+                                submitJob = scope.launch {
+                                    delay(180L)
+                                    val ok = onRespond(opt, null, false)
+                                    if (!ok) optimisticPick = null
+                                }
+                            },
+                        )
+                    }
+                    if (showCustomOther) {
+                        T3OptionRow(
+                            label = "其他（自定义输入）",
+                            description = null,
+                            indexNumber = request.options.size + 1,
+                            selected = otherMode,
+                            multi = false,
+                            enabled = optimisticPick == null,
+                            onClick = {
+                                if (optimisticPick != null) return@T3OptionRow
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                otherMode = !otherMode
+                            },
+                        )
+                        if (otherMode) {
+                            FormInlineInput(
+                                value = otherText,
+                                onValueChange = { otherText = it },
+                                placeholder = "输入你的回答…",
+                            )
+                        }
+                    }
+                }
+                // 自定义输入「提交」按钮固定在滚动区外底部，软键盘弹出时也始终清晰可点
+                if (showCustomOther && otherMode) {
+                    val canSubmitOther = otherText.trim().isNotEmpty() && optimisticPick == null
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .springPress(0.95f)
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(
-                                        if (canSubmitOther) palette.foreground else palette.foreground.copy(alpha = 0.12f),
-                                    )
-                                    .clickable(enabled = canSubmitOther) {
-                                        val clean = otherText.trim()
-                                        if (clean.isEmpty()) return@clickable
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        optimisticPick = clean
-                                        submitJob?.cancel()
-                                        submitJob = scope.launch {
-                                            val ok = onRespond(clean, null, false)
-                                            if (!ok) optimisticPick = null
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "提交",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = if (canSubmitOther) palette.canvas else palette.mutedText,
+                                .springPress(0.95f)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (canSubmitOther) palette.foreground else palette.foreground.copy(alpha = 0.12f),
                                 )
-                            }
+                                .clickable(enabled = canSubmitOther) {
+                                    val clean = otherText.trim()
+                                    if (clean.isEmpty()) return@clickable
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    optimisticPick = clean
+                                    submitJob?.cancel()
+                                    submitJob = scope.launch {
+                                        val ok = onRespond(clean, null, false)
+                                        if (!ok) optimisticPick = null
+                                    }
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "提交",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (canSubmitOther) palette.canvas else palette.mutedText,
+                            )
                         }
                     }
                 }
@@ -835,10 +896,17 @@ private fun MinimalStepFormDrawerBody(
     }
     val collapsedPreview = if (fields.size > 1) activeField.label else request.message ?: activeField.label
 
+    val maxFormBodyHeightDp = rememberAskScrollableBodyMaxHeightDp(hasActionFooter = true)
+    val activeOtherOpen = otherMode[activeKey] == true
+    LaunchedEffect(activeKey, activeOtherOpen) {
+        if (activeOtherOpen) {
+            delay(60L)
+            optionsScrollState.animateScrollTo(optionsScrollState.maxValue)
+        }
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         MinimalQuestionHeaderRow(
             header = headerLabel,
@@ -866,7 +934,7 @@ private fun MinimalStepFormDrawerBody(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = maxFormBodyHeightDp)
                         .verticalScroll(optionsScrollState),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -1116,10 +1184,10 @@ private fun MinimalInputQuestionDrawerBody(
     var inputVal by remember(contentKey) { mutableStateOf(request.prefill.orEmpty()) }
     var submitting by remember(contentKey) { mutableStateOf(false) }
 
+    val maxInputBodyHeightDp = rememberAskScrollableBodyMaxHeightDp(hasActionFooter = true)
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         MinimalQuestionHeaderRow(
             header = presentation.cleanTitle,
@@ -1143,18 +1211,26 @@ private fun MinimalInputQuestionDrawerBody(
                     .padding(start = 12.dp, end = 12.dp, bottom = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!presentation.detailPreview.isNullOrBlank()) {
-                    Text(
-                        text = presentation.detailPreview,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                        color = palette.foreground.copy(alpha = 0.85f),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxInputBodyHeightDp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!presentation.detailPreview.isNullOrBlank()) {
+                        Text(
+                            text = presentation.detailPreview,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                            color = palette.foreground.copy(alpha = 0.85f),
+                        )
+                    }
+                    FormInlineInput(
+                        value = inputVal,
+                        onValueChange = { inputVal = it },
+                        placeholder = request.placeholder ?: "请输入内容…",
                     )
                 }
-                FormInlineInput(
-                    value = inputVal,
-                    onValueChange = { inputVal = it },
-                    placeholder = request.placeholder ?: "请输入内容…",
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,

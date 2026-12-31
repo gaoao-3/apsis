@@ -143,4 +143,30 @@ class PendingRequestRiskTest {
         assertEquals("q0", resolveFormFieldKey(PendingUiFormField(id = "q0", label = "Q0"), 0))
         assertEquals("field_1", resolveFormFieldKey(PendingUiFormField(id = "  ", label = "Q1"), 1))
     }
+
+    @Test
+    fun `computes safe ask body max height across normal and IME-open compact screens`() {
+        // Pixel 3 compact viewport (785dp), IME closed
+        val resting = computeAskScrollableBodyMaxHeightDp(
+            screenHeightDp = 785f,
+            topInsetDp = 28f,
+            bottomInsetDp = 24f,
+            imeOpen = false,
+            hasActionFooter = true,
+        )
+        assertTrue("resting=$resting should fit comfortably without crowding top bar", resting in 200f..280f)
+
+        // Pixel 3 compact viewport (785dp), IME open (310dp) -> shrinks cleanly so top bar & footer are never occluded
+        val imeOpen = computeAskScrollableBodyMaxHeightDp(
+            screenHeightDp = 785f,
+            topInsetDp = 28f,
+            bottomInsetDp = 310f,
+            imeOpen = true,
+            hasActionFooter = true,
+        )
+        assertTrue("imeOpen=$imeOpen must stay below resting=$resting and above floor", imeOpen in 72f..200f)
+        assertTrue(imeOpen < resting)
+        // Verify total vertical footprint (topInset + topBar(72) + composer(124) + header(38) + footer(44) + body + ime) <= screenHeight
+        assertTrue(28f + 72f + 124f + 38f + 44f + imeOpen + 310f <= 785f)
+    }
 }

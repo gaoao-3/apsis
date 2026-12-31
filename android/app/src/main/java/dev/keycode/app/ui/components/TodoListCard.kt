@@ -2,9 +2,8 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -80,7 +79,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -173,7 +171,6 @@ internal fun summarizeTodoList(todos: List<TodoItem>): TodoCardSummary {
  * - **原生五态语义**：completed / in_progress / pending / skipped / failed 各有清晰图标与分段进度着色；
  * - **按需筛选与详情展开**：长清单提供「全部 / 未完」轻切换，进行中步骤自动滚动入视口，带描述或失败原因的条目支持展开阅读。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun TodoListCard(
     todos: List<TodoItem>,
@@ -386,14 +383,9 @@ fun TodoListCard(
     if (embedded) {
         cardBody(Modifier)
     } else {
-        LookaheadScope {
-            cardBody(
-                Modifier.animateBounds(
-                    lookaheadScope = this@LookaheadScope,
-                    boundsTransform = MotionTokens.SpatialBoundsTransform,
-                ),
-            )
-        }
+        cardBody(
+            Modifier.animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+        )
     }
 }
 
@@ -632,7 +624,6 @@ internal fun TodoRow(
  *   - 开启「全完成后彻底隐藏」时，待办全完成会自动隐去（若同时无子代理则整个侧边条完全消失）；
  * - **丝滑双标签弹出面板**：点按耳标或向左轻拉从停靠高度滑出液态玻璃面板，可在「待办」与「子代理 + 进程回收」间一键切换；右推或点外部即收回。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun SideTodoPopoutOverlay(
     todos: List<TodoItem>,
@@ -820,41 +811,36 @@ fun SideTodoPopoutOverlay(
             .fillMaxSize()
             .onSizeChanged { trackHeightPx = it.height },
     ) {
-        // LookaheadScope 包裹停靠轨与可变形容器：
-        // 极细贴边条 <-> 双段玻璃耳标 <-> 展开态玻璃面板（含待办/子代理双页签高度变化）全部在 Layout 阶段原地变形，
-        // 中途随时可打断并自然继承速度；竖向拖动停靠位置同样在 Layout 阶段读取 Animatable（零重组）。
-        LookaheadScope {
-            Box(
-                modifier = Modifier.layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                    val maxX = (constraints.maxWidth - placeable.width).coerceAtLeast(0)
-                    val maxY = (constraints.maxHeight - placeable.height).coerceAtLeast(0)
-                    val biasY = verticalBiasAnim.value.coerceIn(-0.62f, 0.56f)
-                    val y = (((biasY + 1f) * 0.5f) * maxY).roundToInt().coerceIn(0, maxY)
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        placeable.placeRelative(maxX, y)
-                    }
-                },
-                contentAlignment = Alignment.CenterEnd,
+        // 停靠轨与可变形容器：极细贴边条 <-> 双段玻璃耳标 <-> 展开态玻璃面板平滑过渡，
+        // 竖向拖动停靠位置在 Layout 阶段读取 Animatable（零重组，规避温驻壳层内 LookaheadScope 崩溃）。
+        Box(
+            modifier = Modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                val maxX = (constraints.maxWidth - placeable.width).coerceAtLeast(0)
+                val maxY = (constraints.maxHeight - placeable.height).coerceAtLeast(0)
+                val biasY = verticalBiasAnim.value.coerceIn(-0.62f, 0.56f)
+                val y = (((biasY + 1f) * 0.5f) * maxY).roundToInt().coerceIn(0, maxY)
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.placeRelative(maxX, y)
+                }
+            },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            AnimatedVisibility(
+                visible = expanded || showAnyInEar,
+                enter = slideInHorizontally(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 500f),
+                    initialOffsetX = { it },
+                ) + fadeIn(MotionTokens.FadeTween),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                    targetOffsetX = { it },
+                ) + fadeOut(MotionTokens.ExitFadeTween),
             ) {
-                AnimatedVisibility(
-                    visible = expanded || showAnyInEar,
-                    enter = slideInHorizontally(
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 500f),
-                        initialOffsetX = { it },
-                    ) + fadeIn(MotionTokens.FadeTween),
-                    exit = slideOutHorizontally(
-                        animationSpec = tween(150, easing = FastOutSlowInEasing),
-                        targetOffsetX = { it },
-                    ) + fadeOut(MotionTokens.ExitFadeTween),
+                Box(
+                    modifier = Modifier.animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Box(
-                        modifier = Modifier.animateBounds(
-                            lookaheadScope = this@LookaheadScope,
-                            boundsTransform = MotionTokens.CompactBoundsTransform,
-                        ),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
                         if (!expanded) {
                             // 收起态：右侧统一边缘耳标（待办 + 子代理） <-> 自动隐藏极细条
                             // 支持左拉跟手拉出展开 + 上下拖动速度继承惯性停靠
@@ -1439,7 +1425,6 @@ fun SideTodoPopoutOverlay(
             }
         }
     }
-}
 
 @Composable
 private fun SidePanelTabChip(

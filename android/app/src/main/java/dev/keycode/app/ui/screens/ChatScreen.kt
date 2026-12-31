@@ -720,12 +720,18 @@ fun ChatScreen(
     }
     // 任务项里只带固定 ID，点开时依次从实时子代理列表、实时流与历史消息里提取最佳标题。
     val openSubagentSheet: (String) -> Unit = { childId ->
-        val fromTools =
+        val matchedTool =
             (liveStream?.toolCalls.orEmpty().asSequence() +
                 detail?.messages.orEmpty().asSequence().flatMap { it.toolCalls.asSequence() })
-                .firstOrNull { it.taskId.equals(childId, ignoreCase = true) }
-                ?.taskLabel
-        val fromDb = liveSubagents.firstOrNull { it.childId.equals(childId, ignoreCase = true) }?.title
+                .firstOrNull { tc ->
+                    tc.taskId.equals(childId, ignoreCase = true) ||
+                        tc.toolCallId.equals(childId, ignoreCase = true) ||
+                        tc.subagentIds.orEmpty().any { it.equals(childId, ignoreCase = true) }
+                }
+        val fromTools = matchedTool?.taskLabel?.takeIf { it.isNotBlank() }
+            ?: matchedTool?.let { dev.keycode.app.ui.components.extractRoleAt(it.argsJson, 0) }
+        val matchedLive = liveSubagents.firstOrNull { it.childId.equals(childId, ignoreCase = true) }
+        val fromDb = matchedLive?.title?.takeIf { it.isNotBlank() } ?: matchedLive?.agentName
         openSubagent = childId to (fromTools ?: fromDb)
     }
     LaunchedEffect(threadId, currentDriver, thread?.agySessionId, isActiveInShell) {
@@ -1515,26 +1521,36 @@ fun ChatScreen(
                 )
             }
 
-            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, isAgyThread) {
-                if (isAgyThread) {
+            val supportsSubagents = isAgyThread || currentDriver == "pi"
+            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, supportsSubagents) {
+                if (supportsSubagents) {
                     extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
                 } else {
                     emptyList()
                 }
             }
-            val subagentEntries = remember(toolSubagentEntries, liveSubagents, isAgyThread) {
-                if (isAgyThread) {
+            val subagentEntries = remember(toolSubagentEntries, liveSubagents, supportsSubagents) {
+                if (supportsSubagents) {
                     dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
                 } else {
                     emptyList()
                 }
             }
             val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
+            val hasPendingUiRequest = thread?.pendingRequest != null
+
+            LaunchedEffect(thread?.pendingRequest?.id) {
+                if (thread?.pendingRequest != null) {
+                    expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                    showWorkspaceMenu = false
+                }
+            }
 
             ChatScrollOverlay(
                 state = listState,
                 isStreaming = isStreaming,
                 isRunning = isThreadBusy,
+                suppressWorkingPill = hasPendingUiRequest,
                 runningStartedAtIso = dev.keycode.app.ui.components.resolveThreadTimerStartIso(
                     runningStartedAt = thread?.runningStartedAt,
                     updatedAt = thread?.updatedAt,
@@ -1612,10 +1628,10 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
-            // agy 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
-            LaunchedEffect(threadId, isAgyThread, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
+            // agy / Pi 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
+            LaunchedEffect(threadId, supportsSubagents, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
                 if (!isActiveInShell) return@LaunchedEffect
-                if (!isAgyThread) {
+                if (!supportsSubagents) {
                     liveSubagents = emptyList()
                     return@LaunchedEffect
                 }
@@ -1711,13 +1727,14 @@ fun ChatScreen(
 
             // 右侧边缘统一弹出式侧边栏（待办 Todo + 子代理 & 宿主机进程回收）：
             // 支持上下自由拖动停靠记忆、滚动/闲置自动缩成极细贴边条、全完成彻底隐藏开关与双页签切换
-            // Hub 渠道：Todo 采用与 Hub Web 一致的内联 StepPlan 卡片呈现，右侧悬浮抽屉仅保留子代理面板避免双份重复。
-            val sideOverlayTodos = if (thread?.channelId == "agy-hub") emptyList() else todos
+            // 全渠道统一采用与 Agy Hub 一致的内联 StepPlan 卡片呈现待办，右侧悬浮抽屉仅保留子代理面板避免双份重复。
+            val hasInlinePlanHost = timelineItems.any { it is ChatTimelineItem.AssistantTurn }
+            val sideOverlayTodos = if (thread?.channelId == "agy-hub" || hasInlinePlanHost) emptyList() else todos
             if (sideOverlayTodos.isNotEmpty() || subagentEntries.isNotEmpty()) {
                 dev.keycode.app.ui.components.SideTodoPopoutOverlay(
                     todos = sideOverlayTodos,
                     subagents = subagentEntries,
-                    expandedTab = if (thread?.channelId == "agy-hub" && expandedCapsuleDrawer == ExpandedCapsuleDrawer.TODO) ExpandedCapsuleDrawer.SUBAGENTS else expandedCapsuleDrawer,
+                    expandedTab = if (sideOverlayTodos.isEmpty() && expandedCapsuleDrawer == ExpandedCapsuleDrawer.TODO) ExpandedCapsuleDrawer.SUBAGENTS else expandedCapsuleDrawer,
                     onSelectTab = { expandedCapsuleDrawer = it },
                     observeChatScrollingBus = true,
                     savedVerticalBias = state.preferences.sideTodoVerticalBias,
@@ -1926,6 +1943,8 @@ fun ChatScreen(
                 onRecycleIdleProcesses = recycleIdleHostProcesses,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .zIndex(if (hasPendingUiRequest) 5f else 2f)
+                    .padding(top = topBarHeightDp + 6.dp)
                     .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars)),
             )
 
@@ -2182,7 +2201,7 @@ fun ChatScreen(
                     isThreadBusy = isThreadBusy,
                 )
             }
-            if ((voiceCallUiState.isLive && !showVoiceCallSheet) || companionChips.isNotEmpty()) {
+            if ((voiceCallUiState.isLive && !showVoiceCallSheet) || (companionChips.isNotEmpty() && !(hasPendingUiRequest && imeVisible))) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)

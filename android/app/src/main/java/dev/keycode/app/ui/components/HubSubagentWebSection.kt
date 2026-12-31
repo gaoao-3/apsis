@@ -73,8 +73,41 @@ data class HubSystemNotice(
     val body: String,
 )
 
-internal fun isHubInvokeSubagentTool(tc: ToolCallRecord): Boolean =
-    tc.taskKind == "subagent" || tc.toolName.trim().lowercase() == "invoke_subagent"
+private val HUB_SUBAGENT_INVOKE_TOOL_NAMES = setOf(
+    "invoke_subagent",
+    "agent",
+    "subagent",
+    "subagentworkflow",
+    "workflow",
+    "run_workflow",
+)
+private val HUB_SUBAGENT_AUX_TOOL_NAMES = setOf(
+    "get_subagent_result",
+    "steer_subagent",
+    "subagent_result",
+    "check_subagent",
+    "send_subagent_message",
+)
+
+internal fun isHubInvokeSubagentTool(tc: ToolCallRecord): Boolean {
+    val norm = tc.toolName.trim().lowercase()
+    if (norm in HUB_SUBAGENT_AUX_TOOL_NAMES) return false
+    if (tc.taskKind == "subagent") {
+        val action = tc.taskAction?.trim()?.lowercase()
+        return action != "status" && action != "message"
+    }
+    return norm in HUB_SUBAGENT_INVOKE_TOOL_NAMES
+}
+
+internal fun isHubSubagentAuxTool(tc: ToolCallRecord): Boolean {
+    val norm = tc.toolName.trim().lowercase()
+    if (norm in HUB_SUBAGENT_AUX_TOOL_NAMES) return true
+    if (tc.taskKind == "subagent") {
+        val action = tc.taskAction?.trim()?.lowercase()
+        return action == "status" || action == "message"
+    }
+    return false
+}
 
 private val hubSubJson = Json { ignoreUnknownKeys = true }
 
@@ -116,6 +149,25 @@ internal fun buildHubSystemNotices(toolCalls: List<ToolCallRecord>): List<HubSys
 internal val PATH_NOTIFICATIONS =
     "M160-200v-80h80v-280q0-83 50-147.5T420-792v-28q0-25 17.5-42.5T480-880q25 0 42.5 17.5T540-820v28q80 20 130 84.5T720-560v280h80v80H160Zm320-300Zm0 420q-33 0-56.5-23.5T400-160h160q0 33-23.5 56.5T480-80ZM320-280h320v-280q0-66-47-113t-113-47q-66 0-113 47t-47 113v280Z"
 
+private val SUBAGENT_ID_IN_TEXT_RE =
+    Regex("""(?:\(ID:\s*|\bAgent:\s*)([a-zA-Z0-9._-]{4,64})""", RegexOption.IGNORE_CASE)
+
+internal fun extractFallbackSubagentId(tc: ToolCallRecord): String? {
+    tc.taskId?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    tc.subagentIds?.firstOrNull { it.isNotBlank() }?.let { return it.trim() }
+    if (tc.argsJson.trimStart().startsWith("{")) {
+        runCatching {
+            val obj = hubSubJson.parseToJsonElement(tc.argsJson).jsonObject
+            for (k in listOf("agent_id", "agentId", "resume", "taskId")) {
+                val v = obj[k]?.jsonPrimitive?.content?.trim()
+                if (!v.isNullOrEmpty()) return v
+            }
+        }
+    }
+    SUBAGENT_ID_IN_TEXT_RE.find(tc.resultText.orEmpty())?.groupValues?.getOrNull(1)?.let { return it }
+    return tc.toolCallId.trim().takeIf { it.isNotEmpty() }
+}
+
 internal fun buildHubWebSubagentRefs(
     toolCalls: List<ToolCallRecord>,
     summaries: List<AgySubagentSummary>,
@@ -124,19 +176,20 @@ internal fun buildHubWebSubagentRefs(
     val out = LinkedHashMap<String, HubWebSubagentRef>()
     for (tc in toolCalls) {
         if (!isHubInvokeSubagentTool(tc)) continue
-        val ids = (tc.subagentIds.orEmpty().filter { it.isNotBlank() }.ifEmpty {
-            listOfNotNull(tc.taskId?.takeIf { it.isNotBlank() })
-        })
+        val ids = tc.subagentIds.orEmpty().filter { it.isNotBlank() }.ifEmpty {
+            listOfNotNull(extractFallbackSubagentId(tc))
+        }
         ids.forEachIndexed { idx, rawId ->
             val key = rawId.lowercase()
             if (out.containsKey(key)) return@forEachIndexed
             val summary = byId[key]
             val roleFromArgs = extractRoleAt(tc.argsJson, idx)
             val label = (
-                summary?.agentName?.takeIf { it.isNotBlank() }
-                    ?: summary?.title?.takeIf { it.isNotBlank() }
+                summary?.title?.takeIf { it.isNotBlank() }
+                    ?: summary?.agentName?.takeIf { it.isNotBlank() }
                     ?: roleFromArgs
-                    ?: tc.taskLabel?.substringBefore("," )?.trim()?.takeIf { it.isNotBlank() }
+                    ?: tc.taskLabel?.substringBefore(",")?.trim()?.takeIf { it.isNotBlank() }
+                    ?: tc.argsSummary.trim().takeIf { it.isNotBlank() }
                     ?: "子代理 ${idx + 1}"
                 ).trim()
             val status = when (summary?.status) {
@@ -144,7 +197,12 @@ internal fun buildHubWebSubagentRefs(
                 "killed" -> "killed"
                 "error", "failed" -> "error"
                 "completed" -> "completed"
-                else -> if (tc.status == "running") "running" else "completed"
+                else -> when {
+                    tc.status == "running" -> "running"
+                    tc.status == "error" -> "error"
+                    tc.resultText?.contains("Running in background", ignoreCase = true) == true -> "running"
+                    else -> "completed"
+                }
             }
             out[key] = HubWebSubagentRef(childId = rawId, label = label, status = status)
         }
@@ -152,18 +210,31 @@ internal fun buildHubWebSubagentRefs(
     return out.values.toList()
 }
 
-private fun extractRoleAt(argsJson: String, index: Int): String? {
-    if (!argsJson.startsWith("{") && !argsJson.startsWith("[")) return null
+internal fun extractRoleAt(argsJson: String, index: Int): String? {
+    val trimmed = argsJson.trimStart()
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null
     return runCatching {
-        val el = hubSubJson.parseToJsonElement(argsJson)
+        val el = hubSubJson.parseToJsonElement(trimmed)
         val arr = when (el) {
             is kotlinx.serialization.json.JsonArray -> el
             is kotlinx.serialization.json.JsonObject -> el["subagents"] as? kotlinx.serialization.json.JsonArray
                 ?: el["Subagents"] as? kotlinx.serialization.json.JsonArray
             else -> null
         }
-        val o = arr?.getOrNull(index) as? kotlinx.serialization.json.JsonObject ?: return null
-        (o["role"] ?: o["Role"] ?: o["typeName"])?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        val o = if (arr != null) {
+            arr.getOrNull(index) as? kotlinx.serialization.json.JsonObject
+        } else {
+            el as? kotlinx.serialization.json.JsonObject
+        } ?: return null
+        val desc = (o["description"] ?: o["Description"])?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+        val name = (o["name"] ?: o["role"] ?: o["Role"])?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+        val typeName = (o["subagent_type"] ?: o["typeName"] ?: o["TypeName"])?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+        when {
+            desc != null -> desc
+            name != null -> name
+            typeName != null -> localizeSubagentTypeLabel(typeName)
+            else -> null
+        }
     }.getOrNull()
 }
 
@@ -172,7 +243,9 @@ private val MESSAGE_FROM_RE = Regex("""^Message from\s+(.+?)(?:\s*\(([^)]+)\))?$
 internal fun localizeSubagentTypeLabel(rawType: String): String = when (rawType.trim().lowercase()) {
     "research" -> "调研"
     "self" -> "同级"
-    "general" -> "通用"
+    "general", "general-purpose" -> "通用"
+    "explore" -> "探索"
+    "plan" -> "规划"
     "browser" -> "浏览器"
     "image-generator" -> "绘图"
     else -> rawType.trim()

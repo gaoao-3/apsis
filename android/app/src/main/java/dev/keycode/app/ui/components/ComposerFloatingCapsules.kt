@@ -1,8 +1,7 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.animateBounds
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,7 +20,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -131,27 +129,33 @@ data class QueuedMessageItem(
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
-/** 从历史消息与实时流工具调用中去重提取子代理会话摘要（运行中的优先排在最前）。 */
+/** 从历史消息与实时流工具调用中去重提取子代理会话摘要（运行中的优先排在最前；同时支持 Agy 与 Pi 子代理）。 */
 internal fun extractSubagentEntries(
     messages: List<ThreadMessage>,
     liveToolCalls: List<ToolCallRecord>,
 ): List<SubagentCapsuleEntry> {
     val byId = LinkedHashMap<String, SubagentCapsuleEntry>()
     fun ingest(tc: ToolCallRecord) {
-        if (tc.taskKind != "subagent") return
-        val id = tc.taskId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val isInvoke = isHubInvokeSubagentTool(tc)
+        val isAux = isHubSubagentAuxTool(tc)
+        if (!isInvoke && !isAux && tc.taskKind != "subagent") return
+        val id = extractFallbackSubagentId(tc)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val key = id.lowercase()
+        val existing = byId[key]
+        if (isAux && existing == null) return
         val label = tc.taskLabel?.trim()?.takeIf { it.isNotEmpty() }
-            ?: tc.argsSummary.trim().take(28).ifBlank { "子代理 ${id.take(6)}" }
-        val existing = byId[id]
+            ?: extractRoleAt(tc.argsJson, 0)
+            ?: tc.argsSummary.trim().take(32).ifBlank { "子代理 ${id.take(6)}" }
         val nextStatus = when {
             tc.status == "running" -> "running"
             tc.status == "error" -> "error"
+            isInvoke && tc.resultText?.contains("Running in background", ignoreCase = true) == true -> "running"
             existing?.status == "running" && tc.status == "completed" -> "completed"
             else -> tc.status
         }
-        byId[id] = SubagentCapsuleEntry(
+        byId[key] = SubagentCapsuleEntry(
             childId = id,
-            label = if (label.isNotBlank()) label else existing?.label ?: id.take(8),
+            label = if (isInvoke && label.isNotBlank()) label else existing?.label ?: label.ifBlank { id.take(8) },
             status = nextStatus,
         )
     }
@@ -218,7 +222,6 @@ enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE, QUOTA }
  * 放置在 `bottomBarHeightPx` 测量容器之外，以液态玻璃卡片从胶囊/眉栏处向上绽放浮在对话上方，
  * 展开与收起绝不抬高对话内容，也绝不触发 LazyColumn 底部重排抖动。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ComposerExpandedDrawerHost(
     expandedDrawer: ExpandedCapsuleDrawer,
@@ -301,29 +304,25 @@ fun ComposerExpandedDrawerHost(
             ) +
             fadeOut(tween(130, easing = FastOutSlowInEasing))
 
-    // LookaheadScope + animateBounds：切换 Todo / 子代理 / 队列 / 配额面板时卡片原地空间变形，
+    // 切换 Todo / 子代理 / 队列 / 配额面板时使用 animateContentSize 平滑变形（规避温驻壳层内 LookaheadScope 崩溃），
     // 并支持下滑实时跟手与松手末速继承关闭/弹回。
-    LookaheadScope {
-        Box(
-            modifier =
-                modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        AnimatedVisibility(
+            visible = activeDrawer != ExpandedCapsuleDrawer.NONE,
+            enter = enterAnim,
+            exit = exitAnim,
         ) {
-            AnimatedVisibility(
-                visible = activeDrawer != ExpandedCapsuleDrawer.NONE,
-                enter = enterAnim,
-                exit = exitAnim,
-            ) {
-                val drawerToDisplay = if (activeDrawer != ExpandedCapsuleDrawer.NONE) activeDrawer else lastRenderedDrawer
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateBounds(
-                            lookaheadScope = this@LookaheadScope,
-                            boundsTransform = MotionTokens.SpatialBoundsTransform,
-                        )
-                        .onSizeChanged { drawerHeightPx = it.height }
+            val drawerToDisplay = if (activeDrawer != ExpandedCapsuleDrawer.NONE) activeDrawer else lastRenderedDrawer
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
+                    .onSizeChanged { drawerHeightPx = it.height }
                         .pointerInput(drawerHeightPx, onCollapse) {
                             var rawDragY = 0f
                             var seededStart = false
@@ -476,7 +475,6 @@ fun ComposerExpandedDrawerHost(
             }
         }
     }
-}
 
 /**
  * 输入框上方紧凑悬浮胶囊行（固定单行高度，归属底部常驻 Dock 测量）：

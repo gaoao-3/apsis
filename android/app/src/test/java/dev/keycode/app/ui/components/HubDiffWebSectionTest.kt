@@ -52,6 +52,48 @@ class HubDiffWebSectionTest {
             status = "completed",
         )
         assertNull(parseHubCodeActionMeta(legacyEdit))
+
+        // Unified parser aligns Pi edit/write tools with Hub code-action rows & inline diffs
+        val piEditEnriched = ToolCallRecord(
+            toolCallId = "tc5",
+            toolName = "edit",
+            argsSummary = "src/calc.ts",
+            argsJson = """{"path":"src/calc.ts","action":"edit","additions":2,"deletions":1,"diffLines":[{"text":"const a = 1;","type":"unchanged"},{"text":"const b = 2;","type":"delete"},{"text":"const b = 42;","type":"insert"},{"text":"const c = 3;","type":"insert"}]}""",
+            status = "completed",
+        )
+        val mPiEdit = parseUnifiedCodeActionMeta(piEditEnriched)
+        assertNotNull(mPiEdit)
+        assertEquals("calc.ts", mPiEdit!!.fileName)
+        assertEquals("edit", mPiEdit.action)
+        assertEquals(2, mPiEdit.additions)
+        assertEquals(1, mPiEdit.deletions)
+        assertEquals(4, mPiEdit.inlineDiffLines.size)
+
+        val pi073EditsFallback = ToolCallRecord(
+            toolCallId = "tc6",
+            toolName = "edit",
+            argsSummary = "src/demo.kt",
+            argsJson = """{"path":"src/demo.kt","edits":[{"oldText":"val x = 1","newText":"val x = 2\nval y = 3"}]}""",
+            status = "completed",
+        )
+        val mPiFallback = parseUnifiedCodeActionMeta(pi073EditsFallback)
+        assertNotNull(mPiFallback)
+        assertEquals(2, mPiFallback!!.additions)
+        assertEquals(1, mPiFallback.deletions)
+        assertTrue(mPiFallback.inlineDiffLines.any { it.type == "insert" && it.text == "val y = 3" })
+
+        val piWrite = ToolCallRecord(
+            toolCallId = "tc7",
+            toolName = "write",
+            argsSummary = "README.md",
+            argsJson = """{"path":"README.md","content":"# Hello\nWorld\n"}""",
+            status = "completed",
+        )
+        val mPiWrite = parseUnifiedCodeActionMeta(piWrite)
+        assertNotNull(mPiWrite)
+        assertEquals("create", mPiWrite!!.action)
+        assertEquals(2, mPiWrite.additions)
+        assertEquals(0, mPiWrite.deletions)
     }
 
     @Test

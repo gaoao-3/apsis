@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -62,10 +61,10 @@ import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -236,7 +235,6 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.conflate
 import java.util.Locale
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ChatScrollOverlay(
     state: androidx.compose.foundation.lazy.LazyListState,
@@ -244,6 +242,7 @@ internal fun ChatScrollOverlay(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
     isRunning: Boolean = false,
+    suppressWorkingPill: Boolean = false,
     runningStartedAtIso: String? = null,
     runningSubagentCount: Int = 0,
     queuedCount: Int = 0,
@@ -262,7 +261,7 @@ internal fun ChatScrollOverlay(
     }
 
     val animationsActive = dev.keycode.app.ui.components.LocalRunningAnimationsActive.current
-    val workingActive = isRunning || isStreaming
+    val workingActive = (isRunning || isStreaming) && !suppressWorkingPill
     val startedAtMs = remember(runningStartedAtIso, workingActive) {
         if (workingActive) parseIsoTimestampMs(runningStartedAtIso) else null
     }
@@ -291,35 +290,28 @@ internal fun ChatScrollOverlay(
         val activePillRailDp = (LocalActiveThemePack.current?.layoutTokens?.chatHorizontalPaddingDp ?: 14).dp
         val dark = palette.canvas.luminance() < 0.18f
 
-        // 运行态统一悬浮工作胶囊（流体云 LookaheadScope：回底按钮或子代理/队列徽标进出时平滑横移重排，零位置跳变）
-        LookaheadScope {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = workingActive,
-                enter = fadeIn(MotionTokens.FadeTween) +
-                    scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.SnappyOrbSpring) +
-                    slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
-                exit = fadeOut(MotionTokens.ExitFadeTween) +
-                    scaleOut(targetScale = 0.90f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
-                    slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = activePillRailDp, vertical = 10.dp),
+        // 运行态统一悬浮工作胶囊（使用 animateContentSize + 水平展收，平滑重排且杜绝温驻壳层内 LookaheadScope 崩溃）
+        androidx.compose.animation.AnimatedVisibility(
+            visible = workingActive,
+            enter = fadeIn(MotionTokens.FadeTween) +
+                scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.SnappyOrbSpring) +
+                slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
+            exit = fadeOut(MotionTokens.ExitFadeTween) +
+                scaleOut(targetScale = 0.90f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
+                slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = activePillRailDp, vertical = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.animateBounds(
-                        lookaheadScope = this@LookaheadScope,
-                        boundsTransform = MotionTokens.CompactBoundsTransform,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .animateBounds(
-                                lookaheadScope = this@LookaheadScope,
-                                boundsTransform = MotionTokens.CompactBoundsTransform,
-                            )
-                            .height(34.dp)
+                    modifier = Modifier
+                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
+                        .height(34.dp)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .then(
                                 if (scrolledAway) {
@@ -415,35 +407,32 @@ internal fun ChatScrollOverlay(
                         }
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = scrolledAway,
-                        enter = fadeIn(MotionTokens.FadeTween) +
-                            scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring),
-                        exit = fadeOut(MotionTokens.ExitFadeTween) +
-                            scaleOut(targetScale = 0.82f, animationSpec = tween(140, easing = MotionTokens.ColorOsExitEasing)),
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = scrolledAway,
+                    enter = fadeIn(MotionTokens.FadeTween) +
+                        expandHorizontally(animationSpec = MotionTokens.ExpandSpring) +
+                        scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring),
+                    exit = fadeOut(MotionTokens.ExitFadeTween) +
+                        shrinkHorizontally(animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
+                        scaleOut(targetScale = 0.82f, animationSpec = tween(140, easing = MotionTokens.ColorOsExitEasing)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .springPress(targetScale = 0.90f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onJumpToBottom()
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .animateBounds(
-                                    lookaheadScope = this@LookaheadScope,
-                                    boundsTransform = MotionTokens.CompactBoundsTransform,
-                                )
-                                .size(34.dp)
-                                .springPress(targetScale = 0.90f)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onJumpToBottom()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "回到底部",
-                                tint = palette.foreground,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
@@ -1700,10 +1689,16 @@ private fun DeliveryStatusRow(
 
 private val HUB_AGY_EXCLUDE_TOOLS = setOf("update_steps", "manage_steps", "invoke_subagent")
 private val AGY_EXCLUDE_TOOLS = setOf("update_steps", "manage_steps")
+private val UNIFIED_PLAN_EXCLUDE_TOOLS = setOf("update_steps", "manage_steps", "todo", "write_todo", "todowrite")
 private val HUB_AGY_EXCLUDE_PREDICATE: (ToolCallRecord) -> Boolean = { tc ->
-    tc.taskKind == "subagent" ||
+    dev.keycode.app.ui.components.isHubInvokeSubagentTool(tc) ||
+        dev.keycode.app.ui.components.isHubSubagentAuxTool(tc) ||
         dev.keycode.app.ui.components.isHubAgentReplyTool(tc) ||
         dev.keycode.app.ui.components.isHubSystemNoticeTool(tc)
+}
+private val PI_SUBAGENT_EXCLUDE_PREDICATE: (ToolCallRecord) -> Boolean = { tc ->
+    dev.keycode.app.ui.components.isHubInvokeSubagentTool(tc) ||
+        dev.keycode.app.ui.components.isHubSubagentAuxTool(tc)
 }
 
 @Composable
@@ -1806,6 +1801,7 @@ internal fun AssistantTurnItem(
             }
             val turnTitle = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
                 "agy" -> "Antigravity"
+                "pi" -> "Pi"
                 "claude" -> "Claude Code"
                 "codex" -> "OpenAI Codex"
                 else -> "Apsis"
@@ -1823,15 +1819,22 @@ internal fun AssistantTurnItem(
             }
         }
 
-        // 树状执行轨迹（思考 -> 工具调用；Hub 渠道下 update_steps 与 invoke_subagent/回信均由 Web 同款卡片呈现）
+        // 树状执行轨迹（思考 -> 工具调用；Pi 与 Agy Hub 统一使用内联 StepPlan / CodeAction / Subagent 渲染）
         val isHubTransport = dev.keycode.app.ui.components.LocalIsHubTransport.current
         val isHubAgy = driver == "agy" && isHubTransport
+        val useHubSubagentInline = isHubAgy || driver == "pi"
+        val hubPlanUi = dev.keycode.app.ui.components.LocalHubStepPlanUiState.current
         val toolExcludeNames = when {
             isHubAgy -> HUB_AGY_EXCLUDE_TOOLS
             driver == "agy" -> AGY_EXCLUDE_TOOLS
+            hubPlanUi.items.isNotEmpty() -> UNIFIED_PLAN_EXCLUDE_TOOLS
             else -> emptySet()
         }
-        val toolExcludePredicate = if (isHubAgy) HUB_AGY_EXCLUDE_PREDICATE else null
+        val toolExcludePredicate = when {
+            isHubAgy -> HUB_AGY_EXCLUDE_PREDICATE
+            driver == "pi" -> PI_SUBAGENT_EXCLUDE_PREDICATE
+            else -> null
+        }
         if (turn.steps.isNotEmpty()) {
             AssistantExecutionTree(
                 turn = turn,
@@ -1843,25 +1846,24 @@ internal fun AssistantTurnItem(
                 excludeToolPredicate = toolExcludePredicate,
             )
         }
-        if (isHubAgy && allTurnToolCalls.isNotEmpty()) {
+        if (useHubSubagentInline && allTurnToolCalls.isNotEmpty()) {
             dev.keycode.app.ui.components.HubSubagentWebInlineSection(
                 toolCalls = allTurnToolCalls,
                 isTurnStreaming = turn.isStreaming,
                 onOpenSubagent = onOpenSubagent,
             )
         }
-        val turnSubRootIds = remember(allTurnToolCalls, isHubTransport) {
-            if (isHubTransport || allTurnToolCalls.isEmpty()) emptySet() else extractSubagentRootIds(allTurnToolCalls)
+        val turnSubRootIds = remember(allTurnToolCalls, useHubSubagentInline) {
+            if (useHubSubagentInline || allTurnToolCalls.isEmpty()) emptySet() else extractSubagentRootIds(allTurnToolCalls)
         }
-        if (!isHubTransport && turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
+        if (!useHubSubagentInline && turnSubRootIds.isNotEmpty() && onOpenSubagent != null) {
             SubagentTreeCard(
                 rootChildIds = turnSubRootIds,
                 onOpenSubagent = onOpenSubagent,
             )
         }
 
-        val hubPlanUi = dev.keycode.app.ui.components.LocalHubStepPlanUiState.current
-        if (driver == "agy" && hubPlanUi.anchorTurnId == turn.id && hubPlanUi.items.isNotEmpty()) {
+        if (hubPlanUi.anchorTurnId == turn.id && hubPlanUi.items.isNotEmpty()) {
             dev.keycode.app.ui.components.HubStepPlanCardSection()
         }
         // 最终回复正文（启用主题包时呈现灵动柔雾承载卡 + 陀螺仪微光描边 + 流式呼吸光晕）
@@ -1948,13 +1950,9 @@ internal fun AssistantTurnItem(
             }
         }
 
-        // 本轮变更文件条（Hub 渠道 1:1 复刻 Web `changed-files-card`；其余渠道保留 t3code ChangedFilesTree）：仅在整轮完成后展示
-        val hubTurnCodeActions = remember(isHubAgy, turn.steps) {
-            if (isHubAgy) {
-                dev.keycode.app.ui.components.extractHubTurnCodeActions(turn.steps.flatMap { it.toolCalls })
-            } else {
-                emptyList()
-            }
+        // 本轮变更文件条（全引擎对齐 Agy Hub 1:1 `changed-files-card`；无法提取代码编辑元数据时降级 t3code ChangedFilesTree）
+        val hubTurnCodeActions = remember(turn.steps) {
+            dev.keycode.app.ui.components.extractUnifiedTurnCodeActions(turn.steps.flatMap { it.toolCalls })
         }
         if (!turn.isStreaming && hubTurnCodeActions.isNotEmpty()) {
             dev.keycode.app.ui.components.HubWebChangedFilesCard(

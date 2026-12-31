@@ -51,6 +51,8 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -108,6 +110,7 @@ data class HubCodeActionMeta(
     val action: String, // edit | create | delete
     val additions: Int,
     val deletions: Int,
+    val inlineDiffLines: List<HubDiffLine> = emptyList(),
 ) {
     val fileName: String get() = path.substringAfterLast('/').ifBlank { path }
     val parentDir: String get() = path.substringBeforeLast('/', missingDelimiterValue = "")
@@ -121,6 +124,7 @@ data class HubChangedFileEntry(
     val additions: Int,
     val deletions: Int,
     val lastStepIndex: Int,
+    val inlineDiffLines: List<HubDiffLine> = emptyList(),
 ) {
     val fileName: String get() = path.substringAfterLast('/').ifBlank { path }
     val parentDir: String get() = path.substringBeforeLast('/', missingDelimiterValue = "")
@@ -134,6 +138,7 @@ sealed interface HubDiffRequest {
         val action: String,
         val additions: Int,
         val deletions: Int,
+        val inlineDiffLines: List<HubDiffLine> = emptyList(),
     ) : HubDiffRequest
 
     data class TurnReview(
@@ -183,6 +188,117 @@ private val PATH_DRAFT_FILE =
 
 private val hubDiffJson = Json { ignoreUnknownKeys = true }
 private val HUB_EDIT_TOOL_NAMES = setOf("edit_file", "write_file", "delete_file")
+private val UNIFIED_EDIT_TOOL_NAMES = setOf(
+    "edit_file",
+    "write_file",
+    "delete_file",
+    "edit",
+    "write",
+    "write_to_file",
+    "create_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "replace",
+    "replace_match",
+    "insert",
+    "undo_last_change",
+    "delete",
+    "remove_file",
+)
+private val PI_NUMBERED_DIFF_LINE_RE = Regex("""^([+\- ])\s*\d+\s(.*)$""")
+
+private fun parseInlineDiffLinesFromJson(raw: kotlinx.serialization.json.JsonElement?): List<HubDiffLine> {
+    val arr = raw as? JsonArray ?: return emptyList()
+    val out = ArrayList<HubDiffLine>(arr.size)
+    for (el in arr) {
+        val o = el as? JsonObject ?: continue
+        val text = o["text"]?.jsonPrimitive?.contentOrNull ?: continue
+        val type = o["type"]?.jsonPrimitive?.contentOrNull?.lowercase()?.takeIf {
+            it == "insert" || it == "delete" || it == "unchanged"
+        } ?: "unchanged"
+        out.add(HubDiffLine(text = text, type = type))
+    }
+    return out
+}
+
+internal fun parseUnifiedDiffTextToHubLines(rawDiff: String?): List<HubDiffLine> {
+    if (rawDiff.isNullOrBlank()) return emptyList()
+    val out = ArrayList<HubDiffLine>()
+    for (line in rawDiff.replace("\r\n", "\n").split('\n')) {
+        if (
+            line.startsWith("+++") ||
+            line.startsWith("---") ||
+            line.startsWith("@@") ||
+            line.startsWith("diff --git ") ||
+            line.startsWith("index ")
+        ) {
+            continue
+        }
+        val piMatch = PI_NUMBERED_DIFF_LINE_RE.find(line)
+        if (piMatch != null) {
+            val kind = when (piMatch.groupValues[1]) {
+                "+" -> "insert"
+                "-" -> "delete"
+                else -> "unchanged"
+            }
+            out.add(HubDiffLine(text = piMatch.groupValues[2], type = kind))
+            continue
+        }
+        when {
+            line.startsWith("+") -> out.add(HubDiffLine(text = line.drop(1), type = "insert"))
+            line.startsWith("-") -> out.add(HubDiffLine(text = line.drop(1), type = "delete"))
+            line.startsWith(" ") -> out.add(HubDiffLine(text = line.drop(1), type = "unchanged"))
+        }
+    }
+    return out.takeIf { lines -> lines.any { it.type != "unchanged" } }.orEmpty()
+}
+
+private fun buildFallbackLinesFromEditArgs(obj: JsonObject): List<HubDiffLine> {
+    val editsArr = obj["edits"] as? JsonArray
+    if (editsArr != null && editsArr.isNotEmpty()) {
+        val out = ArrayList<HubDiffLine>()
+        for (item in editsArr) {
+            val rec = item as? JsonObject ?: continue
+            val oldText = rec["oldText"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val newText = rec["newText"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (oldText.isEmpty() && newText.isEmpty()) continue
+            computeUnifiedRowsFromTexts(oldText, newText).forEach { row ->
+                val type = when (row.kind) {
+                    HubDiffRowKind.INSERT -> "insert"
+                    HubDiffRowKind.DELETE -> "delete"
+                    HubDiffRowKind.UNCHANGED -> "unchanged"
+                }
+                out.add(HubDiffLine(text = row.text, type = type))
+            }
+        }
+        if (out.isNotEmpty()) return out
+    }
+    val oldText = obj["oldText"]?.jsonPrimitive?.contentOrNull
+        ?: obj["Target"]?.jsonPrimitive?.contentOrNull
+        ?: obj["TargetContent"]?.jsonPrimitive?.contentOrNull
+    val newText = obj["newText"]?.jsonPrimitive?.contentOrNull
+        ?: obj["Replacement"]?.jsonPrimitive?.contentOrNull
+        ?: obj["ReplacementContent"]?.jsonPrimitive?.contentOrNull
+    if (oldText != null || newText != null) {
+        return computeUnifiedRowsFromTexts(oldText.orEmpty(), newText.orEmpty()).map { row ->
+            HubDiffLine(
+                text = row.text,
+                type = when (row.kind) {
+                    HubDiffRowKind.INSERT -> "insert"
+                    HubDiffRowKind.DELETE -> "delete"
+                    HubDiffRowKind.UNCHANGED -> "unchanged"
+                },
+            )
+        }
+    }
+    val content = obj["content"]?.jsonPrimitive?.contentOrNull
+        ?: obj["Content"]?.jsonPrimitive?.contentOrNull
+        ?: obj["CodeContent"]?.jsonPrimitive?.contentOrNull
+    if (!content.isNullOrEmpty()) {
+        return splitContentLines(content).take(140).map { HubDiffLine(text = it, type = "insert") }
+    }
+    return emptyList()
+}
 
 internal fun parseHubCodeActionMeta(tc: ToolCallRecord): HubCodeActionMeta? {
     val normName = tc.toolName.trim().lowercase()
@@ -213,12 +329,74 @@ internal fun parseHubCodeActionMeta(tc: ToolCallRecord): HubCodeActionMeta? {
             action = action,
             additions = additions,
             deletions = deletions,
+            inlineDiffLines = parseInlineDiffLinesFromJson(obj["diffLines"]),
         )
     }.getOrNull()
 }
 
+/**
+ * Unified code-action parser aligning Pi (`edit`/`write`/`delete_file`), Claude/Codex, and Agy Hub:
+ * delegates to strict Hub metadata first (`stepIndex >= 0`), then parses Pi/cross-engine edits with
+ * pre-enriched `diffLines` or on-the-fly fallback from `edits[]`/`oldText`/`newText`/`content`/`resultText`.
+ */
+internal fun parseUnifiedCodeActionMeta(tc: ToolCallRecord): HubCodeActionMeta? {
+    parseHubCodeActionMeta(tc)?.let { return it }
+    val normName = tc.toolName.trim().lowercase()
+    if (normName !in UNIFIED_EDIT_TOOL_NAMES) return null
+    val obj = if (tc.argsJson.trimStart().startsWith("{")) {
+        runCatching { hubDiffJson.parseToJsonElement(tc.argsJson).jsonObject }.getOrNull()
+    } else {
+        null
+    }
+    val rawPath = obj?.let {
+        it["path"]?.jsonPrimitive?.contentOrNull
+            ?: it["Path"]?.jsonPrimitive?.contentOrNull
+            ?: it["file_path"]?.jsonPrimitive?.contentOrNull
+            ?: it["filePath"]?.jsonPrimitive?.contentOrNull
+            ?: it["TargetFile"]?.jsonPrimitive?.contentOrNull
+    }?.trim()?.trimStart('@').orEmpty().ifBlank {
+        tc.argsSummary.trim().trimStart('@').takeIf { s ->
+            s.isNotEmpty() && !s.contains('\n') && (s.contains('/') || s.contains('.'))
+        }.orEmpty()
+    }
+    if (rawPath.isEmpty()) return null
+
+    val uri = obj?.get("uri")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        .ifBlank { if (rawPath.startsWith("/")) "file://$rawPath" else rawPath }
+    val action = obj?.get("action")?.jsonPrimitive?.contentOrNull?.lowercase()?.takeIf {
+        it == "edit" || it == "create" || it == "delete"
+    } ?: when (normName) {
+        "write", "write_file", "write_to_file", "create_file" -> "create"
+        "delete", "delete_file", "remove_file" -> "delete"
+        else -> "edit"
+    }
+
+    val diffLines = obj?.get("diffLines")?.let(::parseInlineDiffLinesFromJson).orEmpty()
+        .ifEmpty { parseUnifiedDiffTextToHubLines(tc.resultText) }
+        .ifEmpty { obj?.let(::buildFallbackLinesFromEditArgs).orEmpty() }
+
+    val explicitAdd = obj?.get("additions")?.jsonPrimitive?.intOrNull
+    val explicitDel = obj?.get("deletions")?.jsonPrimitive?.intOrNull
+    val additions = explicitAdd ?: diffLines.count { it.type == "insert" }
+    val deletions = explicitDel ?: diffLines.count { it.type == "delete" }
+
+    return HubCodeActionMeta(
+        toolCallId = tc.toolCallId,
+        path = rawPath,
+        uri = uri,
+        stepIndex = -1,
+        action = action,
+        additions = additions,
+        deletions = deletions,
+        inlineDiffLines = diffLines,
+    )
+}
+
 internal fun extractHubTurnCodeActions(toolCalls: List<ToolCallRecord>): List<HubCodeActionMeta> =
     toolCalls.mapNotNull(::parseHubCodeActionMeta)
+
+internal fun extractUnifiedTurnCodeActions(toolCalls: List<ToolCallRecord>): List<HubCodeActionMeta> =
+    toolCalls.mapNotNull(::parseUnifiedCodeActionMeta)
 
 internal fun buildHubChangedFileEntries(actions: List<HubCodeActionMeta>): List<HubChangedFileEntry> {
     val byPath = LinkedHashMap<String, HubChangedFileEntry>()
@@ -232,6 +410,7 @@ internal fun buildHubChangedFileEntries(actions: List<HubCodeActionMeta>): List<
                 additions = act.additions,
                 deletions = act.deletions,
                 lastStepIndex = act.stepIndex,
+                inlineDiffLines = act.inlineDiffLines,
             )
         } else {
             val mergedAction = when {
@@ -244,6 +423,7 @@ internal fun buildHubChangedFileEntries(actions: List<HubCodeActionMeta>): List<
                 additions = prev.additions + act.additions,
                 deletions = prev.deletions + act.deletions,
                 lastStepIndex = maxOf(prev.lastStepIndex, act.stepIndex),
+                inlineDiffLines = (prev.inlineDiffLines + act.inlineDiffLines).take(260),
             )
         }
     }
@@ -636,6 +816,7 @@ internal fun HubWebCodeActionRow(
                     action = meta.action,
                     additions = meta.additions,
                     deletions = meta.deletions,
+                    inlineDiffLines = meta.inlineDiffLines,
                 ),
             )
         }
@@ -702,7 +883,7 @@ internal fun HubWebChangedFilesCard(
     var serverStats by remember(anchorStepIndex) { mutableStateOf<HubTurnDiffResponse?>(null) }
 
     LaunchedEffect(anchorStepIndex, isTurnStreaming, fetchStats) {
-        if (isTurnStreaming || fetchStats == null) return@LaunchedEffect
+        if (isTurnStreaming || fetchStats == null || anchorStepIndex < 0) return@LaunchedEffect
         val resp = fetchStats(anchorStepIndex)
         if (resp != null && resp.files.isNotEmpty()) serverStats = resp
     }

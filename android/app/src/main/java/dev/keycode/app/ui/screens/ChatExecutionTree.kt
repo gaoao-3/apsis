@@ -1566,9 +1566,8 @@ internal fun TreeToolCallNode(
     onOpenSubagent: ((String) -> Unit)? = null,
     onOpenArtifact: ((String) -> Unit)? = null,
 ) {
-    val isHubTransport = dev.keycode.app.ui.components.LocalIsHubTransport.current
-    val hubCodeAction = remember(isHubTransport, tc.toolCallId, tc.toolName, tc.argsJson, tc.argsSummary) {
-        if (isHubTransport) dev.keycode.app.ui.components.parseHubCodeActionMeta(tc) else null
+    val hubCodeAction = remember(tc.toolCallId, tc.toolName, tc.argsJson, tc.argsSummary, tc.resultText) {
+        dev.keycode.app.ui.components.parseUnifiedCodeActionMeta(tc)
     }
     if (hubCodeAction != null) {
         dev.keycode.app.ui.components.HubWebCodeActionRow(

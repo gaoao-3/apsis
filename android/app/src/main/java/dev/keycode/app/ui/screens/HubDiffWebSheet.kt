@@ -78,6 +78,7 @@ import dev.keycode.app.ui.components.computeUnifiedRowsFromLines
 import dev.keycode.app.ui.components.computeUnifiedRowsFromTexts
 import dev.keycode.app.ui.components.foldUnchangedDiffRows
 import dev.keycode.app.ui.components.highlightCode
+import dev.keycode.app.ui.components.parseUnifiedDiffTextToHubLines
 import dev.keycode.app.ui.components.rememberHighlightColors
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -101,6 +102,7 @@ internal fun HubDiffWebSheet(
     store: KeyCodeStore,
     threadId: String,
     request: HubDiffRequest,
+    isHubChannel: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -131,56 +133,168 @@ internal fun HubDiffWebSheet(
         }
         when (request) {
             is HubDiffRequest.SingleEdit -> {
-                runCatching { store.api.getHubCodeActionDiff(creds, threadId, request.stepIndex) }
-                    .onSuccess { resp ->
-                        val rows = computeUnifiedRowsFromLines(resp.lines, startLine = 1)
-                        loadedFiles = listOf(
-                            HubSheetDiffFile(
-                                path = request.path,
-                                additions = resp.additions,
-                                deletions = resp.deletions,
-                                rows = rows,
-                            ),
-                        )
-                        totalAdd = resp.additions
-                        totalDel = resp.deletions
-                        accordionState[request.path] = true
-                        loading = false
-                    }
-                    .onFailure { e ->
-                        error = e.message ?: "读取 diff 失败"
-                        loading = false
-                    }
+                if (isHubChannel && request.stepIndex >= 0) {
+                    runCatching { store.api.getHubCodeActionDiff(creds, threadId, request.stepIndex) }
+                        .onSuccess { resp ->
+                            val rows = computeUnifiedRowsFromLines(resp.lines, startLine = 1)
+                            loadedFiles = listOf(
+                                HubSheetDiffFile(
+                                    path = request.path,
+                                    additions = resp.additions,
+                                    deletions = resp.deletions,
+                                    rows = rows,
+                                ),
+                            )
+                            totalAdd = resp.additions
+                            totalDel = resp.deletions
+                            accordionState[request.path] = true
+                            loading = false
+                        }
+                        .onFailure { e ->
+                            if (request.inlineDiffLines.isNotEmpty()) {
+                                val rows = computeUnifiedRowsFromLines(request.inlineDiffLines, startLine = 1)
+                                loadedFiles = listOf(
+                                    HubSheetDiffFile(
+                                        path = request.path,
+                                        additions = request.additions,
+                                        deletions = request.deletions,
+                                        rows = rows,
+                                    ),
+                                )
+                                totalAdd = request.additions
+                                totalDel = request.deletions
+                                accordionState[request.path] = true
+                            } else {
+                                error = e.message ?: "读取 diff 失败"
+                            }
+                            loading = false
+                        }
+                } else if (request.inlineDiffLines.isNotEmpty()) {
+                    val rows = computeUnifiedRowsFromLines(request.inlineDiffLines, startLine = 1)
+                    val add = request.additions.takeIf { it > 0 } ?: request.inlineDiffLines.count { it.type == "insert" }
+                    val del = request.deletions.takeIf { it > 0 } ?: request.inlineDiffLines.count { it.type == "delete" }
+                    loadedFiles = listOf(
+                        HubSheetDiffFile(
+                            path = request.path,
+                            additions = add,
+                            deletions = del,
+                            rows = rows,
+                        ),
+                    )
+                    totalAdd = add
+                    totalDel = del
+                    accordionState[request.path] = true
+                    loading = false
+                } else {
+                    // 兜底：兼容未携带内联 diff 的历史 Pi 会话，从工作区 git diff 提取该文件变更
+                    runCatching { store.api.getGitDiff(creds, threadId) }
+                        .onSuccess { gitResp ->
+                            val matchedFile = findGitDiffFileForPath(gitResp.files, request.path)
+                            val lines = parseUnifiedDiffTextToHubLines(matchedFile?.patch)
+                            val rows = computeUnifiedRowsFromLines(lines, startLine = 1)
+                            val add = matchedFile?.insertions?.takeIf { it > 0 }
+                                ?: lines.count { it.type == "insert" }.takeIf { it > 0 }
+                                ?: request.additions
+                            val del = matchedFile?.deletions?.takeIf { it > 0 }
+                                ?: lines.count { it.type == "delete" }.takeIf { it > 0 }
+                                ?: request.deletions
+                            loadedFiles = if (rows.isNotEmpty()) {
+                                listOf(
+                                    HubSheetDiffFile(
+                                        path = request.path,
+                                        additions = add,
+                                        deletions = del,
+                                        rows = rows,
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            totalAdd = add
+                            totalDel = del
+                            accordionState[request.path] = true
+                            loading = false
+                        }
+                        .onFailure { e ->
+                            error = e.message ?: "读取 diff 失败"
+                            loading = false
+                        }
+                }
             }
 
             is HubDiffRequest.TurnReview -> {
-                runCatching { store.api.getHubTurnDiff(creds, threadId, request.stepIndex, statsOnly = false) }
-                    .onSuccess { resp ->
-                        val built = resp.files.map { f ->
-                            val rows = computeUnifiedRowsFromTexts(
-                                original = f.originalContents.orEmpty(),
-                                modified = f.modifiedContents.orEmpty(),
-                            )
-                            HubSheetDiffFile(
-                                path = f.path,
-                                additions = f.additions,
-                                deletions = f.deletions,
-                                rows = rows,
-                            )
+                if (isHubChannel && request.stepIndex >= 0) {
+                    runCatching { store.api.getHubTurnDiff(creds, threadId, request.stepIndex, statsOnly = false) }
+                        .onSuccess { resp ->
+                            val built = resp.files.map { f ->
+                                val rows = computeUnifiedRowsFromTexts(
+                                    original = f.originalContents.orEmpty(),
+                                    modified = f.modifiedContents.orEmpty(),
+                                )
+                                HubSheetDiffFile(
+                                    path = f.path,
+                                    additions = f.additions,
+                                    deletions = f.deletions,
+                                    rows = rows,
+                                )
+                            }
+                            loadedFiles = built
+                            totalAdd = resp.totalAdditions
+                            totalDel = resp.totalDeletions
+                            val focus = request.focusPath
+                            built.forEach { file ->
+                                accordionState[file.path] = if (focus != null) file.path == focus else true
+                            }
+                            loading = false
                         }
-                        loadedFiles = built
-                        totalAdd = resp.totalAdditions
-                        totalDel = resp.totalDeletions
-                        val focus = request.focusPath
-                        built.forEach { file ->
-                            accordionState[file.path] = if (focus != null) file.path == focus else true
+                        .onFailure { e ->
+                            val fallbackBuilt = request.fallbackFiles.mapNotNull { entry ->
+                                val rows = computeUnifiedRowsFromLines(entry.inlineDiffLines, startLine = 1)
+                                if (rows.isEmpty()) null else HubSheetDiffFile(entry.path, entry.additions, entry.deletions, rows)
+                            }
+                            if (fallbackBuilt.isNotEmpty()) {
+                                loadedFiles = fallbackBuilt
+                                totalAdd = fallbackBuilt.sumOf { it.additions }
+                                totalDel = fallbackBuilt.sumOf { it.deletions }
+                                val focus = request.focusPath
+                                fallbackBuilt.forEach { file ->
+                                    accordionState[file.path] = if (focus != null) file.path == focus else true
+                                }
+                            } else {
+                                error = e.message ?: "读取轮次 diff 失败"
+                            }
+                            loading = false
                         }
-                        loading = false
+                } else {
+                    val hasAnyInline = request.fallbackFiles.any { it.inlineDiffLines.isNotEmpty() }
+                    val gitFiles = if (!hasAnyInline) {
+                        runCatching { store.api.getGitDiff(creds, threadId).files }.getOrNull().orEmpty()
+                    } else {
+                        emptyList()
                     }
-                    .onFailure { e ->
-                        error = e.message ?: "读取轮次 diff 失败"
-                        loading = false
+                    val built = request.fallbackFiles.mapNotNull { entry ->
+                        val matchedGit = if (entry.inlineDiffLines.isEmpty()) findGitDiffFileForPath(gitFiles, entry.path) else null
+                        val lines = entry.inlineDiffLines.ifEmpty {
+                            parseUnifiedDiffTextToHubLines(matchedGit?.patch)
+                        }
+                        val rows = computeUnifiedRowsFromLines(lines, startLine = 1)
+                        val add = entry.additions.takeIf { it > 0 }
+                            ?: matchedGit?.insertions?.takeIf { it > 0 }
+                            ?: lines.count { it.type == "insert" }
+                        val del = entry.deletions.takeIf { it > 0 }
+                            ?: matchedGit?.deletions?.takeIf { it > 0 }
+                            ?: lines.count { it.type == "delete" }
+                        if (rows.isEmpty()) null else HubSheetDiffFile(entry.path, add, del, rows)
                     }
+                    loadedFiles = built
+                    totalAdd = built.sumOf { it.additions }
+                    totalDel = built.sumOf { it.deletions }
+                    val focus = request.focusPath
+                    built.forEach { file ->
+                        accordionState[file.path] = if (focus != null) file.path == focus else true
+                    }
+                    loading = false
+                }
             }
 
             is HubDiffRequest.BattleArmDiff -> {
@@ -472,7 +586,7 @@ internal fun HubDiffWebSheet(
                                         deletions = file.deletions,
                                         fontSize = 12.sp,
                                     )
-                                    if (request !is HubDiffRequest.BattleArmDiff) {
+                                    if (isHubChannel && request is HubDiffRequest.TurnReview && request.stepIndex >= 0) {
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(7.dp))
@@ -577,6 +691,21 @@ private data class HubSheetDiffFile(
     val deletions: Int,
     val rows: List<HubDiffRow.Line>,
 )
+
+private fun findGitDiffFileForPath(
+    files: List<dev.keycode.app.data.GitDiffFile>,
+    targetPath: String,
+): dev.keycode.app.data.GitDiffFile? {
+    if (files.isEmpty() || targetPath.isBlank()) return null
+    val normTarget = targetPath.trim().replace('\\', '/').trimStart('.', '/')
+    val fileName = normTarget.substringAfterLast('/')
+    return files.firstOrNull { f ->
+        val normFile = f.path.trim().replace('\\', '/').trimStart('.', '/')
+        normFile == normTarget || normTarget.endsWith("/$normFile") || normFile.endsWith("/$normTarget")
+    } ?: files.firstOrNull { f ->
+        fileName.isNotEmpty() && f.path.replace('\\', '/').substringAfterLast('/') == fileName
+    }
+}
 
 /**
  * Unified code diff body matching Hub Web `Edf`/`tdf`/`kdf`/`udf`/`xdf`:

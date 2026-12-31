@@ -76,6 +76,7 @@ internal fun HubSubagentWebTranscriptSheet(
     childId: String,
     title: String?,
     allSubagents: List<dev.keycode.app.ui.components.SubagentCapsuleEntry> = emptyList(),
+    allowDirectMessage: Boolean = true,
     onSwitchSubagent: ((childId: String, title: String?) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -268,7 +269,8 @@ internal fun HubSubagentWebTranscriptSheet(
                 }
             }
 
-            // Bottom composer (`subagent-tab-composer`): send message directly to this subagent.
+            // Bottom composer (`subagent-tab-composer`): send message directly to this subagent (Agy Hub only).
+            if (allowDirectMessage) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -360,6 +362,7 @@ internal fun HubSubagentWebTranscriptSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

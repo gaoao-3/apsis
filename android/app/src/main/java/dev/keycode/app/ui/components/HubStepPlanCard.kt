@@ -91,6 +91,7 @@ data class HubPlanStepItem(
     /** Raw Hub Web status: pending | in_progress | done | skipped | failed */
     val status: String,
     val isRunning: Boolean = false,
+    val activeForm: String = "",
 )
 
 @Immutable
@@ -114,7 +115,7 @@ data class HubPlanToolSnapshot(
 
 private fun isHubStepsTool(name: String): Boolean {
     val norm = name.trim().lowercase()
-    return norm == "update_steps" || norm == "manage_steps"
+    return norm == "update_steps" || norm == "manage_steps" || norm == "todo" || norm == "write_todo" || norm == "todowrite"
 }
 
 private val CHECKBOX_STATUS = mapOf(
@@ -126,6 +127,8 @@ private val CHECKBOX_STATUS = mapOf(
     '!' to "failed",
 )
 private val MARKDOWN_BOX_RE = Regex("""^\s*[-*]\s+\[([ >xX\-!])]\s+(\S.*)$""")
+private val RPIV_TODO_LIST_LINE_RE =
+    Regex("""^\[(pending|in_progress|completed|done|skipped|failed|deleted)]\s+#\d+\s+(.+)$""", RegexOption.IGNORE_CASE)
 
 private val hubPlanJson = Json { ignoreUnknownKeys = true }
 
@@ -145,29 +148,66 @@ private fun parseStepListFromJson(json: Any?): List<HubPlanStepItem>? {
                 }
             }
         }
-        is JsonObject -> if ("steps" in json) parseStepListFromJson(json["steps"]) else null
+        is JsonObject -> when {
+            "steps" in json -> parseStepListFromJson(json["steps"])
+            "tasks" in json -> parseStepListFromJson(json["tasks"])
+            "todos" in json -> parseStepListFromJson(json["todos"])
+            else -> null
+        }
         is JsonArray -> {
             val out = ArrayList<HubPlanStepItem>()
             for (el in json) {
                 val o = (el as? JsonObject) ?: continue
-                val title = ((o["title"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                    ?: (o["subject"] as? JsonPrimitive)?.content.orEmpty()).trim()
-                if (title.isBlank()) continue
                 val rawSt = (o["status"] as? JsonPrimitive)?.content?.trim()?.lowercase().orEmpty()
+                if (rawSt == "deleted") continue
+                val title = ((o["title"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                    ?: (o["subject"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                    ?: (o["content"] as? JsonPrimitive)?.content.orEmpty()).trim()
+                if (title.isBlank()) continue
+                val activeForm = (o["activeForm"] as? JsonPrimitive)?.content?.trim().orEmpty()
                 val st = when (rawSt) {
                     "done", "completed" -> "done"
                     "in_progress", "running" -> "in_progress"
                     "skipped" -> "skipped"
-                    "failed" -> "failed"
+                    "failed", "error" -> "failed"
                     else -> "pending"
                 }
-                out.add(HubPlanStepItem(title = title, status = st))
+                out.add(HubPlanStepItem(title = title, status = st, activeForm = activeForm))
             }
             out
         }
         else -> null
     }
     return arr?.takeIf { it.isNotEmpty() }
+}
+
+private fun parseRpivTodoListLines(text: String?): List<HubPlanStepItem>? {
+    if (text.isNullOrBlank()) return null
+    val out = ArrayList<HubPlanStepItem>()
+    for (line in text.split('\n')) {
+        val m = RPIV_TODO_LIST_LINE_RE.find(line.trim()) ?: continue
+        val rawSt = m.groupValues[1].lowercase()
+        if (rawSt == "deleted") continue
+        var rest = m.groupValues[2].trim().replace(Regex("""\s+⛓\s*#\d+(?:,#\d+)*\s*$"""), "").trim()
+        var activeForm = ""
+        if (rawSt == "in_progress") {
+            val formMatch = Regex("""^(.*)\s+\(([^()]+)\)$""").find(rest)
+            if (formMatch != null && formMatch.groupValues[1].isNotBlank()) {
+                rest = formMatch.groupValues[1].trim()
+                activeForm = formMatch.groupValues[2].trim()
+            }
+        }
+        if (rest.isBlank()) continue
+        val st = when (rawSt) {
+            "done", "completed" -> "done"
+            "in_progress" -> "in_progress"
+            "skipped" -> "skipped"
+            "failed" -> "failed"
+            else -> "pending"
+        }
+        out.add(HubPlanStepItem(title = rest, status = st, activeForm = activeForm))
+    }
+    return out.takeIf { it.isNotEmpty() }
 }
 
 private fun parseMarkdownChecklist(md: String?): List<HubPlanStepItem>? {
@@ -183,15 +223,27 @@ private fun parseMarkdownChecklist(md: String?): List<HubPlanStepItem>? {
     return out.takeIf { it.isNotEmpty() }
 }
 
-/** Extract settled items from a single `update_steps` tool call following Hub Web `iXc` priority. */
+/** Extract settled items from a single `update_steps` / Pi `todo` tool call following Hub Web `iXc` priority. */
 internal fun extractSettledStepsFromToolCall(tc: ToolCallRecord): List<HubPlanStepItem>? {
     if (!isHubStepsTool(tc.toolName) || tc.status == "error") return null
     if (tc.status != "completed") return null
     val fromMd = parseMarkdownChecklist(tc.resultText)
     if (fromMd != null) return fromMd
-    val fromArgs = runCatching { parseStepListFromJson(hubPlanJson.parseToJsonElement(tc.argsJson).jsonObject["steps"]) }.getOrNull()
-    if (fromArgs != null) return fromArgs
+    val fromRpiv = parseRpivTodoListLines(tc.resultText)
+    if (fromRpiv != null) return fromRpiv
+    val parsedObj = runCatching { hubPlanJson.parseToJsonElement(tc.argsJson).jsonObject }.getOrNull()
+    if (parsedObj != null) {
+        val fromObj = parseStepListFromJson(parsedObj)
+        if (fromObj != null) return fromObj
+    }
     return runCatching { parseStepListFromJson(hubPlanJson.parseToJsonElement(tc.argsJson)) }.getOrNull()
+}
+
+private fun isClearedTodoToolCall(tc: ToolCallRecord): Boolean {
+    if (tc.toolName.trim().lowercase() != "todo" || tc.status != "completed") return false
+    val obj = runCatching { hubPlanJson.parseToJsonElement(tc.argsJson).jsonObject }.getOrNull() ?: return false
+    val action = (obj["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+    return action == "clear"
 }
 
 /**
@@ -211,9 +263,19 @@ fun computeHubStepPlanUiState(
     var latestPlanTurnId: String? = null
     var latestPlanTurnSuperseded = false
     var latestItems: List<HubPlanStepItem>? = null
+    var sawIncrementalTodo = false
 
     for (turn in turns) {
         for (tc in turn.toolCalls) {
+            if (tc.toolName.trim().lowercase() == "todo" && tc.status == "completed") {
+                sawIncrementalTodo = true
+                if (isClearedTodoToolCall(tc)) {
+                    latestPlanTurnId = null
+                    latestPlanTurnSuperseded = false
+                    latestItems = null
+                    continue
+                }
+            }
             val extracted = extractSettledStepsFromToolCall(tc) ?: continue
             latestPlanTurnId = turn.turnId
             latestPlanTurnSuperseded = turn.isSupersededBySteer
@@ -236,15 +298,19 @@ fun computeHubStepPlanUiState(
                     else -> "pending"
                 },
                 isRunning = streaming && t.status == "in_progress",
+                activeForm = t.activeForm,
             )
         }
 
     if (fallbackTodos.isNotEmpty() && latestVisibleTurn != null) {
         val mapped = mapFallbackTodos(streaming = latestVisibleTurn.isStreaming || tailTurnStreaming)
+        val differsFromToolSnapshot =
+            latestItems == null ||
+                mapped.map { it.title to it.status } != latestItems.map { it.title to it.status }
         val hasNewerLiveFallback =
             latestItems == null ||
-                ((latestVisibleTurn.isStreaming || tailTurnStreaming) &&
-                    mapped.map { it.title to it.status } != latestItems.map { it.title to it.status })
+                (sawIncrementalTodo && differsFromToolSnapshot) ||
+                ((latestVisibleTurn.isStreaming || tailTurnStreaming) && differsFromToolSnapshot)
         if (hasNewerLiveFallback) {
             return HubStepPlanUiState(
                 anchorTurnId = latestVisibleTurn.turnId,
@@ -522,8 +588,13 @@ fun HubStepPlanCardSection(modifier: Modifier = Modifier) {
                             secondaryColor = muted,
                             errorColor = errorColor,
                         )
+                        val displayTitle = if (item.status == "in_progress" && item.activeForm.isNotBlank() && item.activeForm != item.title) {
+                            "${item.title} · ${item.activeForm}"
+                        } else {
+                            item.title
+                        }
                         Text(
-                            text = item.title,
+                            text = displayTitle,
                             modifier = Modifier.weight(1f, fill = true),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Normal,

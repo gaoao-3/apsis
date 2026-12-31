@@ -657,28 +657,20 @@ private fun ChatTimelineList(
             null
         }
     }
-    val stableOnOpenHubDiff = remember(threadId, isHubChannel) {
-        if (isHubChannel) {
-            { req: dev.keycode.app.ui.components.HubDiffRequest -> openHubDiff = req }
-        } else {
-            null
-        }
+    val stableOnOpenHubDiff = remember(threadId) {
+        { req: dev.keycode.app.ui.components.HubDiffRequest -> openHubDiff = req }
     }
 
-    val hubPlanUiState = remember(timelineItems, detail?.todos, currentDriver) {
-        if (currentDriver != "agy") {
-            dev.keycode.app.ui.components.HubStepPlanUiState()
-        } else {
-            val turns = timelineItems.filterIsInstance<ChatTimelineItem.AssistantTurn>().map { turn ->
-                dev.keycode.app.ui.components.HubPlanToolSnapshot(
-                    turnId = turn.id,
-                    toolCalls = turn.steps.flatMap { s -> s.toolCalls },
-                    isStreaming = turn.isStreaming || turn.isStreamingText || turn.isStreamingThinking,
-                    isSupersededBySteer = turn.isSupersededBySteer,
-                )
-            }
-            dev.keycode.app.ui.components.computeHubStepPlanUiState(turns, detail?.todos.orEmpty())
+    val hubPlanUiState = remember(timelineItems, detail?.todos) {
+        val turns = timelineItems.filterIsInstance<ChatTimelineItem.AssistantTurn>().map { turn ->
+            dev.keycode.app.ui.components.HubPlanToolSnapshot(
+                turnId = turn.id,
+                toolCalls = turn.steps.flatMap { s -> s.toolCalls },
+                isStreaming = turn.isStreaming || turn.isStreamingText || turn.isStreamingThinking,
+                isSupersededBySteer = turn.isSupersededBySteer,
+            )
         }
+        dev.keycode.app.ui.components.computeHubStepPlanUiState(turns, detail?.todos.orEmpty())
     }
     val stableOnSaveHubPlan: suspend (String, String) -> Result<String> = remember(threadId) {
         { relPath, markdown ->
@@ -782,7 +774,6 @@ private fun ChatTimelineList(
                         Modifier
                     },
                 )
-                .then(if (isActiveInShell) Modifier.imeNestedScroll() else Modifier)
                 .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
                 .overscroll(rememberOverscrollEffect())
                 .pointerInput(Unit) {
@@ -827,7 +818,7 @@ private fun ChatTimelineList(
                     ).dp,
                 bottom = run {
                     val workingCapsuleClearance =
-                        if (thread?.status == "running" || thread?.status == "waiting" || detail?.liveStream != null) {
+                        if (thread?.pendingRequest == null && (thread?.status == "running" || thread?.status == "waiting" || detail?.liveStream != null)) {
                             38.dp
                         } else {
                             0.dp
@@ -924,7 +915,7 @@ private fun ChatTimelineList(
                             driver = currentDriver,
                             onRunCode = runCodeOnHost,
                             onRetryMessage = stableOnRetryMessage,
-                            onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                            onOpenSubagent = if (isAgyThread || currentDriver == "pi") openSubagentSheet else null,
                             onOpenArtifact = onOpenArtifact,
                             onPreviewAttachment = onPreviewAttachment,
                             onQuoteText = onQuoteText,
@@ -943,7 +934,7 @@ private fun ChatTimelineList(
                             modelName = thread?.modelId,
                             driver = currentDriver,
                             onRunCode = runCodeOnHost,
-                            onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                            onOpenSubagent = if (isAgyThread || currentDriver == "pi") openSubagentSheet else null,
                             onOpenArtifact = onOpenArtifact,
                             onPreviewAttachment = onPreviewAttachment,
                             onQuoteText = onQuoteText,
@@ -962,7 +953,7 @@ private fun ChatTimelineList(
                             modelName = thread?.modelId,
                             driver = currentDriver,
                             onRunCode = runCodeOnHost,
-                            onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                            onOpenSubagent = if (isAgyThread || currentDriver == "pi") openSubagentSheet else null,
                             onOpenArtifact = onOpenArtifact,
                             workspaceRoot = workspaceCwd,
                             onOpenFilePreview = onOpenFilePreview,
@@ -993,6 +984,7 @@ private fun ChatTimelineList(
             store = store,
             threadId = threadId,
             request = req,
+            isHubChannel = isHubChannel,
             onDismiss = { openHubDiff = null },
         )
     }
@@ -2957,8 +2949,9 @@ private fun ChatEngineAndModelModals(
     }
 
     openSubagent?.let { (childId, label) ->
-        val mergedForSheet = remember(messages, liveStream?.toolCalls, liveSubagents, isAgyThread) {
-            if (isAgyThread) {
+        val supportsSubagents = isAgyThread || currentDriver == "pi"
+        val mergedForSheet = remember(messages, liveStream?.toolCalls, liveSubagents, supportsSubagents) {
+            if (supportsSubagents) {
                 mergeSubagentEntries(
                     extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty()),
                     liveSubagents,
@@ -2967,13 +2960,15 @@ private fun ChatEngineAndModelModals(
                 emptyList()
             }
         }
-        if (thread?.channelId == "agy-hub") {
+        val useHubSubagentSheet = thread?.channelId == "agy-hub" || currentDriver == "pi"
+        if (useHubSubagentSheet) {
             HubSubagentWebTranscriptSheet(
                 store = store,
                 threadId = threadId,
                 childId = childId,
                 title = label,
                 allSubagents = mergedForSheet,
+                allowDirectMessage = thread?.channelId == "agy-hub",
                 onSwitchSubagent = { nextId, nextTitle -> onOpenSubagentChange(nextId to nextTitle) },
                 onDismiss = { onOpenSubagentChange(null) },
             )

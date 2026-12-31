@@ -115,4 +115,107 @@ class HubStepPlanParseTest {
         assertEquals(listOf("done", "skipped", "in_progress", "failed", "pending"), state.items.map { it.status })
         assertTrue(state.items[2].isRunning)
     }
+
+    @Test
+    fun piRpivTodoTasksAndIncrementalFallbackTodosAlignWithHubStepPlan() {
+        val createTodo = ToolCallRecord(
+            toolCallId = "tc-1",
+            toolName = "todo",
+            argsSummary = "create",
+            argsJson = """{"action":"create","tasks":[{"subject":"Inspect Pi","status":"pending"},{"subject":"Obsolete","status":"deleted"}]}""",
+            status = "completed",
+            resultText = "Created #1: Inspect Pi (pending)",
+        )
+        val parsed = extractSettledStepsFromToolCall(createTodo)!!
+        assertEquals(1, parsed.size)
+        assertEquals("Inspect Pi", parsed[0].title)
+        assertEquals("pending", parsed[0].status)
+
+        // Subsequent incremental update: even when turn is idle, live DB fallbackTodos takes precedence over stale create argsJson
+        val updateTodo = ToolCallRecord(
+            toolCallId = "tc-2",
+            toolName = "todo",
+            argsSummary = "update",
+            argsJson = """{"action":"update","id":1,"status":"completed"}""",
+            status = "completed",
+            resultText = "Updated #1 (pending → completed)",
+        )
+        val state = computeHubStepPlanUiState(
+            turns = listOf(
+                HubPlanToolSnapshot("turn1", listOf(createTodo), isStreaming = false),
+                HubPlanToolSnapshot("turn2", listOf(updateTodo), isStreaming = false),
+            ),
+            fallbackTodos = listOf(
+                dev.keycode.app.data.TodoItem(id = 1, subject = "Inspect Pi", status = "completed"),
+                dev.keycode.app.data.TodoItem(id = 2, subject = "Wire Subagents", activeForm = "Wiring subagents", status = "in_progress"),
+            ),
+        )
+        assertEquals("turn2", state.anchorTurnId)
+        assertEquals(listOf("done", "in_progress"), state.items.map { it.status })
+        assertEquals("Wiring subagents", state.items[1].activeForm)
+
+        // List result format fallback
+        val listTodo = ToolCallRecord(
+            toolCallId = "tc-3",
+            toolName = "todo",
+            argsSummary = "list",
+            argsJson = """{"action":"list"}""",
+            status = "completed",
+            resultText = "[completed] #1 Build\n[in_progress] #2 Verify (Verifying UI) ⛓ #1\n[deleted] #3 Old",
+        )
+        val listed = extractSettledStepsFromToolCall(listTodo)!!
+        assertEquals(2, listed.size)
+        assertEquals("Verify", listed[1].title)
+        assertEquals("Verifying UI", listed[1].activeForm)
+    }
+
+    @Test
+    fun piSubagentToolsProduceHubInlineRefsAndExcludeAuxCalls() {
+        val spawn1 = ToolCallRecord(
+            toolCallId = "tc-a1",
+            toolName = "Agent",
+            argsSummary = "Audit routes",
+            argsJson = """{"description":"Audit routes","subagent_type":"Explore","prompt":"Check routes"}""",
+            status = "completed",
+            resultText = "Running in background (ID: ag_101)",
+            taskKind = "subagent",
+            taskId = "ag_101",
+            taskAction = "invoke",
+            taskLabel = "Audit routes",
+            subagentIds = listOf("ag_101"),
+        )
+        val spawn2Historical = ToolCallRecord(
+            toolCallId = "tc-a2",
+            toolName = "Agent",
+            argsSummary = "",
+            argsJson = """{"description":"Check UI layout","subagent_type":"Plan"}""",
+            status = "completed",
+            resultText = "Done checking UI layout.",
+        )
+        val auxGet = ToolCallRecord(
+            toolCallId = "tc-get",
+            toolName = "get_subagent_result",
+            argsSummary = "ag_101",
+            argsJson = """{"agent_id":"ag_101"}""",
+            status = "completed",
+            resultText = "Agent: ag_101\nDone",
+            taskKind = "subagent",
+            taskId = "ag_101",
+            taskAction = "status",
+        )
+
+        assertTrue(isHubInvokeSubagentTool(spawn1))
+        assertTrue(isHubInvokeSubagentTool(spawn2Historical))
+        assertFalse(isHubInvokeSubagentTool(auxGet))
+        assertTrue(isHubSubagentAuxTool(auxGet))
+
+        val refs = buildHubWebSubagentRefs(listOf(spawn1, spawn2Historical, auxGet), emptyList())
+        assertEquals(2, refs.size)
+        assertEquals("ag_101", refs[0].childId)
+        assertEquals("Audit routes", refs[0].label)
+        assertEquals("running", refs[0].status)
+        assertEquals("tc-a2", refs[1].childId)
+        assertEquals("Check UI layout", refs[1].label)
+        assertEquals("completed", refs[1].status)
+    }
 }

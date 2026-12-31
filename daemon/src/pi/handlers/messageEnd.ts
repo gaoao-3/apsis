@@ -1,5 +1,65 @@
 import type { PiEventRuntime } from "../runtime.ts";
 import type { ManagedSession } from "../sessionState.ts";
+import { resolvePiSubagentOutputFile } from "../subagentTracker.ts";
+
+function ingestSubagentNotificationDetails(
+  rt: PiEventRuntime,
+  managed: ManagedSession,
+  details: unknown,
+): void {
+  if (typeof details !== "object" || details === null) return;
+  const rec = details as Record<string, unknown>;
+  const items: Record<string, unknown>[] = [rec];
+  if (Array.isArray(rec.others)) {
+    for (const extra of rec.others) {
+      if (typeof extra === "object" && extra !== null) {
+        items.push(extra as Record<string, unknown>);
+      }
+    }
+  }
+  for (const item of items) {
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+    if (!id || !statusRaw) continue;
+    const status =
+      statusRaw === "completed" || statusRaw === "steered"
+        ? "completed"
+        : statusRaw === "error" || statusRaw === "failed"
+          ? "failed"
+          : statusRaw === "aborted" || statusRaw === "stopped" || statusRaw === "killed"
+            ? "killed"
+            : "running";
+    const outputFile =
+      (typeof item.outputFile === "string" && item.outputFile.trim()) ||
+      resolvePiSubagentOutputFile(managed.cwd, managed.piSessionId, id);
+    rt.recordPiSubagent?.(
+      managed,
+      {
+        role: "status",
+        childId: id,
+        label:
+          (typeof item.description === "string" && item.description.trim()) || `子代理 ${id.slice(0, 8)}`,
+        agentName: null,
+        subagentType: null,
+        status,
+        prompt: null,
+        responseText:
+          typeof item.resultPreview === "string" && item.resultPreview.trim()
+            ? item.resultPreview
+            : typeof item.error === "string" && item.error.trim()
+              ? `Error: ${item.error}`
+              : null,
+        activity: null,
+        modelName: null,
+        toolUses: typeof item.toolUses === "number" ? Math.max(0, Math.floor(item.toolUses)) : 0,
+        turnCount: typeof item.turnCount === "number" ? Math.max(0, Math.floor(item.turnCount)) : 0,
+        durationMs: typeof item.durationMs === "number" ? Math.max(0, Math.floor(item.durationMs)) : null,
+        outputFile,
+      },
+      id,
+    );
+  }
+}
 
 /**
  * `message_end` 是回合边界的判定点：
@@ -17,7 +77,14 @@ export function handleMessageEnd(
     managed.pendingRequestStartedAt = Date.now();
     return;
   }
-  if (msg.role !== "assistant") return;
+  if (msg.role !== "assistant") {
+    // Capture `@tintinweb/pi-subagents` completion notification custom messages so background subagents settle immediately.
+    const customType = typeof msg.customType === "string" ? msg.customType.toLowerCase() : "";
+    if (customType.includes("subagent") || customType.includes("agent") || customType.includes("workflow")) {
+      ingestSubagentNotificationDetails(rt, managed, msg.details);
+    }
+    return;
+  }
 
   if (managed.streamFlushTimer) {
     clearTimeout(managed.streamFlushTimer);

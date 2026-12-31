@@ -14,6 +14,17 @@ import type {
   ThinkingLevel,
   ThreadMessage,
 } from "../types.ts";
+import {
+  buildPiSubagentSummaries,
+  buildPiSubagentTranscript,
+  collectPiSubagentsFromMessages,
+  extractPiSessionIdFromFile,
+  upsertTrackedPiSubagent,
+  type ExtractedPiSubagentEvent,
+  type PiSubagentTrackedRecord,
+} from "./subagentTracker.ts";
+import type { AgySubagentSummary, AgySubagentTranscript } from "../agy/subagentTranscript.ts";
+import { AgySubagentError } from "../agy/subagentTranscript.ts";
 import { PiRpcProcess } from "./PiRpcProcess.ts";
 import { inspectProcessTree } from "../processTree.ts";
 import { PI_EVENT_HANDLERS } from "./handlers/index.ts";
@@ -58,6 +69,7 @@ export class PiSessionManager {
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly subagentsByThread = new Map<string, Map<string, PiSubagentTrackedRecord>>();
   private readonly startingThreads = new Set<string>();
   private readonly runtime: PiEventRuntime;
   private cachedModels: ModelDescriptor[] = [];
@@ -104,6 +116,8 @@ export class PiSessionManager {
       broadcastShellSnapshot: () => this.broadcastShellSnapshot(),
       emitSnapshotAndSettled: (threadId, kind, body, meta) =>
         this.emitSnapshotAndSettled(threadId, kind, body, meta),
+      recordPiSubagent: (managed, event, toolCallId) =>
+        this.recordPiSubagent(managed, event, toolCallId),
     };
 
     // Reap idle Pi child processes after 20 minutes and enforce LRU cap to keep host memory lean.
@@ -584,6 +598,9 @@ export class PiSessionManager {
     try {
       const state = (await proc.call<Record<string, unknown>>("get_state", {}, 15_000)) ?? {};
       const piSessionFile = typeof state.sessionFile === "string" ? state.sessionFile : null;
+      managed.piSessionId =
+        (typeof state.sessionId === "string" && state.sessionId.trim()) ||
+        extractPiSessionIdFromFile(piSessionFile);
       const model = (state.model as Record<string, unknown> | undefined) ?? undefined;
       const thinkingLevel =
         typeof state.thinkingLevel === "string"
@@ -827,6 +844,10 @@ export class PiSessionManager {
 
     const params: Record<string, unknown> = { message: combinedText || "请查看图片" };
     if (piImages.length > 0) params.images = piImages;
+    // 兼容 Pi 0.73+：即使本地状态刚切回 idle 但底层仍在收尾，传 streamingBehavior 可避免报 "Specify streamingBehavior"
+    if (command === "prompt") {
+      params.streamingBehavior = input.mode === "follow_up" ? "followUp" : "steer";
+    }
 
     if (managed.nativeCompacting) {
       managed.heldPrompts.push({ command, params });
@@ -922,6 +943,11 @@ export class PiSessionManager {
     managed.lastActivityAt = Date.now();
     await managed.proc.call("new_session", {}, 15_000);
     const state = (await managed.proc.call<Record<string, unknown>>("get_state", {}, 10_000)) ?? {};
+    const nextPiSessionFile = typeof state.sessionFile === "string" ? state.sessionFile : null;
+    managed.piSessionId =
+      (typeof state.sessionId === "string" && state.sessionId.trim()) ||
+      extractPiSessionIdFromFile(nextPiSessionFile);
+    this.subagentsByThread.delete(threadId);
     managed.activeTurn = null;
     managed.nativeCompacting = false;
     managed.heldPrompts.length = 0;
@@ -936,7 +962,7 @@ export class PiSessionManager {
     this.db.clearContextStats(threadId);
     const resetStats = this.db.getContextStats(threadId);
     this.db.updateThread(threadId, {
-      piSessionFile: typeof state.sessionFile === "string" ? state.sessionFile : null,
+      piSessionFile: nextPiSessionFile,
       status: "idle",
       isCompacting: false,
       lastError: null,
@@ -1237,6 +1263,60 @@ export class PiSessionManager {
       clearEndFallback();
       proc.stop(true);
     }
+  }
+
+  private recordPiSubagent(
+    managed: ManagedSession,
+    event: ExtractedPiSubagentEvent,
+    toolCallId: string,
+  ): void {
+    let bucket = this.subagentsByThread.get(managed.threadId);
+    if (!bucket) {
+      bucket = new Map();
+      this.subagentsByThread.set(managed.threadId, bucket);
+    }
+    upsertTrackedPiSubagent(bucket, event, toolCallId);
+  }
+
+  private resolvePiSubagentsMap(threadId: string, summaryCwd?: string): Map<string, PiSubagentTrackedRecord> {
+    const raw = this.db.getThreadRaw(threadId);
+    const managed = this.sessions.get(threadId);
+    const cwd = managed?.cwd ?? summaryCwd;
+    const piSessionId = managed?.piSessionId ?? extractPiSessionIdFromFile(raw?.piSessionFile);
+    const messages = this.db.listMessages(threadId);
+    const liveToolCalls = managed?.activeTurn ? [...managed.activeTurn.toolCalls.values()] : [];
+    const liveTracked = this.subagentsByThread.get(threadId);
+    return collectPiSubagentsFromMessages({
+      messages,
+      liveToolCalls,
+      liveTracked,
+      cwd,
+      piSessionId,
+    });
+  }
+
+  /** 列出 Pi 会话下全部子代理（融合实时内存态 + 历史 `Agent` / `SubagentWorkflow` 工具记录）。 */
+  listSubagents(threadId: string): {
+    readonly threadId: string;
+    readonly parentId: string | null;
+    readonly subagents: readonly AgySubagentSummary[];
+  } {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
+    const records = this.resolvePiSubagentsMap(threadId, summary.cwd);
+    return {
+      threadId,
+      parentId: threadId,
+      subagents: buildPiSubagentSummaries(threadId, records),
+    };
+  }
+
+  /** 读取 Pi 子代理对话（优先解析 `@tintinweb/pi-subagents` 的 `.output` JSONL，缺失时自动用工具调用记录兜底）。 */
+  readSubagentTranscript(threadId: string, childId: string, full = false): AgySubagentTranscript {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
+    const records = this.resolvePiSubagentsMap(threadId, summary.cwd);
+    return buildPiSubagentTranscript({ threadId, childId, records, full });
   }
 
   private handlePiEvent(managed: ManagedSession, ev: Record<string, unknown>): void {

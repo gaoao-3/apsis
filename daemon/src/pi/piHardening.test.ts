@@ -9,10 +9,29 @@ import {
   handleAgentStart,
   handleTurnStart,
 } from "./handlers/agentLifecycle.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  buildPiCodeActionEnrichment,
+  parsePiDiffString,
+} from "./codeActionMeta.ts";
+import {
+  buildPiSubagentSummaries,
+  buildPiSubagentTranscript,
+  collectPiSubagentsFromMessages,
+  parsePiSubagentOutputJsonl,
+  type ExtractedPiSubagentEvent,
+  type PiSubagentTrackedRecord,
+  upsertTrackedPiSubagent,
+} from "./subagentTracker.ts";
+import { applyTodoToolCall } from "./todoProjector.ts";
+import { handleToolEnd, handleToolStart } from "./handlers/tools.ts";
+import { handleExtensionUiRequest } from "./handlers/interaction.ts";
 import { handleMessageEnd } from "./handlers/messageEnd.ts";
 import { calibrateStreamSnapshot, handleMessageStart, handleMessageUpdate } from "./handlers/streaming.ts";
 import { ingestUsage } from "./usageTracker.ts";
-import type { ContextStats } from "../types.ts";
+import type { ContextStats, TodoItem } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
 import {
@@ -377,5 +396,431 @@ test("Pi streaming lifecycle measures TTFT and speedTps into ContextStats and co
     assert.equal((committedMsgUsage as { speedTps?: number }).speedTps, 80);
   } finally {
     Date.now = origDateNow;
+  }
+});
+
+test("Pi 0.73.x edit/write tools enrich Hub-aligned codeAction metadata & unified diff lines", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-pi-diff-"));
+  const existingFile = path.join(tmpDir, "calc.ts");
+  fs.writeFileSync(existingFile, "export const a = 1;\nexport const b = 2;\n", "utf8");
+
+  try {
+    // 1. Parse Pi 0.73 EditToolDetails.diff numbered format
+    const parsed = parsePiDiffString(" 1 export const a = 1;\n-2 export const b = 2;\n+2 export const b = 42;\n+3 export const c = 3;\n");
+    assert.equal(parsed.additions, 2);
+    assert.equal(parsed.deletions, 1);
+    assert.equal(parsed.diffLines.length, 4);
+    assert.deepEqual(parsed.diffLines[1], { text: "export const b = 2;", type: "delete" });
+    assert.deepEqual(parsed.diffLines[2], { text: "export const b = 42;", type: "insert" });
+
+    // 2. Fallback edit using Pi 0.73 `edits: [{ oldText, newText }]`
+    const editsFallback = buildPiCodeActionEnrichment({
+      toolName: "edit",
+      args: {
+        path: "calc.ts",
+        edits: [{ oldText: "export const b = 2;", newText: "export const b = 99;\nexport const d = 4;" }],
+      },
+    });
+    assert.ok(editsFallback);
+    assert.equal(editsFallback.action, "edit");
+    assert.equal(editsFallback.additions, 2);
+    assert.equal(editsFallback.deletions, 1);
+
+    // 3. Full tool lifecycle: write existing file -> action="edit" with exact pre-write diff;
+    //    write new file -> action="create" with additions; edit with details.diff -> exact counts
+    let lastTodos: unknown[] = [];
+    const rt = {
+      db: {
+        getTodos: () => lastTodos,
+        setTodos: (_tid: string, next: unknown[]) => {
+          lastTodos = next;
+        },
+      },
+      bus: {
+        broadcastAll: () => {},
+        broadcastThread: () => {},
+      },
+      flushStreamNow: () => {},
+      scheduleStreamFlush: () => {},
+      broadcastShellSnapshot: () => {},
+    } as unknown as PiEventRuntime;
+
+    const managed = {
+      threadId: "t-pi-code",
+      channelId: "pi",
+      proc: {} as ManagedSession["proc"],
+      cwd: tmpDir,
+      contextWindow: 128_000,
+      activeTurn: null,
+      availableThinkingLevels: ["off", "high"],
+      nativeCompacting: false,
+      heldPrompts: [],
+      lastActivityAt: 0,
+      streamFlushTimer: null,
+      lastStderr: null,
+    } as ManagedSession;
+
+    // 3a. write existing file
+    handleToolStart(rt, managed, {
+      toolCallId: "tc-write-existing",
+      toolName: "write",
+      args: { path: "calc.ts", content: "export const a = 1;\nexport const b = 20;\n" },
+    });
+    handleToolEnd(rt, managed, {
+      toolCallId: "tc-write-existing",
+      toolName: "write",
+      result: { content: [{ type: "text", text: "Successfully wrote calc.ts" }] },
+    });
+    const tcWriteExisting = managed.activeTurn?.toolCalls.get("tc-write-existing");
+    assert.ok(tcWriteExisting);
+    const meta1 = JSON.parse(tcWriteExisting.argsJson) as Record<string, unknown>;
+    assert.equal(meta1.path, "calc.ts");
+    assert.equal(meta1.action, "edit");
+    assert.equal(meta1.additions, 1);
+    assert.equal(meta1.deletions, 1);
+
+    // 3b. write brand new file
+    handleToolStart(rt, managed, {
+      toolCallId: "tc-write-new",
+      toolName: "write",
+      args: { path: "fresh.ts", content: "line1\nline2\nline3\n" },
+    });
+    handleToolEnd(rt, managed, {
+      toolCallId: "tc-write-new",
+      toolName: "write",
+      result: { content: [{ type: "text", text: "Successfully wrote fresh.ts" }] },
+    });
+    const meta2 = JSON.parse(managed.activeTurn!.toolCalls.get("tc-write-new")!.argsJson) as Record<string, unknown>;
+    assert.equal(meta2.action, "create");
+    assert.equal(meta2.additions, 3);
+    assert.equal(meta2.deletions, 0);
+
+    // 3c. edit with Pi 0.73 details.diff
+    handleToolStart(rt, managed, {
+      toolCallId: "tc-edit-073",
+      toolName: "edit",
+      args: { path: "calc.ts", edits: [{ oldText: "b = 20;", newText: "b = 21;" }] },
+    });
+    handleToolEnd(rt, managed, {
+      toolCallId: "tc-edit-073",
+      toolName: "edit",
+      result: {
+        content: [{ type: "text", text: "Successfully replaced text in calc.ts." }],
+        details: { diff: " 1 export const a = 1;\n-2 export const b = 20;\n+2 export const b = 21;\n", firstChangedLine: 2 },
+      },
+    });
+    const tcEdit = managed.activeTurn!.toolCalls.get("tc-edit-073")!;
+    const meta3 = JSON.parse(tcEdit.argsJson) as Record<string, unknown>;
+    assert.equal(meta3.action, "edit");
+    assert.equal(meta3.additions, 1);
+    assert.equal(meta3.deletions, 1);
+    assert.ok(Array.isArray(meta3.diffLines) && meta3.diffLines.length === 3);
+
+    // 3d. update_steps projects into todos identically to Agy Hub
+    handleToolStart(rt, managed, {
+      toolCallId: "tc-steps",
+      toolName: "update_steps",
+      args: { steps: [{ title: "Inspect Pi RPC", status: "done" }, { title: "Unify UI", status: "in_progress" }] },
+    });
+    handleToolEnd(rt, managed, {
+      toolCallId: "tc-steps",
+      toolName: "update_steps",
+      result: { content: [{ type: "text", text: "OK" }] },
+    });
+    assert.equal(lastTodos.length, 2);
+
+    // 3e. extension_ui_request supports structured form fields
+    let savedReq: Record<string, unknown> | null = null;
+    const uiRt = {
+      db: {
+        savePendingRequest: (r: Record<string, unknown>) => {
+          savedReq = r;
+        },
+        updateThread: () => {},
+      },
+      bus: { broadcastThread: () => {} },
+      schedulePendingRequestExpiry: () => {},
+      emitSnapshotAndSettled: () => {},
+    } as unknown as PiEventRuntime;
+    handleExtensionUiRequest(uiRt, managed, {
+      id: "req-form-1",
+      method: "form",
+      title: "确认发布策略",
+      fields: [{ id: "mode", kind: "single", label: "模式", options: ["快速", "完整"] }],
+    });
+    assert.ok(savedReq);
+    assert.equal((savedReq as { method?: string }).method, "form");
+    assert.equal(((savedReq as { fields?: unknown[] }).fields ?? []).length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Pi @juicesharp/rpiv-todo details.tasks snapshot & deleted tombstones project cleanly into todos and argsJson.steps", () => {
+  let storedTodos: TodoItem[] = [];
+  const broadcasted: unknown[] = [];
+
+  const rt = {
+    db: {
+      getTodos: () => storedTodos,
+      setTodos: (_tid: string, next: TodoItem[]) => {
+        storedTodos = next;
+      },
+    },
+    bus: {
+      broadcastAll: () => {},
+      broadcastThread: (_tid: string, ev: unknown) => {
+        broadcasted.push(ev);
+      },
+    },
+    flushStreamNow: () => {},
+    scheduleStreamFlush: () => {},
+    broadcastShellSnapshot: () => {},
+  } as unknown as PiEventRuntime;
+
+  const managed = {
+    threadId: "t-rpiv-todo",
+    channelId: "pi",
+    proc: {} as ManagedSession["proc"],
+    cwd: "/tmp",
+    contextWindow: 200_000,
+    activeTurn: null,
+    availableThinkingLevels: ["off"],
+    nativeCompacting: false,
+    heldPrompts: [],
+    lastActivityAt: 0,
+    streamFlushTimer: null,
+    lastStderr: null,
+  } as ManagedSession;
+
+  handleToolStart(rt, managed, {
+    toolCallId: "tc-todo-1",
+    toolName: "todo",
+    args: { action: "update", id: 2, status: "in_progress" },
+  });
+  handleToolEnd(rt, managed, {
+    toolCallId: "tc-todo-1",
+    toolName: "todo",
+    result: {
+      content: [{ type: "text", text: "Updated #2 (pending → in_progress)" }],
+      details: {
+        action: "update",
+        tasks: [
+          { id: 1, subject: "Audit schema", status: "completed", description: "", activeForm: "" },
+          { id: 2, subject: "Wire subagents", status: "in_progress", activeForm: "Wiring subagents" },
+          { id: 3, subject: "Obsolete step", status: "deleted" },
+        ],
+        nextId: 4,
+      },
+    },
+  });
+
+  assert.equal(storedTodos.length, 2);
+  assert.equal(storedTodos[0]?.status, "completed");
+  assert.equal(storedTodos[1]?.status, "in_progress");
+  assert.equal(storedTodos[1]?.activeForm, "Wiring subagents");
+  assert.equal(broadcasted.length, 1);
+
+  const tcRecord = managed.activeTurn!.toolCalls.get("tc-todo-1")!;
+  const enrichedArgs = JSON.parse(tcRecord.argsJson) as { steps?: Array<{ title: string; status: string }> };
+  assert.equal(enrichedArgs.steps?.length, 2);
+  assert.equal(enrichedArgs.steps?.[0]?.status, "done");
+  assert.equal(enrichedArgs.steps?.[1]?.status, "in_progress");
+
+  const fromList = applyTodoToolCall(
+    [],
+    { action: "list" },
+    "[completed] #1 Prepare tests\n[in_progress] #2 Run QA (Running QA) ⛓ #1\n[deleted] #3 Removed",
+  );
+  assert.equal(fromList.length, 2);
+  assert.equal(fromList[1]?.subject, "Run QA");
+  assert.equal(fromList[1]?.activeForm, "Running QA");
+});
+
+test("Pi @tintinweb/pi-subagents lifecycle tracks live/background agents, tags toolCalls, and parses .output JSONL transcripts", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-pi-sub-"));
+  const outputPath = path.join(tmpDir, "ag_abc123.output");
+  fs.writeFileSync(
+    outputPath,
+    [
+      JSON.stringify({
+        isSidechain: true,
+        agentId: "ag_abc123",
+        type: "user",
+        message: { role: "user", content: "Inspect daemon routes" },
+        timestamp: "2026-12-31T10:00:00.000Z",
+      }),
+      JSON.stringify({
+        isSidechain: true,
+        agentId: "ag_abc123",
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          usage: { input: 1200, output: 180, cacheRead: 400 },
+          content: [
+            { type: "thinking", thinking: "Checking routes.ts" },
+            { type: "toolCall", id: "sub-tc-1", name: "read", arguments: { path: "daemon/src/routes.ts" } },
+          ],
+        },
+        timestamp: "2026-12-31T10:00:02.000Z",
+      }),
+      JSON.stringify({
+        isSidechain: true,
+        agentId: "ag_abc123",
+        type: "toolResult",
+        message: {
+          role: "toolResult",
+          toolCallId: "sub-tc-1",
+          isError: false,
+          content: [{ type: "text", text: "app.get('/api/threads/:id/subagents')" }],
+        },
+        timestamp: "2026-12-31T10:00:03.000Z",
+      }),
+      JSON.stringify({
+        isSidechain: true,
+        agentId: "ag_abc123",
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Found subagent endpoints in routes.ts." }],
+        },
+        timestamp: "2026-12-31T10:00:05.000Z",
+      }),
+    ].join("\n"),
+    "utf8",
+  );
+
+  try {
+    const tracked = new Map<string, PiSubagentTrackedRecord>();
+    const rt = {
+      db: { getTodos: () => [], setTodos: () => {} },
+      bus: { broadcastAll: () => {}, broadcastThread: () => {} },
+      flushStreamNow: () => {},
+      scheduleStreamFlush: () => {},
+      broadcastShellSnapshot: () => {},
+      recordPiSubagent: (_m: ManagedSession, ev: ExtractedPiSubagentEvent, tcId: string) => {
+        upsertTrackedPiSubagent(tracked, ev, tcId);
+      },
+    } as unknown as PiEventRuntime;
+
+    const managed = {
+      threadId: "t-pi-sub",
+      channelId: "pi",
+      proc: {} as ManagedSession["proc"],
+      cwd: tmpDir,
+      piSessionId: "sess-1234",
+      contextWindow: 200_000,
+      activeTurn: null,
+      availableThinkingLevels: ["off"],
+      nativeCompacting: false,
+      heldPrompts: [],
+      lastActivityAt: 0,
+      streamFlushTimer: null,
+      lastStderr: null,
+    } as ManagedSession;
+
+    handleToolStart(rt, managed, {
+      toolCallId: "tc-agent-1",
+      toolName: "Agent",
+      args: {
+        description: "Audit daemon subagent routes",
+        subagent_type: "Explore",
+        prompt: "Inspect daemon routes",
+        run_in_background: true,
+      },
+    });
+    handleToolEnd(rt, managed, {
+      toolCallId: "tc-agent-1",
+      toolName: "Agent",
+      result: {
+        content: [{ type: "text", text: "Running in background (ID: ag_abc123)" }],
+        details: {
+          agentId: "ag_abc123",
+          displayName: "Explore",
+          description: "Audit daemon subagent routes",
+          subagentType: "Explore",
+          status: "background",
+          toolUses: 0,
+          durationMs: 120,
+          outputFile: outputPath,
+        },
+      },
+    });
+
+    const tc = managed.activeTurn!.toolCalls.get("tc-agent-1")!;
+    assert.equal(tc.taskKind, "subagent");
+    assert.equal(tc.taskId, "ag_abc123");
+    assert.deepEqual(tc.subagentIds, ["ag_abc123"]);
+    assert.equal(tracked.get("ag_abc123")?.status, "running");
+
+    handleMessageEnd(rt, managed, {
+      message: {
+        role: "custom",
+        customType: "subagent-notification",
+        details: {
+          id: "ag_abc123",
+          description: "Audit daemon subagent routes",
+          status: "completed",
+          toolUses: 1,
+          turnCount: 2,
+          durationMs: 5000,
+          outputFile: outputPath,
+          resultPreview: "Found subagent endpoints in routes.ts.",
+        },
+      },
+    });
+
+    assert.equal(tracked.get("ag_abc123")?.status, "completed");
+
+    const summaries = buildPiSubagentSummaries("t-pi-sub", tracked);
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0]?.childId, "ag_abc123");
+    assert.equal(summaries[0]?.status, "completed");
+    assert.equal(summaries[0]?.agentName, "Explore");
+
+    const transcript = buildPiSubagentTranscript({
+      threadId: "t-pi-sub",
+      childId: "ag_abc123",
+      records: tracked,
+    });
+    assert.equal(transcript.status, "completed");
+    assert.equal(transcript.telemetry?.model, "claude-sonnet-4-6");
+    assert.equal(transcript.telemetry?.inputTokens, 1200);
+    assert.equal(transcript.telemetry?.outputTokens, 180);
+    assert.equal(transcript.steps.map((s) => s.kind).join(","), "user,thinking,tool,agent");
+
+    const historical = collectPiSubagentsFromMessages({
+      messages: [
+        {
+          id: "m1",
+          threadId: "t-pi-sub",
+          role: "assistant",
+          text: "Done",
+          thinking: null,
+          toolCalls: [tc],
+          attachments: [],
+          usage: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    assert.equal(historical.size, 1);
+    assert.ok(historical.has("ag_abc123"));
+
+    const hashlineEdit = buildPiCodeActionEnrichment({
+      toolName: "replace",
+      args: { path: "src/app.ts" },
+      resultDiffText: "-10 const old = 1;\n+10 const next = 2;\n",
+    });
+    assert.ok(hashlineEdit);
+    assert.equal(hashlineEdit.action, "edit");
+    assert.equal(hashlineEdit.additions, 1);
+    assert.equal(hashlineEdit.deletions, 1);
+
+    const parsedPartial = parsePiSubagentOutputJsonl(`${fs.readFileSync(outputPath, "utf8")}\n{"broken": `);
+    assert.equal(parsedPartial.steps.length, 4);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

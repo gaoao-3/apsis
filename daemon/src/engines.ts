@@ -924,15 +924,20 @@ export class EngineRouter {
     return this.agyHub.importHubSession(cascadeId, hints);
   }
 
-  /** 列出 agy 会话下全部子代理的实时状态（含嵌套与 swarm/workflow）。 */
+  /** 列出当前会话下全部子代理的实时状态（支持 agy-hub / agy ACP / Pi `@tintinweb/pi-subagents`）。 */
   listAgySubagents(threadId: string) {
+    const engine = this.engineFor(threadId);
+    if (engine === "pi") return this.pi.listSubagents(threadId);
     if (this.isHubThread(threadId) && this.agyHub) return this.agyHub.listHubSubagents(threadId);
     if (this.isHubThread(threadId)) return { threadId, parentId: null, subagents: [] };
+    if (engine !== "agy") return { threadId, parentId: null, subagents: [] };
     return this.agy.listSubagents(threadId);
   }
 
-  /** 读取 agy 子代理的原生完整对话（纯只读；full=true 时优先读 transcript_full.jsonl）。 */
+  /** 读取子代理的原生完整对话（支持 agy-hub / agy ACP / Pi；full=true 时加载完整文本）。 */
   async readAgySubagentTranscript(threadId: string, childId: string, full = false) {
+    const engine = this.engineFor(threadId);
+    if (engine === "pi") return this.pi.readSubagentTranscript(threadId, childId, full);
     if (this.isHubThread(threadId) && this.agyHub) {
       return this.agyHub.readHubSubagentTranscript(threadId, childId, full);
     }

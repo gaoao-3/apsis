@@ -19,6 +19,8 @@ export interface ActiveTurnState {
   lastRequestSpeedTps: number | null;
   toolCalls: Map<string, ToolCallRecord>;
   toolArgsRaw: Map<string, Record<string, unknown>>;
+  /** 写/删文件工具执行前的原始内容快照，用于结束时计算精确 +/- 与内联 diff。 */
+  preWriteSnapshots?: Map<string, { readonly existed: boolean; readonly content: string | null }>;
   lastUsage: {
     input: number;
     cacheRead: number;
@@ -43,6 +45,8 @@ export interface ManagedSession {
   channelId: string;
   readonly proc: PiRpcProcess;
   cwd: string;
+  /** Pi 进程上报的原生 sessionId（用于定位 `@tintinweb/pi-subagents` 的 `.output` 流式日志）。 */
+  piSessionId?: string | null;
   /** pi 汇报的真实上下文窗口（get_state.model.contextWindow），0 表示未知。 */
   contextWindow: number;
   activeTurn: ActiveTurnState | null;
@@ -83,6 +87,7 @@ export function createActiveTurn(): ActiveTurnState {
     lastRequestSpeedTps: null,
     toolCalls: new Map(),
     toolArgsRaw: new Map(),
+    preWriteSnapshots: new Map(),
     lastUsage: null,
   };
 }

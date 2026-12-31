@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import { prepareCommandForSpawn } from "../platform.ts";
 import { terminateProcessTree } from "../processTree.ts";
 
@@ -145,7 +146,14 @@ export class PiRpcProcess extends EventEmitter {
     if (opts.ephemeral) {
       args.push("--no-session");
     } else {
-      if (opts.sessionDir) args.push("--session-dir", opts.sessionDir);
+      if (opts.sessionDir) {
+        try {
+          fs.mkdirSync(opts.sessionDir, { recursive: true });
+        } catch {
+          // ignore mkdir errors; pi will report if unwritable
+        }
+        args.push("--session-dir", opts.sessionDir);
+      }
       if (opts.sessionFile) args.push("--session", opts.sessionFile);
       else if (opts.sessionId) args.push("--session-id", opts.sessionId);
     }

@@ -1,6 +1,7 @@
 import type { KeyCodeDatabase } from "../db.ts";
 import type { ModelDescriptor, ThreadMessage } from "../types.ts";
 import type { ManagedSession } from "./sessionState.ts";
+import type { ExtractedPiSubagentEvent } from "./subagentTracker.ts";
 
 export interface DaemonEventBus {
   broadcastAll(event: { readonly type: string; readonly payload: unknown }): void;
@@ -34,6 +35,8 @@ export interface PiEventRuntime {
     body: string | null,
     meta?: { readonly requestId?: string; readonly requestMethod?: string },
   ): void;
+  /** 记录或更新 Pi 子代理实时状态（供 `/api/threads/:id/subagents` 与详情页读取）。 */
+  recordPiSubagent?(managed: ManagedSession, event: ExtractedPiSubagentEvent, toolCallId: string): void;
 }
 
 export type PiEventHandler = (

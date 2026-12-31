@@ -1,10 +1,50 @@
-import type { PendingUiRequest, ThreadMessage } from "../../types.ts";
+import type { PendingUiFormField, PendingUiRequest, ThreadMessage } from "../../types.ts";
 import type { PiEventRuntime } from "../runtime.ts";
 import type { ManagedSession } from "../sessionState.ts";
 import { clearAgentEndFallbackTimer, scheduleAgentEndSettleFallback } from "./agentLifecycle.ts";
 
-const UI_METHODS = new Set(["select", "confirm", "input", "editor"]);
+const UI_METHODS = new Set(["select", "confirm", "input", "editor", "form"]);
 const MAX_NOTIFY_CHARS = 2_000;
+
+function normalizePiFormFields(raw: unknown): PendingUiFormField[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PendingUiFormField[] = [];
+  raw.forEach((item, idx) => {
+    if (typeof item !== "object" || item === null) return;
+    const rec = item as Record<string, unknown>;
+    const label = typeof rec.label === "string" ? rec.label.trim() : "";
+    if (!label) return;
+    const rawKind = typeof rec.kind === "string" ? rec.kind.trim().toLowerCase() : "text";
+    const kind: PendingUiFormField["kind"] =
+      rawKind === "single" || rawKind === "multi" || rawKind === "boolean" ? rawKind : "text";
+    const options: Array<{ readonly value: string; readonly label: string }> = [];
+    if (Array.isArray(rec.options)) {
+      for (const opt of rec.options) {
+        if (typeof opt === "string" && opt.trim()) {
+          options.push({ value: opt.trim(), label: opt.trim() });
+        } else if (typeof opt === "object" && opt !== null) {
+          const o = opt as Record<string, unknown>;
+          const optLabel =
+            (typeof o.label === "string" && o.label.trim()) ||
+            (typeof o.value === "string" && o.value.trim()) ||
+            "";
+          const optVal =
+            (typeof o.value === "string" && o.value.trim()) || optLabel;
+          if (optLabel) options.push({ value: optVal, label: optLabel });
+        }
+      }
+    }
+    out.push({
+      id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `field_${idx}`,
+      kind,
+      label,
+      description: typeof rec.description === "string" ? rec.description : null,
+      required: rec.required !== false,
+      options,
+    });
+  });
+  return out.length > 0 ? out : undefined;
+}
 
 /**
  * 归一化 Pi `select` 交互请求的候选项：兼容字符串数组与 `{ label, value }` 对象数组，
@@ -91,9 +131,16 @@ export function handleExtensionUiRequest(
   if (timeoutMs === 0) return;
 
   const defaultTitle =
-    method === "confirm" ? "需要你的确认" : method === "select" ? "请选择一项" : "请输入内容";
+    method === "confirm"
+      ? "需要你的确认"
+      : method === "select"
+        ? "请选择一项"
+        : method === "form"
+          ? "请回答以下问题"
+          : "请输入内容";
   const title =
     typeof ev.title === "string" && ev.title.trim() ? ev.title.trim() : defaultTitle;
+  const fields = method === "form" ? normalizePiFormFields(ev.fields) : undefined;
 
   const req: PendingUiRequest = {
     id: requestId,
@@ -104,6 +151,7 @@ export function handleExtensionUiRequest(
     options: normalizePiUiOptions(ev.options),
     placeholder: typeof ev.placeholder === "string" ? ev.placeholder : null,
     prefill: typeof ev.prefill === "string" ? ev.prefill : null,
+    ...(fields ? { fields } : {}),
     createdAt: new Date().toISOString(),
   };
 

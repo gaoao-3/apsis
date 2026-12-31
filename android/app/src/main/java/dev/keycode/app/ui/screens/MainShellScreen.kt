@@ -1526,7 +1526,8 @@ private fun GeminiFloatingDrawerContent(
     val isSoftDrawerSurface = !isBentoDrawer && (
         showDrawerWallpaper ||
             activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
-            activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+            activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT ||
+            activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS
         )
     val drawerCardCorner = (drawerTokens?.drawerCardCornerDp ?: 12).dp
     val drawerRowCorner = if (useCardedDrawerThreads) drawerCardCorner else 10.dp
@@ -3077,7 +3078,8 @@ private fun DrawerBottomToolsDock(
                 if (useGridDrawerDock) {
                     val gridShape = RoundedCornerShape(14.dp)
                     val isSoftGrid = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
-                        activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+                        activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT ||
+                        activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS
                     if (isSoftGrid) {
                         Modifier
                             .clip(gridShape)
@@ -3152,7 +3154,8 @@ private fun DrawerBottomToolsDock(
 
         if (useGridDrawerDock) {
             val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
-                activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT
+                activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.TONAL_FLAT ||
+                activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS
             val dockGlyphTint = if (isSoftDock) palette.secondaryText else palette.accent
             val dockGlyphSize = 14.5.dp
             Column(
@@ -4377,6 +4380,15 @@ private fun GeminiWelcomeCanvas(
         val zeroHomeImeInsets = remember { WindowInsets(0, 0, 0, 0) }
         val activeHomeImeInsets = if (isActiveInShell) WindowInsets.ime else zeroHomeImeInsets
 
+        val captureHomeWallpaperBackdrop = !useSharedShellBackdrop &&
+            showHomeWallpaperLayer &&
+            liveWelcomeBackdropReady &&
+            homeDsl != null
+        val homeWallpaperBackdrop = rememberLayerBackdrop {
+            drawRect(palette.canvas)
+            drawContent()
+        }
+
         // 底层背景与首页滚动内容统一纳入 welcomeBackdrop，供顶栏与底栏输入框实时折射壁纸与卡片
         Box(
             modifier = Modifier
@@ -4397,6 +4409,11 @@ private fun GeminiWelcomeCanvas(
                         else -> Modifier
                     },
                 ),
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (captureHomeWallpaperBackdrop) Modifier.layerBackdrop(homeWallpaperBackdrop) else Modifier),
         ) {
         if (!useSharedShellBackdrop && showHomeWallpaperLayer) {
             dev.keycode.app.ui.components.ThemePackWallpaperLayer(
@@ -4435,7 +4452,11 @@ private fun GeminiWelcomeCanvas(
                     ),
             )
         }
+        }
 
+        CompositionLocalProvider(
+            LocalLiquidBackdrop provides if (captureHomeWallpaperBackdrop) homeWallpaperBackdrop else LocalLiquidBackdrop.current,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -4548,6 +4569,7 @@ private fun GeminiWelcomeCanvas(
                     },
                 )
             }
+        }
         }
         }
 

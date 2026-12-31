@@ -31,16 +31,16 @@ val DSL_ALLOWED_QUICK_ACTIONS: Set<String> = setOf(
     "external_sessions",
 )
 
-enum class DslSurfaceKind(val key: String) {
-    LIQUID_GLASS("LIQUID_GLASS"),
-    HARD_BEZEL("HARD_BEZEL"),
-    DOUBLE_BEZEL("DOUBLE_BEZEL"),
-    SOLID_CARD("SOLID_CARD"),
-    SOFT_TINT("SOFT_TINT"),
-    TONAL_FLAT("TONAL_FLAT"),
-    BARE("BARE"),
-    FRAMELESS_RAIL("FRAMELESS_RAIL"),
-    FROSTED("FROSTED"),
+enum class DslSurfaceKind(val key: String, val label: String) {
+    LIQUID_GLASS("LIQUID_GLASS", "光场玻璃"),
+    HARD_BEZEL("HARD_BEZEL", "硬朗描边"),
+    DOUBLE_BEZEL("DOUBLE_BEZEL", "双层亚克力"),
+    SOLID_CARD("SOLID_CARD", "实底卡片"),
+    SOFT_TINT("SOFT_TINT", "柔雾轻底"),
+    TONAL_FLAT("TONAL_FLAT", "素面平铺"),
+    BARE("BARE", "极简无框"),
+    FRAMELESS_RAIL("FRAMELESS_RAIL", "无框书脊"),
+    FROSTED("FROSTED", "磨砂半透"),
     ;
 
     companion object {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 4,
-  "name": "和纸苔庭 · 书斋卷轴",
+  "name": "和纸苔庭 · 光场书斋 v4.1",
   "railDp": 14,
   "gapDp": 9,
   "backdrop": {
@@ -12,7 +12,7 @@
   "topBar": {
     "heightDp": 38,
     "cornerDp": 18,
-    "surface": "SOFT_TINT",
+    "surface": "LUMINOUS_GLASS",
     "bezelTone": "BORDER",
     "accentRightIcon": true,
     "bareTitle": false,
@@ -27,7 +27,7 @@
       "type": "quick_dock",
       "heightDp": 42,
       "cornerDp": 14,
-      "surface": "SOFT_TINT",
+      "surface": "LUMINOUS_GLASS",
       "accentIcons": true,
       "actions": [
         "new_chat",
@@ -95,14 +95,13 @@
       "footerStyle": "ICON_ROW"
     },
     "composer": {
-      "surface": "SOFT_TINT",
+      "surface": "LUMINOUS_GLASS",
       "bezelTone": "BORDER",
       "cornerDp": 22,
       "headerStyle": "COMPACT_TELEMETRY",
       "keyCornerDp": 12,
       "keyHeightDp": 30,
-      "sendStyle": "CIRCLE_ORB",
-      "showPeekSticker": false
+      "sendStyle": "CIRCLE_ORB"
     }
   }
 }

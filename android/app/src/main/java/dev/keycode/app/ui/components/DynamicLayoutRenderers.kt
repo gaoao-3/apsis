@@ -131,6 +131,7 @@ fun Modifier.dslSurface(
     dark: Boolean,
     borderWidthDp: Dp = 1.5.dp,
     focused: Boolean = false,
+    isComposer: Boolean = false,
 ): Modifier {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(cornerDp)
@@ -170,8 +171,8 @@ fun Modifier.dslSurface(
             .background(bgColor.copy(alpha = if (dark) 0.88f else 0.90f))
             .border(0.9.dp, borderColor.copy(alpha = 0.72f), shape)
 
-        DslSurfaceKind.LIQUID_GLASS -> if (focused) {
-            liquidGlassComposer(shape = shape, focused = true, dark = dark, baseColor = bgColor)
+        DslSurfaceKind.LIQUID_GLASS -> if (isComposer) {
+            liquidGlassComposer(shape = shape, focused = focused, dark = dark, baseColor = bgColor)
         } else {
             liquidGlassPill(shape = shape, dark = dark, baseColor = bgColor)
         }
@@ -707,6 +708,8 @@ private fun DslHomeRecentThreads(
 
                 DslRecentStyle.SOFT_PILL_CARDS -> {
                     val pillShape = RoundedCornerShape(node.cornerDp.dp)
+                    val isLuminousHome = activePack.layoutDsl?.topBar?.surface == DslSurfaceKind.LIQUID_GLASS ||
+                        activePack.layoutDsl?.chat?.composer?.surface == DslSurfaceKind.LIQUID_GLASS
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         items.forEachIndexed { idx, item ->
                             val tintBg = if (idx % 2 == 0) palette.card else palette.cardAlt
@@ -714,9 +717,23 @@ private fun DslHomeRecentThreads(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .springPress(0.98f)
-                                    .clip(pillShape)
-                                    .background(tintBg.copy(alpha = if (dark) 0.88f else 0.94f))
-                                    .border(0.6.dp, palette.hairline, pillShape)
+                                    .then(
+                                        if (isLuminousHome) {
+                                            Modifier.liquidGlass(
+                                                shape = pillShape,
+                                                baseColor = tintBg,
+                                                dark = dark,
+                                                shadowElevation = 1.5.dp,
+                                                surfaceAlpha = if (dark) 0.76f else 0.86f,
+                                                blurRadius = 18.dp,
+                                            )
+                                        } else {
+                                            Modifier
+                                                .clip(pillShape)
+                                                .background(tintBg.copy(alpha = if (dark) 0.88f else 0.94f))
+                                                .border(0.6.dp, palette.hairline, pillShape)
+                                        },
+                                    )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         actions.onOpenThread(item.id)
@@ -772,12 +789,28 @@ private fun DslHomeRecentThreads(
 
                 DslRecentStyle.SINGLE_CARD -> {
                     val cardShape = RoundedCornerShape(node.cornerDp.dp)
+                    val isLuminousHome = activePack.layoutDsl?.topBar?.surface == DslSurfaceKind.LIQUID_GLASS ||
+                        activePack.layoutDsl?.chat?.composer?.surface == DslSurfaceKind.LIQUID_GLASS
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(cardShape)
-                            .background(palette.card.copy(alpha = if (dark) 0.90f else 0.94f))
-                            .border(0.75.dp, palette.hairline, cardShape),
+                            .then(
+                                if (isLuminousHome) {
+                                    Modifier.liquidGlass(
+                                        shape = cardShape,
+                                        baseColor = palette.card,
+                                        dark = dark,
+                                        shadowElevation = 2.dp,
+                                        surfaceAlpha = if (dark) 0.78f else 0.88f,
+                                        blurRadius = 20.dp,
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(cardShape)
+                                        .background(palette.card.copy(alpha = if (dark) 0.90f else 0.94f))
+                                        .border(0.75.dp, palette.hairline, cardShape)
+                                },
+                            ),
                     ) {
                         items.forEachIndexed { idx, item ->
                             if (idx > 0) EditorialHairline(startIndent = 14.dp, endIndent = 14.dp)
@@ -951,6 +984,7 @@ private fun DslHomePromptChips(
             node.prompts.forEach { prompt ->
                 val shape = RoundedCornerShape(node.cornerDp.dp)
                 val chipSurface = when (activePack.layoutDsl?.topBar?.surface) {
+                    DslSurfaceKind.LIQUID_GLASS -> DslSurfaceKind.LIQUID_GLASS
                     DslSurfaceKind.SOFT_TINT -> DslSurfaceKind.SOFT_TINT
                     DslSurfaceKind.TONAL_FLAT, DslSurfaceKind.BARE -> DslSurfaceKind.TONAL_FLAT
                     else -> DslSurfaceKind.SOLID_CARD

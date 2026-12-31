@@ -2327,15 +2327,16 @@ internal fun WelcomeHeroComposerDock(
                         homeDslComp != null -> Modifier.dslSurface(
                             kind = homeDslComp.surface,
                             cornerDp = heroComposerCornerDp,
-                            bgColor = if (homeDslComp.surface == DslSurfaceKind.SOFT_TINT) {
-                                if (dark) palette.card.copy(alpha = 0.88f) else palette.card.copy(alpha = 0.92f)
-                            } else {
-                                palette.card
+                            bgColor = when (homeDslComp.surface) {
+                                DslSurfaceKind.SOFT_TINT -> if (dark) palette.card.copy(alpha = 0.88f) else palette.card.copy(alpha = 0.92f)
+                                DslSurfaceKind.LIQUID_GLASS -> palette.composer
+                                else -> palette.card
                             },
                             borderColor = resolveDslToneColor(homeDslComp.bezelTone, palette, activeHomePack, dark),
                             innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                             dark = dark,
                             focused = heroFocused || heroVoiceState.isActive,
+                            isComposer = true,
                         )
                         isBentoHome -> Modifier.bentoDoubleBezelSurface(
                             cornerDp = heroComposerCornerDp,
@@ -2408,7 +2409,9 @@ internal fun WelcomeHeroComposerDock(
                     .fillMaxWidth()
                     .clip(heroComposerShape),
             ) {
-                val isSoftHomeComposer = homeDslComp?.surface == DslSurfaceKind.SOFT_TINT
+                val isSoftHomeComposer = homeDslComp?.surface == DslSurfaceKind.SOFT_TINT ||
+                    (homeDslComp?.surface == DslSurfaceKind.LIQUID_GLASS &&
+                        homeDslComp.headerStyle != DslComposerHeaderStyle.Y2K_WINDOW_BAR)
                 val showHeroWindowBar = when {
                     isSoftHomeComposer -> false
                     homeDslComp != null -> homeDslComp.headerStyle == DslComposerHeaderStyle.Y2K_WINDOW_BAR ||

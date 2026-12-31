@@ -1,11 +1,11 @@
 ---
 name: apsis-theme-maker
-description: Design, build, validate, and publish Apsis schema v3 theme packs (.apsis-theme.zip & polyglot PNG cards) directly into the host Theme Workshop (~/.keycode/themes/) for one-tap installation on Android. Use whenever the user asks to create, redesign, upgrade, or customize an Apsis theme pack, bubble crest, icon set, or color palette.
+description: Design, build, validate, and publish Apsis Schema v4 (v3-compatible) theme packs (.apsis-theme.zip & polyglot PNG cards) directly into the host Theme Workshop (~/.keycode/themes/) for one-tap installation on Android. Use whenever the user asks to create, redesign, upgrade, or customize an Apsis theme pack, bubble crest, icon set, or color palette.
 ---
 
 # Apsis Theme Maker
 
-Create museum-grade **Apsis Schema v3** theme packs (`.apsis-theme.zip`) and publish them straight to `~/.keycode/themes/` so the user can open **设置 → 主题工坊 → 工坊广场** on their phone and install them with a single tap.
+Create museum-grade **Apsis Schema v4** theme packs (`.apsis-theme.zip`) with ColorOS 17 **Luminous Glass (`LUMINOUS_GLASS`)** surfaces and publish them straight to `~/.keycode/themes/` so the user can open **设置 → 主题工坊 → 工坊广场** on their phone and install them with a single tap.
 
 ## Core Design Principles
 
@@ -29,22 +29,22 @@ Pick the best `layoutArchetype` (strictly bound to the theme pack — users no l
 | `ATELIER_RAIL` | Crisp studio topbar + foldable right thumb rail | `ATELIER_BLUEPRINT` | `topSafeDp: 96`, `cardAlpha: 0.92`, `scrimAlpha: 0.12` |
 | `ZEN_SCROLL` | Editorial frameless manuscript stream | `ZEN_MANUSCRIPT` | `topSafeDp: 88`, `cardAlpha: 0.94`, `scrimAlpha: 0.16` |
 | `BENTO_STUDIO` | 14dp unified-rail Bento hero isolation + micro-dot pure reading canvas | `Y2K_ACRYLIC` | `topSafeDp: 0`, `cardAlpha: 1.0`, `scrimAlpha: 0.08` |
-| `BENTO_STUDIO` | 14dp unified-rail Bento hero isolation + micro-dot pure reading canvas | `Y2K_ACRYLIC` | `topSafeDp: 0`, `cardAlpha: 1.0`, `scrimAlpha: 0.08` |
 
-### 2. Author `manifest.json` (Schema v3)
+### 2. Author `manifest.json` (Schema v4)
 
-Always target `schemaVersion: 3` and provide complete **11-token** `palette` (and `darkPalette` for dual Day/Night packs):
+Always target `schemaVersion: 4` (with optional `layout.json`) and provide complete **11-token** `palette` (and `darkPalette` for dual Day/Night packs):
 
 ```json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "id": "my-theme-dual",
+  "version": "1.0.0",
   "name": "中文主题名 · 昼夜双生",
   "englishName": "MY THEME · DUAL",
   "author": "Apsis Workshop",
   "suggestedMode": "SYSTEM",
   "layoutArchetype": "FOLIO_STAGE",
-  "materialStyle": "LIQUID_GLASS",
+  "materialStyle": "LUMINOUS_GLASS",
   "palette": {
     "canvas": "#F7F3EC",
     "card": "#FCFBF8",
@@ -81,10 +81,9 @@ Always target `schemaVersion: 3` and provide complete **11-token** `palette` (an
     "style": "DEFAULT",
     "hintText": "落笔提问，或输入 / 唤醒技能…",
     "darkHintText": "夜色已深，输入指令继续构建…",
-    "cornerDp": 28,
+    "cornerDp": 22,
     "borderTint": "#368262",
-    "bgAlpha": 0.40,
-    "peekHeightDp": 60
+    "bgAlpha": 0.40
   },
   "bubble": {
     "style": "WASHI_FOLIO",
@@ -114,7 +113,6 @@ Always target `schemaVersion: 3` and provide complete **11-token** `palette` (an
     "topbarBg": "topbar_bg.webp",
     "bubbleCrest": "bubble_crest.svg",
     "composerBg": "composer_bg.webp",
-    "composerPeek": "composer_peek.png",
     "aiAvatar": "ai_avatar.webp"
   },
   "darkAssets": {
@@ -140,32 +138,17 @@ Always target `schemaVersion: 3` and provide complete **11-token** `palette` (an
     "search": "icons/search.svg",
     "terminal": "icons/terminal.svg",
     "settings": "icons/settings.svg"
-  },
-  "environment": {
-    "atmosphere": "GOLD_DUST",
-    "darkAtmosphere": "FIREFLIES",
-    "tint": "#D4B475",
-    "darkTint": "#68DFC0",
-    "parallaxDp": 12,
-    "companionQuotes": ["轻戳彩蛋台词 1", "轻戳彩蛋台词 2"],
-    "darkCompanionQuotes": ["夜间台词 1", "夜间台词 2"],
-    "comboQuote": "5 连戳隐藏彩蛋！",
-    "darkComboQuote": "夜间 5 连戳隐藏彩蛋！",
-    "easterEggs": [
-      { "keywords": ["喝茶", "休息"], "effect": "BURST", "quote": "小憩片刻再出发 🍵" }
-    ]
   }
 }
 ```
 
 #### Allowed Enum Values
 - `suggestedMode`: `"SYSTEM"` (dual-mode), `"LIGHT"`, `"DARK"`
-- `materialStyle`: `"LIQUID_GLASS"` (default, Android 13+ Kyant0 real-time optical refraction), `"Y2K_ACRYLIC"` (dual-layer hard acrylic bezel, zero wallpaper distortion), `"FROSTED_BLUR"` (calm frosted glass), `"TRANSLUCENT"` (lightweight zero-blur)
-- `composer.style`: `"DEFAULT"` (fluid liquid-glass capsule), `"Y2K_WINDOW"` (Y2K Candy Window title bar with `— □ ✦` controls, squircle keycaps, and `QUICK_ADD` 2×4 icon grid)
+- `materialStyle`: `"LUMINOUS_GLASS"` (default, ColorOS 17 frosted light-field glass — zero lens distortion, resting vibrancy, overhead diffuse light wash, 0.75dp top-bright rim, one-shot accent focus light sweep), `"Y2K_ACRYLIC"` (dual-layer hard acrylic bezel), `"FROSTED_BLUR"` (calm frosted glass), `"TRANSLUCENT"` (lightweight zero-blur). Legacy `"LIQUID_GLASS"` is silently aliased to `"LUMINOUS_GLASS"`.
+- `composer.style`: `"DEFAULT"` (ColorOS 17 luminous-glass T3 minimal capsule), `"Y2K_WINDOW"` (Y2K Candy Window title bar with `— □ ✦` controls, squircle keycaps, and `QUICK_ADD` 2×4 icon grid)
 - `typography.uiFontPreset`: `"apsis_mono_hybrid"`, `"apsis_dot_hybrid"`, `"apsis_mono_full"`, `"apsis_dot_full"`, `"serif"`, `"sans"`, `"mono"`, `"system"`, `"custom"` (pair with `assets.uiFont`)
 - `typography.codeFontPreset`: `"apsis_mono"`, `"apsis_dot"`, `"mono"`, `"custom"` (pair with `assets.codeFont`)
-- `environment.atmosphere` / `darkAtmosphere`: `"NONE"`, `"SAKURA"`, `"GOLD_DUST"`, `"RAIN"`, `"FIREFLIES"`, `"STARFIELD"`, `"SPIRIT_ORBS"`
-- `environment.easterEggs[].effect`: `"BURST"`, `"CELEBRATE"`, `"METEOR"`, `"POKE"`
+- *Deprecated (ignored at runtime)*: `environment` (atmosphere particles, 2.5D gyro parallax, companion quotes, easter eggs) and `assets.composerPeek` / `composer.peekHeightDp` / `chat.composer.showPeekSticker` — omit them in new packs.
 
 ### 3. Craft Bespoke SVG Assets
 
@@ -207,10 +190,10 @@ To ship a **custom layout skeleton** inside the theme pack without updating the 
 
 - Pure JSON only (<= 256 KB, `home` tree depth <= 4, <= 24 nodes; falls back to `manifest.layoutArchetype` if absent/invalid).
 - Shared primitives:
-  - `backdrop` / `darkBackdrop`: `{ "kind": "SOLID_CANVAS" | "MICRO_DOT" | "BLUEPRINT_GRID" | "FEATHERED_TOP" | "FULL_WALLPAPER", "pitchDp": 14, "dotAlpha": 0.14 }`
-  - `surface`: `"HARD_BEZEL"` | `"DOUBLE_BEZEL"` | `"SOLID_CARD"` | `"LIQUID_GLASS"` | `"FROSTED"` | `"FRAMELESS_RAIL"`
+  - `backdrop` / `darkBackdrop`: `{ "kind": "CLEAN_WALLPAPER" | "SOLID_CANVAS" | "MICRO_DOT" | "BLUEPRINT_GRID" | "FEATHERED_TOP" | "FULL_WALLPAPER", "pitchDp": 14, "dotAlpha": 0.14 }`
+  - `surface`: `"LUMINOUS_GLASS"` (preferred ColorOS 17 light-field glass) | `"SOFT_TINT"` | `"TONAL_FLAT"` | `"BARE"` | `"HARD_BEZEL"` | `"DOUBLE_BEZEL"` | `"SOLID_CARD"` | `"FROSTED"` | `"FRAMELESS_RAIL"`
   - `bezelTone`: `"BORDER"` | `"WHITE_DARK"` | `"ACCENT"` | `"ACCENT2"`
-- `topBar`: `{ "heightDp": 38, "cornerDp": 10, "surface": "HARD_BEZEL", "bezelTone": "WHITE_DARK", "accentRightIcon": true }`
-- `home` nodes: `row`, `column`, `hero_card` (`PORTRAIT` / `CANOPY` / `CINEMA`), `kpi_card`, `host_card`, `telemetry_strip`, `quick_dock` (whitelist: `new_chat`, `scheduled`, `capabilities`, `appearance`, `usage`, `browser`, `external_sessions`), `recent_threads` (`SPLIT_RAIL_CARDS` / `SINGLE_CARD` / `INDEX_LIST`), `prompt_chips`, `spacer`.
+- `topBar`: `{ "heightDp": 38, "cornerDp": 18, "surface": "LUMINOUS_GLASS", "bezelTone": "BORDER", "accentRightIcon": true, "bareTitle": false, "bareButtons": true }`
+- `home` nodes: `row`, `column`, `hero_card` (`PORTRAIT` / `CANOPY` / `CINEMA`), `kpi_card`, `host_card`, `telemetry_strip`, `quick_dock` (whitelist: `new_chat`, `scheduled`, `capabilities`, `appearance`, `usage`, `browser`, `external_sessions`), `recent_threads` (`SPLIT_RAIL_CARDS` / `SOFT_PILL_CARDS` / `SINGLE_CARD` / `INDEX_LIST` / `QUIET_FLAT`), `prompt_chips`, `spacer`.
 - `drawer`: `bannerEnabled`, `bannerHeightDp`, `bannerCornerDp`, `bannerSurface`, `threadsStyle` (`FLAT_TREE` / `CARDED`), `dockStyle` (`HAIRLINE_TRAY` / `GRID_3X2`).
-- `chat`: `headerStage` (`NONE` / `SCROLL_AWAY_HERO` / `COLLAPSIBLE_CANOPY`), `userBubble`, `aiBlock` (`footerStyle`: `ICON_ROW` / `HARDWARE_CHIPS`), `composer` (`headerStyle`: `DEFAULT` / `Y2K_WINDOW_BAR` / `COMPACT_TELEMETRY` / `NONE`, `sendStyle`: `CIRCLE_ORB` / `SOLID_RECT` / `GRADIENT_RECT`).
+- `chat`: `stage` (`NONE` / `INSET_CARD` with `insetHorizontalDp`, `cornerDp`, `wrapComposer`, `fillHex`, `darkFillHex`), `headerStage` (`NONE` / `SCROLL_AWAY_HERO` / `COLLAPSIBLE_CANOPY`), `userBubble`, `aiBlock` (`footerStyle`: `ICON_ROW` / `HARDWARE_CHIPS`), `composer` (`headerStyle`: `DEFAULT` / `Y2K_WINDOW_BAR` / `COMPACT_TELEMETRY` / `NONE`, `sendStyle`: `CIRCLE_ORB` / `SOLID_RECT` / `GRADIENT_RECT`).

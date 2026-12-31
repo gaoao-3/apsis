@@ -1,6 +1,6 @@
 {
   "schemaVersion": 4,
-  "name": "星穹星轨 · 柔雾观测舱 v4.2",
+  "name": "星穹星轨 · 光场观测舱 v4.3",
   "railDp": 14,
   "gapDp": 10,
   "backdrop": {
@@ -12,7 +12,7 @@
   "topBar": {
     "heightDp": 38,
     "cornerDp": 20,
-    "surface": "SOFT_TINT",
+    "surface": "LUMINOUS_GLASS",
     "bezelTone": "BORDER",
     "accentRightIcon": false,
     "bareTitle": true,
@@ -27,7 +27,7 @@
       "type": "quick_dock",
       "heightDp": 42,
       "cornerDp": 18,
-      "surface": "SOFT_TINT",
+      "surface": "LUMINOUS_GLASS",
       "accentIcons": true,
       "actions": [
         "new_chat",
@@ -102,14 +102,13 @@
       "footerStyle": "ICON_ROW"
     },
     "composer": {
-      "surface": "SOFT_TINT",
+      "surface": "LUMINOUS_GLASS",
       "bezelTone": "BORDER",
       "cornerDp": 22,
       "headerStyle": "COMPACT_TELEMETRY",
       "keyCornerDp": 14,
       "keyHeightDp": 30,
-      "sendStyle": "CIRCLE_ORB",
-      "showPeekSticker": false
+      "sendStyle": "CIRCLE_ORB"
     }
   }
 }

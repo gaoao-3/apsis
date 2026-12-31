@@ -1191,4 +1191,44 @@ class ThemePackEngineTest {
         assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer("", remoteMs - 10_000L))
         assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, 0L))
     }
+
+    @Test
+    fun bundledBuiltInThemePacksUseLuminousGlassWithoutLegacyEnvironment() {
+        assertEquals(DslSurfaceKind.LIQUID_GLASS, DslSurfaceKind.fromKey("LUMINOUS_GLASS", DslSurfaceKind.SOFT_TINT))
+        assertEquals(DslSurfaceKind.LIQUID_GLASS, DslSurfaceKind.fromKey("COLOROS_GLASS", DslSurfaceKind.SOFT_TINT))
+        assertEquals("光场玻璃", DslSurfaceKind.LIQUID_GLASS.label)
+
+        for (packId in ThemePackRepository.BUILT_IN_IDS) {
+            val packDir = listOf(
+                java.io.File("src/main/assets/theme-packs/$packId"),
+                java.io.File("app/src/main/assets/theme-packs/$packId"),
+                java.io.File("android/app/src/main/assets/theme-packs/$packId"),
+            ).firstOrNull { it.isDirectory }
+                ?: error("Bundled theme pack directory not found for $packId")
+
+            val manifestRaw = java.io.File(packDir, "manifest.json").readText(Charsets.UTF_8)
+            val layoutRaw = java.io.File(packDir, "layout.json").readText(Charsets.UTF_8)
+            val manifest = parseThemePackManifestJson(manifestRaw, fallbackId = packId)
+            val dsl = parseThemePackLayoutDslJson(layoutRaw)
+
+            assertEquals(packId, manifest.id)
+            assertEquals("LUMINOUS_GLASS", manifest.materialStyle)
+            assertEquals(
+                dev.keycode.app.data.GlassMaterialMode.LUMINOUS_GLASS,
+                ActiveThemePackState(
+                    pack = ResolvedThemePack(manifest = manifest, isBuiltIn = true, layoutDsl = dsl),
+                    overrides = ThemePackOverrides(),
+                ).effectiveMaterialStyle,
+            )
+            assertFalse("Bundled pack $packId should not ship legacy environment block", manifestRaw.contains("\"environment\""))
+            assertFalse("Bundled pack $packId should not ship legacy showPeekSticker", layoutRaw.contains("\"showPeekSticker\""))
+
+            assertNotNull("Bundled pack $packId must have valid layout.json", dsl)
+            assertEquals(DslSurfaceKind.LIQUID_GLASS, dsl!!.topBar.surface)
+            assertEquals(DslSurfaceKind.LIQUID_GLASS, dsl.chat.composer.surface)
+            val quickDock = dsl.home.filterIsInstance<DslHomeNode.QuickDock>().firstOrNull()
+            assertNotNull("Bundled pack $packId should include quick_dock", quickDock)
+            assertEquals(DslSurfaceKind.LIQUID_GLASS, quickDock!!.surface)
+        }
+    }
 }

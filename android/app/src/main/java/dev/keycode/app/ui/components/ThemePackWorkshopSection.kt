@@ -753,9 +753,9 @@ private fun ThemePackLinkageTabContent(
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.foreground,
             )
-            val topDesc = if (dsl.topBar.bareTitle && dsl.topBar.bareButtons) "极简无框" else dsl.topBar.surface.key
+            val topDesc = if (dsl.topBar.bareTitle && dsl.topBar.bareButtons) "极简无框" else dsl.topBar.surface.label
             Text(
-                text = "顶栏 $topDesc · 消息 ${dsl.chat.aiBlock.surface.key} · 输入框 ${dsl.chat.composer.surface.key}",
+                text = "顶栏 $topDesc · 消息 ${dsl.chat.aiBlock.surface.label} · 输入框 ${dsl.chat.composer.surface.label}",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.secondaryText,
             )
@@ -830,7 +830,7 @@ private fun ThemePackAssetsTabContent(
     val haptic = LocalHapticFeedback.current
     // Tab 1: 壁纸与图标定制
     Text(
-        text = "壁纸与挂件槽位（点选换图）",
+        text = "壁纸与角标槽位（点选换图）",
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
         color = palette.foreground,
     )

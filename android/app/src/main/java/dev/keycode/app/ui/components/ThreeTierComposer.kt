@@ -579,8 +579,11 @@ fun ThreeTierComposer(
     val dslComp = activeComposerPack?.layoutDsl?.chat?.composer
     val isBentoComposer = composerTokens?.useBentoStudio == true
     val useStructuredComposer = isBentoComposer || dslComp != null
+    val isGlassMinimalDsl = dslComp != null &&
+        dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS &&
+        dslComp.headerStyle != dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR
     val isT3MinimalComposer = !isBentoComposer && !isY2kWindow &&
-        (dslComp == null || dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT)
+        (dslComp == null || dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT || isGlassMinimalDsl)
     val isT3MobileResting = isT3MinimalComposer &&
         !isInputFocused &&
         text.isEmpty() &&
@@ -809,15 +812,16 @@ fun ThreeTierComposer(
                         dslComp != null -> Modifier.dslSurface(
                             kind = dslComp.surface,
                             cornerDp = composerCornerDp,
-                            bgColor = if (dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT && !dark) {
-                                palette.canvas
-                            } else {
-                                palette.card
+                            bgColor = when {
+                                dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT && !dark -> palette.canvas
+                                dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS -> palette.composer
+                                else -> palette.card
                             },
                             borderColor = resolveDslToneColor(dslComp.bezelTone, palette, activeComposerPack, dark),
                             innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                             dark = dark,
                             focused = isInputFocused || voiceState.isActive,
+                            isComposer = true,
                         )
                         isBentoComposer -> Modifier.bentoDoubleBezelSurface(
                             cornerDp = composerCornerDp,
@@ -1887,7 +1891,9 @@ private fun ComposerLeftToolStrip(
             }
         }
 
-        val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
+        val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT ||
+            (dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS &&
+                dslComp.headerStyle != dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR)
         if (models.isNotEmpty() || !modelId.isNullOrBlank() || availableThinkingLevels.isNotEmpty()) {
             val modelHaptic = LocalHapticFeedback.current
             val hasThinking = availableThinkingLevels.isNotEmpty()

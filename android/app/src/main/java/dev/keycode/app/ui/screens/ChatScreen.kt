@@ -1469,8 +1469,9 @@ fun ChatScreen(
                 )
             }
 
-            // 底部单层柔和 S 曲线羽化遮罩（BENTO_STUDIO 与非玻璃 DSL 表面跳过）
-            val hideChatDockMask = isBentoStudio || (chatDsl != null && chatDsl.chat.composer.surface != dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS)
+            // 底部单层柔和 S 曲线羽化遮罩（BENTO_STUDIO、INSET_CARD 与非玻璃 DSL 表面跳过）
+            val hideChatDockMask = isBentoStudio || isInsetChatStage ||
+                (chatDsl != null && chatDsl.chat.composer.surface != dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS)
             if (!hideChatDockMask) {
                 BottomDockRoundedMask(
                     height = when {
@@ -1783,14 +1784,40 @@ fun ChatScreen(
                 }
             }
 
-            ChatBottomDockFrostedScrim(
-                baseColor = palette.canvas,
-                dark = chromeDark,
-                backdrop = if (captureChatBackdrop) chatBackdrop else null,
-                bottomBarHeightDp = bottomBarHeightDp,
-                imeInsets = imeInsets,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            val insetStageSpec = if (isInsetChatStage) chatDslStage else null
+            val insetScrimFill = if (insetStageSpec != null) {
+                (if (chromeDark) insetStageSpec.darkFillArgb ?: insetStageSpec.fillArgb
+                else insetStageSpec.fillArgb ?: insetStageSpec.darkFillArgb)
+                    ?.let(::Color) ?: palette.cardAlt
+            } else {
+                palette.canvas
+            }
+            val skipBottomFrostedScrim = isBentoStudio ||
+                (hasChatPackWallpaper && chatDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER)
+            if (!skipBottomFrostedScrim) {
+                val insetClipMod = if (insetStageSpec != null) {
+                    Modifier
+                        .padding(horizontal = insetStageSpec.insetHorizontalDp.dp)
+                        .clip(
+                            RoundedCornerShape(
+                                bottomStart = insetStageSpec.cornerDp.dp,
+                                bottomEnd = insetStageSpec.cornerDp.dp,
+                            ),
+                        )
+                } else {
+                    Modifier
+                }
+                ChatBottomDockFrostedScrim(
+                    baseColor = insetScrimFill,
+                    dark = chromeDark,
+                    backdrop = if (captureChatBackdrop) chatBackdrop else null,
+                    bottomBarHeightDp = bottomBarHeightDp,
+                    imeInsets = imeInsets,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(insetClipMod),
+                )
+            }
 
             ChatBottomDockContainer(
                 store = store,

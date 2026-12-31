@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Apsis Schema v3 Theme Pack Validator, Optimizer & Publisher.
+Apsis Schema v4 (v3-compatible) Theme Pack Validator, Optimizer & Publisher.
 
 Usage:
   python3 pack_theme.py --src /tmp/my_theme_stage --publish-host [--polyglot]
@@ -24,15 +24,21 @@ except ImportError:
     HAS_PIL = False
 
 VALID_LAYOUTS = {"FOLIO_STAGE", "ORBIT_FLOAT", "ATELIER_RAIL", "ZEN_SCROLL", "BENTO_STUDIO"}
-VALID_MATERIAL_STYLES = {"", "LIQUID_GLASS", "Y2K_ACRYLIC", "Y2K_WINDOW", "FROSTED_BLUR", "FROST_GLASS", "TRANSLUCENT", "GLASS_LIGHT"}
+VALID_MATERIAL_STYLES = {
+    "", "LUMINOUS_GLASS", "COLOROS_GLASS", "OPTICAL_FROST",
+    "LIQUID_GLASS", "Y2K_ACRYLIC", "Y2K_WINDOW", "FROSTED_BLUR", "FROST_GLASS", "TRANSLUCENT", "GLASS_LIGHT",
+}
 VALID_COMPOSER_STYLES = {"", "DEFAULT", "Y2K_WINDOW"}
 VALID_BUBBLE_STYLES = {"", "DEFAULT", "Y2K_ACRYLIC", "WASHI_FOLIO", "ORBIT_PRISM", "ATELIER_BLUEPRINT", "ZEN_MANUSCRIPT", "IMAGE_CROP"}
 VALID_ATMOSPHERES = {"", "NONE", "LUMINOUS_RIPPLE", "SAKURA", "GOLD_DUST", "RAIN", "FIREFLIES", "STARFIELD", "SPIRIT_ORBS"}
-VALID_DSL_SURFACES = {"LIQUID_GLASS", "HARD_BEZEL", "DOUBLE_BEZEL", "SOLID_CARD", "SOFT_TINT", "FRAMELESS_RAIL", "FROSTED"}
+VALID_DSL_SURFACES = {
+    "LUMINOUS_GLASS", "COLOROS_GLASS", "LIQUID_GLASS",
+    "HARD_BEZEL", "DOUBLE_BEZEL", "SOLID_CARD", "SOFT_TINT", "TONAL_FLAT", "BARE", "FRAMELESS_RAIL", "FROSTED",
+}
 VALID_DSL_BACKDROPS = {"FULL_WALLPAPER", "CLEAN_WALLPAPER", "MICRO_DOT", "BLUEPRINT_GRID", "SOLID_CANVAS", "FEATHERED_TOP"}
 VALID_DSL_TONES = {"BORDER", "WHITE_DARK", "ACCENT", "ACCENT2"}
 VALID_DSL_HERO_STYLES = {"PORTRAIT", "CANOPY", "CINEMA"}
-VALID_DSL_RECENT_STYLES = {"SPLIT_RAIL_CARDS", "SOFT_PILL_CARDS", "SINGLE_CARD", "INDEX_LIST"}
+VALID_DSL_RECENT_STYLES = {"SPLIT_RAIL_CARDS", "SOFT_PILL_CARDS", "SINGLE_CARD", "INDEX_LIST", "QUIET_FLAT"}
 VALID_DSL_CHAT_STAGE_KINDS = {"NONE", "INSET_CARD"}
 VALID_DSL_CHAT_STAGES = {"NONE", "SCROLL_AWAY_HERO", "COLLAPSIBLE_CANOPY"}
 VALID_DSL_AI_FOOTERS = {"ICON_ROW", "HARDWARE_CHIPS"}
@@ -111,6 +117,8 @@ def validate_layout_json(layout_path: Path, errors: list, warnings: list):
         check_enum(comp, "bezelTone", VALID_DSL_TONES, "chat.composer")
         check_enum(comp, "headerStyle", VALID_DSL_COMP_HEADERS, "chat.composer")
         check_enum(comp, "sendStyle", VALID_DSL_SEND_STYLES, "chat.composer")
+        if isinstance(comp, dict) and comp.get("showPeekSticker"):
+            warnings.append("layout.json chat.composer.showPeekSticker is deprecated (peek sticker runtime removed)")
 
     node_count = [0]
 
@@ -314,10 +322,14 @@ def main():
         errors.append(f"Invalid bubble.style: {b_style}")
 
     env = manifest.get("environment") or {}
-    for k in ("atmosphere", "darkAtmosphere"):
-        v = str(env.get(k) or "").upper()
-        if v not in VALID_ATMOSPHERES:
-            errors.append(f"Invalid environment.{k}: {v}")
+    if isinstance(env, dict) and env:
+        for k in ("atmosphere", "darkAtmosphere"):
+            v = str(env.get(k) or "").upper()
+            if v not in VALID_ATMOSPHERES:
+                errors.append(f"Invalid environment.{k}: {v}")
+        warnings.append(
+            "manifest.environment is deprecated (atmosphere particles, 2.5D gyro parallax, and peek quotes were removed in Apsis); safe to omit."
+        )
 
     audit_palette("light", manifest.get("palette") or {}, warnings)
     audit_palette("dark", manifest.get("darkPalette") or {}, warnings)

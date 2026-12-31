@@ -864,7 +864,7 @@ private fun SeedColorEditorSheet(
                     value = hexInput,
                     onValueChange = { hexInput = it.take(9) },
                     singleLine = true,
-                    placeholder = { Text("#070708") },
+                    placeholder = { Text("#0E0F12") },
                     modifier = Modifier.weight(1f),
                 )
                 Box(
@@ -877,7 +877,7 @@ private fun SeedColorEditorSheet(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onApply(ok)
                             } else {
-                                Toast.makeText(context, "请输入 6 位十六进制色值，如 #070708", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "请输入 6 位十六进制色值，如 #0E0F12", Toast.LENGTH_SHORT).show()
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 12.dp),

@@ -44,11 +44,11 @@ const val DEFAULT_LIGHT_PRESET_ID = "default-light"
 val MINIMAL_DARK_PRESETS: List<MinimalThemePreset> = listOf(
     MinimalThemePreset(
         id = DEFAULT_DARK_PRESET_ID,
-        name = "Default Dark",
+        name = "精工墨纸 · 暗",
         isDark = true,
-        backgroundArgb = 0xFF070708L,
-        foregroundArgb = 0xFFFFFFFFL,
-        primaryArgb = 0xFF2F71E3L,
+        backgroundArgb = 0xFF0E0F12L,
+        foregroundArgb = 0xFFEEECE8L,
+        primaryArgb = 0xFFE07D4BL,
     ),
     MinimalThemePreset(
         id = "vesper",
@@ -130,11 +130,11 @@ val MINIMAL_DARK_PRESETS: List<MinimalThemePreset> = listOf(
 val MINIMAL_LIGHT_PRESETS: List<MinimalThemePreset> = listOf(
     MinimalThemePreset(
         id = DEFAULT_LIGHT_PRESET_ID,
-        name = "Default Light",
+        name = "精工墨纸 · 宣",
         isDark = false,
-        backgroundArgb = 0xFFFFFFFFL,
-        foregroundArgb = 0xFF0A0A0CL,
-        primaryArgb = 0xFF2F75C3L,
+        backgroundArgb = 0xFFF6F4EFL,
+        foregroundArgb = 0xFF171614L,
+        primaryArgb = 0xFFB84E1DL,
     ),
     MinimalThemePreset(
         id = "paper",
@@ -191,6 +191,7 @@ fun minimalPresetsFor(isDark: Boolean): List<MinimalThemePreset> =
  * 常用背景/前景/强调色快捷色卡（供外观页三色种子拾色弹窗单手点选）。
  */
 val CURATED_DARK_BG_SWATCHES: List<Pair<String, Long>> = listOf(
+    "暖炭" to 0xFF0E0F12L,
     "曜石" to 0xFF070708L,
     "纯黑" to 0xFF000000L,
     "碳墨" to 0xFF101010L,
@@ -202,6 +203,7 @@ val CURATED_DARK_BG_SWATCHES: List<Pair<String, Long>> = listOf(
 )
 
 val CURATED_LIGHT_BG_SWATCHES: List<Pair<String, Long>> = listOf(
+    "宣石" to 0xFFF6F4EFL,
     "纯白" to 0xFFFFFFFFL,
     "素纸" to 0xFFFAF8F5L,
     "云灰" to 0xFFFAFAFAL,
@@ -211,6 +213,7 @@ val CURATED_LIGHT_BG_SWATCHES: List<Pair<String, Long>> = listOf(
 )
 
 val CURATED_FG_SWATCHES_DARK: List<Pair<String, Long>> = listOf(
+    "象牙" to 0xFFEEECE8L,
     "纯白" to 0xFFFFFFFFL,
     "柔银" to 0xFFE3E3E6L,
     "星蓝" to 0xFFC0CAF5L,
@@ -220,6 +223,7 @@ val CURATED_FG_SWATCHES_DARK: List<Pair<String, Long>> = listOf(
 )
 
 val CURATED_FG_SWATCHES_LIGHT: List<Pair<String, Long>> = listOf(
+    "松烟" to 0xFF171614L,
     "墨黑" to 0xFF0A0A0CL,
     "深炭" to 0xFF1C1917L,
     "石墨" to 0xFF383A42L,

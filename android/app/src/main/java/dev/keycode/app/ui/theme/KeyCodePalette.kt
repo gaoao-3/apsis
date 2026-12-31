@@ -48,18 +48,21 @@ val LocalKeyCodePalette = staticCompositionLocalOf<KeyCodePalette> {
     error("ApsisTheme has not been applied")
 }
 
+private val DefaultLightPreset = MINIMAL_LIGHT_PRESETS.first()
+private val DefaultDarkPreset = MINIMAL_DARK_PRESETS.first()
+
 private val T3CodeLight = deriveMinimalPalette(
-    background = Color(0xFFFFFFFF),
-    foreground = Color(0xFF0A0A0C),
-    primary = Color(0xFF2F75C3),
+    background = Color(DefaultLightPreset.backgroundArgb),
+    foreground = Color(DefaultLightPreset.foregroundArgb),
+    primary = Color(DefaultLightPreset.primaryArgb),
     isDark = false,
     enhancedContrast = false,
 )
 
 private val T3CodeDark = deriveMinimalPalette(
-    background = Color(0xFF070708),
-    foreground = Color(0xFFFFFFFF),
-    primary = Color(0xFF2F71E3),
+    background = Color(DefaultDarkPreset.backgroundArgb),
+    foreground = Color(DefaultDarkPreset.foregroundArgb),
+    primary = Color(DefaultDarkPreset.primaryArgb),
     isDark = true,
     enhancedContrast = false,
 )

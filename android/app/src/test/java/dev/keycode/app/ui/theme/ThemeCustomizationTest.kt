@@ -56,8 +56,9 @@ class ThemeCustomizationTest {
     @Test
     fun `onyx dark and light defaults produce strictly ordered 7-tier surface ladders`() {
         val dark = defaultPalette(dark = true)
-        assertEquals(Color(0xFF070708), dark.canvas)
-        assertEquals(Color(0xFFFFFFFF), dark.foreground)
+        assertEquals(Color(0xFF0E0F12), dark.canvas)
+        assertEquals(Color(0xFFEEECE8), dark.foreground)
+        assertEquals(Color(0xFFE07D4B), dark.accent)
         // Dark surface tiers step monotonically brighter from canvas -> keySurface
         org.junit.Assert.assertTrue(dark.canvas.luminance() < dark.frame.luminance())
         org.junit.Assert.assertTrue(dark.frame.luminance() < dark.shell.luminance())
@@ -67,10 +68,14 @@ class ThemeCustomizationTest {
         org.junit.Assert.assertTrue(dark.selected.luminance() < dark.keySurface.luminance())
 
         val light = defaultPalette(dark = false)
-        assertEquals(Color(0xFFFFFFFF), light.canvas)
-        assertEquals(Color(0xFF0A0A0C), light.foreground)
+        assertEquals(Color(0xFFF6F4EF), light.canvas)
+        assertEquals(Color(0xFF171614), light.foreground)
+        assertEquals(Color(0xFFB84E1D), light.accent)
         org.junit.Assert.assertTrue(light.shell.luminance() < light.canvas.luminance())
         org.junit.Assert.assertTrue(light.selected.luminance() < light.shell.luminance())
+        // Light mode elevated cards lift crisply above warm alabaster canvas
+        org.junit.Assert.assertTrue(light.canvas.luminance() < light.card.luminance())
+        org.junit.Assert.assertTrue(light.card.luminance() < light.raised.luminance())
     }
 
     @Test

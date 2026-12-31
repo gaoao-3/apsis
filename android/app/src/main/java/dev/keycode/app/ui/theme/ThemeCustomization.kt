@@ -57,8 +57,9 @@ fun resolveEffectiveThemeOptions(
 }
 
 val CURATED_ACCENT_SWATCHES: List<Pair<String, Long>> = listOf(
+    "赤陶" to 0xFFE07D4BL,
+    "朱砂" to 0xFFB84E1DL,
     "钴蓝" to 0xFF346BF1L,
-    "狐狸橙" to 0xFFE86A2CL,
     "翠绿" to 0xFF10B981L,
     "樱粉" to 0xFFEC4899L,
     "鸢尾紫" to 0xFF8B5CF6L,

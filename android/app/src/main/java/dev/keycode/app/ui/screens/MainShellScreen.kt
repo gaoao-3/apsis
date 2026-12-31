@@ -4496,7 +4496,7 @@ private fun GeminiWelcomeCanvas(
                             when (preset.id) {
                                 dev.keycode.app.ui.theme.DEFAULT_DARK_PRESET_ID,
                                 dev.keycode.app.ui.theme.DEFAULT_LIGHT_PRESET_ID,
-                                -> "默认主题"
+                                -> "精工墨纸"
                                 else -> preset.name
                             }
                         }

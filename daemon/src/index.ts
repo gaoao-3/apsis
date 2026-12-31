@@ -45,6 +45,7 @@ import { TerminalService } from "./terminal/TerminalService.ts";
 import { syncBuiltinSkills } from "./themes/builtinSkills.ts";
 import { ThreadAutomationService } from "./threads/threadAutomation.ts";
 import { ThreadTitleService } from "./titles/ThreadTitleService.ts";
+import { registerWebStaticRoutes } from "./webStatic.ts";
 import { WsHub } from "./ws.ts";
 
 function main(): void {
@@ -470,6 +471,9 @@ function main(): void {
       localArtifactToken,
     }),
   );
+
+  // 同端口托管 Apsis Web 静态构建产物（web/dist），开发期可通过 Vite 代理直连本端口
+  registerWebStaticRoutes(app);
 
   const server = serve(
     {

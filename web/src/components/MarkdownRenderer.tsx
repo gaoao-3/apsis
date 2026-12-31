@@ -1,0 +1,133 @@
+import { useEffect, useMemo, useRef } from "react";
+import DOMPurify from "dompurify";
+import hljs from "highlight.js/lib/common";
+import { Marked } from "marked";
+import { Layers, Sparkles } from "lucide-react";
+import { extractArtifactRefs, stripApsisDirectives } from "../lib/format";
+
+const markedInstance = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    code({ text, lang }: { text: string; lang?: string }) {
+      const cleanLang = (lang || "").trim().split(/\s+/)[0] || "";
+      let highlighted: string;
+      if (cleanLang && hljs.getLanguage(cleanLang)) {
+        highlighted = hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value;
+      } else {
+        highlighted = hljs.highlightAuto(text).value;
+      }
+      const badge = cleanLang ? `<span class="code-lang-badge">${cleanLang}</span>` : "";
+      const encoded = encodeURIComponent(text);
+      return `<div class="code-block-wrap group relative my-2.5">
+        <div class="flex items-center justify-between rounded-t-xl border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-3 py-1 text-[11px] text-[var(--fg-muted)]">
+          ${badge || "<span>code</span>"}
+          <button type="button" data-copy-code="${encoded}" class="copy-code-btn rounded px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]">复制</button>
+        </div>
+        <pre class="!mt-0 !rounded-t-none"><code class="hljs">${highlighted}</code></pre>
+      </div>`;
+    },
+  },
+});
+
+interface MarkdownRendererProps {
+  markdown: string;
+  onOpenArtifact?: (artifactId: string) => void;
+  onSelectNextStep?: (prompt: string) => void;
+}
+
+export function MarkdownRenderer({
+  markdown,
+  onOpenArtifact,
+  onSelectNextStep,
+}: MarkdownRendererProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const { html, artifacts, nextSteps } = useMemo(() => {
+    const foundArtifacts = extractArtifactRefs(markdown);
+    const { clean, nextSteps: steps } = stripApsisDirectives(markdown);
+    const rawHtml = markedInstance.parse(clean, { async: false }) as string;
+    const sanitized = DOMPurify.sanitize(rawHtml, {
+      ADD_ATTR: ["data-copy-code", "target", "rel"],
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    });
+    return { html: sanitized, artifacts: foundArtifacts, nextSteps: steps };
+  }, [markdown]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onClick = (evt: MouseEvent) => {
+      const target = evt.target as HTMLElement | null;
+      const copyBtn = target?.closest<HTMLButtonElement>("[data-copy-code]");
+      if (copyBtn) {
+        const raw = decodeURIComponent(copyBtn.dataset.copyCode || "");
+        void navigator.clipboard.writeText(raw).then(() => {
+          const prev = copyBtn.textContent;
+          copyBtn.textContent = "已复制";
+          window.setTimeout(() => {
+            copyBtn.textContent = prev || "复制";
+          }, 1200);
+        });
+        return;
+      }
+      const anchor = target?.closest<HTMLAnchorElement>("a[href]");
+      if (anchor) {
+        const href = anchor.getAttribute("href") || "";
+        const artMatch = /^apsis:\/\/artifact\/(art_[A-Za-z0-9_-]+)/.exec(href);
+        if (artMatch && onOpenArtifact) {
+          evt.preventDefault();
+          onOpenArtifact(artMatch[1]);
+        } else if (/^https?:\/\//i.test(href)) {
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+        }
+      }
+    };
+    el.addEventListener("click", onClick);
+    return () => el.removeEventListener("click", onClick);
+  }, [onOpenArtifact]);
+
+  return (
+    <div className="space-y-2.5">
+      <div
+        ref={containerRef}
+        className="apsis-markdown"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+
+      {artifacts.length > 0 && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {artifacts.map((art) => (
+            <button
+              key={art.id}
+              type="button"
+              onClick={() => onOpenArtifact?.(art.id)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:brightness-110"
+            >
+              <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{art.label || art.id}</span>
+              <span className="font-mono-tabular text-[10px] text-[var(--fg-muted)]">打开产物</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {nextSteps.length > 0 && onSelectNextStep && (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {nextSteps.map((step) => (
+            <button
+              key={step}
+              type="button"
+              onClick={() => onSelectNextStep(step)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3 py-1 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+            >
+              <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+              <span>{step}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

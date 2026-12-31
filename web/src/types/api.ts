@@ -1,0 +1,985 @@
+export type ThreadStatus = "idle" | "running" | "waiting" | "error" | "interrupted";
+export type ThreadEngine = "pi" | "agy" | "claude" | "codex";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface ChannelProbeResult {
+  available: boolean;
+  binPath: string;
+  version: string | null;
+  latencyMs: number;
+  checkedAt: string;
+  detail: string | null;
+  error: string | null;
+}
+
+export interface ChannelRecord {
+  id: string;
+  driver: ThreadEngine;
+  name: string;
+  description: string;
+  enabled: boolean;
+  isDefault: boolean;
+  isBuiltin: boolean;
+  sortOrder: number;
+  config: {
+    defaultProvider?: string | null;
+    defaultModelId?: string | null;
+    defaultThinkingLevel?: ThinkingLevel | null;
+    defaultMode?: string | null;
+    defaultPermission?: "follow" | "auto" | "ask" | null;
+    transport?: "acp" | "hub";
+  };
+  capabilities: {
+    streaming: boolean;
+    steering: boolean;
+    compact: boolean;
+    multiAccount: boolean;
+    apiProviders: boolean;
+    modes: boolean;
+    permissions: boolean;
+  };
+  lastProbe: ChannelProbeResult | null;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  rootPath: string;
+  defaultProvider: string | null;
+  defaultModelId: string | null;
+  hasFavicon?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContextStats {
+  contextTokens: number;
+  contextWindow: number;
+  contextPercent: number;
+  turnInputTokens: number;
+  turnCachedTokens: number;
+  turnCacheHitRate: number;
+  totalInputTokens: number;
+  totalCachedTokens: number;
+  totalOutputTokens: number;
+  cumulativeCacheHitRate: number;
+  totalCostUsd: number;
+  lastRequestAt?: string | null;
+  cacheTtlMs?: number;
+  lastTurnSpeedTps?: number | null;
+  lastTurnTtftMs?: number | null;
+}
+
+export interface TodoItem {
+  id: number;
+  subject: string;
+  description: string;
+  activeForm: string;
+  status: "pending" | "in_progress" | "completed" | "skipped" | "failed";
+}
+
+export interface PendingUiFormOption {
+  value: string;
+  label: string;
+}
+
+export interface PendingUiFormField {
+  id: string;
+  label: string;
+  description?: string | null;
+  kind: "single" | "multi" | "text" | "boolean";
+  required: boolean;
+  options: PendingUiFormOption[];
+  allowOther?: boolean;
+  defaultValue?: string | string[] | boolean | null;
+}
+
+export interface PendingUiRequest {
+  id: string;
+  threadId: string;
+  method: "select" | "confirm" | "input" | "editor" | "form";
+  title: string;
+  message: string | null;
+  options: string[];
+  fields?: PendingUiFormField[];
+  autoReview?: {
+    decision: string;
+    mode: string;
+    trigger?: string | null;
+    reason?: string | null;
+  } | null;
+  placeholder: string | null;
+  prefill: string | null;
+  createdAt: string;
+}
+
+export interface ToolCallRecord {
+  toolCallId: string;
+  toolName: string;
+  argsSummary: string;
+  argsJson: string;
+  status: "running" | "completed" | "error";
+  resultText: string | null;
+  durationMs: number | null;
+  taskKind?: "subagent" | "background" | null;
+  taskId?: string | null;
+  taskAction?: string | null;
+  taskLabel?: string | null;
+  subagentIds?: string[];
+  bypassedSandbox?: boolean;
+}
+
+export interface SubagentSummary {
+  childId: string;
+  parentId: string;
+  directParentId?: string;
+  depth?: number;
+  status: "running" | "completed" | "failed" | "killed" | "unknown";
+  title: string | null;
+  agentName: string | null;
+  preview?: string | null;
+  stepCount?: number;
+  killed?: boolean;
+  updatedAt?: string | null;
+  hasTranscript?: boolean;
+}
+
+export interface SubagentStep {
+  kind: "user" | "agent" | "thinking" | "tool";
+  text: string;
+  sender?: string;
+  toolName?: string;
+  toolArgs?: string;
+  status?: "running" | "completed" | "error";
+  truncated?: boolean;
+}
+
+export interface SubagentTranscript {
+  childId: string;
+  parentId: string;
+  title?: string | null;
+  agentName?: string | null;
+  stepCount?: number;
+  killed?: boolean;
+  updatedAt?: string | null;
+  status: "running" | "completed" | "failed" | "killed" | "unknown";
+  telemetry?: {
+    model?: string | null;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    durationMs?: number | null;
+  };
+  hasTruncatedSteps?: boolean;
+  fullLoaded?: boolean;
+  steps: SubagentStep[];
+}
+
+export interface AttachmentRef {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface ThreadMessage {
+  id: string;
+  threadId: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  thinking: string | null;
+  toolCalls: ToolCallRecord[];
+  attachments: AttachmentRef[];
+  usage: {
+    inputTokens: number;
+    cachedTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    speedTps?: number | null;
+    ttftMs?: number | null;
+  } | null;
+  createdAt: string;
+}
+
+export interface ThreadPrBadge {
+  number: number;
+  state: string;
+  isDraft: boolean;
+  checksState: "success" | "failure" | "pending" | "none";
+  url?: string | null;
+}
+
+export interface ThreadSummary {
+  id: string;
+  projectId: string | null;
+  projectName: string | null;
+  title: string;
+  cwd: string;
+  worktreePath: string | null;
+  branch: string | null;
+  status: ThreadStatus;
+  isCompacting: boolean;
+  engine: ThreadEngine;
+  channelId: string | null;
+  agySessionId: string | null;
+  agyAccount: string | null;
+  agyMode: string | null;
+  agyPermission: "follow" | "auto" | "ask";
+  provider: string | null;
+  modelId: string | null;
+  thinkingLevel: ThinkingLevel;
+  lastError: string | null;
+  latestAssistantPreview: string | null;
+  pendingRequest: PendingUiRequest | null;
+  todoSummary: {
+    total: number;
+    completed: number;
+    skipped?: number;
+    failed?: number;
+    activeSubject: string | null;
+  };
+  contextPercent: number;
+  cacheHitRate: number;
+  pinnedAt: string | null;
+  archivedAt: string | null;
+  prBadge?: ThreadPrBadge | null;
+  runningStartedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface LiveStreamState {
+  activeMessageId: string | null;
+  text: string;
+  thinking: string;
+  toolCalls: ToolCallRecord[];
+}
+
+export interface ThreadDetail {
+  thread: ThreadSummary;
+  messages: ThreadMessage[];
+  todos: TodoItem[];
+  contextStats: ContextStats;
+  liveStream: LiveStreamState | null;
+  availableThinkingLevels: ThinkingLevel[];
+  hasMoreHistory?: boolean;
+  totalMessages?: number;
+}
+
+export interface ModelDescriptor {
+  provider: string;
+  id: string;
+  name: string;
+  reasoning: boolean;
+  supportsImage: boolean;
+  contextWindow: number;
+  maxTokens: number;
+}
+
+export interface SlashCommandDescriptor {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface AgyAccountInfo {
+  id: string;
+  email: string;
+  label?: string | null;
+  enabled?: boolean;
+  isDefault?: boolean;
+  healthStatus?: string;
+}
+
+export interface BootstrapResponse {
+  environmentId: string;
+  hostname: string;
+  homeDir: string;
+  projects: ProjectRecord[];
+  threads: ThreadSummary[];
+  models: ModelDescriptor[];
+  commands: SlashCommandDescriptor[];
+  agyCommands: SlashCommandDescriptor[];
+  agyAccounts: AgyAccountInfo[];
+  channels: ChannelRecord[];
+  harnessModels?: Record<string, ModelDescriptor[]>;
+}
+
+export interface QueuedMessageRecord {
+  id: string;
+  threadId: string;
+  text: string;
+  mode: "auto" | "steer" | "follow_up";
+  attachmentIds: string[];
+  position: number;
+  createdAt: string;
+}
+
+export interface FileEntry {
+  name: string;
+  relativePath: string;
+  kind: "directory" | "file";
+  sizeBytes: number;
+}
+
+export interface FilePreview {
+  relativePath: string;
+  name: string;
+  isBinary: boolean;
+  truncated: boolean;
+  sizeBytes: number;
+  content: string | null;
+  sha256?: string | null;
+}
+
+export interface CodeSearchMatch {
+  relativePath: string;
+  line: number;
+  column: number;
+  lineText: string;
+  matchText: string;
+}
+
+export interface GitFileChange {
+  path: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  insertions: number;
+  deletions: number;
+}
+
+export interface GitStatusReport {
+  isRepo: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  isWorktree: boolean;
+  ahead: number;
+  behind: number;
+  files: GitFileChange[];
+}
+
+export interface GitDiffFile {
+  path: string;
+  status: "modified" | "added" | "deleted" | "renamed" | "untracked";
+  patch: string;
+  insertions: number;
+  deletions: number;
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  body: string;
+  authorName: string;
+  authoredAt: string;
+  refs: string[];
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface TerminalSnapshot {
+  sessionId: string;
+  threadId: string;
+  cwd: string;
+  running: boolean;
+  exitCode: number | null;
+  cols: number;
+  rows: number;
+  buffer: string;
+  seq: number;
+  startedAt: string;
+}
+
+export interface ProjectActionItem {
+  id: string;
+  label: string;
+  command: string;
+  source: string;
+  description: string | null;
+}
+
+export interface ArtifactSummary {
+  id: string;
+  title: string;
+  kind: "html" | "markdown" | "svg" | "mermaid";
+  threadId: string | null;
+  workspaceCwd: string | null;
+  currentVersion: number;
+  latestNote: string | null;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArtifactDetail extends ArtifactSummary {
+  version: number;
+  content: string;
+  note: string | null;
+  versions: Array<{
+    version: number;
+    note: string | null;
+    sizeBytes: number;
+    createdAt: string;
+  }>;
+}
+
+export interface PullRequestInboxItem {
+  provider: string;
+  projectId: string;
+  projectName: string;
+  hasFavicon: boolean;
+  repo: string;
+  repoUrl: string;
+  number: number;
+  title: string;
+  state: string;
+  isDraft: boolean;
+  headRefName: string;
+  baseRefName: string;
+  headSha: string | null;
+  author: string;
+  labels: string[];
+  url: string;
+  updatedAt: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  viewedCount: number;
+  reviewDecision: string | null;
+  checks?: {
+    state: string;
+    total: number;
+    passed: number;
+    failed: number;
+    pending: number;
+  };
+  linkedThreadId: string | null;
+}
+
+export interface PullRequestFilesDetailResponse {
+  provider: string;
+  projectId: string;
+  projectName: string;
+  repo: { nameWithOwner: string; defaultBranch: string; url: string };
+  pr: PullRequestInboxItem & { body: string };
+  headSha: string;
+  viewedCount: number;
+  linkedThreadId: string | null;
+  files: Array<{
+    path: string;
+    status: string;
+    additions: number;
+    deletions: number;
+    patch?: string | null;
+    viewed: boolean;
+    staleSinceViewed: boolean;
+  }>;
+  comments: Array<{
+    id: string;
+    author: string;
+    body: string;
+    createdAt: string;
+    path?: string | null;
+    line?: number | null;
+  }>;
+}
+
+export interface IssueInboxItem {
+  provider: string;
+  projectId: string;
+  projectName: string;
+  repo: string;
+  repoUrl: string;
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  labels: string[];
+  assignees: string[];
+  commentsCount: number;
+  url: string;
+  updatedAt: string;
+  createdAt: string;
+  bodyPreview: string;
+}
+
+export interface IssueDetailResponse {
+  provider: string;
+  projectId: string;
+  projectName: string;
+  repo: { nameWithOwner: string; defaultBranch: string; url: string };
+  issue: IssueInboxItem & { body: string };
+  comments: Array<{
+    id: string;
+    author: string;
+    body: string;
+    createdAt: string;
+  }>;
+}
+
+export interface UsageAggregationResponse {
+  rangeDays: number;
+  bucketUnit: "day" | "hour";
+  scope: "all" | "apsis";
+  totalInput: number;
+  totalCached: number;
+  totalCacheWrite: number;
+  totalThinking: number;
+  totalResponse: number;
+  totalOutput: number;
+  totalProcessed: number;
+  totalCostUsd: number;
+  apiPaidCostUsd: number;
+  subscriptionCostUsd: number;
+  cacheSavedUsd: number;
+  overallCacheHitRate: number;
+  activeDays: number;
+  avgDailyTokens: number;
+  logSyncing?: boolean;
+  daily: Array<{
+    date: string;
+    input: number;
+    cached: number;
+    cacheWrite: number;
+    output: number;
+    total: number;
+    cost: number;
+    cacheSavedCost: number;
+  }>;
+  providers: Array<{
+    name: string;
+    totalTokens: number;
+    cachedTokens: number;
+    cacheHitRate: number;
+    costUsd: number;
+    cacheSavedUsd: number;
+    isSubscription: boolean;
+    percentage: number;
+  }>;
+  models: Array<{
+    modelId: string;
+    provider: string;
+    totalTokens: number;
+    inputTokens: number;
+    cachedTokens: number;
+    cacheHitRate: number;
+    costUsd: number;
+    cacheSavedUsd: number;
+    percentage: number;
+  }>;
+  threads: Array<{
+    id: string;
+    title: string;
+    modelId: string;
+    totalTokens: number;
+    cachedTokens: number;
+    costUsd: number;
+    external: boolean;
+    source: string;
+  }>;
+}
+
+export interface SavedSessionCreds {
+  baseUrl: string;
+  token: string;
+  hostname?: string;
+  environmentId?: string;
+  deviceLabel?: string;
+}
+
+// --- Settings & Antigravity Management Types ---
+
+export interface ThreadTitleNamingSettings {
+  mode: "smart" | "model" | "manual";
+  channelId?: string | null;
+  provider: string | null;
+  modelId: string | null;
+  customPrompt: string | null;
+}
+
+export interface ThreadTitleCandidateModel {
+  provider: string;
+  modelId: string;
+  name: string;
+  source: string;
+  channelId?: string | null;
+  agentLabel?: string | null;
+  recommended?: boolean;
+}
+
+export interface HubAccountView {
+  id: string;
+  email: string;
+  hd: string | null;
+  accountType: "gmail" | "workspace";
+  label: string | null;
+  addedAt: string;
+  lastUsedAt: string;
+  isActive: boolean;
+  hasToken: boolean;
+}
+
+export interface PendingHubLoginInfo {
+  active: boolean;
+  authUrl: string;
+  label: string | null;
+  startedAt: string;
+  expiresAt: string;
+}
+
+export interface HubAccountsStateResponse {
+  accounts: HubAccountView[];
+  activeAccount: HubAccountView | null;
+  pendingLogin: PendingHubLoginInfo | null;
+  availableModels: string[];
+}
+
+export interface AgyQuotaBucket {
+  bucketId: string;
+  displayName: string;
+  window: string;
+  remainingFraction: number;
+  resetTime: string | null;
+  description: string | null;
+}
+
+export interface AgyQuotaGroup {
+  displayName: string;
+  description: string | null;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyModelQuotaItem {
+  modelId: string;
+  label: string;
+  remainingFraction: number;
+  resetTime: string | null;
+  tagTitle: string | null;
+}
+
+export interface AgyBankedQuotaReset {
+  resetId: string;
+  displayLabel: string;
+  remainingCount: number;
+  claimable: boolean;
+  expireTime: string | null;
+  bucketIds: string[];
+}
+
+export interface AgyAccountQuota {
+  accountId: string;
+  planTier: string | null;
+  planTierId: string | null;
+  projectId: string | null;
+  groups: AgyQuotaGroup[];
+  checkedAt: string;
+  error: string | null;
+  source?: "hub" | "cli";
+  latencyMs?: number | null;
+  planName?: string | null;
+  availablePromptCredits?: number | null;
+  availableFlowCredits?: number | null;
+  modelQuotas?: AgyModelQuotaItem[];
+  bankedResets?: AgyBankedQuotaReset[];
+}
+
+export interface AgyQuotaResponse {
+  quotas: AgyAccountQuota[];
+  accounts: Array<{
+    id: string;
+    email?: string | null;
+    label?: string | null;
+    enabled?: boolean;
+    isDefault?: boolean;
+    quota?: AgyAccountQuota | null;
+  }>;
+  refreshIntervalMinutes: number;
+}
+
+export interface HubPermissionPresetOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface HubPluginPermissionGrant {
+  id: string;
+  pluginName: string;
+  scope: string;
+  description: string;
+  raw?: Record<string, unknown>;
+}
+
+export interface HubPermissionGrantsConfig {
+  allow: string[];
+  deny: string[];
+  ask: string[];
+}
+
+export interface HubPermissionsState {
+  hubConnected: boolean;
+  globalPreset: string | null;
+  availablePresets: HubPermissionPresetOption[];
+  artifactReviewMode?: string | null;
+  availableArtifactReviewModes?: HubPermissionPresetOption[];
+  grants?: HubPermissionGrantsConfig;
+  pluginGrants: HubPluginPermissionGrant[];
+}
+
+export interface HubControlPlaneState {
+  hubConnected: boolean;
+  settings: {
+    useAiCredits: boolean;
+    responseLanguage: string;
+    queuedMessageDeliveryStrategy: string;
+  };
+  availableCreditsCount: number;
+  availablePromptCredits: number | null;
+  availableFlowCredits: number | null;
+  planName: string | null;
+  userTierName: string | null;
+  sandboxAvailable: boolean | null;
+  supportedLanguages: Array<{ code: string; label: string }>;
+}
+
+export interface AgyMcpServerInfo {
+  name: string;
+  transport: "stdio" | "http" | "sse" | "plugin";
+  commandOrUrl: string;
+  args: string[];
+  enabled: boolean;
+  envKeys: string[];
+  source: string;
+  readOnly: boolean;
+  runtimeStatus?: "ready" | "error" | "connecting" | "disabled" | "unknown";
+  serverVersion?: string | null;
+  toolsCount?: number;
+  toolNames?: string[];
+  toolErrors?: string[];
+  hubServerName?: string | null;
+  hasAuthToken?: boolean;
+  canHubToggle?: boolean;
+}
+
+export interface AgyPluginInfo {
+  name: string;
+  enabled: boolean;
+  version: string;
+  source: string;
+  path: string;
+  skills: string[];
+  rules: string[];
+  mcpServers: string[];
+  hooks: string[];
+  displayName?: string | null;
+  description?: string | null;
+  isBuiltin?: boolean;
+  updateAvailableVersion?: string | null;
+}
+
+export interface AgyCustomizationItem {
+  kind: "rule" | "skill" | "hook" | "agent" | "command";
+  name: string;
+  description: string;
+  scope: "workspace" | "global" | "plugin" | "builtin";
+  path: string;
+  sizeBytes: number;
+  editable: boolean;
+  hubStatus?: "enabled" | "disabled" | "error" | null;
+  pluginName?: string | null;
+}
+
+export interface AgyStorageSummary {
+  dataDir: string;
+  totalBytes: number;
+  conversationCount: number;
+  subagentCount: number;
+  topConversations: Array<{
+    id: string;
+    title: string;
+    sizeBytes: number;
+    updatedAt: string | null;
+    isSubagent: boolean;
+  }>;
+}
+
+export interface AgyCapabilitiesOverview {
+  cliVersion: string | null;
+  homePath: string;
+  workspacePath: string | null;
+  mcpServers: AgyMcpServerInfo[];
+  plugins: AgyPluginInfo[];
+  customizations: AgyCustomizationItem[];
+  storage: AgyStorageSummary;
+  hubConnected?: boolean;
+  hubPermissionPreset?: string | null;
+}
+
+export interface AgyCustomizationContent {
+  path: string;
+  name: string;
+  kind: string;
+  scope: string;
+  editable: boolean;
+  content: string;
+  sizeBytes: number;
+  truncated: boolean;
+}
+
+export interface AntigravityRuntimeResponse {
+  runtime: {
+    installed?: boolean;
+    source?: string;
+    version?: string | null;
+    latestVersion?: string | null;
+    updateAvailable?: boolean;
+    binaryPath?: string | null;
+    installing?: boolean;
+    installStage?: string | null;
+    installProgress?: number | null;
+    installError?: string | null;
+  };
+  auth?: {
+    loggedIn?: boolean;
+    email?: string | null;
+    method?: string | null;
+  };
+}
+
+export interface HostStatusResponse {
+  environmentId: string;
+  hostname: string;
+  platform: string;
+  release: string;
+  arch: string;
+  cpuCount: number;
+  cpuModel: string;
+  systemUptimeSeconds: number;
+  daemonUptimeSeconds: number;
+  loadAvg: number[];
+  memory: {
+    totalBytes: number;
+    freeBytes: number;
+    usedBytes: number;
+    processRssBytes: number;
+    processHeapUsedBytes: number;
+  };
+  nodeVersion: string;
+  port: number;
+  advertiseUrls: string[];
+  threadsCount: number;
+  projectsCount: number;
+  devicesCount: number;
+  modelsCount: number;
+}
+
+export interface DoctorCheckItem {
+  id: string;
+  category: string;
+  name: string;
+  status: "ok" | "warn" | "error";
+  summary: string;
+  detail: string | null;
+  version: string | null;
+  path: string | null;
+  fixCommand: string | null;
+}
+
+export interface DoctorReport {
+  checkedAt: string;
+  overallStatus: "ok" | "warn" | "error";
+  okCount: number;
+  warnCount: number;
+  errorCount: number;
+  checks: DoctorCheckItem[];
+}
+
+export interface VcsProviderStatus {
+  id: "github" | "gitlab" | "forgejo";
+  name: string;
+  cliName: string;
+  enabled: boolean;
+  installed: boolean;
+  version: string | null;
+  authenticated: boolean;
+  account: string | null;
+  statusMessage: string;
+  installHint: string;
+  host: string | null;
+  defaultHost: string;
+  supportsHost: boolean;
+  hasToken: boolean;
+  tokenPreview: string | null;
+  authSource: "token" | "cli" | "none";
+}
+
+export interface ProcessReportResponse {
+  totalActiveSessions?: number;
+  idleSessions?: number;
+  sessions?: Array<{
+    threadId: string;
+    engine?: string;
+    status?: string;
+    pid?: number | null;
+    rssBytes?: number | null;
+  }>;
+}
+
+// --- Scheduled Tasks & External Session Relay Import ---
+
+export type ExternalSessionSource = "claude" | "codex" | "agy";
+
+export interface ExternalSessionSummary {
+  externalId: string;
+  source: ExternalSessionSource;
+  engine: ExternalSessionSource;
+  title: string;
+  preview: string;
+  cwd: string;
+  modelId: string | null;
+  messageCount: number;
+  updatedAt: string;
+  filePath: string;
+  importedThreadId: string | null;
+  agyAccount?: string | null;
+}
+
+export interface ExternalSessionImportResult {
+  thread: ThreadSummary;
+  importedMessages: number;
+  alreadyImported: boolean;
+}
+
+export interface ScheduledTaskRecord {
+  id: string;
+  name: string;
+  projectId: string | null;
+  cwd: string;
+  cronExpr: string;
+  actionType: "shell" | "prompt";
+  payload: string;
+  enabled: boolean;
+  notifyMode: "always" | "on_error" | "never";
+  threadId: string | null;
+  lastRunAt: string | null;
+  lastStatus: "idle" | "running" | "success" | "failed";
+  lastSummary: string | null;
+  nextRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledTaskRunRecord {
+  id: string;
+  taskId: string;
+  status: "running" | "success" | "failed";
+  exitCode: number | null;
+  output: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+}

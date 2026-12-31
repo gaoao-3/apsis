@@ -1,0 +1,953 @@
+import type {
+  AgyCapabilitiesOverview,
+  AgyCustomizationContent,
+  AgyQuotaResponse,
+  AntigravityRuntimeResponse,
+  ArtifactDetail,
+  ArtifactSummary,
+  AttachmentRef,
+  BootstrapResponse,
+  ChannelRecord,
+  CodeSearchMatch,
+  DoctorReport,
+  ExternalSessionImportResult,
+  ExternalSessionSource,
+  ExternalSessionSummary,
+  FileEntry,
+  FilePreview,
+  GitCommitSummary,
+  GitDiffFile,
+  GitStatusReport,
+  HostStatusResponse,
+  HubAccountsStateResponse,
+  HubControlPlaneState,
+  HubPermissionsState,
+  IssueDetailResponse,
+  IssueInboxItem,
+  ProcessReportResponse,
+  ProjectActionItem,
+  ProjectRecord,
+  PullRequestFilesDetailResponse,
+  PullRequestInboxItem,
+  QueuedMessageRecord,
+  SavedSessionCreds,
+  ScheduledTaskRecord,
+  ScheduledTaskRunRecord,
+  SubagentSummary,
+  SubagentTranscript,
+  TerminalSnapshot,
+  ThinkingLevel,
+  ThreadDetail,
+  ThreadMessage,
+  ThreadSummary,
+  ThreadTitleCandidateModel,
+  ThreadTitleNamingSettings,
+  UsageAggregationResponse,
+  VcsProviderStatus,
+} from "../types/api";
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export class ApsisApiClient {
+  private readonly baseUrl: string;
+  private readonly token: string;
+
+  constructor(creds: Pick<SavedSessionCreds, "baseUrl" | "token">) {
+    this.baseUrl = creds.baseUrl.replace(/\/+$/, "");
+    this.token = creds.token;
+  }
+
+  urlFor(path: string, withTokenQuery = false): string {
+    const normalized = path.startsWith("/") ? path : `/${path}`;
+    const full = `${this.baseUrl}${normalized}`;
+    if (!withTokenQuery || !this.token) return full;
+    const sep = full.includes("?") ? "&" : "?";
+    return `${full}${sep}token=${encodeURIComponent(this.token)}`;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const res = await fetch(this.urlFor(path), { ...init, headers });
+    const text = await res.text();
+    let json: unknown = null;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        // non-json response
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        (json && typeof json === "object" && "error" in json && typeof (json as { error?: unknown }).error === "string"
+          ? (json as { error: string }).error
+          : text) || `HTTP ${res.status}`;
+      throw new ApiError(msg, res.status);
+    }
+    return (json ?? ({} as T)) as T;
+  }
+
+  static async checkHealth(baseUrl: string, token?: string): Promise<{
+    ok: boolean;
+    hostname: string;
+    environmentId: string;
+    version: string;
+  }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${clean}/health`, { headers });
+    if (!res.ok) throw new ApiError(`宿主机不可达 (HTTP ${res.status})`, res.status);
+    return (await res.json()) as { ok: boolean; hostname: string; environmentId: string; version: string };
+  }
+
+  static async exchangePairCode(
+    baseUrl: string,
+    code: string,
+    deviceLabel = "Apsis Web",
+  ): Promise<{
+    environmentId: string;
+    hostname: string;
+    deviceId: string;
+    label: string;
+    accessToken: string;
+  }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const res = await fetch(`${clean}/api/pair/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code.trim(), deviceLabel }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      throw new ApiError(data.error || `配对失败 (HTTP ${res.status})`, res.status);
+    }
+    return data as {
+      environmentId: string;
+      hostname: string;
+      deviceId: string;
+      label: string;
+      accessToken: string;
+    };
+  }
+
+  bootstrap(includeArchived = false): Promise<BootstrapResponse> {
+    return this.request(`/api/bootstrap${includeArchived ? "?archived=1" : ""}`);
+  }
+
+  createPairingCode(label = "Apsis Web"): Promise<{ code: string; expiresAt: string; urls: string[]; pairLink: string }> {
+    return this.request("/api/pair/create", {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    });
+  }
+
+  // --- Projects ---
+  browseHostFolders(targetPath = ""): Promise<{
+    currentPath: string;
+    parentPath: string | null;
+    entries: Array<{ name: string; fullPath: string; isGitRepo: boolean }>;
+  }> {
+    return this.request(`/api/fs/browse?path=${encodeURIComponent(targetPath)}`);
+  }
+
+  createProject(input: { name?: string; rootPath: string }): Promise<{ project: ProjectRecord }> {
+    return this.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteProject(projectId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+  }
+
+  getProjectWorktreeOptions(projectId: string): Promise<{
+    isRepo: boolean;
+    currentBranch: string | null;
+    branches: string[];
+  }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}/git/worktree-options`);
+  }
+
+  // --- Threads ---
+  createThread(input: {
+    projectId?: string | null;
+    title?: string;
+    engine?: string;
+    channelId?: string | null;
+    provider?: string | null;
+    modelId?: string | null;
+    createWorktree?: boolean;
+    baseRef?: string | null;
+  }): Promise<{ thread: ThreadSummary }> {
+    return this.request("/api/threads", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  getThread(threadId: string, limit = 80): Promise<ThreadDetail> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}?limit=${limit}`);
+  }
+
+  getOlderMessages(
+    threadId: string,
+    beforeCreatedAt: string,
+    beforeId: string,
+    limit = 60,
+  ): Promise<{ messages: ThreadMessage[]; hasMoreHistory: boolean; totalMessages: number }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/messages?before=${encodeURIComponent(beforeCreatedAt)}&beforeId=${encodeURIComponent(beforeId)}&limit=${limit}`,
+    );
+  }
+
+  patchThread(
+    threadId: string,
+    patch: { title?: string; pinned?: boolean; archived?: boolean },
+  ): Promise<{ thread: ThreadSummary }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteThread(threadId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" });
+  }
+
+  sendMessage(
+    threadId: string,
+    input: { text: string; mode?: "auto" | "steer" | "follow_up"; attachmentIds?: string[] },
+  ): Promise<{ disposition: string; message?: ThreadMessage }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  abortThread(threadId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/abort`, { method: "POST" });
+  }
+
+  compactThread(threadId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/compact`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  switchModel(
+    threadId: string,
+    input: { provider?: string | null; modelId?: string | null; thinkingLevel?: ThinkingLevel },
+  ): Promise<{ thread: ThreadSummary }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/model`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  switchChannel(threadId: string, channelId: string): Promise<{ thread: ThreadSummary }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/channel`, {
+      method: "POST",
+      body: JSON.stringify({ channelId }),
+    });
+  }
+
+  respondUiRequest(
+    threadId: string,
+    input: { requestId: string; value?: string; confirmed?: boolean; cancelled?: boolean },
+  ): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/ui-response`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  // --- Queue ---
+  getQueue(threadId: string): Promise<{ items: QueuedMessageRecord[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/queue`);
+  }
+
+  addToQueue(
+    threadId: string,
+    input: { text: string; mode?: "auto" | "steer" | "follow_up" },
+  ): Promise<{ item: QueuedMessageRecord }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/queue`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  sendQueuedNow(threadId: string, itemId: string): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(itemId)}/send-now`,
+      { method: "POST" },
+    );
+  }
+
+  removeQueued(threadId: string, itemId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(itemId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  // --- Attachments ---
+  async uploadAttachment(file: File): Promise<AttachmentRef> {
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const comma = res.indexOf(",");
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("读取文件失败"));
+      reader.readAsDataURL(file);
+    });
+    const out = await this.request<{ attachment: AttachmentRef }>("/api/attachments", {
+      method: "POST",
+      body: JSON.stringify({
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        dataBase64: base64,
+      }),
+    });
+    return out.attachment;
+  }
+
+  // --- Workspace Files ---
+  getFileTree(threadId: string, relPath = ""): Promise<{ root: string; path: string; entries: FileEntry[] }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/files/tree?path=${encodeURIComponent(relPath)}`,
+    );
+  }
+
+  getFileContent(threadId: string, relPath: string): Promise<FilePreview> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/files/content?path=${encodeURIComponent(relPath)}`,
+    );
+  }
+
+  saveFileContent(
+    threadId: string,
+    input: { path: string; content: string; expectedSha256?: string | null },
+  ): Promise<{ ok: boolean; sha256: string; sizeBytes: number }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/files/content`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  searchFiles(threadId: string, q: string): Promise<{ files: string[] }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/files/search?q=${encodeURIComponent(q)}`,
+    );
+  }
+
+  grepFiles(threadId: string, q: string): Promise<{ matches: CodeSearchMatch[]; truncated: boolean }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/files/grep?q=${encodeURIComponent(q)}`,
+    );
+  }
+
+  // --- Git ---
+  getGitStatus(threadId: string): Promise<{ status: GitStatusReport; branches: string[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/status`);
+  }
+
+  getGitDiff(threadId: string): Promise<{ files: GitDiffFile[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/diff`);
+  }
+
+  getGitLog(threadId: string, limit = 25): Promise<{ isRepo: boolean; branch: string | null; commits: GitCommitSummary[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/log?limit=${limit}`);
+  }
+
+  async stageGitFiles(threadId: string, paths: string[], unstage = false): Promise<{ ok: boolean }> {
+    for (const filePath of paths) {
+      await this.request(`/api/threads/${encodeURIComponent(threadId)}/git/stage`, {
+        method: "POST",
+        body: JSON.stringify({ path: filePath, unstage }),
+      });
+    }
+    return { ok: true };
+  }
+
+  async discardGitFiles(threadId: string, paths: string[]): Promise<{ ok: boolean }> {
+    for (const filePath of paths) {
+      await this.request(`/api/threads/${encodeURIComponent(threadId)}/git/discard`, {
+        method: "POST",
+        body: JSON.stringify({ path: filePath }),
+      });
+    }
+    return { ok: true };
+  }
+
+  commitGit(threadId: string, message: string): Promise<{ ok: boolean; hash?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/commit`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+  }
+
+  generateCommitMessage(threadId: string): Promise<{ message: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/generate-commit-message`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  gitPull(threadId: string): Promise<{ ok: boolean; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/pull`, { method: "POST" });
+  }
+
+  gitPush(threadId: string): Promise<{ ok: boolean; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/push`, { method: "POST" });
+  }
+
+  // --- PTY Terminal ---
+  openTerminal(
+    threadId: string,
+    input: { cols?: number; rows?: number; restart?: boolean } = {},
+  ): Promise<TerminalSnapshot> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/open`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  sendTerminalInput(threadId: string, data: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/input`, {
+      method: "POST",
+      body: JSON.stringify({ data }),
+    });
+  }
+
+  resizeTerminal(threadId: string, cols: number, rows: number): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/resize`, {
+      method: "POST",
+      body: JSON.stringify({ cols, rows }),
+    });
+  }
+
+  sendTerminalSignal(threadId: string, signal: "SIGINT" | "SIGTERM"): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/signal`, {
+      method: "POST",
+      body: JSON.stringify({ signal }),
+    });
+  }
+
+  clearTerminal(threadId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/clear`, { method: "POST" });
+  }
+
+  getProjectActions(threadId: string): Promise<{ actions: ProjectActionItem[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/project-actions`);
+  }
+
+  // --- Artifacts ---
+  listArtifacts(params: { threadId?: string; workspaceCwd?: string } = {}): Promise<{ artifacts: ArtifactSummary[] }> {
+    const qs = new URLSearchParams();
+    if (params.threadId) qs.set("threadId", params.threadId);
+    if (params.workspaceCwd) qs.set("cwd", params.workspaceCwd);
+    const query = qs.toString();
+    return this.request(`/api/artifacts${query ? `?${query}` : ""}`);
+  }
+
+  async getArtifact(id: string, version?: number): Promise<ArtifactDetail> {
+    const res = await this.request<{ artifact: ArtifactDetail }>(
+      `/api/artifacts/${encodeURIComponent(id)}${version ? `?version=${version}` : ""}`,
+    );
+    return res.artifact;
+  }
+
+  // --- VCS Pull Requests & Issues ---
+  listPullRequests(state: "open" | "all" = "open", refresh = false): Promise<{
+    pulls: PullRequestInboxItem[];
+    totalOpen: number;
+    fetchedAt: string;
+  }> {
+    return this.request(`/api/vcs/pulls?state=${state}${refresh ? "&refresh=1" : ""}`);
+  }
+
+  getPullRequestFiles(projectId: string, number: number): Promise<PullRequestFilesDetailResponse> {
+    return this.request(`/api/vcs/pulls/${encodeURIComponent(projectId)}/${number}/files`);
+  }
+
+  setPullRequestFileViewed(
+    projectId: string,
+    number: number,
+    input: { repo: string; viewed: boolean; files: Array<{ filePath: string; headSha?: string }> },
+  ): Promise<{ ok: boolean }> {
+    return this.request(`/api/vcs/pulls/${encodeURIComponent(projectId)}/${number}/files/viewed`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  submitPullRequestReview(
+    projectId: string,
+    number: number,
+    input: { event: "APPROVE" | "COMMENT" | "REQUEST_CHANGES"; body?: string },
+  ): Promise<{ ok: boolean }> {
+    return this.request(`/api/vcs/pulls/${encodeURIComponent(projectId)}/${number}/review`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  mergePullRequest(projectId: string, number: number, method: "merge" | "squash" | "rebase" = "squash"): Promise<{ ok: boolean }> {
+    return this.request(`/api/vcs/pulls/${encodeURIComponent(projectId)}/${number}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ method }),
+    });
+  }
+
+  listIssues(state: "open" | "all" = "open", refresh = false): Promise<{
+    issues: IssueInboxItem[];
+    totalOpen: number;
+    fetchedAt: string;
+  }> {
+    return this.request(`/api/vcs/issues?state=${state}${refresh ? "&refresh=1" : ""}`);
+  }
+
+  getIssueDetail(projectId: string, number: number): Promise<IssueDetailResponse> {
+    return this.request(`/api/vcs/issues/${encodeURIComponent(projectId)}/${number}`);
+  }
+
+  createIssue(
+    projectId: string,
+    input: { title: string; body?: string },
+  ): Promise<{ issue: IssueInboxItem }> {
+    return this.request(`/api/vcs/issues/${encodeURIComponent(projectId)}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  commentIssue(projectId: string, number: number, body: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/vcs/issues/${encodeURIComponent(projectId)}/${number}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    });
+  }
+
+  updateIssueState(projectId: string, number: number, state: "open" | "closed"): Promise<{ ok: boolean }> {
+    return this.request(`/api/vcs/issues/${encodeURIComponent(projectId)}/${number}`, {
+      method: "PATCH",
+      body: JSON.stringify({ state }),
+    });
+  }
+
+  // --- Usage ---
+  getUsage(days = 30, scope: "all" | "apsis" = "all", sync = false): Promise<UsageAggregationResponse> {
+    return this.request(`/api/usage?days=${days}&scope=${scope}${sync ? "&sync=1" : ""}`);
+  }
+
+  // --- Settings: Channels & Title Naming ---
+  listChannels(): Promise<{ channels: ChannelRecord[] }> {
+    return this.request("/api/channels");
+  }
+
+  probeAllChannels(): Promise<{ channels: ChannelRecord[] }> {
+    return this.request("/api/channels/probe-all", { method: "POST" });
+  }
+
+  probeChannel(channelId: string): Promise<{ channel: ChannelRecord; channels: ChannelRecord[] }> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}/probe`, { method: "POST" });
+  }
+
+  createChannel(input: {
+    driver: "pi" | "agy" | "claude" | "codex";
+    name: string;
+    description?: string;
+    enabled?: boolean;
+    isDefault?: boolean;
+    config?: Record<string, unknown>;
+  }): Promise<{ channel: ChannelRecord; channels: ChannelRecord[] }> {
+    return this.request("/api/channels", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateChannel(
+    channelId: string,
+    patch: { name?: string; description?: string; enabled?: boolean; isDefault?: boolean; config?: Record<string, unknown> },
+  ): Promise<{ channel: ChannelRecord; channels: ChannelRecord[] }> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  setDefaultChannel(channelId: string): Promise<{ channel: ChannelRecord; channels: ChannelRecord[] }> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}/default`, { method: "POST" });
+  }
+
+  deleteChannel(channelId: string): Promise<{ ok: boolean; channels: ChannelRecord[] }> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}`, { method: "DELETE" });
+  }
+
+  getTitleNaming(refresh = false): Promise<{
+    settings: ThreadTitleNamingSettings;
+    candidates: ThreadTitleCandidateModel[];
+  }> {
+    return this.request(`/api/settings/title-naming${refresh ? "?refresh=1" : ""}`);
+  }
+
+  updateTitleNaming(patch: Partial<ThreadTitleNamingSettings>): Promise<{
+    settings: ThreadTitleNamingSettings;
+    candidates: ThreadTitleCandidateModel[];
+  }> {
+    return this.request("/api/settings/title-naming", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  // --- Settings: Hub Accounts & Quota ---
+  getHubAccounts(): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts");
+  }
+
+  switchHubAccount(account: string): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/switch", {
+      method: "POST",
+      body: JSON.stringify({ account }),
+    });
+  }
+
+  startHubAccountLogin(label?: string): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/login/start", {
+      method: "POST",
+      body: JSON.stringify({ label: label?.trim() || undefined }),
+    });
+  }
+
+  submitHubAccountLoginCode(code: string): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/login/submit", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+  }
+
+  cancelHubAccountLogin(): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/login/cancel", { method: "POST" });
+  }
+
+  updateHubAccountLabel(account: string, label: string | null): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/label", {
+      method: "POST",
+      body: JSON.stringify({ account, label }),
+    });
+  }
+
+  removeHubAccount(account: string): Promise<HubAccountsStateResponse> {
+    return this.request("/api/hub/accounts/remove", {
+      method: "POST",
+      body: JSON.stringify({ account }),
+    });
+  }
+
+  getAgyQuota(force = false): Promise<AgyQuotaResponse> {
+    return this.request(`/api/antigravity/quota${force ? "?force=1" : ""}`);
+  }
+
+  getLegacyAgyAccounts(): Promise<{
+    accounts: Array<{
+      id: string;
+      email?: string | null;
+      label?: string | null;
+      enabled?: boolean;
+      isDefault?: boolean;
+      homePath?: string;
+    }>;
+    disabledAccounts?: Array<{
+      id: string;
+      email?: string | null;
+      label?: string | null;
+    }>;
+    defaultAccountId?: string | null;
+  }> {
+    return this.request("/api/antigravity/accounts");
+  }
+
+  setLegacyAgyAccountDefault(accountId: string): Promise<{ ok?: boolean }> {
+    return this.request(`/api/antigravity/accounts/${encodeURIComponent(accountId)}/default`, {
+      method: "POST",
+    });
+  }
+
+  toggleLegacyAgyAccount(accountId: string, enable: boolean): Promise<{ ok?: boolean }> {
+    return this.request(
+      `/api/antigravity/accounts/${encodeURIComponent(accountId)}/${enable ? "enable" : "disable"}`,
+      { method: "POST" },
+    );
+  }
+
+  refreshAgyQuota(accountId?: string): Promise<AgyQuotaResponse> {
+    return this.request("/api/antigravity/quota/refresh", {
+      method: "POST",
+      body: JSON.stringify(accountId ? { accountId } : {}),
+    });
+  }
+
+  updateAgyQuotaSettings(refreshIntervalMinutes: number): Promise<{ refreshIntervalMinutes: number }> {
+    return this.request("/api/antigravity/quota/settings", {
+      method: "PUT",
+      body: JSON.stringify({ refreshIntervalMinutes }),
+    });
+  }
+
+  claimAgyQuotaReset(resetId: string): Promise<{ ok: boolean; quotas: AgyQuotaResponse["quotas"] }> {
+    return this.request("/api/antigravity/quota/claim-reset", {
+      method: "POST",
+      body: JSON.stringify({ resetId }),
+    });
+  }
+
+  // --- Settings: Permissions & Hub Control Plane ---
+  getAgyPermissions(): Promise<HubPermissionsState> {
+    return this.request("/api/antigravity/permissions");
+  }
+
+  updateAgyPermissions(input: {
+    globalPreset?: string;
+    artifactReviewMode?: string | null;
+    grants?: { allow?: string[]; deny?: string[]; ask?: string[] };
+  }): Promise<HubPermissionsState> {
+    return this.request("/api/antigravity/permissions", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  revokePluginGrant(payload: Record<string, unknown>): Promise<HubPermissionsState> {
+    return this.request("/api/antigravity/plugins/grants", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getHubControlPlane(): Promise<HubControlPlaneState> {
+    return this.request("/api/antigravity/hub/control-plane");
+  }
+
+  updateHubControlPlane(patch: {
+    useAiCredits?: boolean;
+    responseLanguage?: string | null;
+    queuedMessageDeliveryStrategy?: string | null;
+  }): Promise<HubControlPlaneState> {
+    return this.request("/api/antigravity/hub/control-plane", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  // --- Settings: Antigravity Runtime, MCP, Plugins, Customizations, Reclaim ---
+  getAgyRuntime(): Promise<AntigravityRuntimeResponse> {
+    return this.request("/api/antigravity/runtime");
+  }
+
+  checkAgyRuntimeUpdate(): Promise<AntigravityRuntimeResponse> {
+    return this.request("/api/antigravity/runtime/check-update", { method: "POST" });
+  }
+
+  installAgyRuntime(forceUpdate = false): Promise<AntigravityRuntimeResponse> {
+    return this.request("/api/antigravity/runtime/install", {
+      method: "POST",
+      body: JSON.stringify({ forceUpdate }),
+    });
+  }
+
+  getAgyCapabilities(force = false): Promise<AgyCapabilitiesOverview> {
+    return this.request(`/api/antigravity/capabilities${force ? "?force=1" : ""}`);
+  }
+
+  addAgyMcpServer(input: {
+    name: string;
+    transport: "stdio" | "http";
+    commandOrUrl: string;
+    args?: string[];
+  }): Promise<{ ok: boolean }> {
+    return this.request("/api/antigravity/mcp", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  toggleAgyMcpServer(name: string, enabled: boolean, hubServerName?: string | null): Promise<{ ok: boolean }> {
+    return this.request(`/api/antigravity/mcp/${encodeURIComponent(name)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled, hubServerName: hubServerName || undefined }),
+    });
+  }
+
+  removeAgyMcpServer(name: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/antigravity/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+  }
+
+  toggleAgyPlugin(name: string, enabled: boolean): Promise<{ ok: boolean }> {
+    return this.request(`/api/antigravity/plugins/${encodeURIComponent(name)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  readAgyCustomization(filePath: string): Promise<AgyCustomizationContent> {
+    return this.request(`/api/antigravity/customization?path=${encodeURIComponent(filePath)}`);
+  }
+
+  saveAgyCustomization(filePath: string, content: string): Promise<AgyCustomizationContent> {
+    return this.request("/api/antigravity/customization", {
+      method: "PUT",
+      body: JSON.stringify({ path: filePath, content }),
+    });
+  }
+
+  runAgyStorageReclaim(dryRun = true): Promise<Record<string, unknown>> {
+    return this.request("/api/antigravity/storage/reclaim/run", {
+      method: "POST",
+      body: JSON.stringify({ dryRun }),
+    });
+  }
+
+  // --- Settings: Host Status, Doctor, Processes, VCS Providers ---
+  getHostStatus(): Promise<HostStatusResponse> {
+    return this.request("/api/host/status");
+  }
+
+  getDoctorReport(): Promise<DoctorReport> {
+    return this.request("/api/doctor");
+  }
+
+  getProcessReport(): Promise<ProcessReportResponse> {
+    return this.request("/api/processes");
+  }
+
+  recycleIdleProcesses(): Promise<{ recycledSessions?: number }> {
+    return this.request("/api/processes/recycle", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  getVcsProviders(): Promise<{ providers: VcsProviderStatus[]; fetchedAt: string }> {
+    return this.request("/api/vcs/providers");
+  }
+
+  updateVcsProvider(
+    id: "github" | "gitlab" | "forgejo",
+    patch: { enabled?: boolean; host?: string | null; token?: string | null; clearToken?: boolean },
+  ): Promise<{ provider: VcsProviderStatus; providers: VcsProviderStatus[] }> {
+    return this.request(`/api/vcs/providers/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  // --- External Session Relay Import ---
+  listExternalSessions(
+    source: ExternalSessionSource | "all" = "all",
+    limit = 40,
+  ): Promise<{ sessions: ExternalSessionSummary[] }> {
+    return this.request(`/api/external-sessions?source=${encodeURIComponent(source)}&limit=${limit}`);
+  }
+
+  importExternalSession(input: {
+    source: ExternalSessionSource;
+    externalId: string;
+    preferHub?: boolean;
+    title?: string | null;
+    workspaceName?: string | null;
+  }): Promise<ExternalSessionImportResult> {
+    return this.request("/api/external-sessions/import", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  // --- Scheduled Tasks ---
+  listScheduledTasks(): Promise<{ tasks: ScheduledTaskRecord[] }> {
+    return this.request("/api/scheduled-tasks");
+  }
+
+  createScheduledTask(input: {
+    name: string;
+    projectId?: string | null;
+    cwd: string;
+    cronExpr: string;
+    actionType: "shell" | "prompt";
+    payload: string;
+    enabled?: boolean;
+    notifyMode?: "always" | "on_error" | "never";
+  }): Promise<{ task: ScheduledTaskRecord }> {
+    return this.request("/api/scheduled-tasks", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateScheduledTask(
+    id: string,
+    patch: Partial<{
+      name: string;
+      projectId: string | null;
+      cwd: string;
+      cronExpr: string;
+      actionType: "shell" | "prompt";
+      payload: string;
+      enabled: boolean;
+      notifyMode: "always" | "on_error" | "never";
+    }>,
+  ): Promise<{ task: ScheduledTaskRecord }> {
+    return this.request(`/api/scheduled-tasks/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteScheduledTask(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/scheduled-tasks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  runScheduledTaskNow(id: string): Promise<{ run: ScheduledTaskRunRecord }> {
+    return this.request(`/api/scheduled-tasks/${encodeURIComponent(id)}/run`, { method: "POST" });
+  }
+
+  listScheduledTaskRuns(id: string, limit = 15): Promise<{ runs: ScheduledTaskRunRecord[] }> {
+    return this.request(`/api/scheduled-tasks/${encodeURIComponent(id)}/runs?limit=${limit}`);
+  }
+
+  // --- Subagents (Agy Hub / Agy ACP / Pi) ---
+  getSubagents(threadId: string): Promise<{
+    threadId: string;
+    parentId: string | null;
+    subagents: SubagentSummary[];
+  }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/subagents`);
+  }
+
+  getSubagentTranscript(
+    threadId: string,
+    childId: string,
+    full = false,
+  ): Promise<SubagentTranscript> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent/${encodeURIComponent(childId)}${full ? "?full=1" : ""}`,
+    );
+  }
+}

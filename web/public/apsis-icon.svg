@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-label="Apsis Icon">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="2" y="2" width="104" height="104" rx="24" ry="24" />
+    </clipPath>
+
+    <!-- Background Gradients (from ic_launcher_background.xml) -->
+    <linearGradient id="bg-base" gradientUnits="userSpaceOnUse" x1="10" y1="4" x2="98" y2="104">
+      <stop offset="0%" stop-color="#1B233A" />
+      <stop offset="52%" stop-color="#101422" />
+      <stop offset="100%" stop-color="#080A11" />
+    </linearGradient>
+    <radialGradient id="bg-aura-tr" gradientUnits="userSpaceOnUse" cx="76" cy="30" r="56">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.349" />
+      <stop offset="48%" stop-color="#8B5CF6" stop-opacity="0.161" />
+      <stop offset="100%" stop-color="#080A11" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="bg-aura-bl" gradientUnits="userSpaceOnUse" cx="26" cy="86" r="46">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.141" />
+      <stop offset="100%" stop-color="#080A11" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Foreground Gradients (from ic_launcher_foreground.xml) -->
+    <linearGradient id="fg-back-halo" gradientUnits="userSpaceOnUse" x1="34" y1="22" x2="74" y2="32">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#F472B6" />
+    </linearGradient>
+    <linearGradient id="fg-back-a" gradientUnits="userSpaceOnUse" x1="34" y1="31" x2="78" y2="78">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="52%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#EC4899" />
+    </linearGradient>
+    <linearGradient id="fg-back-ribbon" gradientUnits="userSpaceOnUse" x1="34" y1="68" x2="74" y2="46">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+    <linearGradient id="fg-back-star" gradientUnits="userSpaceOnUse" x1="70" y1="34" x2="88" y2="52">
+      <stop offset="0%" stop-color="#FF7EB6" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+
+    <linearGradient id="fg-front-halo" gradientUnits="userSpaceOnUse" x1="34" y1="22" x2="74" y2="32">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="52%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+    <linearGradient id="fg-front-a" gradientUnits="userSpaceOnUse" x1="54" y1="30" x2="54" y2="78">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#E8F1FF" />
+      <stop offset="100%" stop-color="#B6D0FF" />
+    </linearGradient>
+    <linearGradient id="fg-front-ribbon" gradientUnits="userSpaceOnUse" x1="34" y1="67" x2="73" y2="47">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+    <linearGradient id="fg-front-star" gradientUnits="userSpaceOnUse" x1="69" y1="33" x2="86" y2="50">
+      <stop offset="0%" stop-color="#FF7EB6" />
+      <stop offset="52%" stop-color="#C084FC" />
+      <stop offset="100%" stop-color="#60B5FF" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <!-- Adaptive Background -->
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg-base)" />
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg-aura-tr)" />
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg-aura-bl)" />
+
+    <!-- Layer 1: Back Prismatic Gradient Depth Layer -->
+    <path
+      d="M70.13,21.42L70.84,21.74L71.4,22.1L71.83,22.49L72.1,22.92L72.23,23.37L72.21,23.86L72.04,24.36L71.72,24.88L71.26,25.41L70.65,25.96L69.91,26.5L69.03,27.05L68.04,27.59L66.92,28.13L65.71,28.65L64.39,29.15L62.99,29.63L61.52,30.09L59.98,30.51L58.4,30.91L56.78,31.26L55.13,31.58L53.48,31.86L51.83,32.09L50.2,32.27L48.6,32.41L47.05,32.5L45.55,32.54L44.12,32.53L42.77,32.48L41.52,32.37L40.36,32.21L39.32,32.01L38.4,31.76L37.61,31.47L36.95,31.14"
+      fill="none" stroke="url(#fg-back-halo)" stroke-width="4.4" stroke-opacity="0.32" stroke-linecap="round" />
+    <path
+      d="M35.99,28.58L36.32,28.06L36.8,27.53L37.41,27.0L38.15,26.46L39.02,25.92L40.01,25.38L41.11,24.86L42.31,24.34L43.61,23.85L44.99,23.37L46.45,22.92L47.96,22.5L49.52,22.11L51.12,21.76L52.74,21.44L54.37,21.17L56.0,20.93L57.61,20.75L59.19,20.6L60.73,20.51L62.22,20.46L63.64,20.46L64.99,20.51L66.24,20.61"
+      fill="none" stroke="url(#fg-back-halo)" stroke-width="4.4" stroke-opacity="0.28" stroke-linecap="round" />
+
+    <path
+      d="M56.6,33.5L62.97,46.38L62.96,46.38L60.8,47.2L58.65,48.04L56.5,48.91L54.36,49.81L52.22,50.73L50.08,51.67L47.95,52.64L46.89,53.13Z"
+      fill="url(#fg-back-a)" fill-opacity="0.46" />
+    <path
+      d="M40.8,65.44L33.6,80.0L45.4,80.0L55.51,58.35L55.36,58.41L53.99,59.01L52.62,59.63L51.26,60.26L49.89,60.89L48.52,61.54L47.16,62.2L45.8,62.87L44.44,63.56L43.08,64.25L41.72,64.95Z"
+      fill="url(#fg-back-a)" fill-opacity="0.46" />
+    <path
+      d="M57.33,57.56L67.8,80.0L79.6,80.0L66.67,53.86L66.55,53.9L65.17,54.42L63.79,54.94L62.41,55.48L61.03,56.03L59.65,56.59L58.28,57.16Z"
+      fill="url(#fg-back-a)" fill-opacity="0.46" />
+
+    <path
+      d="M36.52,61.67L37.99,60.9L39.46,60.13L40.93,59.37L42.4,58.63L43.88,57.9L45.36,57.19L46.83,56.48L48.31,55.79L49.79,55.11L51.28,54.44L52.76,53.79L54.25,53.15L55.74,52.52L57.23,51.91L58.72,51.3L60.22,50.71L61.71,50.14L63.21,49.57L64.71,49.02L66.21,48.48L67.71,47.95L69.22,47.44L70.73,46.94L72.24,46.45"
+      fill="none" stroke="url(#fg-back-ribbon)" stroke-width="4.6" stroke-opacity="0.32" stroke-linecap="round" />
+
+    <path
+      d="M79.0,34.4C80.35,41.85 80.35,41.85 87.8,43.2C80.35,44.55 80.35,44.55 79.0,52.0C77.65,44.55 77.65,44.55 70.2,43.2C77.65,41.85 77.65,41.85 79.0,34.4Z"
+      fill="url(#fg-back-star)" fill-opacity="0.38" />
+
+    <!-- Layer 2: Front Razor-Sharp Luminous Layer -->
+    <path
+      d="M70.13,21.42L70.84,21.74L71.4,22.1L71.83,22.49L72.1,22.92L72.23,23.37L72.21,23.86L72.04,24.36L71.72,24.88L71.26,25.41L70.65,25.96L69.91,26.5L69.03,27.05L68.04,27.59L66.92,28.13L65.71,28.65L64.39,29.15L62.99,29.63L61.52,30.09L59.98,30.51L58.4,30.91L56.78,31.26L55.13,31.58L53.48,31.86L51.83,32.09L50.2,32.27L48.6,32.41L47.05,32.5L45.55,32.54L44.12,32.53L42.77,32.48L41.52,32.37L40.36,32.21L39.32,32.01L38.4,31.76L37.61,31.47L36.95,31.14"
+      fill="none" stroke="url(#fg-front-halo)" stroke-width="2.35" stroke-linecap="round" />
+    <path
+      d="M35.99,28.58L36.32,28.06L36.8,27.53L37.41,27.0L38.15,26.46L39.02,25.92L40.01,25.38L41.11,24.86L42.31,24.34L43.61,23.85L44.99,23.37L46.45,22.92L47.96,22.5L49.52,22.11L51.12,21.76L52.74,21.44L54.37,21.17L56.0,20.93L57.61,20.75L59.19,20.6L60.73,20.51L62.22,20.46L63.64,20.46L64.99,20.51L66.24,20.61"
+      fill="none" stroke="url(#fg-front-halo)" stroke-width="2.35" stroke-linecap="round" />
+    <path d="M33.83,29.71a1.95,1.95 0 1,0 3.9,0a1.95,1.95 0 1,0 -3.9,0" fill="#FF7EB6" />
+
+    <path
+      d="M54.0,31.0L60.37,43.88L60.36,43.88L58.2,44.7L56.05,45.54L53.9,46.41L51.76,47.31L49.62,48.23L47.48,49.17L45.35,50.14L44.29,50.63Z"
+      fill="url(#fg-front-a)" />
+    <path
+      d="M38.2,62.94L31.0,77.5L42.8,77.5L52.91,55.85L52.76,55.91L51.39,56.51L50.02,57.13L48.66,57.76L47.29,58.39L45.92,59.04L44.56,59.7L43.2,60.37L41.84,61.06L40.48,61.75L39.12,62.45Z"
+      fill="url(#fg-front-a)" />
+    <path
+      d="M54.73,55.06L65.2,77.5L77.0,77.5L64.07,51.36L63.95,51.4L62.57,51.92L61.19,52.44L59.81,52.98L58.43,53.53L57.05,54.09L55.68,54.66Z"
+      fill="url(#fg-front-a)" />
+
+    <path
+      d="M35.12,59.88L36.59,59.1L38.06,58.33L39.53,57.57L41.0,56.83L42.48,56.1L43.96,55.39L45.43,54.68L46.91,53.99L48.39,53.31L49.88,52.64L51.36,51.99L52.85,51.35L54.34,50.72L55.83,50.11L57.32,49.5L58.82,48.91L60.31,48.34L61.81,47.77L63.31,47.22L64.81,46.68L66.31,46.15L67.82,45.64L69.33,45.14L70.84,44.65"
+      fill="none" stroke="url(#fg-front-ribbon)" stroke-width="4.0" stroke-linecap="round" />
+
+    <path
+      d="M77.5,32.7C78.85,40.15 78.85,40.15 86.3,41.5C78.85,42.85 78.85,42.85 77.5,50.3C76.15,42.85 76.15,42.85 68.7,41.5C76.15,40.15 76.15,40.15 77.5,32.7Z"
+      fill="url(#fg-front-star)" />
+    <path d="M82.6,33.2a1.8,1.8 0 1,0 3.6,0a1.8,1.8 0 1,0 -3.6,0" fill="#7DD3FC" />
+  </g>
+
+  <!-- Subtle outer specular rim for both light & dark themes -->
+  <rect x="2.5" y="2.5" width="103" height="103" rx="23.5" ry="23.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1" />
+</svg>

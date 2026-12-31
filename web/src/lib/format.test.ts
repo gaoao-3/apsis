@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import {
+  extractArtifactRefs,
+  formatBytes,
+  formatElapsed,
+  formatTokens,
+  formatUsd,
+  parsePairingInput,
+  stripApsisDirectives,
+} from "./format";
+
+describe("format and pairing helpers", () => {
+  it("parses pairing codes, deep links, and kc_ tokens", () => {
+    expect(parsePairingInput("ABCDEF123456")).toEqual({
+      kind: "pair-code",
+      value: "ABCDEF123456",
+    });
+
+    expect(
+      parsePairingInput("apsis://pair?url=http%3A%2F%2F127.0.0.1%3A3888%2F&code=XYZ987654321"),
+    ).toEqual({
+      kind: "pair-code",
+      baseUrl: "http://127.0.0.1:3888",
+      value: "XYZ987654321",
+    });
+
+    expect(parsePairingInput("kc_0123456789abcdef0123456789abcdef")).toEqual({
+      kind: "token",
+      value: "kc_0123456789abcdef0123456789abcdef",
+    });
+
+    expect(parsePairingInput("   ")).toBeNull();
+  });
+
+  it("extracts artifact refs and strips apsis-next directives cleanly", () => {
+    const md = [
+      "查看报告 [系统架构](apsis://artifact/art_demo1)",
+      "<!--apsis-artifact: art_demo2-->",
+      "<!--apsis-next: 继续优化终端体验-->",
+      "<!--apsis-next: 提交到 Git-->",
+    ].join("\n");
+
+    expect(extractArtifactRefs(md)).toEqual([
+      { id: "art_demo2", label: undefined },
+      { id: "art_demo1", label: "系统架构" },
+    ]);
+
+    const stripped = stripApsisDirectives(md);
+    expect(stripped.nextSteps).toEqual(["继续优化终端体验", "提交到 Git"]);
+    expect(stripped.clean).not.toContain("apsis-next");
+    expect(stripped.clean).not.toContain("apsis-artifact");
+  });
+
+  it("formats tokens, usd, bytes, and elapsed durations", () => {
+    expect(formatTokens(1_520_000)).toBe("1.52M");
+    expect(formatTokens(42_300)).toBe("42.3K");
+    expect(formatUsd(0.0042)).toBe("$0.0042");
+    expect(formatUsd(12.345)).toBe("$12.35");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatElapsed("2026-12-31T10:00:00.000Z", Date.parse("2026-12-31T10:03:09.000Z"))).toBe("3:09");
+  });
+});

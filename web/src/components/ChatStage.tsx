@@ -1,0 +1,2526 @@
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  Bot,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Clock,
+  Cpu,
+  FileCode2,
+  GitBranch,
+  ListTodo,
+  Loader2,
+  Menu,
+  Minimize2,
+  PanelRight,
+  Paperclip,
+  PauseCircle,
+  Send,
+  ShieldAlert,
+  Square,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react";
+import type { ApsisApiClient } from "../lib/api";
+import { formatBytes, formatTokens, formatUsd } from "../lib/format";
+import type {
+  AttachmentRef,
+  ChannelRecord,
+  LiveStreamState,
+  ModelDescriptor,
+  PendingUiRequest,
+  ProjectRecord,
+  QueuedMessageRecord,
+  SlashCommandDescriptor,
+  SubagentSummary,
+  SubagentTranscript,
+  ThinkingLevel,
+  ThreadDetail,
+  ThreadMessage,
+  ThreadSummary,
+  TodoItem,
+  ToolCallRecord,
+} from "../types/api";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+
+interface ChatStageProps {
+  api: ApsisApiClient;
+  hostname?: string;
+  detail: ThreadDetail | null;
+  loading: boolean;
+  projects: ProjectRecord[];
+  threads: ThreadSummary[];
+  channels: ChannelRecord[];
+  models: ModelDescriptor[];
+  harnessModels?: Record<string, ModelDescriptor[]>;
+  commands: SlashCommandDescriptor[];
+  agyCommands: SlashCommandDescriptor[];
+  queue: QueuedMessageRecord[];
+  inspectorOpen: boolean;
+  draftInsertText: string | null;
+  onDraftInsertConsumed: () => void;
+  onOpenMobileMenu?: () => void;
+  onToggleInspector: () => void;
+  onOpenArtifact: (artifactId: string) => void;
+  onSelectThread: (threadId: string) => void;
+  onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
+  onReloadThread: () => Promise<void>;
+  onLoadOlder: () => Promise<void>;
+}
+
+export function ChatStage({
+  api,
+  hostname,
+  detail,
+  loading,
+  projects,
+  threads,
+  channels,
+  models,
+  harnessModels,
+  commands,
+  agyCommands,
+  queue,
+  inspectorOpen,
+  draftInsertText,
+  onDraftInsertConsumed,
+  onOpenMobileMenu,
+  onToggleInspector,
+  onOpenArtifact,
+  onSelectThread,
+  onQuickCreateThread,
+  onReloadThread,
+  onLoadOlder,
+}: ChatStageProps) {
+  const [input, setInput] = useState("");
+  const [sendMode, setSendMode] = useState<"steer" | "follow_up">("follow_up");
+  const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [showModelMenu, setShowModelMenu] = useState(false);
+  const [showTodos, setShowTodos] = useState(false);
+  const [liveSubagents, setLiveSubagents] = useState<SubagentSummary[]>([]);
+  const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
+  const [atMatches, setAtMatches] = useState<string[]>([]);
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const [homeProjectId, setHomeProjectId] = useState<string>(projects[0]?.id || "");
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const thread = detail?.thread ?? null;
+  const isRunning = thread?.status === "running" || Boolean(detail?.liveStream);
+  const supportsSubagents = thread?.engine === "agy" || thread?.engine === "pi";
+
+  // Poll `/api/threads/:id/subagents` for Agy & Pi threads (fast when running, single fetch when idle)
+  useEffect(() => {
+    setOpenSubagentId(null);
+    if (!thread || !supportsSubagents) {
+      setLiveSubagents([]);
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+    const poll = async () => {
+      try {
+        const res = await api.getSubagents(thread.id);
+        if (cancelled) return;
+        setLiveSubagents(res.subagents ?? []);
+        const anyRunning = (res.subagents ?? []).some((s) => s.status === "running");
+        if (isRunning || anyRunning) {
+          timer = window.setTimeout(() => void poll(), 3000);
+        }
+      } catch {
+        if (!cancelled) setLiveSubagents([]);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [api, thread?.id, supportsSubagents, isRunning, detail?.messages.length]);
+
+  const mergedSubagents = useMemo(() => {
+    if (!detail) return [];
+    const allToolCalls: ToolCallRecord[] = [];
+    for (const m of detail.messages) {
+      for (const tc of m.toolCalls) allToolCalls.push(tc);
+    }
+    if (detail.liveStream) {
+      for (const tc of detail.liveStream.toolCalls) allToolCalls.push(tc);
+    }
+    return mergeWebSubagentRefs(extractWebSubagentRefs(allToolCalls, liveSubagents), liveSubagents);
+  }, [detail, liveSubagents]);
+
+  const lastAssistantMessageId = useMemo(() => {
+    if (!detail) return null;
+    for (let i = detail.messages.length - 1; i >= 0; i--) {
+      if (detail.messages[i].role === "assistant") return detail.messages[i].id;
+    }
+    return null;
+  }, [detail]);
+
+  useEffect(() => {
+    if (!homeProjectId && projects.length > 0) {
+      setHomeProjectId(projects[0].id);
+    }
+  }, [projects, homeProjectId]);
+
+  useEffect(() => {
+    if (draftInsertText) {
+      setInput((prev) => (prev ? `${prev}\n${draftInsertText}` : draftInsertText));
+      onDraftInsertConsumed();
+      textareaRef.current?.focus();
+    }
+  }, [draftInsertText, onDraftInsertConsumed]);
+
+  // 自动跟随底部（仅当处于追底状态）
+  useEffect(() => {
+    if (!stickToBottom || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [detail?.messages.length, detail?.liveStream?.text, detail?.liveStream?.thinking, detail?.liveStream?.toolCalls.length, stickToBottom]);
+
+  // Auto-resize textarea
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(200, Math.max(44, ta.scrollHeight))}px`;
+  }, [input]);
+
+  // @ 文件引用补全
+  useEffect(() => {
+    if (!thread) {
+      setAtMatches([]);
+      return;
+    }
+    const match = /(?:^|\s)@([^\s@]{1,40})$/.exec(input);
+    if (!match) {
+      setAtMatches([]);
+      return;
+    }
+    let active = true;
+    const q = match[1];
+    const timer = window.setTimeout(() => {
+      api
+        .searchFiles(thread.id, q)
+        .then((res) => {
+          if (active) setAtMatches(res.files.slice(0, 8));
+        })
+        .catch(() => {
+          if (active) setAtMatches([]);
+        });
+    }, 140);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [api, input, thread]);
+
+  const slashSuggestions = useMemo(() => {
+    if (!input.startsWith("/") || input.includes(" ")) return [];
+    const q = input.slice(1).toLowerCase();
+    const pool = thread?.engine === "agy" ? [...agyCommands, ...commands] : commands;
+    const dedup = new Map<string, SlashCommandDescriptor>();
+    for (const c of pool) dedup.set(c.name, c);
+    return Array.from(dedup.values())
+      .filter((c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [input, thread?.engine, agyCommands, commands]);
+
+  const availableModels = useMemo(() => {
+    if (!thread) return models;
+    if (thread.engine !== "pi" && harnessModels?.[thread.engine]?.length) {
+      return harnessModels[thread.engine];
+    }
+    return models;
+  }, [thread, models, harnessModels]);
+
+  async function handleFilesUpload(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setUploading(true);
+    setStatusError(null);
+    try {
+      const uploaded: AttachmentRef[] = [];
+      for (const file of Array.from(fileList)) {
+        uploaded.push(await api.uploadAttachment(file));
+      }
+      setAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : "上传附件失败");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleSend(overrideText?: string) {
+    const text = (overrideText ?? input).trim();
+    if (!text && attachments.length === 0) return;
+    setStatusError(null);
+    setSending(true);
+    try {
+      if (!thread) {
+        await onQuickCreateThread(text, homeProjectId || null);
+        setInput("");
+        return;
+      }
+      if (isRunning && sendMode === "follow_up") {
+        await api.addToQueue(thread.id, { text, mode: "follow_up" });
+      } else {
+        await api.sendMessage(thread.id, {
+          text,
+          mode: isRunning ? sendMode : "auto",
+          attachmentIds: attachments.map((a) => a.id),
+        });
+      }
+      setInput("");
+      setAttachments([]);
+      setStickToBottom(true);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const isTouchPrimary =
+      typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+    if (!isTouchPrimary && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSend();
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDraggingFile(false);
+    void handleFilesUpload(e.dataTransfer.files);
+  }
+
+  // --- Welcome Canvas when no thread selected ---
+  if (!thread) {
+    const recent = [...threads]
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 6);
+    return (
+      <div className="atelier-canvas flex min-h-0 flex-1 flex-col overflow-hidden">
+        {onOpenMobileMenu && (
+          <header className="luminous-glass safe-top flex shrink-0 items-center justify-between border-x-0 border-t-0 px-3 py-2 md:hidden">
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--fg-primary)]"
+            >
+              <Menu className="h-4 w-4 text-[var(--accent)]" />
+              <span>会话列表</span>
+              {threads.length > 0 && (
+                <span className="rounded-full bg-[var(--bg-card-alt)] px-1.5 py-px font-mono-tabular text-[10px] text-[var(--fg-muted)]">
+                  {threads.length}
+                </span>
+              )}
+            </button>
+            <div className="flex items-center gap-1.5 text-xs text-[var(--fg-muted)]">
+              <img src="/apsis-icon.svg" alt="Apsis" className="h-4 w-4" />
+              <span className="max-w-[140px] truncate font-mono-tabular">{hostname || "Apsis"}</span>
+            </div>
+          </header>
+        )}
+
+        <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-3.5 py-5 sm:justify-center sm:px-6 sm:py-10">
+        <div className="w-full max-w-2xl space-y-5 sm:space-y-6">
+          <div className="space-y-2 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-sm sm:h-12 sm:w-12">
+              <img src="/apsis-icon.svg" alt="Apsis" className="h-6 w-6 sm:h-7 sm:w-7" />
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight text-[var(--fg-primary)] sm:text-2xl">
+              精工墨纸 · 智能体开发工作台
+            </h2>
+            <p className="text-xs text-[var(--fg-secondary)] sm:text-sm">
+              <span className="md:hidden">点击左上角选择会话，或直接在下方输入指令发起新任务</span>
+              <span className="hidden md:inline">选择左侧会话继续协作，或直接在下方输入指令发起新任务</span>
+            </p>
+          </div>
+
+          <div className="luminous-composer focus-prism-bar rounded-2xl p-3">
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              rows={2}
+              placeholder="输入开发需求、问题排查或代码重构指令，Enter 立即开始…"
+              className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
+            />
+            <div className="mt-2 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2">
+              <select
+                value={homeProjectId}
+                onChange={(e) => setHomeProjectId(e.target.value)}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs text-[var(--fg-secondary)] outline-none"
+              >
+                {projects.length === 0 && <option value="">默认工作目录</option>}
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={sending || !input.trim()}
+                onClick={() => void handleSend()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45"
+              >
+                {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                发起会话
+              </button>
+            </div>
+          </div>
+
+          {recent.length > 0 && (
+            <div className="space-y-2">
+              <div className="px-1 text-xs font-medium text-[var(--fg-muted)]">继续最近会话</div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {recent.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onSelectThread(t.id)}
+                    className="luminous-glass flex flex-col items-start gap-1 rounded-2xl p-3.5 text-left transition hover:border-[var(--accent-border)]"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium text-[var(--fg-primary)]">
+                        {t.title || "未命名会话"}
+                      </span>
+                      {t.status === "running" && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                      <span>{t.projectName || "默认目录"}</span>
+                      <span>·</span>
+                      <span className="uppercase">{t.engine}</span>
+                      {t.branch && (
+                        <>
+                          <span>·</span>
+                          <span className="truncate font-mono-tabular">{t.branch}</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        </div>
+      </div>
+    );
+  }
+
+  const todos = detail?.todos ?? [];
+  const completedTodos = todos.filter((t) => t.status === "completed").length;
+
+  return (
+    <section
+      className="atelier-canvas relative flex h-full min-w-0 flex-1 flex-col"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDraggingFile(true);
+      }}
+      onDragLeave={() => setDraggingFile(false)}
+      onDrop={handleDrop}
+    >
+      {draggingFile && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/80 backdrop-blur-sm">
+          <div className="text-sm font-medium text-[var(--accent)]">松开以上传附件到当前会话</div>
+        </div>
+      )}
+
+      {/* Top Glass Header */}
+      <header className="luminous-glass safe-top z-20 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              title="打开会话列表"
+              onClick={onOpenMobileMenu}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <h1 className="truncate text-[13.5px] font-semibold text-[var(--fg-primary)] sm:text-sm">
+                {thread.title || "未命名会话"}
+              </h1>
+              {thread.worktreePath && (
+                <span className="shrink-0 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--accent)]">
+                  WT
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--fg-muted)] sm:gap-2">
+              {thread.projectName && <span className="truncate max-w-[110px] sm:max-w-none">{thread.projectName}</span>}
+              {thread.branch && (
+                <span className="hidden items-center gap-1 font-mono-tabular sm:inline-flex">
+                  <GitBranch className="h-3 w-3" />
+                  {thread.branch}
+                </span>
+              )}
+              <span className="shrink-0 uppercase">{thread.engine}</span>
+              {detail?.contextStats && (
+                <span className="hidden font-mono-tabular sm:inline">
+                  上下文 {Math.round(detail.contextStats.contextPercent)}% · 缓存 {Math.round(detail.contextStats.turnCacheHitRate || detail.contextStats.cumulativeCacheHitRate)}%
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {mergedSubagents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOpenSubagentId(mergedSubagents[0].childId)}
+              title="查看子代理执行详情"
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)] sm:gap-1.5 sm:px-2.5"
+            >
+              <Bot className={`h-3.5 w-3.5 ${mergedSubagents.some((s) => s.status === "running") ? "text-[var(--accent)] living-dot" : ""}`} />
+              <span className="font-mono-tabular">{mergedSubagents.length}</span>
+            </button>
+          )}
+          {todos.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowTodos((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:gap-1.5 sm:px-2.5 ${
+                showTodos
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              }`}
+            >
+              <ListTodo className="h-3.5 w-3.5" />
+              <span className="font-mono-tabular">
+                {completedTodos}/{todos.length}
+              </span>
+            </button>
+          )}
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowModelMenu((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] sm:gap-1.5 sm:px-2.5"
+            >
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <span className="hidden max-w-[140px] truncate sm:inline">{thread.modelId || "默认模型"}</span>
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            </button>
+
+            {showModelMenu && (
+              <ModelChannelPopover
+                thread={thread}
+                channels={channels}
+                models={availableModels}
+                thinkingLevels={detail?.availableThinkingLevels ?? ["off", "low", "medium", "high"]}
+                onSelectModel={async (provider, modelId) => {
+                  setShowModelMenu(false);
+                  await api.switchModel(thread.id, { provider, modelId });
+                  await onReloadThread();
+                }}
+                onSelectThinking={async (thinkingLevel) => {
+                  setShowModelMenu(false);
+                  await api.switchModel(thread.id, { thinkingLevel });
+                  await onReloadThread();
+                }}
+                onSelectChannel={async (channelId) => {
+                  setShowModelMenu(false);
+                  await api.switchChannel(thread.id, channelId);
+                  await onReloadThread();
+                }}
+                onClose={() => setShowModelMenu(false)}
+              />
+            )}
+          </div>
+
+          <button
+            type="button"
+            title="压缩上下文"
+            onClick={() => void api.compactThread(thread.id)}
+            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] sm:inline-flex"
+          >
+            <Minimize2 className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            title={inspectorOpen ? "收起右侧工作区检查器" : "展开右侧工作区检查器"}
+            onClick={onToggleInspector}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              inspectorOpen
+                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            }`}
+          >
+            <PanelRight className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">工作区</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Expandable Todo Progress Bar */}
+      {showTodos && todos.length > 0 && (
+        <TodoBanner todos={todos} onClose={() => setShowTodos(false)} />
+      )}
+
+      {/* Timeline */}
+      <div
+        ref={scrollRef}
+        onScroll={() => {
+          const el = scrollRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          setStickToBottom(distFromBottom < 80);
+        }}
+        className="flex-1 overflow-y-auto px-3 py-4 sm:px-7 sm:py-5"
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-14">
+          {loading && !detail && (
+            <div className="flex items-center justify-center py-16 text-xs text-[var(--fg-muted)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              正在加载会话历史…
+            </div>
+          )}
+
+          {detail?.hasMoreHistory && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => void onLoadOlder()}
+                className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+              >
+                加载更早历史（共 {detail.totalMessages ?? "?"} 条）
+              </button>
+            </div>
+          )}
+
+          {detail?.messages.map((msg, idx) => (
+            <MessageBubble
+              key={msg.id}
+              api={api}
+              message={msg}
+              todos={todos}
+              showInlinePlan={!detail.liveStream && msg.id === lastAssistantMessageId && todos.length > 0}
+              isPlanStreaming={isRunning}
+              liveSubagents={liveSubagents}
+              isLast={idx === detail.messages.length - 1 && !detail.liveStream}
+              onOpenArtifact={onOpenArtifact}
+              onOpenSubagent={(childId) => setOpenSubagentId(childId)}
+              onSelectNextStep={(prompt) => void handleSend(prompt)}
+            />
+          ))}
+
+          {detail?.liveStream && (
+            <LiveStreamCard
+              live={detail.liveStream}
+              todos={todos}
+              liveSubagents={liveSubagents}
+              onOpenArtifact={onOpenArtifact}
+              onOpenSubagent={(childId) => setOpenSubagentId(childId)}
+            />
+          )}
+
+          {thread.lastError && !isRunning && (
+            <div className="flex items-start gap-2 rounded-2xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="whitespace-pre-wrap">{thread.lastError}</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Floating Scroll-To-Bottom & Running Status Pill (suppressed while Ask card is docked) */}
+      {!thread.pendingRequest && (!stickToBottom || isRunning) && (
+        <div className="pointer-events-none absolute right-0 bottom-[132px] left-0 z-20 flex justify-center">
+          <div className="pointer-events-auto flex items-center gap-2">
+            {isRunning && (
+              <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs shadow-lg">
+                <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
+                <span className="font-medium text-[var(--fg-primary)]">
+                  {detail?.liveStream ? "回复中" : "运行中"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void api.abortThread(thread.id)}
+                  className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:brightness-110"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  停止
+                </button>
+              </div>
+            )}
+            {!stickToBottom && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStickToBottom(true);
+                  if (scrollRef.current) {
+                    scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+                  }
+                }}
+                className="luminous-glass flex h-8 w-8 items-center justify-center rounded-full text-[var(--fg-primary)] shadow-lg transition hover:border-[var(--accent-border)]"
+                title="回到底部"
+              >
+                <ArrowDown className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Three-Tier Luminous Glass Composer */}
+      <div className="relative z-30 shrink-0 px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:px-7 sm:pb-4">
+        <div className="mx-auto w-full max-w-3xl space-y-2">
+          {/* Sticky Docked Ask / Approval Card (always above composer, max-height bounded, never obscured) */}
+          {thread.pendingRequest && (
+            <PendingApprovalCard
+              request={thread.pendingRequest}
+              onRespond={async (payload) => {
+                await api.respondUiRequest(thread.id, payload);
+                await onReloadThread();
+              }}
+            />
+          )}
+
+          {/* Attached Queue Drawer */}
+          {queue.length > 0 && (
+            <div className="luminous-glass rounded-2xl px-3.5 py-2 text-xs">
+              <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+                <span className="flex items-center gap-1.5 font-medium text-[var(--warning)]">
+                  <Clock className="h-3.5 w-3.5" />
+                  待发队列 ({queue.length})
+                </span>
+              </div>
+              <div className="space-y-1">
+                {queue.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-card)]/70 px-2.5 py-1.5"
+                  >
+                    <span className="truncate text-[var(--fg-primary)]">{item.text}</span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void api.sendQueuedNow(thread.id, item.id)}
+                        className="rounded px-2 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                      >
+                        立即发送
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void api.removeQueued(thread.id, item.id)}
+                        className="rounded p-1 text-[var(--fg-muted)] hover:text-[var(--danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Slash / @ Autocomplete Popup */}
+          {(slashSuggestions.length > 0 || atMatches.length > 0) && (
+            <div className="luminous-glass animate-bloom max-h-48 overflow-y-auto rounded-2xl p-1.5 text-xs shadow-xl">
+              {slashSuggestions.map((cmd) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  onClick={() => {
+                    setInput(`/${cmd.name} `);
+                    textareaRef.current?.focus();
+                  }}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-left hover:bg-[var(--bg-card-alt)]"
+                >
+                  <span className="font-mono-tabular font-medium text-[var(--accent)]">/{cmd.name}</span>
+                  <span className="truncate text-[var(--fg-muted)]">{cmd.description}</span>
+                </button>
+              ))}
+              {atMatches.map((rel) => (
+                <button
+                  key={rel}
+                  type="button"
+                  onClick={() => {
+                    setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `));
+                    setAtMatches([]);
+                    textareaRef.current?.focus();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left font-mono-tabular hover:bg-[var(--bg-card-alt)]"
+                >
+                  <span className="text-[var(--accent)]">@</span>
+                  <span className="truncate text-[var(--fg-primary)]">{rel}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {statusError && (
+            <div className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
+              {statusError}
+            </div>
+          )}
+
+          <div className="luminous-composer focus-prism-bar rounded-2xl p-2.5">
+            {attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1.5 px-1">
+                {attachments.map((att) => (
+                  <span
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-primary)]"
+                  >
+                    <Paperclip className="h-3 w-3 text-[var(--accent)]" />
+                    <span className="max-w-[160px] truncate">{att.name}</span>
+                    <span className="text-[var(--fg-muted)]">{formatBytes(att.sizeBytes)}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                      className="text-[var(--fg-muted)] hover:text-[var(--danger)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              rows={1}
+              placeholder={
+                isRunning
+                  ? sendMode === "steer"
+                    ? "输入指令中途插话（Steer）…"
+                    : "输入消息加入待发队列（Queue）…"
+                  : "发送消息，/ 技能 · @ 文件…"
+              }
+              className="w-full resize-none bg-transparent px-2 py-1 text-sm leading-snug text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
+            />
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleFilesUpload(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="上传附件（也支持拖拽文件到窗口）"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
+                >
+                  {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
+                </button>
+
+                {isRunning && (
+                  <div className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSendMode("follow_up")}
+                      className={`rounded-lg px-2 py-1 font-medium transition ${
+                        sendMode === "follow_up"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                      }`}
+                    >
+                      排队
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSendMode("steer")}
+                      className={`rounded-lg px-2 py-1 font-medium transition ${
+                        sendMode === "steer"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                      }`}
+                    >
+                      插话
+                    </button>
+                  </div>
+                )}
+
+                <span className="hidden text-[11px] text-[var(--fg-muted)] sm:inline">
+                  Enter 发送 · Shift+Enter 换行
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {isRunning && (
+                  <button
+                    type="button"
+                    onClick={() => void api.abortThread(thread.id)}
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-2.5 text-xs font-medium text-[var(--danger)] transition hover:brightness-110"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    中止
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={sending || (!input.trim() && attachments.length === 0)}
+                  onClick={() => void handleSend()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  {isRunning ? (sendMode === "steer" ? "插话" : "入队") : "发送"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {openSubagentId && (
+        <WebSubagentTranscriptModal
+          api={api}
+          threadId={thread.id}
+          childId={openSubagentId}
+          allSubagents={mergedSubagents}
+          onSwitchSubagent={(id) => setOpenSubagentId(id)}
+          onClose={() => setOpenSubagentId(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+function MessageBubble({
+  api,
+  message,
+  todos,
+  showInlinePlan,
+  isPlanStreaming,
+  liveSubagents,
+  isLast,
+  onOpenArtifact,
+  onOpenSubagent,
+  onSelectNextStep,
+}: {
+  api: ApsisApiClient;
+  message: ThreadMessage;
+  todos: TodoItem[];
+  showInlinePlan: boolean;
+  isPlanStreaming: boolean;
+  liveSubagents: SubagentSummary[];
+  isLast: boolean;
+  onOpenArtifact: (id: string) => void;
+  onOpenSubagent: (childId: string) => void;
+  onSelectNextStep: (prompt: string) => void;
+}) {
+  if (message.role === "system") {
+    return (
+      <div className="flex items-center justify-center py-1">
+        <div className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3.5 py-1 text-[11.5px] text-[var(--fg-muted)]">
+          {message.text}
+        </div>
+      </div>
+    );
+  }
+
+  if (message.role === "user") {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[90%] space-y-2 rounded-2xl rounded-tr-md border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3.5 py-2.5 text-sm text-[var(--fg-primary)] shadow-xs sm:max-w-[82%] sm:px-4">
+          {message.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {message.attachments.map((att) =>
+                att.mimeType.startsWith("image/") ? (
+                  <a
+                    key={att.id}
+                    href={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block overflow-hidden rounded-xl border border-[var(--border-subtle)]"
+                  >
+                    <img
+                      src={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
+                      alt={att.name}
+                      className="max-h-40 max-w-[220px] object-cover"
+                    />
+                  </a>
+                ) : (
+                  <a
+                    key={att.id}
+                    href={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-card)] px-2 py-1 text-xs text-[var(--accent)]"
+                  >
+                    <Paperclip className="h-3 w-3" />
+                    {att.name}
+                  </a>
+                ),
+              )}
+            </div>
+          )}
+          <div className="whitespace-pre-wrap leading-relaxed">{message.text}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const changedFiles = useMemo(() => extractWebChangedFiles(message.toolCalls), [message.toolCalls]);
+  const subagentRefs = useMemo(
+    () => extractWebSubagentRefs(message.toolCalls, liveSubagents),
+    [message.toolCalls, liveSubagents],
+  );
+  const hasTodos = todos.length > 0;
+
+  return (
+    <div className="space-y-2">
+      {(Boolean(message.thinking) || message.toolCalls.length > 0) && (
+        <WebExecutionTrace
+          thinking={message.thinking}
+          toolCalls={message.toolCalls}
+          live={false}
+          hidePlanTools={hasTodos}
+          hideSubagentTools={subagentRefs.length > 0}
+        />
+      )}
+      {subagentRefs.length > 0 && (
+        <WebSubagentInlineSection
+          refs={subagentRefs}
+          isTurnStreaming={false}
+          onOpenSubagent={onOpenSubagent}
+        />
+      )}
+      {showInlinePlan && (
+        <WebStepPlanCard todos={todos} isStreaming={isPlanStreaming} />
+      )}
+      {message.text.trim() && (
+        <MarkdownRenderer
+          markdown={message.text}
+          onOpenArtifact={onOpenArtifact}
+          onSelectNextStep={isLast ? onSelectNextStep : undefined}
+        />
+      )}
+      {changedFiles.length > 0 && <WebChangedFilesCard files={changedFiles} />}
+      {message.usage && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+          <span>{formatTokens(message.usage.inputTokens + message.usage.outputTokens)} tok</span>
+          {message.usage.cachedTokens > 0 && (
+            <span>
+              · 缓存 {Math.round((message.usage.cachedTokens / Math.max(1, message.usage.inputTokens + message.usage.cachedTokens)) * 100)}%
+            </span>
+          )}
+          {message.usage.costUsd > 0 && <span>· {formatUsd(message.usage.costUsd)}</span>}
+          {message.usage.speedTps && <span>· {message.usage.speedTps.toFixed(1)} tok/s</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LiveStreamCard({
+  live,
+  todos,
+  liveSubagents,
+  onOpenArtifact,
+  onOpenSubagent,
+}: {
+  live: LiveStreamState;
+  todos: TodoItem[];
+  liveSubagents: SubagentSummary[];
+  onOpenArtifact: (id: string) => void;
+  onOpenSubagent: (childId: string) => void;
+}) {
+  const subagentRefs = useMemo(
+    () => extractWebSubagentRefs(live.toolCalls, liveSubagents),
+    [live.toolCalls, liveSubagents],
+  );
+  const hasTodos = todos.length > 0;
+  const hasTrace = Boolean(live.thinking) || live.toolCalls.length > 0;
+  return (
+    <div className="space-y-2">
+      {hasTrace ? (
+        <WebExecutionTrace
+          thinking={live.thinking}
+          toolCalls={live.toolCalls}
+          live
+          hidePlanTools={hasTodos}
+          hideSubagentTools={subagentRefs.length > 0}
+        />
+      ) : (
+        <div className="flex items-center gap-2 py-1 text-[13px] text-[var(--fg-secondary)]">
+          <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
+          <span>正在思考…</span>
+        </div>
+      )}
+      {subagentRefs.length > 0 && (
+        <WebSubagentInlineSection
+          refs={subagentRefs}
+          isTurnStreaming
+          onOpenSubagent={onOpenSubagent}
+        />
+      )}
+      {hasTodos && <WebStepPlanCard todos={todos} isStreaming />}
+      {live.text && <MarkdownRenderer markdown={live.text} onOpenArtifact={onOpenArtifact} />}
+    </div>
+  );
+}
+
+const WEB_TOOL_DISPLAY_NAMES: Record<string, string> = {
+  run_command: "运行命令",
+  bash: "运行命令",
+  sh: "运行命令",
+  shell: "运行命令",
+  zsh: "运行命令",
+  terminal: "运行命令",
+  run_command_background: "后台运行命令",
+  read_file: "读取文件",
+  read: "读取文件",
+  view: "读取文件",
+  write_file: "写入文件",
+  write: "写入文件",
+  create_file: "新建文件",
+  edit_file: "编辑文件",
+  edit: "编辑文件",
+  replace: "编辑文件",
+  replace_match: "编辑文件",
+  replace_file_content: "编辑文件",
+  multi_replace_file_content: "编辑文件",
+  insert: "插入内容",
+  undo_last_change: "撤销修改",
+  apply_patch: "应用补丁",
+  call_mcp_tool: "调用 MCP",
+  list_dir: "列出目录",
+  ls: "列出目录",
+  glob: "匹配文件",
+  find: "查找文件",
+  delete_file: "删除文件",
+  grep: "搜索内容",
+  grep_search: "搜索内容",
+  search: "搜索内容",
+  codebase_search: "检索代码库",
+  semantic_search: "语义检索",
+  read_url: "抓取网页",
+  fetch: "抓取网页",
+  web_fetch: "抓取网页",
+  browse: "浏览网页",
+  search_web: "网页搜索",
+  web_search: "网页搜索",
+  todo: "更新待办",
+  write_todo: "更新待办",
+  todowrite: "更新待办",
+  ask_question: "向你提问",
+  ask_user_question: "向你提问",
+  define_subagent: "定义子代理",
+  invoke_subagent: "调用子代理",
+  manage_subagents: "管理子代理",
+  send_message: "消息通知",
+  swarm: "多代理群组",
+  run_workflow: "编排工作流",
+  manage_task: "管理后台任务",
+  update_steps: "更新任务计划",
+  manage_steps: "更新任务计划",
+  update_focus: "更新任务焦点",
+  generic: "工具",
+  screenshot: "截图",
+  generate_image: "生成图片",
+};
+
+function webToolDisplayName(toolName: string): string {
+  const raw = toolName.trim();
+  if (!raw) return "工具";
+  return WEB_TOOL_DISPLAY_NAMES[raw.toLowerCase()] ?? raw;
+}
+
+function formatWorkedDurationCompact(totalMs: number): string {
+  if (totalMs <= 0) return "";
+  if (totalMs < 1000) return `${Math.round(totalMs)}ms`;
+  const totalSec = totalMs / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.round(totalSec % 60);
+  return `${mins}m ${secs}s`;
+}
+
+interface WebDiffLine {
+  text: string;
+  type: "unchanged" | "insert" | "delete";
+}
+
+interface WebCodeActionMeta {
+  path: string;
+  fileName: string;
+  parentDir: string;
+  action: "edit" | "create" | "delete";
+  additions: number;
+  deletions: number;
+  diffLines: WebDiffLine[];
+}
+
+const WEB_EDIT_TOOL_NAMES = new Set([
+  "edit",
+  "edit_file",
+  "write",
+  "write_file",
+  "write_to_file",
+  "create_file",
+  "delete_file",
+  "delete",
+  "remove_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "replace",
+  "replace_match",
+  "insert",
+  "undo_last_change",
+]);
+const WEB_PLAN_TOOL_NAMES = new Set(["update_steps", "manage_steps", "todo", "write_todo", "todowrite"]);
+const WEB_SUBAGENT_INVOKE_NAMES = new Set([
+  "invoke_subagent",
+  "agent",
+  "subagent",
+  "subagentworkflow",
+  "workflow",
+  "run_workflow",
+]);
+const WEB_SUBAGENT_AUX_NAMES = new Set([
+  "get_subagent_result",
+  "steer_subagent",
+  "subagent_result",
+  "check_subagent",
+  "send_subagent_message",
+]);
+
+interface WebSubagentRef {
+  childId: string;
+  label: string;
+  status: "running" | "completed" | "error" | "killed";
+}
+
+function isWebSubagentInvokeTool(tc: ToolCallRecord): boolean {
+  const norm = tc.toolName.trim().toLowerCase();
+  if (WEB_SUBAGENT_AUX_NAMES.has(norm)) return false;
+  if (tc.taskKind === "subagent") {
+    const act = tc.taskAction?.trim().toLowerCase();
+    return act !== "status" && act !== "message";
+  }
+  return WEB_SUBAGENT_INVOKE_NAMES.has(norm);
+}
+
+function isWebSubagentAuxTool(tc: ToolCallRecord): boolean {
+  const norm = tc.toolName.trim().toLowerCase();
+  if (WEB_SUBAGENT_AUX_NAMES.has(norm)) return true;
+  if (tc.taskKind === "subagent") {
+    const act = tc.taskAction?.trim().toLowerCase();
+    return act === "status" || act === "message";
+  }
+  return false;
+}
+
+function extractWebSubagentRoleFromArgs(argsJson: string, index: number): string | null {
+  const trimmed = argsJson.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : typeof parsed === "object" && parsed !== null
+        ? ((parsed as Record<string, unknown>).subagents as unknown[] | undefined) ??
+          ((parsed as Record<string, unknown>).Subagents as unknown[] | undefined)
+        : undefined;
+    const obj = (arr ? arr[index] : parsed) as Record<string, unknown> | undefined;
+    if (!obj || typeof obj !== "object") return null;
+    for (const k of ["description", "Description", "name", "role", "Role", "subagent_type", "typeName", "TypeName"]) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractWebSubagentRefs(
+  toolCalls: ToolCallRecord[],
+  summaries: SubagentSummary[],
+): WebSubagentRef[] {
+  const byId = new Map<string, SubagentSummary>();
+  for (const s of summaries) byId.set(s.childId.toLowerCase(), s);
+  const out = new Map<string, WebSubagentRef>();
+
+  for (const tc of toolCalls) {
+    if (!isWebSubagentInvokeTool(tc)) continue;
+    const idMatch = /(?:\(ID:\s*|\bAgent:\s*)([a-zA-Z0-9._-]{4,64})/i.exec(tc.resultText ?? "");
+    const ids =
+      tc.subagentIds && tc.subagentIds.length > 0
+        ? tc.subagentIds.filter(Boolean)
+        : [tc.taskId || idMatch?.[1] || tc.toolCallId].filter(Boolean);
+    ids.forEach((rawId, idx) => {
+      const key = rawId.toLowerCase();
+      if (out.has(key)) return;
+      const sum = byId.get(key);
+      const label = (
+        sum?.title?.trim() ||
+        sum?.agentName?.trim() ||
+        extractWebSubagentRoleFromArgs(tc.argsJson, idx) ||
+        tc.taskLabel?.split(",")[0]?.trim() ||
+        tc.argsSummary.trim() ||
+        `子代理 ${idx + 1}`
+      ).trim();
+      const status: WebSubagentRef["status"] =
+        sum?.status === "running"
+          ? "running"
+          : sum?.status === "killed"
+            ? "killed"
+            : sum?.status === "failed"
+              ? "error"
+              : sum?.status === "completed"
+                ? "completed"
+                : tc.status === "running"
+                  ? "running"
+                  : tc.status === "error"
+                    ? "error"
+                    : /Running in background/i.test(tc.resultText ?? "")
+                      ? "running"
+                      : "completed";
+      out.set(key, { childId: rawId, label, status });
+    });
+  }
+  return [...out.values()];
+}
+
+function mergeWebSubagentRefs(
+  fromTools: WebSubagentRef[],
+  summaries: SubagentSummary[],
+): WebSubagentRef[] {
+  const merged = new Map<string, WebSubagentRef>();
+  for (const ref of fromTools) merged.set(ref.childId.toLowerCase(), ref);
+  for (const s of summaries) {
+    const key = s.childId.toLowerCase();
+    const prev = merged.get(key);
+    const status: WebSubagentRef["status"] =
+      s.killed || s.status === "killed"
+        ? "killed"
+        : s.status === "running"
+          ? "running"
+          : s.status === "failed"
+            ? "error"
+            : "completed";
+    merged.set(key, {
+      childId: s.childId,
+      label: prev?.label || s.title || s.agentName || `子代理 ${s.childId.slice(0, 6)}`,
+      status,
+    });
+  }
+  return [...merged.values()].sort((a, b) => {
+    const rank = (x: WebSubagentRef["status"]) => (x === "running" ? 0 : x === "error" ? 1 : 2);
+    return rank(a.status) - rank(b.status);
+  });
+}
+
+function WebStepPlanCard({ todos, isStreaming }: { todos: TodoItem[]; isStreaming: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  if (todos.length === 0) return null;
+
+  const skipped = todos.filter((t) => t.status === "skipped").length;
+  const failed = todos.filter((t) => t.status === "failed").length;
+  const done = todos.filter((t) => t.status === "completed").length;
+  const total = todos.length - skipped;
+  const pct = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  const radius = 4.5;
+  const circ = 2 * Math.PI * radius;
+
+  const summaryParts = [
+    total > 0 ? `${done}/${total} 步` : null,
+    failed > 0 ? `${failed} 失败` : null,
+    skipped > 0 ? `${skipped} 已跳过` : null,
+  ].filter(Boolean);
+
+  return (
+    <div className="space-y-1.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+      >
+        <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 14 14" aria-hidden="true">
+          <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+          {pct > 0 && (
+            <circle
+              cx="7"
+              cy="7"
+              r={radius}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={`${circ * pct} ${circ}`}
+            />
+          )}
+        </svg>
+        <span className="font-mono-tabular">{summaryParts.join(" · ")}</span>
+        {expanded ? <ChevronDown className="h-3.5 w-3.5 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
+      </button>
+
+      {expanded && (
+        <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/45 px-3 py-2.5">
+          {todos.map((item) => {
+            const isActive = item.status === "in_progress";
+            const label =
+              isActive && item.activeForm && item.activeForm !== item.subject
+                ? `${item.subject} · ${item.activeForm}`
+                : item.subject;
+            return (
+              <div key={item.id} className="flex items-center gap-2.5 text-[13px]">
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                  {item.status === "completed" ? (
+                    <CheckCircle2 className="h-4 w-4 text-[var(--fg-muted)]" />
+                  ) : item.status === "failed" ? (
+                    <AlertTriangle className="h-4 w-4 text-[var(--danger)]" />
+                  ) : isActive ? (
+                    isStreaming ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                    ) : (
+                      <PauseCircle className="h-4 w-4 text-[var(--fg-muted)]" />
+                    )
+                  ) : item.status === "skipped" ? (
+                    <Circle className="h-3.5 w-3.5 stroke-dashed text-[var(--fg-muted)] opacity-60" />
+                  ) : (
+                    <Circle className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                  )}
+                </span>
+                <span
+                  className={`min-w-0 flex-1 truncate ${
+                    item.status === "completed"
+                      ? "text-[var(--fg-muted)]"
+                      : item.status === "skipped"
+                        ? "text-[var(--fg-muted)] line-through"
+                        : "text-[var(--fg-primary)]"
+                  }`}
+                >
+                  {label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WebSubagentInlineSection({
+  refs,
+  isTurnStreaming,
+  onOpenSubagent,
+}: {
+  refs: WebSubagentRef[];
+  isTurnStreaming: boolean;
+  onOpenSubagent: (childId: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (refs.length === 0) return null;
+
+  const renderRow = (ref: WebSubagentRef) => (
+    <button
+      key={ref.childId}
+      type="button"
+      onClick={() => onOpenSubagent(ref.childId)}
+      className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+    >
+      {ref.status === "running" ? (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+      ) : ref.status === "error" ? (
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+      ) : (
+        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)] opacity-70" />
+      )}
+      <span className="min-w-0 flex-1 truncate">{ref.label}</span>
+      <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+    </button>
+  );
+
+  if (refs.length === 1) {
+    return <div className="space-y-0.5">{renderRow(refs[0])}</div>;
+  }
+
+  const anyRunning = isTurnStreaming && refs.some((r) => r.status === "running");
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex min-h-8 w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+      >
+        {anyRunning ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+        ) : (
+          <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+        )}
+        <span>{anyRunning ? `正在启动 ${refs.length} 个子代理` : `已启动 ${refs.length} 个子代理`}</span>
+        {expanded ? <ChevronDown className="h-3.5 w-3.5 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
+      </button>
+      {expanded && (
+        <div className="ml-3 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
+          {refs.map(renderRow)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WebSubagentTranscriptModal({
+  api,
+  threadId,
+  childId,
+  allSubagents,
+  onSwitchSubagent,
+  onClose,
+}: {
+  api: ApsisApiClient;
+  threadId: string;
+  childId: string;
+  allSubagents: WebSubagentRef[];
+  onSwitchSubagent: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [transcript, setTranscript] = useState<SubagentTranscript | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [traceOpen, setTraceOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | null = null;
+    setLoading(true);
+    setError(null);
+    setTraceOpen(false);
+
+    const load = async () => {
+      try {
+        const res = await api.getSubagentTranscript(threadId, childId, false);
+        if (cancelled) return;
+        setTranscript(res);
+        setLoading(false);
+        setError(null);
+        if (res.status === "running") {
+          timer = window.setTimeout(() => void load(), 1500);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setLoading(false);
+        setError(err instanceof Error ? err.message : "读取子代理对话失败");
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [api, threadId, childId]);
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const steps = transcript?.steps ?? [];
+  const replyBody = useMemo(() => {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].kind === "agent" && steps[i].text.trim()) return steps[i].text;
+    }
+    return null;
+  }, [steps]);
+  const traceSteps = useMemo(() => steps.filter((s) => s.kind !== "agent"), [steps]);
+  const durationSec = transcript?.telemetry?.durationMs ? Math.round(transcript.telemetry.durationMs / 1000) : 0;
+  const workedLabel =
+    transcript?.status === "running" && durationSec === 0
+      ? "正在工作…"
+      : durationSec >= 60
+        ? `已工作 ${Math.floor(durationSec / 60)}m ${durationSec % 60}s`
+        : `已工作 ${durationSec}s`;
+
+  const currentRef = allSubagents.find((s) => s.childId.toLowerCase() === childId.toLowerCase());
+  const headerTitle = transcript?.title || transcript?.agentName || currentRef?.label || `子代理 ${childId.slice(0, 8)}`;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="luminous-glass flex max-h-[84dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-2xl sm:rounded-2xl">
+        {/* Top multi-subagent switch strip */}
+        {allSubagents.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-2">
+            {allSubagents.map((s) => {
+              const active = s.childId.toLowerCase() === childId.toLowerCase();
+              return (
+                <button
+                  key={s.childId}
+                  type="button"
+                  onClick={() => onSwitchSubagent(s.childId)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    active
+                      ? "border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border border-transparent bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  {s.status === "running" && <Loader2 className="h-3 w-3 animate-spin" />}
+                  <span className="max-w-[160px] truncate">{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Bot className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <span className="truncate text-sm font-semibold text-[var(--fg-primary)]">{headerTitle}</span>
+            {transcript?.agentName && transcript.agentName !== headerTitle && (
+              <span className="shrink-0 rounded-md bg-[var(--bg-card-alt)] px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)]">
+                {transcript.agentName}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-[var(--fg-muted)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3.5 text-sm">
+          {loading && !transcript && (
+            <div className="flex items-center justify-center py-10 text-xs text-[var(--fg-muted)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              正在加载子代理对话…
+            </div>
+          )}
+
+          {error && (
+            <div className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+              {error}
+            </div>
+          )}
+
+          {transcript && (
+            <>
+              <button
+                type="button"
+                onClick={() => setTraceOpen((v) => !v)}
+                className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+              >
+                {transcript.status === "running" && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />}
+                <span>{workedLabel}</span>
+                {traceSteps.length > 0 && (
+                  <span className="font-mono-tabular text-[var(--fg-muted)]">· {traceSteps.length} 步轨迹</span>
+                )}
+                {transcript.telemetry?.model && (
+                  <span className="ml-auto font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+                    {transcript.telemetry.model}
+                  </span>
+                )}
+                {traceOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              </button>
+
+              {traceOpen && traceSteps.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/60 p-3 text-xs">
+                  {traceSteps.map((step, i) => (
+                    <div key={i} className="space-y-1">
+                      {step.kind === "user" && (
+                        <div className="rounded-lg bg-[var(--bg-card-alt)] px-2.5 py-2 whitespace-pre-wrap text-[var(--fg-primary)]">
+                          {step.text}
+                        </div>
+                      )}
+                      {step.kind === "thinking" && (
+                        <div className="whitespace-pre-wrap text-[var(--fg-muted)]">{step.text}</div>
+                      )}
+                      {step.kind === "tool" && (
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 font-mono-tabular text-[11px]">
+                          <div className="font-medium text-[var(--fg-primary)]">
+                            {step.toolName}
+                            {step.toolArgs ? ` · ${step.toolArgs}` : ""}
+                          </div>
+                          {step.text && step.text !== step.toolArgs && (
+                            <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap text-[var(--fg-muted)]">
+                              {step.text.slice(0, 500)}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {replyBody ? (
+                <MarkdownRenderer markdown={replyBody} onOpenArtifact={() => {}} />
+              ) : transcript.status !== "running" ? (
+                <div className="text-xs text-[var(--fg-muted)]">子代理已完成执行。</div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function parseWebCodeAction(tc: ToolCallRecord): WebCodeActionMeta | null {
+  const norm = tc.toolName.trim().toLowerCase();
+  if (!WEB_EDIT_TOOL_NAMES.has(norm)) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (tc.argsJson.trim().startsWith("{")) {
+    try {
+      obj = JSON.parse(tc.argsJson) as Record<string, unknown>;
+    } catch {
+      obj = null;
+    }
+  }
+  const rawPath = String(
+    obj?.path ?? obj?.Path ?? obj?.file_path ?? obj?.filePath ?? obj?.TargetFile ?? tc.argsSummary ?? "",
+  )
+    .trim()
+    .replace(/^@+/, "");
+  if (!rawPath || rawPath.includes("\n")) return null;
+
+  const rawAction = typeof obj?.action === "string" ? obj.action.toLowerCase() : "";
+  const action: "edit" | "create" | "delete" =
+    rawAction === "create" || rawAction === "delete" || rawAction === "edit"
+      ? rawAction
+      : norm === "write" || norm === "write_file" || norm === "create_file"
+        ? "create"
+        : norm.includes("delete") || norm.includes("remove")
+          ? "delete"
+          : "edit";
+
+  const diffLines: WebDiffLine[] = [];
+  if (Array.isArray(obj?.diffLines)) {
+    for (const item of obj.diffLines) {
+      if (typeof item === "object" && item !== null) {
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.text === "string") {
+          const t = rec.type === "insert" || rec.type === "delete" ? rec.type : "unchanged";
+          diffLines.push({ text: rec.text, type: t });
+        }
+      }
+    }
+  }
+  const additions =
+    typeof obj?.additions === "number"
+      ? obj.additions
+      : diffLines.filter((l) => l.type === "insert").length;
+  const deletions =
+    typeof obj?.deletions === "number"
+      ? obj.deletions
+      : diffLines.filter((l) => l.type === "delete").length;
+  const slashIdx = rawPath.lastIndexOf("/");
+  const fileName = slashIdx >= 0 ? rawPath.slice(slashIdx + 1) || rawPath : rawPath;
+  const parentDir = slashIdx > 0 ? rawPath.slice(0, slashIdx) : "";
+  return { path: rawPath, fileName, parentDir, action, additions, deletions, diffLines };
+}
+
+function extractWebChangedFiles(toolCalls: ToolCallRecord[]): WebCodeActionMeta[] {
+  const byPath = new Map<string, WebCodeActionMeta>();
+  for (const tc of toolCalls) {
+    if (tc.status === "error") continue;
+    const meta = parseWebCodeAction(tc);
+    if (!meta) continue;
+    const prev = byPath.get(meta.path);
+    if (!prev) {
+      byPath.set(meta.path, { ...meta, diffLines: [...meta.diffLines] });
+    } else {
+      byPath.set(meta.path, {
+        ...prev,
+        action: meta.action === "delete" ? "delete" : prev.action === "create" ? "create" : "edit",
+        additions: prev.additions + meta.additions,
+        deletions: prev.deletions + meta.deletions,
+        diffLines: [...prev.diffLines, ...meta.diffLines].slice(0, 180),
+      });
+    }
+  }
+  return [...byPath.values()];
+}
+
+function WebDiffLinesPreview({ lines }: { lines: WebDiffLine[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <div className="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] font-mono-tabular text-[11px] leading-[1.45]">
+      {lines.map((line, idx) => (
+        <div
+          key={idx}
+          className={`flex gap-2 px-2 py-px whitespace-pre-wrap break-all ${
+            line.type === "insert"
+              ? "border-l-2 border-emerald-500 bg-emerald-500/12 text-emerald-300"
+              : line.type === "delete"
+                ? "border-l-2 border-rose-500 bg-rose-500/12 text-rose-300"
+                : "border-l-2 border-transparent text-[var(--fg-muted)]"
+          }`}
+        >
+          <span className="w-3 shrink-0 select-none opacity-70">
+            {line.type === "insert" ? "+" : line.type === "delete" ? "-" : " "}
+          </span>
+          <span className="min-w-0 flex-1">{line.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WebChangedFilesCard({ files }: { files: WebCodeActionMeta[] }) {
+  const [open, setOpen] = useState(false);
+  const [expandedPath, setExpandedPath] = useState<string | null>(null);
+  const totalAdd = files.reduce((acc, f) => acc + f.additions, 0);
+  const totalDel = files.reduce((acc, f) => acc + f.deletions, 0);
+
+  return (
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+      >
+        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+        <span className="font-medium">已更改 {files.length} 个文件</span>
+        <span className="font-mono-tabular text-emerald-500">+{totalAdd}</span>
+        <span className="font-mono-tabular text-rose-500">-{totalDel}</span>
+        <span className="ml-auto">
+          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        </span>
+      </button>
+      {open && (
+        <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+          {files.map((f) => {
+            const isExp = expandedPath === f.path;
+            return (
+              <div key={f.path} className="px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => setExpandedPath(isExp ? null : f.path)}
+                  className="flex w-full items-center gap-2 text-left"
+                >
+                  <span className="font-medium text-[var(--fg-primary)]">{f.fileName}</span>
+                  {f.parentDir && <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--fg-muted)]">{f.parentDir}</span>}
+                  {!f.parentDir && <span className="flex-1" />}
+                  <span className="shrink-0 font-mono-tabular text-[11px] text-emerald-500">+{f.additions}</span>
+                  <span className="shrink-0 font-mono-tabular text-[11px] text-rose-500">-{f.deletions}</span>
+                </button>
+                {isExp && f.diffLines.length > 0 && (
+                  <div className="mt-2">
+                    <WebDiffLinesPreview lines={f.diffLines} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WebExecutionTrace({
+  thinking,
+  toolCalls,
+  live,
+  hidePlanTools = false,
+  hideSubagentTools = false,
+}: {
+  thinking: string | null | undefined;
+  toolCalls: ToolCallRecord[];
+  live: boolean;
+  hidePlanTools?: boolean;
+  hideSubagentTools?: boolean;
+}) {
+  const visibleCalls = useMemo(
+    () =>
+      toolCalls.filter((tc) => {
+        if (hidePlanTools && WEB_PLAN_TOOL_NAMES.has(tc.toolName.trim().toLowerCase())) return false;
+        if (hideSubagentTools && (isWebSubagentInvokeTool(tc) || isWebSubagentAuxTool(tc))) return false;
+        return true;
+      }),
+    [toolCalls, hidePlanTools, hideSubagentTools],
+  );
+  // 对齐移动端与 Agy Hub：无论历史、报错还是流式进行中，默认一律折叠为单行紧凑摘要。
+  const [open, setOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const hasThinking = Boolean(thinking && thinking.trim().length > 0);
+  if (!hasThinking && visibleCalls.length === 0) return null;
+
+  const runningTool = [...visibleCalls].reverse().find((t) => t.status === "running");
+  const errorCount = visibleCalls.filter((t) => t.status === "error").length;
+  const totalDurationMs = visibleCalls.reduce(
+    (acc, tc) => acc + (typeof tc.durationMs === "number" && tc.durationMs > 0 ? tc.durationMs : 0),
+    0,
+  );
+  const durationLabel = formatWorkedDurationCompact(totalDurationMs);
+
+  let triggerLabel: string;
+  if (live) {
+    if (runningTool) {
+      const codeMeta = parseWebCodeAction(runningTool);
+      const activeDesc = codeMeta
+        ? `${codeMeta.action === "create" ? "新建" : codeMeta.action === "delete" ? "删除" : "编辑"} ${codeMeta.fileName}`
+        : webToolDisplayName(runningTool.toolName);
+      triggerLabel = `正在调用 ${activeDesc}…`;
+    } else if (visibleCalls.length > 0) {
+      triggerLabel = `正在执行 · ${visibleCalls.length} 步`;
+    } else {
+      triggerLabel = "正在深度思考…";
+    }
+  } else if (visibleCalls.length === 0) {
+    triggerLabel = `思考过程 · ${thinking!.trim().length} 字`;
+  } else if (durationLabel) {
+    triggerLabel = `已工作 ${durationLabel}`;
+  } else {
+    triggerLabel = `已执行 ${visibleCalls.length} 项操作`;
+  }
+
+  return (
+    <div className="space-y-1.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+      >
+        {live ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+        ) : visibleCalls.length === 0 ? (
+          <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+        ) : (
+          <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+        )}
+        <span className={`truncate ${live ? "font-medium text-[var(--accent)]" : ""}`}>{triggerLabel}</span>
+        {visibleCalls.length > 0 && (!live ? Boolean(durationLabel) : Boolean(runningTool)) && (
+          <span className="shrink-0 font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
+            · {visibleCalls.length} 步
+          </span>
+        )}
+        {errorCount > 0 && (
+          <span className="shrink-0 font-mono-tabular text-[11.5px] text-[var(--danger)]">
+            · {errorCount} 报错
+          </span>
+        )}
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        )}
+      </button>
+
+      {open && (
+        <div className="ml-2 space-y-1.5 border-l border-[var(--border-subtle)] pl-3">
+          {hasThinking && (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/65 px-3 py-2">
+              <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                <Brain className="h-3 w-3" />
+                <span>思考过程 · {thinking!.trim().length} 字</span>
+              </div>
+              <div className="max-h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed text-[var(--fg-muted)]">
+                {thinking}
+              </div>
+            </div>
+          )}
+
+          {visibleCalls.length > 0 && (
+            <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/65">
+              {visibleCalls.map((tc) => {
+                const isExp = expandedId === tc.toolCallId;
+                const codeMeta = parseWebCodeAction(tc);
+                const verb = codeMeta
+                  ? codeMeta.action === "create"
+                    ? tc.status === "running"
+                      ? "正在新建"
+                      : "已新建"
+                    : codeMeta.action === "delete"
+                      ? tc.status === "running"
+                        ? "正在删除"
+                        : "已删除"
+                      : tc.status === "running"
+                        ? "正在编辑"
+                        : "已编辑"
+                  : null;
+                const displayName = webToolDisplayName(tc.toolName);
+                const cleanSummary =
+                  tc.argsSummary && tc.argsSummary.trim().toLowerCase() !== "generic" ? tc.argsSummary.trim() : "";
+                return (
+                  <div key={tc.toolCallId} className="px-2.5 py-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExp ? null : tc.toolCallId)}
+                      className="flex w-full items-center gap-2 text-left"
+                    >
+                      {tc.status === "running" ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                      ) : tc.status === "error" ? (
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+                      ) : codeMeta ? (
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)] opacity-70" />
+                      )}
+                      {codeMeta ? (
+                        <>
+                          <span className="shrink-0 text-[var(--fg-muted)]">{verb}</span>
+                          <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]">
+                            {codeMeta.fileName}
+                          </span>
+                          <span className="flex-1" />
+                          {tc.status !== "running" && (
+                            <span className="shrink-0 font-mono-tabular text-[11px]">
+                              <span className="text-emerald-500">+{codeMeta.additions}</span>{" "}
+                              <span className="text-rose-500">-{codeMeta.deletions}</span>
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <span className="shrink-0 font-medium text-[var(--fg-primary)]">{displayName}</span>
+                          {tc.bypassedSandbox && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
+                              <ShieldAlert className="h-2.5 w-2.5" />
+                              宿主机直跑
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
+                            {cleanSummary}
+                          </span>
+                        </>
+                      )}
+                      {tc.durationMs !== null && (
+                        <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                          {tc.durationMs < 1000 ? `${tc.durationMs}ms` : `${(tc.durationMs / 1000).toFixed(1)}s`}
+                        </span>
+                      )}
+                    </button>
+                    {isExp && (
+                      <div className="mt-2 space-y-1.5">
+                        {codeMeta && codeMeta.diffLines.length > 0 ? (
+                          <WebDiffLinesPreview lines={codeMeta.diffLines} />
+                        ) : (
+                          <div className="space-y-1.5 rounded-lg bg-[var(--bg-code)] p-2.5 font-mono-tabular text-[11px]">
+                            {tc.argsJson && (
+                              <div>
+                                <div className="mb-0.5 text-[10px] uppercase text-[var(--fg-muted)]">Arguments</div>
+                                <pre className="max-h-36 overflow-auto whitespace-pre-wrap text-[var(--fg-secondary)]">
+                                  {tc.argsJson}
+                                </pre>
+                              </div>
+                            )}
+                            {tc.resultText && (
+                              <div>
+                                <div className="mb-0.5 text-[10px] uppercase text-[var(--fg-muted)]">Output</div>
+                                <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-[var(--fg-primary)]">
+                                  {tc.resultText}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TodoBanner({ todos, onClose }: { todos: TodoItem[]; onClose: () => void }) {
+  return (
+    <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/85 px-5 py-3 text-xs">
+      <div className="mx-auto max-w-3xl space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-[var(--fg-primary)]">任务清单</span>
+          <button type="button" onClick={onClose} className="text-[var(--fg-muted)] hover:text-[var(--fg-primary)]">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="flex gap-1">
+          {todos.map((t) => (
+            <div
+              key={t.id}
+              className={`h-1.5 flex-1 rounded-full ${
+                t.status === "completed"
+                  ? "bg-[var(--success)]"
+                  : t.status === "in_progress"
+                    ? "bg-[var(--accent)]"
+                    : t.status === "failed"
+                      ? "bg-[var(--danger)]"
+                      : "bg-[var(--border-strong)]"
+              }`}
+            />
+          ))}
+        </div>
+        <div className="max-h-40 space-y-1 overflow-y-auto">
+          {todos.map((t) => (
+            <div key={t.id} className="flex items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  t.status === "completed"
+                    ? "bg-[var(--success)]"
+                    : t.status === "in_progress"
+                      ? "bg-[var(--accent)] living-dot"
+                      : t.status === "failed"
+                        ? "bg-[var(--danger)]"
+                        : "bg-[var(--fg-muted)]"
+                }`}
+              />
+              <span
+                className={
+                  t.status === "completed"
+                    ? "text-[var(--fg-muted)] line-through"
+                    : t.status === "in_progress"
+                      ? "font-medium text-[var(--fg-primary)]"
+                      : "text-[var(--fg-secondary)]"
+                }
+              >
+                {t.status === "in_progress" && t.activeForm ? t.activeForm : t.subject}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PendingApprovalCard({
+  request,
+  onRespond,
+}: {
+  request: PendingUiRequest;
+  onRespond: (payload: { requestId: string; value?: string; confirmed?: boolean; cancelled?: boolean }) => Promise<void>;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [textValue, setTextValue] = useState(request.prefill || "");
+  const [otherMode, setOtherMode] = useState(false);
+  const [otherText, setOtherText] = useState("");
+  const [formAnswers, setFormAnswers] = useState<Record<string, string | string[] | boolean>>({});
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setCollapsed(false);
+    setTextValue(request.prefill || "");
+    setOtherMode(false);
+    setOtherText("");
+    setFormAnswers({});
+  }, [request.id, request.title, request.message]);
+
+  const isStructuredForm = request.method === "form" && Array.isArray(request.fields) && request.fields.length > 0;
+  const isConfirm = request.method === "confirm";
+
+  async function submit(payload: { value?: string; confirmed?: boolean; cancelled?: boolean }) {
+    setBusy(true);
+    try {
+      await onRespond({ requestId: request.id, ...payload });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canSubmitForm =
+    !isStructuredForm ||
+    (request.fields ?? []).every((field, idx) => {
+      if (!field.required) return true;
+      const key = field.id.trim() || `field_${idx}`;
+      const val = formAnswers[key];
+      if (field.kind === "boolean") return typeof val === "boolean";
+      if (field.kind === "multi") return Array.isArray(val) && val.length > 0;
+      return typeof val === "string" && val.trim().length > 0;
+    });
+
+  return (
+    <div
+      className={`luminous-glass animate-bloom flex max-h-[42dvh] flex-col overflow-hidden rounded-2xl text-sm shadow-xl ${
+        isConfirm ? "border-[var(--warning)]/45" : "border-[var(--border-strong)]"
+      }`}
+    >
+      {/* Pinned Collapsible Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <ShieldAlert className={`h-3.5 w-3.5 shrink-0 ${isConfirm ? "text-[var(--warning)]" : "text-[var(--accent)]"}`} />
+          <span className="truncate text-xs font-semibold text-[var(--fg-primary)]">{request.title}</span>
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            title={collapsed ? "展开" : "收起"}
+            onClick={() => setCollapsed((v) => !v)}
+            className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+          >
+            {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="取消"
+            disabled={busy}
+            onClick={() => void submit({ cancelled: true })}
+            className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--danger)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {!collapsed && (
+        <>
+          {/* Scrollable Content Body */}
+          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3.5 py-2.5">
+            {request.message && (
+              <div className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--fg-secondary)]">
+                {request.message}
+              </div>
+            )}
+            {request.autoReview?.reason && (
+              <div className="rounded-lg bg-[var(--warning-soft)] px-2.5 py-1 text-[11px] text-[var(--warning)]">
+                审查升级原因：{request.autoReview.reason}
+              </div>
+            )}
+
+            {request.method === "select" && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {request.options.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void submit({ value: opt })}
+                      className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setOtherMode((v) => !v)}
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      otherMode
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                    }`}
+                  >
+                    其他（自定义输入）
+                  </button>
+                </div>
+                {otherMode && (
+                  <input
+                    type="text"
+                    value={otherText}
+                    onChange={(e) => setOtherText(e.target.value)}
+                    placeholder="输入你的回答…"
+                    className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                )}
+              </div>
+            )}
+
+            {isStructuredForm && (
+              <div className="space-y-3">
+                {(request.fields ?? []).map((field, idx) => {
+                  const key = field.id.trim() || `field_${idx}`;
+                  const curVal = formAnswers[key];
+                  return (
+                    <div key={key} className="space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--fg-primary)]">
+                        {field.label}
+                        {field.kind === "multi" && <span className="ml-1 text-[11px] text-[var(--fg-muted)]">（可多选）</span>}
+                      </div>
+                      {field.description && (
+                        <div className="text-[11px] text-[var(--fg-muted)]">{field.description}</div>
+                      )}
+                      {field.kind === "single" && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(field.options ?? []).map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setFormAnswers((prev) => ({ ...prev, [key]: opt.value }))}
+                              className={`rounded-xl border px-3 py-1.5 text-xs transition ${
+                                curVal === opt.value
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {field.kind === "multi" && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(field.options ?? []).map((opt) => {
+                            const arr = Array.isArray(curVal) ? curVal : [];
+                            const active = arr.includes(opt.value);
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  setFormAnswers((prev) => ({
+                                    ...prev,
+                                    [key]: active ? arr.filter((x) => x !== opt.value) : [...arr, opt.value],
+                                  }))
+                                }
+                                className={`rounded-xl border px-3 py-1.5 text-xs transition ${
+                                  active
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {field.kind === "boolean" && (
+                        <div className="flex gap-1.5">
+                          {[
+                            { v: true, l: "是" },
+                            { v: false, l: "否" },
+                          ].map((opt) => (
+                            <button
+                              key={opt.l}
+                              type="button"
+                              onClick={() => setFormAnswers((prev) => ({ ...prev, [key]: opt.v }))}
+                              className={`rounded-xl border px-3.5 py-1.5 text-xs transition ${
+                                curVal === opt.v
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                              }`}
+                            >
+                              {opt.l}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {field.kind === "text" && (
+                        <input
+                          type="text"
+                          value={typeof curVal === "string" ? curVal : ""}
+                          onChange={(e) => setFormAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
+                          placeholder="请输入回答…"
+                          className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {(request.method === "input" || request.method === "editor" || (request.method === "form" && !isStructuredForm)) && (
+              <textarea
+                value={textValue}
+                onChange={(e) => setTextValue(e.target.value)}
+                rows={request.method === "editor" ? 3 : 2}
+                placeholder={request.placeholder || "输入回复内容…"}
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            )}
+          </div>
+
+          {/* Pinned Bottom Action Footer (never scrolled away or obscured) */}
+          {(isConfirm ||
+            (request.method === "select" && otherMode) ||
+            isStructuredForm ||
+            request.method === "input" ||
+            request.method === "editor" ||
+            request.method === "form") && (
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+              {isConfirm && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submit({ confirmed: false })}
+                    className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3.5 py-1.5 text-xs text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submit({ confirmed: true })}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    批准继续
+                  </button>
+                </>
+              )}
+              {request.method === "select" && otherMode && (
+                <button
+                  type="button"
+                  disabled={busy || !otherText.trim()}
+                  onClick={() => void submit({ value: otherText.trim() })}
+                  className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  提交
+                </button>
+              )}
+              {isStructuredForm && (
+                <button
+                  type="button"
+                  disabled={busy || !canSubmitForm}
+                  onClick={() => void submit({ value: JSON.stringify(formAnswers) })}
+                  className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  提交
+                </button>
+              )}
+              {(request.method === "input" || request.method === "editor" || (request.method === "form" && !isStructuredForm)) && (
+                <button
+                  type="button"
+                  disabled={busy || !textValue.trim()}
+                  onClick={() => void submit({ value: textValue })}
+                  className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  提交
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ModelChannelPopover({
+  thread,
+  channels,
+  models,
+  thinkingLevels,
+  onSelectModel,
+  onSelectThinking,
+  onSelectChannel,
+  onClose,
+}: {
+  thread: ThreadSummary;
+  channels: ChannelRecord[];
+  models: ModelDescriptor[];
+  thinkingLevels: ThinkingLevel[];
+  onSelectModel: (provider: string, modelId: string) => Promise<void>;
+  onSelectThinking: (level: ThinkingLevel) => Promise<void>;
+  onSelectChannel: (channelId: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <div className="fixed inset-0 z-30" onClick={onClose} />
+      <div className="luminous-glass animate-bloom absolute top-full right-0 z-40 mt-2 w-[min(320px,calc(100vw-24px))] rounded-2xl p-3 text-xs shadow-2xl">
+        <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-[var(--fg-muted)]">
+          <span>渠道与引擎</span>
+          <span className="uppercase text-[var(--accent)]">{thread.engine}</span>
+        </div>
+        <div className="mb-3 flex flex-wrap gap-1">
+          {channels
+            .filter((c) => c.enabled)
+            .map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => void onSelectChannel(ch.id)}
+                className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                  thread.channelId === ch.id
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                }`}
+              >
+                {ch.name}
+              </button>
+            ))}
+        </div>
+
+        <div className="mb-1.5 text-[11px] font-semibold text-[var(--fg-muted)]">思考深度</div>
+        <div className="mb-3 flex flex-wrap gap-1">
+          {thinkingLevels.map((lvl) => (
+            <button
+              key={lvl}
+              type="button"
+              onClick={() => void onSelectThinking(lvl)}
+              className={`rounded-lg border px-2 py-1 text-[11px] uppercase transition ${
+                thread.thinkingLevel === lvl
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+              }`}
+            >
+              {lvl}
+            </button>
+          ))}
+        </div>
+
+        <div className="mb-1.5 text-[11px] font-semibold text-[var(--fg-muted)]">模型列表 ({models.length})</div>
+        <div className="max-h-56 space-y-0.5 overflow-y-auto">
+          {models.map((m) => {
+            const active = m.id === thread.modelId;
+            return (
+              <button
+                key={`${m.provider}:${m.id}`}
+                type="button"
+                onClick={() => void onSelectModel(m.provider, m.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${
+                  active
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--fg-primary)] hover:bg-[var(--bg-card-alt)]"
+                }`}
+              >
+                <span className="truncate">{m.name || m.id}</span>
+                <span className="ml-2 shrink-0 font-mono-tabular text-[10px] text-[var(--fg-muted)]">
+                  {m.provider}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}

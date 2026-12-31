@@ -1,0 +1,885 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Check,
+  Code2,
+  Download,
+  FileCode2,
+  FileText,
+  Folder,
+  GitBranch,
+  GitCommitHorizontal,
+  Layers,
+  Loader2,
+  Quote,
+  RefreshCw,
+  Save,
+  Search,
+  Sparkles,
+  Terminal as TerminalIcon,
+  Undo2,
+  X,
+} from "lucide-react";
+import type { ApsisApiClient } from "../lib/api";
+import { formatBytes, formatRelativeTime } from "../lib/format";
+import type {
+  ArtifactDetail,
+  ArtifactSummary,
+  CodeSearchMatch,
+  FileEntry,
+  FilePreview,
+  GitCommitSummary,
+  GitDiffFile,
+  GitStatusReport,
+} from "../types/api";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { TerminalPane, type TerminalChunkEvent, type TerminalStateEvent } from "./TerminalPane";
+
+export type InspectorTab = "files" | "git" | "terminal" | "artifacts";
+
+interface WorkspaceInspectorProps {
+  api: ApsisApiClient;
+  threadId: string;
+  workspaceCwd: string;
+  theme: "dark" | "light";
+  activeTab: InspectorTab;
+  selectedArtifactId: string | null;
+  onChangeTab: (tab: InspectorTab) => void;
+  onSelectArtifact: (id: string | null) => void;
+  onInsertReference: (refText: string) => void;
+  onClose: () => void;
+  subscribeTerminalOutput: (cb: (ev: TerminalChunkEvent) => void) => () => void;
+  subscribeTerminalState: (cb: (ev: TerminalStateEvent) => void) => () => void;
+}
+
+export function WorkspaceInspector({
+  api,
+  threadId,
+  workspaceCwd,
+  theme,
+  activeTab,
+  selectedArtifactId,
+  onChangeTab,
+  onSelectArtifact,
+  onInsertReference,
+  onClose,
+  subscribeTerminalOutput,
+  subscribeTerminalState,
+}: WorkspaceInspectorProps) {
+  const [widthPx, setWidthPx] = useState(460);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  function startResize(e: React.MouseEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = widthPx;
+    const onMove = (mv: MouseEvent) => {
+      const next = Math.max(340, Math.min(820, startW + (startX - mv.clientX)));
+      setWidthPx(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  return (
+    <>
+      {!isDesktop && (
+        <div
+          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs lg:hidden"
+          onClick={onClose}
+        />
+      )}
+      <aside
+        style={isDesktop ? { width: widthPx } : undefined}
+        className={
+          isDesktop
+            ? "relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-shell)]"
+            : "animate-slide-in-right safe-top safe-bottom fixed inset-y-0 right-0 z-50 flex h-dvh w-full max-w-[540px] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-shell)] shadow-2xl"
+        }
+      >
+        {isDesktop && (
+          <div
+            onMouseDown={startResize}
+            title="拖拽调整宽度"
+            className="absolute top-0 bottom-0 -left-1 z-30 w-2 cursor-col-resize transition hover:bg-[var(--accent)]/40"
+          />
+        )}
+
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-2">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          {(
+            [
+              ["files", "文件", FileCode2],
+              ["git", "Git", GitBranch],
+              ["terminal", "终端", TerminalIcon],
+              ["artifacts", "产物", Layers],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onChangeTab(id)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
+                activeTab === id
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
+                  : "text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          title="收起检查器"
+          className="rounded-lg p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {activeTab === "files" && (
+          <FilesInspectorTab api={api} threadId={threadId} onInsertReference={onInsertReference} />
+        )}
+        {activeTab === "git" && <GitInspectorTab api={api} threadId={threadId} />}
+        {activeTab === "terminal" && (
+          <TerminalPane
+            api={api}
+            threadId={threadId}
+            theme={theme}
+            subscribeTerminalOutput={subscribeTerminalOutput}
+            subscribeTerminalState={subscribeTerminalState}
+          />
+        )}
+        {activeTab === "artifacts" && (
+          <ArtifactsInspectorTab
+            api={api}
+            threadId={threadId}
+            workspaceCwd={workspaceCwd}
+            selectedArtifactId={selectedArtifactId}
+            onSelectArtifact={onSelectArtifact}
+          />
+        )}
+      </div>
+    </aside>
+    </>
+  );
+}
+
+function FilesInspectorTab({
+  api,
+  threadId,
+  onInsertReference,
+}: {
+  api: ApsisApiClient;
+  threadId: string;
+  onInsertReference: (text: string) => void;
+}) {
+  const [relPath, setRelPath] = useState("");
+  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [loadingTree, setLoadingTree] = useState(false);
+  const [preview, setPreview] = useState<FilePreview | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [grepQuery, setGrepQuery] = useState("");
+  const [grepMatches, setGrepMatches] = useState<CodeSearchMatch[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRelPath("");
+    setPreview(null);
+    setGrepMatches(null);
+    void loadTree("");
+  }, [threadId]);
+
+  async function loadTree(target: string) {
+    setLoadingTree(true);
+    try {
+      const res = await api.getFileTree(threadId, target);
+      setRelPath(res.path);
+      setEntries(res.entries);
+    } finally {
+      setLoadingTree(false);
+    }
+  }
+
+  async function openFile(path: string) {
+    setEditing(false);
+    setNotice(null);
+    const res = await api.getFileContent(threadId, path);
+    setPreview(res);
+    setEditDraft(res.content ?? "");
+  }
+
+  async function handleSave() {
+    if (!preview) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const saved = await api.saveFileContent(threadId, {
+        path: preview.relativePath,
+        content: editDraft,
+        expectedSha256: preview.sha256,
+      });
+      setPreview({ ...preview, content: editDraft, sha256: saved.sha256, sizeBytes: saved.sizeBytes });
+      setEditing(false);
+      setNotice("已保存到宿主机");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function runGrep() {
+    const q = grepQuery.trim();
+    if (!q) {
+      setGrepMatches(null);
+      return;
+    }
+    setSearching(true);
+    try {
+      const res = await api.grepFiles(threadId, q);
+      setGrepMatches(res.matches);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const breadcrumbs = relPath ? relPath.split("/").filter(Boolean) : [];
+
+  return (
+    <div className="flex h-full flex-col text-xs">
+      <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
+          <input
+            type="text"
+            value={grepQuery}
+            onChange={(e) => setGrepQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void runGrep();
+            }}
+            placeholder="全文 Grep 搜索代码（Enter）…"
+            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pr-7 pl-8 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
+          />
+          {grepQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setGrepQuery("");
+                setGrepMatches(null);
+              }}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--fg-muted)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadTree(relPath)}
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          title="刷新目录"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loadingTree || searching ? "animate-spin" : ""}`} />
+        </button>
+      </div>
+
+      {preview ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPreview(null)}
+                className="rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              >
+                返回列表
+              </button>
+              <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]">
+                {preview.relativePath}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onInsertReference(`@${preview.relativePath} `)}
+                title="引用文件到输入框"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+              >
+                <Quote className="h-3 w-3" />
+                引用
+              </button>
+              {!preview.isBinary && !preview.truncated && (
+                editing ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
+                  >
+                    <Save className="h-3 w-3" />
+                    {saving ? "保存中" : "保存"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditing(true)}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  >
+                    编辑
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          {notice && (
+            <div className="bg-[var(--accent-soft)] px-3 py-1 text-[11px] text-[var(--accent)]">{notice}</div>
+          )}
+
+          {preview.isBinary ? (
+            <div className="flex flex-1 items-center justify-center text-[var(--fg-muted)]">
+              二进制文件（{formatBytes(preview.sizeBytes)}）
+            </div>
+          ) : editing ? (
+            <textarea
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              spellCheck={false}
+              className="flex-1 resize-none bg-[var(--bg-code)] p-3 font-mono-tabular text-[12px] leading-relaxed text-[var(--fg-primary)] outline-none"
+            />
+          ) : (
+            <div className="flex-1 overflow-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[12px] leading-relaxed">
+              {(preview.content ?? "").split("\n").map((line, i) => (
+                <div
+                  key={i}
+                  onClick={() => onInsertReference(`${preview.relativePath}:L${i + 1} `)}
+                  title="点击引用该行到输入框"
+                  className="group flex cursor-pointer rounded px-1.5 hover:bg-[var(--bg-card-alt)]/70"
+                >
+                  <span className="mr-3 w-9 shrink-0 select-none text-right text-[11px] text-[var(--fg-muted)]">
+                    {i + 1}
+                  </span>
+                  <span className="whitespace-pre text-[var(--fg-primary)]">{line || " "}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : grepMatches !== null ? (
+        <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+          <div className="px-1 text-[11px] text-[var(--fg-muted)]">
+            找到 {grepMatches.length} 处匹配
+          </div>
+          {grepMatches.map((m, idx) => (
+            <button
+              key={`${m.relativePath}:${m.line}:${idx}`}
+              type="button"
+              onClick={() => void openFile(m.relativePath)}
+              className="block w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2 text-left transition hover:border-[var(--accent-border)]"
+            >
+              <div className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
+                {m.relativePath}:{m.line}
+              </div>
+              <div className="mt-0.5 truncate font-mono-tabular text-[11.5px] text-[var(--fg-secondary)]">
+                {m.lineText.trim()}
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+            <button type="button" onClick={() => void loadTree("")} className="hover:text-[var(--accent)]">
+              root
+            </button>
+            {breadcrumbs.map((seg, i) => {
+              const partial = breadcrumbs.slice(0, i + 1).join("/");
+              return (
+                <span key={partial} className="inline-flex items-center gap-1">
+                  <span>/</span>
+                  <button type="button" onClick={() => void loadTree(partial)} className="hover:text-[var(--accent)]">
+                    {seg}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+          <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+            {entries.map((entry) => (
+              <button
+                key={entry.relativePath}
+                type="button"
+                onClick={() =>
+                  entry.kind === "directory"
+                    ? void loadTree(entry.relativePath)
+                    : void openFile(entry.relativePath)
+                }
+                className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-card-alt)]"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {entry.kind === "directory" ? (
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+                  )}
+                  <span className="truncate text-[var(--fg-primary)]">{entry.name}</span>
+                </span>
+                {entry.kind === "file" && (
+                  <span className="ml-2 shrink-0 font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                    {formatBytes(entry.sizeBytes)}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GitInspectorTab({ api, threadId }: { api: ApsisApiClient; threadId: string }) {
+  const [subTab, setSubTab] = useState<"changes" | "log">("changes");
+  const [status, setStatus] = useState<GitStatusReport | null>(null);
+  const [diffs, setDiffs] = useState<GitDiffFile[]>([]);
+  const [commits, setCommits] = useState<GitCommitSummary[]>([]);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      const [st, df, lg] = await Promise.all([
+        api.getGitStatus(threadId),
+        api.getGitDiff(threadId),
+        api.getGitLog(threadId, 25),
+      ]);
+      setStatus(st.status);
+      setDiffs(df.files);
+      setCommits(lg.commits);
+      if (df.files.length > 0 && !selectedPath) {
+        setSelectedPath(df.files[0].path);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    setSelectedPath(null);
+    void refresh();
+  }, [threadId]);
+
+  const activeDiff = diffs.find((d) => d.path === selectedPath) ?? diffs[0] ?? null;
+
+  async function handleGenerateMsg() {
+    setBusyMsg("AI 生成中…");
+    try {
+      const res = await api.generateCommitMessage(threadId);
+      if (res.message) setCommitMsg(res.message);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "生成提交信息失败");
+    } finally {
+      setBusyMsg(null);
+    }
+  }
+
+  async function handleCommit() {
+    if (!commitMsg.trim()) return;
+    setBusyMsg("提交中…");
+    try {
+      await api.commitGit(threadId, commitMsg.trim());
+      setCommitMsg("");
+      setToast("提交成功");
+      await refresh();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "提交失败");
+    } finally {
+      setBusyMsg(null);
+    }
+  }
+
+  return (
+    <div className="flex h-full flex-col text-xs">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2">
+        <div className="flex items-center gap-2">
+          <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span className="font-mono-tabular font-semibold text-[var(--fg-primary)]">
+            {status?.branch || "非 Git 仓库"}
+          </span>
+          {status && (status.ahead > 0 || status.behind > 0) && (
+            <span className="font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+              ↑{status.ahead} ↓{status.behind}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void api.gitPull(threadId).then(() => { setToast("已 Pull"); void refresh(); })}
+            title="Git Pull"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <ArrowDownToLine className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.gitPush(threadId).then(() => { setToast("已 Push"); void refresh(); })}
+            title="Git Push"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
+        <button
+          type="button"
+          onClick={() => setSubTab("changes")}
+          className={`rounded-lg px-2.5 py-1 font-medium ${
+            subTab === "changes" ? "bg-[var(--bg-card-alt)] text-[var(--fg-primary)]" : "text-[var(--fg-muted)]"
+          }`}
+        >
+          变更 ({status?.files.length ?? 0})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab("log")}
+          className={`rounded-lg px-2.5 py-1 font-medium ${
+            subTab === "log" ? "bg-[var(--bg-card-alt)] text-[var(--fg-primary)]" : "text-[var(--fg-muted)]"
+          }`}
+        >
+          提交历史 ({commits.length})
+        </button>
+        {toast && <span className="ml-auto truncate text-[11px] text-[var(--accent)]">{toast}</span>}
+      </div>
+
+      {subTab === "changes" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Commit Box */}
+          {(status?.files.length ?? 0) > 0 && (
+            <div className="space-y-1.5 border-b border-[var(--border-subtle)] p-2.5">
+              <textarea
+                value={commitMsg}
+                onChange={(e) => setCommitMsg(e.target.value)}
+                rows={2}
+                placeholder="输入提交信息…"
+                className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(busyMsg)}
+                  onClick={() => void handleGenerateMsg()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2.5 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+                >
+                  <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                  AI 生成提交信息
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyMsg) || !commitMsg.trim()}
+                  onClick={() => void handleCommit()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+                >
+                  <Check className="h-3 w-3" />
+                  {busyMsg || "提交"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Changed files */}
+          <div className="max-h-44 space-y-0.5 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
+            {status?.files.map((f) => (
+              <div
+                key={f.path}
+                onClick={() => setSelectedPath(f.path)}
+                className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 ${
+                  activeDiff?.path === f.path ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]" : "hover:bg-[var(--bg-card-alt)]"
+                }`}
+              >
+                <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px]">{f.path}</span>
+                <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10.5px]">
+                  {f.insertions > 0 && <span className="text-[var(--success)]">+{f.insertions}</span>}
+                  {f.deletions > 0 && <span className="text-[var(--danger)]">-{f.deletions}</span>}
+                  <button
+                    type="button"
+                    title={f.staged ? "取消暂存" : "暂存"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void api.stageGitFiles(threadId, [f.path], f.staged).then(() => refresh());
+                    }}
+                    className={`rounded px-1.5 py-0.5 text-[10px] ${
+                      f.staged
+                        ? "bg-[var(--success-soft)] text-[var(--success)]"
+                        : "bg-[var(--bg-card)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                    }`}
+                  >
+                    {f.staged ? "已暂存" : "暂存"}
+                  </button>
+                  <button
+                    type="button"
+                    title="还原工作区修改"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`确定放弃 ${f.path} 的未提交更改？`)) {
+                        void api.discardGitFiles(threadId, [f.path]).then(() => refresh());
+                      }
+                    }}
+                    className="rounded p-0.5 text-[var(--fg-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {(status?.files.length ?? 0) === 0 && (
+              <div className="py-6 text-center text-[var(--fg-muted)]">工作区干净，暂无未提交改动</div>
+            )}
+          </div>
+
+          {/* Unified Diff Viewer */}
+          <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[11.5px] leading-relaxed">
+            {activeDiff ? (
+              activeDiff.patch.split("\n").map((line, i) => {
+                const cls = line.startsWith("+") && !line.startsWith("+++")
+                  ? "bg-[var(--diff-add-bg)] text-[var(--success)]"
+                  : line.startsWith("-") && !line.startsWith("---")
+                    ? "bg-[var(--diff-del-bg)] text-[var(--danger)]"
+                    : line.startsWith("@@")
+                      ? "text-[var(--accent)] font-semibold"
+                      : "text-[var(--fg-secondary)]";
+                return (
+                  <div key={i} className={`whitespace-pre px-2 ${cls}`}>
+                    {line || " "}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="py-10 text-center text-[var(--fg-muted)]">选择上方变更文件查看 Diff</div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
+          {commits.map((c) => (
+            <div key={c.hash} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] font-semibold text-[var(--accent)]">
+                  <GitCommitHorizontal className="h-3.5 w-3.5" />
+                  {c.shortHash}
+                </span>
+                <span className="text-[10.5px] text-[var(--fg-muted)]">{formatRelativeTime(c.authoredAt)}</span>
+              </div>
+              <div className="mt-1 text-xs font-medium text-[var(--fg-primary)]">{c.subject}</div>
+              <div className="mt-1 flex items-center gap-2 text-[10.5px] text-[var(--fg-muted)]">
+                <span>{c.authorName}</span>
+                <span className="font-mono-tabular text-[var(--success)]">+{c.additions}</span>
+                <span className="font-mono-tabular text-[var(--danger)]">-{c.deletions}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ArtifactsInspectorTab({
+  api,
+  threadId,
+  workspaceCwd,
+  selectedArtifactId,
+  onSelectArtifact,
+}: {
+  api: ApsisApiClient;
+  threadId: string;
+  workspaceCwd: string;
+  selectedArtifactId: string | null;
+  onSelectArtifact: (id: string | null) => void;
+}) {
+  const [list, setList] = useState<ArtifactSummary[]>([]);
+  const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  const [showSource, setShowSource] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    api
+      .listArtifacts({ workspaceCwd })
+      .then((res) => {
+        setList(res.artifacts);
+      })
+      .finally(() => setLoading(false));
+  }, [api, threadId, workspaceCwd]);
+
+  useEffect(() => {
+    if (!selectedArtifactId) {
+      setDetail(null);
+      return;
+    }
+    api
+      .getArtifact(selectedArtifactId)
+      .then(setDetail)
+      .catch(() => setDetail(null));
+  }, [api, selectedArtifactId]);
+
+  if (detail) {
+    return (
+      <div className="flex h-full flex-col text-xs">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSelectArtifact(null)}
+              className="rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              返回列表
+            </button>
+            <span className="truncate font-medium text-[var(--fg-primary)]">{detail.title}</span>
+            <span className="font-mono-tabular text-[10.5px] text-[var(--accent)]">v{detail.version}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {detail.versions.length > 1 && (
+              <select
+                value={detail.version}
+                onChange={(e) => {
+                  void api.getArtifact(detail.id, Number(e.target.value)).then(setDetail);
+                }}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+              >
+                {detail.versions.map((v) => (
+                  <option key={v.version} value={v.version}>
+                    v{v.version}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSource((v) => !v)}
+              title="切换预览 / 源码"
+              className={`rounded-lg p-1 ${showSource ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-secondary)]"}`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="下载产物"
+              onClick={() => {
+                const ext = detail.kind === "html" ? "html" : detail.kind === "svg" ? "svg" : "md";
+                const blob = new Blob([detail.content], { type: "text/plain;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `${detail.title || detail.id}.${ext}`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="rounded-lg p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-auto">
+          {showSource ? (
+            <pre className="p-3 font-mono-tabular text-[11.5px] whitespace-pre-wrap text-[var(--fg-primary)]">
+              {detail.content}
+            </pre>
+          ) : detail.kind === "html" || detail.kind === "svg" ? (
+            <iframe
+              title={detail.title}
+              sandbox="allow-scripts allow-downloads"
+              srcDoc={
+                detail.kind === "svg"
+                  ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0e0f12">${detail.content}</body></html>`
+                  : detail.content
+              }
+              className="h-full w-full border-0 bg-white"
+            />
+          ) : (
+            <div className="p-4">
+              <MarkdownRenderer markdown={detail.content} />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-3 text-xs">
+      {loading && (
+        <div className="flex items-center justify-center py-8 text-[var(--fg-muted)]">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          加载产物列表…
+        </div>
+      )}
+      {!loading && list.length === 0 && (
+        <div className="py-12 text-center text-[var(--fg-muted)]">
+          当前工作区暂无页面产物（Artifacts）
+        </div>
+      )}
+      <div className="space-y-2">
+        {list.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelectArtifact(item.id)}
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-left transition hover:border-[var(--accent-border)]"
+          >
+            <div className="min-w-0">
+              <div className="truncate font-medium text-[var(--fg-primary)]">{item.title}</div>
+              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--fg-muted)]">
+                <span className="uppercase">{item.kind}</span>
+                <span>·</span>
+                <span className="font-mono-tabular">v{item.currentVersion}</span>
+                <span>·</span>
+                <span>{formatBytes(item.sizeBytes)}</span>
+              </div>
+            </div>
+            <Layers className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

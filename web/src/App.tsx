@@ -82,6 +82,15 @@ export function App() {
   const [inspectorOpen, setInspectorOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 1024,
   );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (ev: MediaQueryListEvent) => {
+      if (!ev.matches) setInspectorOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [draftInsertText, setDraftInsertText] = useState<string | null>(null);

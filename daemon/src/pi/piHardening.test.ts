@@ -818,6 +818,16 @@ test("Pi @tintinweb/pi-subagents lifecycle tracks live/background agents, tags t
     assert.equal(hashlineEdit.additions, 1);
     assert.equal(hashlineEdit.deletions, 1);
 
+    const hashlineMove = buildPiCodeActionEnrichment({
+      toolName: "move",
+      args: { path: "src/app.ts" },
+      resultDiffText: "-5 const moved = true;\n+20 const moved = true;\n",
+    });
+    assert.ok(hashlineMove);
+    assert.equal(hashlineMove.action, "edit");
+    assert.equal(hashlineMove.additions, 1);
+    assert.equal(hashlineMove.deletions, 1);
+
     const parsedPartial = parsePiSubagentOutputJsonl(`${fs.readFileSync(outputPath, "utf8")}\n{"broken": `);
     assert.equal(parsedPartial.steps.length, 4);
   } finally {

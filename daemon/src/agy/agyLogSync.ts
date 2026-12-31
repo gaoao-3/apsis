@@ -963,8 +963,10 @@ function collectAccountHomes(dir: string | undefined): Array<{ homePath: string;
 
 async function discoverAgyRoots(cfg: AgyLogSyncConfig): Promise<AgyRootTarget[]> {
   const candidates: Array<{ geminiDir: string; agyAccountId: string | null }> = [];
-  const hostHome = cfg.hostHome?.trim() || os.homedir();
-  const customGemini = process.env.ANTIGRAVITY_GEMINI_DIR?.trim();
+  const explicitHostHome = cfg.hostHome?.trim() || "";
+  const hostHome = explicitHostHome || os.homedir();
+  // Explicit cfg.hostHome (used by isolated tests & multi-home scans) takes precedence over env override.
+  const customGemini = explicitHostHome ? "" : (process.env.ANTIGRAVITY_GEMINI_DIR?.trim() || "");
   candidates.push({
     geminiDir: customGemini || path.join(hostHome, ".gemini"),
     agyAccountId: null,

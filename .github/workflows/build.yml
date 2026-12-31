@@ -120,6 +120,35 @@ jobs:
       - name: Run daemon unit tests
         run: pnpm test
 
+  web-checks:
+    name: Web Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript check
+        run: npm run typecheck
+
+      - name: Run web unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
   android-build:
     name: Android APK Build
     runs-on: ubuntu-latest
@@ -283,12 +312,14 @@ jobs:
     needs:
       - release-plan
       - daemon-typecheck
+      - web-checks
       - android-build
     if: >-
       always()
       && needs.release-plan.outputs.should_release == 'true'
       && needs.android-build.result == 'success'
       && needs.daemon-typecheck.result == 'success'
+      && needs.web-checks.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

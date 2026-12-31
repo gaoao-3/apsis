@@ -11,6 +11,21 @@ const markedInstance = new Marked({
   renderer: {
     code({ text, lang }: { text: string; lang?: string }) {
       const cleanLang = (lang || "").trim().split(/\s+/)[0] || "";
+      const encoded = encodeURIComponent(text);
+      if (cleanLang.toLowerCase() === "svg" && /<svg[\s>]/i.test(text)) {
+        const cleanSvg = DOMPurify.sanitize(text, {
+          USE_PROFILES: { svg: true, svgFilters: true },
+        });
+        if (cleanSvg.trim()) {
+          return `<div class="code-block-wrap my-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/80">
+            <div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-3 py-1 text-[11px] text-[var(--fg-muted)]">
+              <span class="code-lang-badge">SVG 矢量图</span>
+              <button type="button" data-copy-code="${encoded}" class="copy-code-btn rounded px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]">复制源码</button>
+            </div>
+            <div class="flex max-h-[420px] items-center justify-center overflow-auto p-3 [&>svg]:h-auto [&>svg]:max-w-full">${cleanSvg}</div>
+          </div>`;
+        }
+      }
       let highlighted: string;
       if (cleanLang && hljs.getLanguage(cleanLang)) {
         highlighted = hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value;
@@ -18,7 +33,6 @@ const markedInstance = new Marked({
         highlighted = hljs.highlightAuto(text).value;
       }
       const badge = cleanLang ? `<span class="code-lang-badge">${cleanLang}</span>` : "";
-      const encoded = encodeURIComponent(text);
       return `<div class="code-block-wrap group relative my-2.5">
         <div class="flex items-center justify-between rounded-t-xl border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-3 py-1 text-[11px] text-[var(--fg-muted)]">
           ${badge || "<span>code</span>"}
@@ -48,6 +62,7 @@ export function MarkdownRenderer({
     const { clean, nextSteps: steps } = stripApsisDirectives(markdown);
     const rawHtml = markedInstance.parse(clean, { async: false }) as string;
     const sanitized = DOMPurify.sanitize(rawHtml, {
+      USE_PROFILES: { html: true, svg: true, svgFilters: true },
       ADD_ATTR: ["data-copy-code", "target", "rel"],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });

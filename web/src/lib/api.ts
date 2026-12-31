@@ -950,4 +950,14 @@ export class ApsisApiClient {
       `/api/threads/${encodeURIComponent(threadId)}/subagent/${encodeURIComponent(childId)}${full ? "?full=1" : ""}`,
     );
   }
+
+  sendSubagentMessage(threadId: string, childId: string, text: string): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent/${encodeURIComponent(childId)}/message`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      },
+    );
+  }
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import {
   AlertTriangle,
   ArrowDown,
+  Bell,
   Bot,
   Brain,
   Check,
@@ -16,6 +17,7 @@ import {
   ListTodo,
   Loader2,
   Menu,
+  MessageSquare,
   Minimize2,
   PanelRight,
   Paperclip,
@@ -246,6 +248,11 @@ export function ChatStage({
     return models;
   }, [thread, models, harnessModels]);
 
+  const historicalTodos = useMemo(
+    () => extractHistoricalWebTodos(detail?.messages ?? []),
+    [detail?.messages],
+  );
+
   async function handleFilesUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
@@ -428,7 +435,7 @@ export function ChatStage({
     );
   }
 
-  const todos = detail?.todos ?? [];
+  const todos = (detail?.todos?.length ?? 0) > 0 ? (detail?.todos ?? []) : historicalTodos;
   const completedTodos = todos.filter((t) => t.status === "completed").length;
 
   return (
@@ -596,7 +603,7 @@ export function ChatStage({
         }}
         className="flex-1 overflow-y-auto px-3 py-4 sm:px-7 sm:py-5"
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-14">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-4">
           {loading && !detail && (
             <div className="flex items-center justify-center py-16 text-xs text-[var(--fg-muted)]">
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -651,48 +658,46 @@ export function ChatStage({
         </div>
       </div>
 
-      {/* Floating Scroll-To-Bottom & Running Status Pill (suppressed while Ask card is docked) */}
-      {!thread.pendingRequest && (!stickToBottom || isRunning) && (
-        <div className="pointer-events-none absolute right-0 bottom-[132px] left-0 z-20 flex justify-center">
-          <div className="pointer-events-auto flex items-center gap-2">
-            {isRunning && (
-              <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs shadow-lg">
-                <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
-                <span className="font-medium text-[var(--fg-primary)]">
-                  {detail?.liveStream ? "回复中" : "运行中"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void api.abortThread(thread.id)}
-                  className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:brightness-110"
-                >
-                  <Square className="h-2.5 w-2.5 fill-current" />
-                  停止
-                </button>
-              </div>
-            )}
-            {!stickToBottom && (
-              <button
-                type="button"
-                onClick={() => {
-                  setStickToBottom(true);
-                  if (scrollRef.current) {
-                    scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-                  }
-                }}
-                className="luminous-glass flex h-8 w-8 items-center justify-center rounded-full text-[var(--fg-primary)] shadow-lg transition hover:border-[var(--accent-border)]"
-                title="回到底部"
-              >
-                <ArrowDown className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Bottom Three-Tier Luminous Glass Composer */}
       <div className="relative z-30 shrink-0 px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:px-7 sm:pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
+          {/* Docked Running / Scroll-To-Bottom Status Bar (non-overlapping with message content) */}
+          {!thread.pendingRequest && (!stickToBottom || isRunning) && (
+            <div className="flex items-center justify-center gap-2">
+              {isRunning && (
+                <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1 text-xs shadow-sm">
+                  <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
+                  <span className="font-medium text-[var(--fg-primary)]">
+                    {detail?.liveStream ? "回复中" : "运行中"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void api.abortThread(thread.id)}
+                    className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:brightness-110"
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    停止
+                  </button>
+                </div>
+              )}
+              {!stickToBottom && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStickToBottom(true);
+                    if (scrollRef.current) {
+                      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+                    }
+                  }}
+                  className="luminous-glass flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-primary)] shadow-sm transition hover:border-[var(--accent-border)]"
+                  title="回到底部"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Sticky Docked Ask / Approval Card (always above composer, max-height bounded, never obscured) */}
           {thread.pendingRequest && (
             <PendingApprovalCard
@@ -908,6 +913,7 @@ export function ChatStage({
           threadId={thread.id}
           childId={openSubagentId}
           allSubagents={mergedSubagents}
+          allowDirectMessage={thread.channelId === "agy-hub"}
           onSwitchSubagent={(id) => setOpenSubagentId(id)}
           onClose={() => setOpenSubagentId(null)}
         />
@@ -996,6 +1002,10 @@ function MessageBubble({
     () => extractWebSubagentRefs(message.toolCalls, liveSubagents),
     [message.toolCalls, liveSubagents],
   );
+  const { agentReplies, systemNotices } = useMemo(
+    () => extractWebAgentRepliesAndNotices(message.toolCalls, liveSubagents),
+    [message.toolCalls, liveSubagents],
+  );
   const hasTodos = todos.length > 0;
 
   return (
@@ -1015,6 +1025,9 @@ function MessageBubble({
           isTurnStreaming={false}
           onOpenSubagent={onOpenSubagent}
         />
+      )}
+      {(agentReplies.length > 0 || systemNotices.length > 0) && (
+        <WebAgentRepliesAndNotices replies={agentReplies} notices={systemNotices} />
       )}
       {showInlinePlan && (
         <WebStepPlanCard todos={todos} isStreaming={isPlanStreaming} />
@@ -1060,6 +1073,10 @@ function LiveStreamCard({
     () => extractWebSubagentRefs(live.toolCalls, liveSubagents),
     [live.toolCalls, liveSubagents],
   );
+  const { agentReplies, systemNotices } = useMemo(
+    () => extractWebAgentRepliesAndNotices(live.toolCalls, liveSubagents),
+    [live.toolCalls, liveSubagents],
+  );
   const hasTodos = todos.length > 0;
   const hasTrace = Boolean(live.thinking) || live.toolCalls.length > 0;
   return (
@@ -1084,6 +1101,9 @@ function LiveStreamCard({
           isTurnStreaming
           onOpenSubagent={onOpenSubagent}
         />
+      )}
+      {(agentReplies.length > 0 || systemNotices.length > 0) && (
+        <WebAgentRepliesAndNotices replies={agentReplies} notices={systemNotices} />
       )}
       {hasTodos && <WebStepPlanCard todos={todos} isStreaming />}
       {live.text && <MarkdownRenderer markdown={live.text} onOpenArtifact={onOpenArtifact} />}
@@ -1112,6 +1132,8 @@ const WEB_TOOL_DISPLAY_NAMES: Record<string, string> = {
   replace_file_content: "编辑文件",
   multi_replace_file_content: "编辑文件",
   insert: "插入内容",
+  copy: "复制代码块",
+  move: "移动代码块",
   undo_last_change: "撤销修改",
   apply_patch: "应用补丁",
   call_mcp_tool: "调用 MCP",
@@ -1138,6 +1160,11 @@ const WEB_TOOL_DISPLAY_NAMES: Record<string, string> = {
   ask_user_question: "向你提问",
   define_subagent: "定义子代理",
   invoke_subagent: "调用子代理",
+  agent: "调用子代理",
+  subagent: "调用子代理",
+  subagentworkflow: "子代理工作流",
+  get_subagent_result: "查询子代理结果",
+  steer_subagent: "引导子代理",
   manage_subagents: "管理子代理",
   send_message: "消息通知",
   swarm: "多代理群组",
@@ -1197,9 +1224,245 @@ const WEB_EDIT_TOOL_NAMES = new Set([
   "replace",
   "replace_match",
   "insert",
+  "copy",
+  "move",
   "undo_last_change",
 ]);
 const WEB_PLAN_TOOL_NAMES = new Set(["update_steps", "manage_steps", "todo", "write_todo", "todowrite"]);
+
+function normalizeWebTodoStatus(raw: unknown): TodoItem["status"] {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "completed" || s === "done") return "completed";
+  if (s === "in_progress" || s === "running") return "in_progress";
+  if (s === "skipped" || s === "skip") return "skipped";
+  if (s === "failed" || s === "error") return "failed";
+  return "pending";
+}
+
+function extractHistoricalWebTodos(messages: ThreadMessage[]): TodoItem[] {
+  let latest: TodoItem[] = [];
+  for (const msg of messages) {
+    for (const tc of msg.toolCalls) {
+      const norm = tc.toolName.trim().toLowerCase();
+      if (!WEB_PLAN_TOOL_NAMES.has(norm) || tc.status !== "completed") continue;
+      let parsedObj: Record<string, unknown> | null = null;
+      if (tc.argsJson.trim().startsWith("{")) {
+        try {
+          parsedObj = JSON.parse(tc.argsJson) as Record<string, unknown>;
+        } catch {
+          parsedObj = null;
+        }
+      }
+      if (norm === "todo" && String(parsedObj?.action ?? "").toLowerCase() === "clear") {
+        latest = [];
+        continue;
+      }
+      // 1. Markdown checkboxes in resultText
+      if (tc.resultText) {
+        const mdItems: TodoItem[] = [];
+        for (const line of tc.resultText.split("\n")) {
+          const m = /^\s*[-*]\s+\[([ >xX\-!])]\s+(\S.*)$/.exec(line.trimEnd());
+          if (!m) continue;
+          const ch = m[1];
+          const st: TodoItem["status"] =
+            ch === "x" || ch === "X"
+              ? "completed"
+              : ch === ">"
+                ? "in_progress"
+                : ch === "-"
+                  ? "skipped"
+                  : ch === "!"
+                    ? "failed"
+                    : "pending";
+          mdItems.push({ id: mdItems.length + 1, subject: m[2].trim(), description: "", activeForm: "", status: st });
+        }
+        if (mdItems.length > 0) {
+          latest = mdItems;
+          continue;
+        }
+        // 2. rpiv-todo list text format
+        const rpivItems: TodoItem[] = [];
+        for (const line of tc.resultText.split("\n")) {
+          const m = /^\[(pending|in_progress|completed|done|skipped|failed|deleted)]\s+#(\d+)\s+(.+)$/i.exec(line.trim());
+          if (!m) continue;
+          if (m[1].toLowerCase() === "deleted") continue;
+          const subject = m[3].replace(/\s+⛓\s*#\d+(?:,#\d+)*\s*$/, "").trim();
+          if (!subject) continue;
+          rpivItems.push({
+            id: Number.parseInt(m[2], 10) || rpivItems.length + 1,
+            subject,
+            description: "",
+            activeForm: "",
+            status: normalizeWebTodoStatus(m[1]),
+          });
+        }
+        if (rpivItems.length > 0) {
+          latest = rpivItems;
+          continue;
+        }
+      }
+      // 3. Structured steps / tasks / todos in argsJson
+      const rawArr = Array.isArray(parsedObj?.steps)
+        ? parsedObj.steps
+        : Array.isArray(parsedObj?.tasks)
+          ? parsedObj.tasks
+          : Array.isArray(parsedObj?.todos)
+            ? parsedObj.todos
+            : null;
+      if (rawArr) {
+        const items: TodoItem[] = [];
+        rawArr.forEach((entry, idx) => {
+          if (typeof entry !== "object" || entry === null) return;
+          const rec = entry as Record<string, unknown>;
+          if (String(rec.status ?? "").trim().toLowerCase() === "deleted") return;
+          const subject = String(rec.title ?? rec.subject ?? rec.content ?? "").trim();
+          if (!subject) return;
+          items.push({
+            id: typeof rec.id === "number" && Number.isFinite(rec.id) ? rec.id : idx + 1,
+            subject,
+            description: typeof rec.description === "string" ? rec.description : "",
+            activeForm: typeof rec.activeForm === "string" ? rec.activeForm : "",
+            status: normalizeWebTodoStatus(rec.status),
+          });
+        });
+        if (items.length > 0) latest = items;
+      }
+    }
+  }
+  return latest;
+}
+
+function getWebSendMessageDirection(tc: ToolCallRecord): string | null {
+  if (tc.toolName.trim().toLowerCase() !== "send_message") return null;
+  if (!tc.argsJson.includes("direction")) return null;
+  try {
+    const obj = JSON.parse(tc.argsJson) as Record<string, unknown>;
+    return typeof obj.direction === "string" ? obj.direction : null;
+  } catch {
+    return null;
+  }
+}
+
+function isWebNoticeOrReplyTool(tc: ToolCallRecord): boolean {
+  const dir = getWebSendMessageDirection(tc);
+  return dir === "from_subagent" || dir === "system_event" || dir === "from_peer";
+}
+
+interface WebAgentReplyItem {
+  toolCallId: string;
+  label: string;
+  body: string;
+}
+
+interface WebSystemNoticeItem {
+  toolCallId: string;
+  label: string;
+  body: string;
+}
+
+function extractWebAgentRepliesAndNotices(
+  toolCalls: ToolCallRecord[],
+  summaries: SubagentSummary[],
+): { agentReplies: WebAgentReplyItem[]; systemNotices: WebSystemNoticeItem[] } {
+  const byId = new Map<string, SubagentSummary>();
+  for (const s of summaries) byId.set(s.childId.toLowerCase(), s);
+  const agentReplies: WebAgentReplyItem[] = [];
+  const systemNotices: WebSystemNoticeItem[] = [];
+
+  for (const tc of toolCalls) {
+    const dir = getWebSendMessageDirection(tc);
+    if (!dir) continue;
+    if (dir === "from_subagent") {
+      let sender = "";
+      try {
+        sender = String((JSON.parse(tc.argsJson) as Record<string, unknown>).sender ?? "");
+      } catch {
+        sender = "";
+      }
+      const sum = byId.get(sender.toLowerCase());
+      const rawTitle = tc.argsSummary.trim();
+      const msgMatch = /^Message from\s+(.+?)(?:\s*\(([^)]+)\))?$/i.exec(rawTitle);
+      const label = msgMatch
+        ? `来自 ${msgMatch[1].trim()}${msgMatch[2] ? `（${msgMatch[2].trim()}）` : ""}的消息`
+        : `来自 ${sum?.agentName || sum?.title || sender.slice(0, 8) || "子代理"} 的消息`;
+      agentReplies.push({ toolCallId: tc.toolCallId, label, body: tc.resultText ?? "" });
+    } else if (dir === "system_event" || dir === "from_peer") {
+      const label = tc.argsSummary.trim() || (dir === "from_peer" ? "来自其他会话的消息" : "后台任务通知");
+      systemNotices.push({ toolCallId: tc.toolCallId, label, body: tc.resultText ?? "" });
+    }
+  }
+  return { agentReplies, systemNotices };
+}
+
+function WebAgentRepliesAndNotices({
+  replies,
+  notices,
+}: {
+  replies: WebAgentReplyItem[];
+  notices: WebSystemNoticeItem[];
+}) {
+  const [openReplies, setOpenReplies] = useState<Record<string, boolean>>({});
+  const [noticesOpen, setNoticesOpen] = useState(false);
+
+  return (
+    <div className="space-y-1 text-xs">
+      {replies.map((r) => {
+        const exp = Boolean(openReplies[r.toolCallId]);
+        return (
+          <div key={r.toolCallId} className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setOpenReplies((prev) => ({ ...prev, [r.toolCallId]: !prev[r.toolCallId] }))}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+            >
+              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+              <span className="truncate">{r.label}</span>
+              {exp ? <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />}
+            </button>
+            {exp && r.body.trim() && (
+              <div className="ml-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/65 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-[var(--fg-secondary)]">
+                {r.body}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {notices.length > 0 && (
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setNoticesOpen((v) => !v)}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-[13px] text-[var(--fg-secondary)] transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+          >
+            <Bell className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+            <span className="truncate">
+              {notices.length === 1 ? notices[0].label : `后台通知 (${notices.length})`}
+            </span>
+            {noticesOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />}
+          </button>
+          {noticesOpen && (
+            <div className="ml-2 space-y-1.5 border-l border-[var(--border-subtle)] pl-3">
+              {notices.map((n) => (
+                <div
+                  key={n.toolCallId}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/65 px-3 py-2 text-[12px]"
+                >
+                  <div className="font-medium text-[var(--fg-primary)]">{n.label}</div>
+                  {n.body.trim() && (
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+                      {n.body}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 const WEB_SUBAGENT_INVOKE_NAMES = new Set([
   "invoke_subagent",
   "agent",
@@ -1499,6 +1762,7 @@ function WebSubagentTranscriptModal({
   threadId,
   childId,
   allSubagents,
+  allowDirectMessage = false,
   onSwitchSubagent,
   onClose,
 }: {
@@ -1506,6 +1770,7 @@ function WebSubagentTranscriptModal({
   threadId: string;
   childId: string;
   allSubagents: WebSubagentRef[];
+  allowDirectMessage?: boolean;
   onSwitchSubagent: (id: string) => void;
   onClose: () => void;
 }) {
@@ -1513,13 +1778,19 @@ function WebSubagentTranscriptModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [traceOpen, setTraceOpen] = useState(false);
+  const [replyInput, setReplyInput] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     let timer: number | null = null;
-    setLoading(true);
+    if (refreshNonce === 0) {
+      setLoading(true);
+      setTraceOpen(false);
+    }
     setError(null);
-    setTraceOpen(false);
 
     const load = async () => {
       try {
@@ -1542,7 +1813,7 @@ function WebSubagentTranscriptModal({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [api, threadId, childId]);
+  }, [api, threadId, childId, refreshNonce]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -1696,6 +1967,51 @@ function WebSubagentTranscriptModal({
             </>
           )}
         </div>
+
+        {/* Direct follow-up composer for Agy Hub subagents */}
+        {allowDirectMessage && (
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-card)]/60 px-4 py-2.5">
+            {sendError && (
+              <div className="mb-1.5 text-xs text-[var(--danger)]">{sendError}</div>
+            )}
+            <form
+              className="flex items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const txt = replyInput.trim();
+                if (!txt || sendingReply) return;
+                setSendingReply(true);
+                setSendError(null);
+                void api
+                  .sendSubagentMessage(threadId, childId, txt)
+                  .then(() => {
+                    setReplyInput("");
+                    setRefreshNonce((n) => n + 1);
+                  })
+                  .catch((err) => {
+                    setSendError(err instanceof Error ? err.message : "发送失败");
+                  })
+                  .finally(() => setSendingReply(false));
+              }}
+            >
+              <input
+                type="text"
+                value={replyInput}
+                onChange={(e) => setReplyInput(e.target.value)}
+                placeholder="向子代理发送追问消息…"
+                className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none focus:border-[var(--accent-border)]"
+              />
+              <button
+                type="submit"
+                disabled={sendingReply || !replyInput.trim()}
+                className="inline-flex h-8 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45"
+              >
+                {sendingReply ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                发送
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1872,6 +2188,7 @@ function WebExecutionTrace({
       toolCalls.filter((tc) => {
         if (hidePlanTools && WEB_PLAN_TOOL_NAMES.has(tc.toolName.trim().toLowerCase())) return false;
         if (hideSubagentTools && (isWebSubagentInvokeTool(tc) || isWebSubagentAuxTool(tc))) return false;
+        if (isWebNoticeOrReplyTool(tc)) return false;
         return true;
       }),
     [toolCalls, hidePlanTools, hideSubagentTools],

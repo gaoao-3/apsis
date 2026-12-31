@@ -21,6 +21,8 @@ const PI_EDIT_TOOL_NAMES = new Set([
   "replace",
   "replace_match",
   "insert",
+  "copy",
+  "move",
   "undo_last_change",
 ]);
 const PI_WRITE_TOOL_NAMES = new Set(["write", "write_file", "write_to_file", "create_file"]);

@@ -201,6 +201,8 @@ private val UNIFIED_EDIT_TOOL_NAMES = setOf(
     "replace",
     "replace_match",
     "insert",
+    "copy",
+    "move",
     "undo_last_change",
     "delete",
     "remove_file",

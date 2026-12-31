@@ -1,5 +1,7 @@
 package dev.keycode.app.ui.theme
 
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -7,6 +9,7 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -126,6 +129,44 @@ object MotionTokens {
     val LightboxZoomSpring = spring<Float>(
         dampingRatio = 0.84f,
         stiffness = 420f,
+    )
+
+    /** LookaheadScope + animateBounds 空间形变主弹簧：布局阶段平滑插值、可随时打断继承速度。 */
+    val SpatialBoundsSpring = spring<Rect>(
+        dampingRatio = 0.86f,
+        stiffness = 420f,
+    )
+
+    /** 侧边耳标 / 紧凑浮层原地变形弹簧：更轻快紧致，零多余回弹。 */
+    val CompactBoundsSpring = spring<Rect>(
+        dampingRatio = 0.84f,
+        stiffness = 480f,
+    )
+
+    /** 通用卡片 / 抽屉原地变形 BoundsTransform（LookaheadScope 专用）。 */
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    val SpatialBoundsTransform = BoundsTransform { _, _ -> SpatialBoundsSpring }
+
+    /** 紧凑边缘浮层原地变形 BoundsTransform（耳标 <-> 玻璃面板 / 侧栏折叠专用）。 */
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    val CompactBoundsTransform = BoundsTransform { _, _ -> CompactBoundsSpring }
+
+    /** 手势松手未达阈值时的带初速弹性复位弹簧（配合 initialVelocity 使用）。 */
+    val GestureSnapBackSpring = spring<Float>(
+        dampingRatio = 0.78f,
+        stiffness = 480f,
+    )
+
+    /** 手势快甩关闭 / 触发的带初速顺势滑出弹簧（临界阻尼、继承手指末速）。 */
+    val GestureDismissSpring = spring<Float>(
+        dampingRatio = 0.94f,
+        stiffness = 520f,
+    )
+
+    /** 侧边耳标上下拖动停靠的惯性归位弹簧。 */
+    val DockVerticalSettleSpring = spring<Float>(
+        dampingRatio = 0.84f,
+        stiffness = 460f,
     )
 
     val NavigationTween = tween<Float>(

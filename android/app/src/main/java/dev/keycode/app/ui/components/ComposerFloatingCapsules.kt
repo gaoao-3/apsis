@@ -1,8 +1,12 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateBounds
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,10 +14,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LookaheadScope
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import dev.keycode.app.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,9 +77,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +100,7 @@ import dev.keycode.app.data.TodoItem
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPhysics
 import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
@@ -199,6 +218,7 @@ enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE, QUOTA }
  * 放置在 `bottomBarHeightPx` 测量容器之外，以液态玻璃卡片从胶囊/眉栏处向上绽放浮在对话上方，
  * 展开与收起绝不抬高对话内容，也绝不触发 LazyColumn 底部重排抖动。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ComposerExpandedDrawerHost(
     expandedDrawer: ExpandedCapsuleDrawer,
@@ -225,8 +245,37 @@ fun ComposerExpandedDrawerHost(
     modifier: Modifier = Modifier,
 ) {
     val motionScheduler = LocalMotionScheduler.current
-    LaunchedEffect(expandedDrawer) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val activeDrawer = when {
+        showBottomTodoDrawer && expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty() -> ExpandedCapsuleDrawer.TODO
+        showBottomSubagentDrawer && expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty() -> ExpandedCapsuleDrawer.SUBAGENTS
+        expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isNotEmpty() -> ExpandedCapsuleDrawer.QUEUE
+        expandedDrawer == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo != null -> ExpandedCapsuleDrawer.QUOTA
+        else -> ExpandedCapsuleDrawer.NONE
+    }
+    var lastRenderedDrawer by remember { mutableStateOf(ExpandedCapsuleDrawer.NONE) }
+    if (activeDrawer != ExpandedCapsuleDrawer.NONE) {
+        lastRenderedDrawer = activeDrawer
+    }
+    val dragOffsetY = remember { Animatable(0f) }
+    var drawerHeightPx by remember { mutableIntStateOf(0) }
+    val dismissThresholdPx = with(density) { 56.dp.toPx() }
+    val upwardRubberLimitPx = with(density) { 22.dp.toPx() }
+    val dismissOutSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.94f,
+            stiffness = 520f,
+            visibilityThreshold = 4f,
+        )
+    }
+
+    LaunchedEffect(activeDrawer) {
         motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+        if (activeDrawer == ExpandedCapsuleDrawer.NONE) {
+            dragOffsetY.snapTo(0f)
+        }
     }
     val bloomOrigin = TransformOrigin(0.24f, 1f)
     val enterAnim =
@@ -252,73 +301,178 @@ fun ComposerExpandedDrawerHost(
             ) +
             fadeOut(tween(130, easing = FastOutSlowInEasing))
 
-    Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 3.dp),
-    ) {
-        AnimatedVisibility(
-            visible = showBottomTodoDrawer && expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty(),
-            enter = enterAnim,
-            exit = exitAnim,
+    // LookaheadScope + animateBounds：切换 Todo / 子代理 / 队列 / 配额面板时卡片原地空间变形，
+    // 并支持下滑实时跟手与松手末速继承关闭/弹回。
+    LookaheadScope {
+        Box(
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
         ) {
-            TodoListCard(
-                todos = todos,
-                floatingGlass = true,
-                onRequestCollapse = onCollapse,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = showBottomSubagentDrawer && expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty(),
-            enter = enterAnim,
-            exit = exitAnim,
-        ) {
-            SubagentCapsuleDrawer(
-                subagents = subagents,
-                processReport = processReport,
-                recyclingProcesses = recyclingProcesses,
-                onRefreshProcesses = onRefreshProcesses,
-                onRecycleIdleProcesses = onRecycleIdleProcesses,
-                onSelect = { entry ->
-                    onCollapse()
-                    onOpenSubagent(entry.childId)
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isNotEmpty(),
-            enter = enterAnim,
-            exit = exitAnim,
-        ) {
-            ComposerQueuePanel(
-                items = queuedMessages,
-                onSendNow = onSendQueuedNow,
-                onEdit = onEditQueued,
-                onRemove = onRemoveQueued,
-                onClearAll = onClearQueue,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo != null,
-            enter = enterAnim,
-            exit = exitAnim,
-        ) {
-            if (agyAccountInfo != null) {
-                QuotaFloatingDrawerPanel(
-                    account = agyAccountInfo,
-                    activeModelId = activeModelId,
-                    isRefreshing = agyQuotaRefreshing,
-                    onRefresh = onRefreshAgyQuota,
-                    onOpenFullSheet = {
-                        onCollapse()
-                        onOpenFullQuotaSheet?.invoke()
-                    },
-                    onCollapse = onCollapse,
-                )
+            AnimatedVisibility(
+                visible = activeDrawer != ExpandedCapsuleDrawer.NONE,
+                enter = enterAnim,
+                exit = exitAnim,
+            ) {
+                val drawerToDisplay = if (activeDrawer != ExpandedCapsuleDrawer.NONE) activeDrawer else lastRenderedDrawer
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateBounds(
+                            lookaheadScope = this@LookaheadScope,
+                            boundsTransform = MotionTokens.SpatialBoundsTransform,
+                        )
+                        .onSizeChanged { drawerHeightPx = it.height }
+                        .pointerInput(drawerHeightPx, onCollapse) {
+                            var rawDragY = 0f
+                            var seededStart = false
+                            val velocityTracker = VelocityTracker()
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    rawDragY = dragOffsetY.value
+                                    seededStart = false
+                                    velocityTracker.resetTracking()
+                                    GlassMotion.beginGesture()
+                                    motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 300_000_000L)
+                                },
+                                onDragEnd = {
+                                    val vy = MotionPhysics.clampInitialVelocity(velocityTracker.calculateVelocity().y)
+                                    val shouldClose = MotionPhysics.shouldDismissWithVelocity(
+                                        offsetPx = dragOffsetY.value,
+                                        velocityPxPerSec = vy,
+                                        distanceThresholdPx = dismissThresholdPx,
+                                        velocityThresholdPxPerSec = 820f,
+                                    )
+                                    if (shouldClose) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val targetDown = (drawerHeightPx.coerceAtLeast(220) + 32).toFloat()
+                                        scope.launch {
+                                            try {
+                                                dragOffsetY.animateTo(
+                                                    targetValue = targetDown,
+                                                    animationSpec = dismissOutSpring,
+                                                    initialVelocity = vy.coerceAtLeast(0f),
+                                                )
+                                                onCollapse()
+                                            } finally {
+                                                GlassMotion.endGesture()
+                                            }
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            try {
+                                                dragOffsetY.animateTo(
+                                                    targetValue = 0f,
+                                                    animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                    initialVelocity = vy,
+                                                )
+                                            } finally {
+                                                GlassMotion.endGesture()
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        try {
+                                            dragOffsetY.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = MotionTokens.GestureSnapBackSpring,
+                                            )
+                                        } finally {
+                                            GlassMotion.endGesture()
+                                        }
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    if (!seededStart) {
+                                        seededStart = true
+                                        velocityTracker.addPosition(change.previousUptimeMillis, Offset(0f, rawDragY))
+                                    }
+                                    rawDragY += dragAmount
+                                    velocityTracker.addPosition(change.uptimeMillis, Offset(0f, rawDragY))
+                                    val mapped = if (rawDragY >= 0f) {
+                                        rawDragY
+                                    } else {
+                                        MotionPhysics.rubberBandOffset(
+                                            rawOffsetPx = rawDragY,
+                                            limitPx = upwardRubberLimitPx,
+                                            coefficient = 0.40f,
+                                        )
+                                    }
+                                    scope.launch { dragOffsetY.snapTo(mapped) }
+                                },
+                            )
+                        }
+                        .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+                        .graphicsLayer {
+                            val dy = dragOffsetY.value
+                            if (dy > 0f) {
+                                val h = drawerHeightPx.coerceAtLeast(180).toFloat()
+                                val p = (dy / h).coerceIn(0f, 1f)
+                                alpha = (1f - p * 0.42f).coerceIn(0.45f, 1f)
+                                val s = 1f - p * 0.03f
+                                scaleX = s
+                                scaleY = s
+                            }
+                        },
+                ) {
+                    when (drawerToDisplay) {
+                        ExpandedCapsuleDrawer.TODO -> {
+                            if (todos.isNotEmpty()) {
+                                TodoListCard(
+                                    todos = todos,
+                                    floatingGlass = true,
+                                    onRequestCollapse = onCollapse,
+                                )
+                            }
+                        }
+                        ExpandedCapsuleDrawer.SUBAGENTS -> {
+                            if (subagents.isNotEmpty()) {
+                                SubagentCapsuleDrawer(
+                                    subagents = subagents,
+                                    processReport = processReport,
+                                    recyclingProcesses = recyclingProcesses,
+                                    onRefreshProcesses = onRefreshProcesses,
+                                    onRecycleIdleProcesses = onRecycleIdleProcesses,
+                                    onSelect = { entry ->
+                                        onCollapse()
+                                        onOpenSubagent(entry.childId)
+                                    },
+                                )
+                            }
+                        }
+                        ExpandedCapsuleDrawer.QUEUE -> {
+                            if (queuedMessages.isNotEmpty()) {
+                                ComposerQueuePanel(
+                                    items = queuedMessages,
+                                    onSendNow = onSendQueuedNow,
+                                    onEdit = onEditQueued,
+                                    onRemove = onRemoveQueued,
+                                    onClearAll = onClearQueue,
+                                )
+                            }
+                        }
+                        ExpandedCapsuleDrawer.QUOTA -> {
+                            if (agyAccountInfo != null) {
+                                QuotaFloatingDrawerPanel(
+                                    account = agyAccountInfo,
+                                    activeModelId = activeModelId,
+                                    isRefreshing = agyQuotaRefreshing,
+                                    onRefresh = onRefreshAgyQuota,
+                                    onOpenFullSheet = {
+                                        onCollapse()
+                                        onOpenFullQuotaSheet?.invoke()
+                                    },
+                                    onCollapse = onCollapse,
+                                )
+                            }
+                        }
+                        ExpandedCapsuleDrawer.NONE -> Unit
+                    }
+                }
             }
         }
     }

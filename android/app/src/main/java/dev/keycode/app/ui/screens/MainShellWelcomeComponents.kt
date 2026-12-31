@@ -1,6 +1,8 @@
 package dev.keycode.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
@@ -2121,6 +2124,7 @@ internal fun WelcomeTopChromeBar(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun WelcomeRightAtelierRail(
     dark: Boolean,
@@ -2135,105 +2139,111 @@ internal fun WelcomeRightAtelierRail(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
-            .padding(
-                end = if (collapsed) 0.dp else 10.dp,
-                bottom = 132.dp,
-            ),
-    ) {
-        if (collapsed) {
-            val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
-            Box(
-                modifier = Modifier
-                    .liquidGlassPill(shape = pillShape, dark = dark, baseColor = palette.card)
-                    .border(0.75.dp, palette.border, pillShape)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleCollapsed(false)
-                    }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
-                    contentDescription = "展开右侧竖栏",
-                    tint = palette.accent,
-                    modifier = Modifier.size(16.dp),
+    LookaheadScope {
+        Box(
+            modifier = modifier
+                .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
+                .padding(
+                    end = if (collapsed) 0.dp else 10.dp,
+                    bottom = 132.dp,
                 )
-            }
-        } else {
-            val railShape = RoundedCornerShape(18.dp)
-            Column(
-                modifier = Modifier
-                    .liquidGlassPopover(shape = railShape, dark = dark, baseColor = palette.card)
-                    .border(0.8.dp, palette.border, railShape)
-                    .padding(5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+                .animateBounds(
+                    lookaheadScope = this@LookaheadScope,
+                    boundsTransform = MotionTokens.CompactBoundsTransform,
+                ),
+        ) {
+            if (collapsed) {
+                val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .springPress(0.90f)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(palette.accentSoft)
+                        .liquidGlassPill(shape = pillShape, dark = dark, baseColor = palette.card)
+                        .border(0.75.dp, palette.border, pillShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenNewThreadSheet(selectedProjectId)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KcIcon(resId = R.drawable.ic_kc_new_chat, size = 16.dp, tint = palette.accent)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .springPress(0.90f)
-                        .clip(RoundedCornerShape(11.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenUsage()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KcIcon(resId = R.drawable.ic_kc_usage, size = 16.dp, tint = palette.foreground)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .springPress(0.90f)
-                        .clip(RoundedCornerShape(11.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenHost()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KcIcon(resId = R.drawable.ic_kc_host, size = 16.dp, tint = palette.foreground)
-                }
-                HorizontalDivider(
-                    color = palette.separator.copy(alpha = 0.55f),
-                    thickness = 0.6.dp,
-                    modifier = Modifier.width(22.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleCollapsed(true)
-                        },
+                            onToggleCollapsed(false)
+                        }
+                        .padding(horizontal = 4.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "收起右侧竖栏",
-                        tint = palette.mutedText,
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "展开右侧竖栏",
+                        tint = palette.accent,
                         modifier = Modifier.size(16.dp),
                     )
+                }
+            } else {
+                val railShape = RoundedCornerShape(18.dp)
+                Column(
+                    modifier = Modifier
+                        .liquidGlassPopover(shape = railShape, dark = dark, baseColor = palette.card)
+                        .border(0.8.dp, palette.border, railShape)
+                        .padding(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .springPress(0.90f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(palette.accentSoft)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenNewThreadSheet(selectedProjectId)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_new_chat, size = 16.dp, tint = palette.accent)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .springPress(0.90f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenUsage()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_usage, size = 16.dp, tint = palette.foreground)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .springPress(0.90f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenHost()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_host, size = 16.dp, tint = palette.foreground)
+                    }
+                    HorizontalDivider(
+                        color = palette.separator.copy(alpha = 0.55f),
+                        thickness = 0.6.dp,
+                        modifier = Modifier.width(22.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleCollapsed(true)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "收起右侧竖栏",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }

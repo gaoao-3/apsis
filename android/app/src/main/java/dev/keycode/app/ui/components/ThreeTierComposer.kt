@@ -56,11 +56,15 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -103,6 +107,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionFidelity
+import dev.keycode.app.ui.theme.MotionPhysics
 import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.focus.FocusRequester
@@ -4333,17 +4338,135 @@ private fun ComposerAttachmentDrawer(
     val tileShape = RoundedCornerShape(if (dslComp != null) dslComp.keyCornerDp.coerceIn(8, 14).dp else 12.dp)
     val tileBg = if (isSoftTint) palette.card.copy(alpha = if (dark) 0.72f else 0.92f) else palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.72f)
     val tileBorder = if (isBento) palette.border else palette.separator.copy(alpha = if (dark) 0.36f else 0.44f)
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val motionScheduler = LocalMotionScheduler.current
+    val dragOffsetY = remember { Animatable(0f) }
+    var drawerHeightPx by remember { mutableIntStateOf(0) }
+    val dismissThresholdPx = with(density) { 48.dp.toPx() }
+    val upwardRubberLimitPx = with(density) { 18.dp.toPx() }
+    val dismissOutSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.94f,
+            stiffness = 520f,
+            visibilityThreshold = 4f,
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalInsetDp)
+            .onSizeChanged { drawerHeightPx = it.height }
+            .pointerInput(drawerHeightPx, onDismiss) {
+                var rawDragY = 0f
+                var seededStart = false
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        rawDragY = dragOffsetY.value
+                        seededStart = false
+                        velocityTracker.resetTracking()
+                        GlassMotion.beginGesture()
+                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 300_000_000L)
+                    },
+                    onDragEnd = {
+                        val vy = MotionPhysics.clampInitialVelocity(velocityTracker.calculateVelocity().y)
+                        val shouldClose = MotionPhysics.shouldDismissWithVelocity(
+                            offsetPx = dragOffsetY.value,
+                            velocityPxPerSec = vy,
+                            distanceThresholdPx = dismissThresholdPx,
+                            velocityThresholdPxPerSec = 780f,
+                        )
+                        if (shouldClose) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val targetOut = (drawerHeightPx.coerceAtLeast(180) + 24).toFloat()
+                            scope.launch {
+                                try {
+                                    dragOffsetY.animateTo(
+                                        targetValue = targetOut,
+                                        animationSpec = dismissOutSpring,
+                                        initialVelocity = vy.coerceAtLeast(0f),
+                                    )
+                                    onDismiss()
+                                } finally {
+                                    GlassMotion.endGesture()
+                                }
+                            }
+                        } else {
+                            scope.launch {
+                                try {
+                                    dragOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = MotionTokens.GestureSnapBackSpring,
+                                        initialVelocity = vy,
+                                    )
+                                } finally {
+                                    GlassMotion.endGesture()
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            try {
+                                dragOffsetY.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = MotionTokens.GestureSnapBackSpring,
+                                )
+                            } finally {
+                                GlassMotion.endGesture()
+                            }
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        if (!seededStart) {
+                            seededStart = true
+                            velocityTracker.addPosition(change.previousUptimeMillis, Offset(0f, rawDragY))
+                        }
+                        rawDragY += dragAmount
+                        velocityTracker.addPosition(change.uptimeMillis, Offset(0f, rawDragY))
+                        val mapped = if (rawDragY >= 0f) {
+                            rawDragY
+                        } else {
+                            MotionPhysics.rubberBandOffset(
+                                rawOffsetPx = rawDragY,
+                                limitPx = upwardRubberLimitPx,
+                                coefficient = 0.38f,
+                            )
+                        }
+                        scope.launch { dragOffsetY.snapTo(mapped) }
+                    },
+                )
+            }
+            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+            .graphicsLayer {
+                val dy = dragOffsetY.value
+                if (dy > 0f) {
+                    val h = drawerHeightPx.coerceAtLeast(160).toFloat()
+                    val p = (dy / h).coerceIn(0f, 1f)
+                    alpha = (1f - p * 0.42f).coerceIn(0.45f, 1f)
+                }
+            }
             .clip(shape)
             .background(surfaceColor)
             .border(borderWidthDp, borderColor, shape)
-            .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 22.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(30.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(palette.mutedText.copy(alpha = if (dark) 0.32f else 0.24f)),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

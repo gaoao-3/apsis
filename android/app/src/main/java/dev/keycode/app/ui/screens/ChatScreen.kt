@@ -53,7 +53,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -1051,12 +1050,39 @@ fun ChatScreen(
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
 
-    // When keyboard finishes animating up, align the bottom of the conversation above the composer
-    // The weighted message viewport physically shrinks with the IME; only re-anchor if already following.
+    val latestStickToBottom = rememberUpdatedState(stickToBottom)
+    // 120Hz 键盘跟手同步：在协程 snapshotFlow 内监听 IME 高度像素增量（零主界面重组），
+    // 键盘拉起时逐帧将列表偏移 1:1 锁定到输入框顶沿，并在键盘运动期间拉高 VRR 刷新率。
+    LaunchedEffect(isActiveInShell, imeInsets, density) {
+        if (!isActiveInShell) return@LaunchedEffect
+        var lastImeBottomPx = imeInsets.getBottom(density)
+        snapshotFlow { imeInsets.getBottom(density) }
+            .collect { currentImeBottomPx ->
+                val deltaPx = currentImeBottomPx - lastImeBottomPx
+                lastImeBottomPx = currentImeBottomPx
+                if (deltaPx != 0) {
+                    motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 140_000_000L)
+                }
+                if (deltaPx > 0 && latestStickToBottom.value && !listState.isScrollInProgress) {
+                    val consumed = listState.dispatchRawDelta(deltaPx.toFloat())
+                    val remaining = deltaPx.toFloat() - consumed
+                    if (remaining > 1f) {
+                        withFrameNanos { }
+                        if (latestStickToBottom.value && !listState.isScrollInProgress) {
+                            listState.dispatchRawDelta(remaining)
+                        }
+                    }
+                }
+            }
+    }
+
+    // 兜底对齐：若键盘展开首帧结束后仍余留可滚距离且处于追底态，轻柔补齐最后几像素。
     LaunchedEffect(imeVisible, isActiveInShell) {
-        if (isActiveInShell && imeVisible && stickToBottom) {
+        if (isActiveInShell && imeVisible && stickToBottom && !listState.isScrollInProgress) {
             withFrameNanos { }
-            alignConversationToBottom()
+            if (listState.canScrollForward) {
+                alignConversationToBottom()
+            }
         }
     }
 
@@ -1387,6 +1413,7 @@ fun ChatScreen(
                 rightRailCollapsed = rightRailCollapsed,
                 hasCollapsibleCanopy = hasCollapsibleCanopy,
                 canopyNestedScroll = canopyNestedScroll,
+                isActiveInShell = isActiveInShell,
                 imeVisible = imeVisible,
                 topBarHeightDp = topBarHeightDp,
                 bottomBarHeightDp = bottomBarHeightDp,
@@ -2436,16 +2463,28 @@ private fun ChatBottomDockFrostedScrim(
     imeInsets: WindowInsets = WindowInsets.ime,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val bottomInsetPx = imeInsets.union(WindowInsets.navigationBars).getBottom(density)
-    val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
+    val navBarInsets = WindowInsets.navigationBars
+    val combinedInsets = remember(imeInsets, navBarInsets) { imeInsets.union(navBarInsets) }
     dev.keycode.app.ui.components.BottomDockFrostedScrim(
         baseColor = baseColor,
         dark = dark,
         backdrop = backdrop,
         modifier = modifier
             .fillMaxWidth()
-            .height(bottomBarHeightDp + bottomInsetDp + 26.dp),
+            .layout { measurable, constraints ->
+                val baseHeightPx = (bottomBarHeightDp + 26.dp).roundToPx().coerceAtLeast(0)
+                val bottomInsetPx = combinedInsets.getBottom(this).coerceAtLeast(0)
+                val targetHeightPx = (baseHeightPx + bottomInsetPx).coerceAtMost(constraints.maxHeight)
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minHeight = targetHeightPx,
+                        maxHeight = targetHeightPx,
+                    ),
+                )
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            },
     )
 }
 

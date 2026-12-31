@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -232,6 +233,7 @@ internal fun ChatMessageStage(
     rightRailCollapsed: Boolean,
     hasCollapsibleCanopy: Boolean,
     canopyNestedScroll: NestedScrollConnection,
+    isActiveInShell: Boolean = true,
     imeVisible: Boolean,
     topBarHeightDp: Dp,
     bottomBarHeightDp: Dp,
@@ -381,6 +383,7 @@ internal fun ChatMessageStage(
                     rightRailCollapsed = rightRailCollapsed,
                     hasCollapsibleCanopy = hasCollapsibleCanopy,
                     canopyNestedScroll = canopyNestedScroll,
+                    isActiveInShell = isActiveInShell,
                     topBarHeightDp = topBarHeightDp,
                     bottomBarHeightDp = bottomBarHeightDp,
                     isAgyThread = isAgyThread,
@@ -564,6 +567,7 @@ private fun ChatEmptyConversationState(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTimelineList(
     store: KeyCodeStore,
@@ -586,6 +590,7 @@ private fun ChatTimelineList(
     rightRailCollapsed: Boolean,
     hasCollapsibleCanopy: Boolean,
     canopyNestedScroll: NestedScrollConnection,
+    isActiveInShell: Boolean = true,
     topBarHeightDp: Dp,
     bottomBarHeightDp: Dp,
     isAgyThread: Boolean,
@@ -777,6 +782,7 @@ private fun ChatTimelineList(
                         Modifier
                     },
                 )
+                .then(if (isActiveInShell) Modifier.imeNestedScroll() else Modifier)
                 .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
                 .overscroll(rememberOverscrollEffect())
                 .pointerInput(Unit) {

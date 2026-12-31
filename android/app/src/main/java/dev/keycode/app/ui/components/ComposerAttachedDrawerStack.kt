@@ -1,7 +1,8 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateBounds
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,6 +221,7 @@ internal fun ComposerAttachedSurfaceHost(
  * 相比输入框左右内缩 [horizontalInset]，顶部 16dp 圆角、底部平直藏入输入框圆角后，
  * 多条通知在同一个表面内由 0.65dp 细线共边分隔，不再各自悬浮。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ComposerAttachedDrawerStack(
     entries: List<ComposerDrawerEntry>,
@@ -274,38 +277,43 @@ fun ComposerAttachedDrawerStack(
     }
     val dividerColor = palette.separator.copy(alpha = if (dark) 0.38f else 0.46f)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = horizontalInset)
-            .clip(shape)
-            .background(baseSurface)
-            .then(
-                if (tintColor.alpha > 0f) {
-                    Modifier.background(
-                        Brush.verticalGradient(listOf(tintColor, tintColor.copy(alpha = tintColor.alpha * 0.4f))),
-                    )
-                } else {
-                    Modifier
-                },
-            )
-            .border(borderWidthDp, outlineColor, shape)
-            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
-    ) {
-        Column(
-            modifier = Modifier
+    LookaheadScope {
+        Box(
+            modifier = modifier
                 .fillMaxWidth()
-                .padding(bottom = tuckOverlapDp),
-        ) {
-            ordered.forEachIndexed { idx, entry ->
-                key(entry.id) {
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            thickness = 0.65.dp,
-                            color = dividerColor,
+                .padding(horizontal = horizontalInset)
+                .animateBounds(
+                    lookaheadScope = this@LookaheadScope,
+                    boundsTransform = MotionTokens.SpatialBoundsTransform,
+                )
+                .clip(shape)
+                .background(baseSurface)
+                .then(
+                    if (tintColor.alpha > 0f) {
+                        Modifier.background(
+                            Brush.verticalGradient(listOf(tintColor, tintColor.copy(alpha = tintColor.alpha * 0.4f))),
                         )
+                    } else {
+                        Modifier
+                    },
+                )
+                .border(borderWidthDp, outlineColor, shape),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = tuckOverlapDp),
+            ) {
+                ordered.forEachIndexed { idx, entry ->
+                    key(entry.id) {
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                thickness = 0.65.dp,
+                                color = dividerColor,
+                            )
+                        }
+                        entry.content()
                     }
-                    entry.content()
                 }
             }
         }

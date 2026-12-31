@@ -2,7 +2,10 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,10 +65,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -75,15 +79,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LookaheadScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -91,6 +102,9 @@ import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.R
 import dev.keycode.app.data.TodoItem
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPhysics
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
 /**
@@ -159,6 +173,7 @@ internal fun summarizeTodoList(todos: List<TodoItem>): TodoCardSummary {
  * - **原生五态语义**：completed / in_progress / pending / skipped / failed 各有清晰图标与分段进度着色；
  * - **按需筛选与详情展开**：长清单提供「全部 / 未完」轻切换，进行中步骤自动滚动入视口，带描述或失败原因的条目支持展开阅读。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun TodoListCard(
     todos: List<TodoItem>,
@@ -205,162 +220,179 @@ fun TodoListCard(
         }
     val shape = RoundedCornerShape(if (floatingGlass) 22.dp else 16.dp)
 
-    val containerModifier =
-        when {
-            embedded -> modifier.fillMaxWidth()
-            floatingGlass ->
-                modifier
-                    .fillMaxWidth()
-                    .liquidGlassPopover(
-                        shape = shape,
-                        dark = dark,
-                        baseColor = palette.card,
-                    )
-            else ->
-                modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(containerColor)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), shape)
-        }
+    val cardBody: @Composable (Modifier) -> Unit = { boundsMod ->
+        val containerModifier =
+            when {
+                embedded -> modifier.fillMaxWidth().then(boundsMod)
+                floatingGlass ->
+                    modifier
+                        .fillMaxWidth()
+                        .then(boundsMod)
+                        .liquidGlassPopover(
+                            shape = shape,
+                            dark = dark,
+                            baseColor = palette.card,
+                        )
+                else ->
+                    modifier
+                        .fillMaxWidth()
+                        .then(boundsMod)
+                        .clip(shape)
+                        .background(containerColor)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), shape)
+            }
 
-    Column(
-        modifier =
-            containerModifier
-                .then(
-                    if (!floatingGlass) {
-                        Modifier.clickable { expanded = !expanded }
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
+        Column(
             modifier =
-                Modifier
-                    .fillMaxWidth()
+                containerModifier
                     .then(
-                        if (floatingGlass && onRequestCollapse != null) {
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onRequestCollapse() }
+                        if (!floatingGlass) {
+                            Modifier.clickable { expanded = !expanded }
                         } else {
                             Modifier
                         },
-                    ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                KcIcon(
-                    resId = R.drawable.ic_tree_todo,
-                    size = 18.dp,
-                    tint = accentColor,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "待办清单",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
-                )
-                Spacer(Modifier.width(8.dp))
-                val active = summary.activeItem
-                if (!expanded && active != null) {
-                    Text(
-                        text = active.activeForm.ifBlank { active.subject },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (showFilterToggle && expanded) {
-                    Text(
-                        text = if (effectiveOnlyUnresolved) "仅未完 ${summary.unresolved}" else "全部 ${summary.total}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 10.5.sp,
-                        ),
-                        color = if (effectiveOnlyUnresolved) palette.accent else palette.mutedText,
-                        modifier =
-                            Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (effectiveOnlyUnresolved) palette.accentSoft else palette.cardAlt.copy(alpha = 0.6f),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onlyUnresolved = !onlyUnresolved
-                                }
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-                Text(
-                    text = summary.badgeLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = accentColor,
-                )
-                val chevronRotationState = animateFloatAsState(
-                    targetValue = if (floatingGlass) 0f else if (expanded) 180f else 0f,
-                    animationSpec = MotionTokens.MicroSpring,
-                    label = "todo-chevron",
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (floatingGlass) "收起待办清单" else null,
-                    tint = palette.mutedText,
-                    modifier =
-                        Modifier
-                            .size(18.dp)
-                            .graphicsLayer { rotationZ = chevronRotationState.value },
-                )
-            }
-        }
-
-        if (!summary.isAllResolved || summary.skipped > 0 || summary.hasFailed) {
-            TodoSegmentedProgressBar(
-                todos = todos,
-                summary = summary,
-                accentColor = accentColor,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter =
-                expandVertically(animationSpec = MotionTokens.SheetExpandSpring) +
-                    fadeIn(tween(180, easing = FastOutSlowInEasing)),
-            exit =
-                shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) +
-                    fadeOut(tween(140, easing = FastOutSlowInEasing)),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
+            Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 280.dp)
-                        .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .then(
+                            if (floatingGlass && onRequestCollapse != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onRequestCollapse() }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                for (item in visibleTodos) {
-                    TodoRow(
-                        item = item,
-                        autoBringIntoView = item.isInProgress,
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    KcIcon(
+                        resId = R.drawable.ic_tree_todo,
+                        size = 18.dp,
+                        tint = accentColor,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "待办清单",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    val active = summary.activeItem
+                    if (!expanded && active != null) {
+                        Text(
+                            text = active.activeForm.ifBlank { active.subject },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (showFilterToggle && expanded) {
+                        Text(
+                            text = if (effectiveOnlyUnresolved) "仅未完 ${summary.unresolved}" else "全部 ${summary.total}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 10.5.sp,
+                            ),
+                            color = if (effectiveOnlyUnresolved) palette.accent else palette.mutedText,
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (effectiveOnlyUnresolved) palette.accentSoft else palette.cardAlt.copy(alpha = 0.6f),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onlyUnresolved = !onlyUnresolved
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = summary.badgeLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentColor,
+                    )
+                    val chevronRotationState = animateFloatAsState(
+                        targetValue = if (floatingGlass) 0f else if (expanded) 180f else 0f,
+                        animationSpec = MotionTokens.MicroSpring,
+                        label = "todo-chevron",
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (floatingGlass) "收起待办清单" else null,
+                        tint = palette.mutedText,
+                        modifier =
+                            Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = chevronRotationState.value },
                     )
                 }
             }
-        }
 
-        if (footer != null && expanded) {
-            HorizontalDivider(
-                color = palette.separator.copy(alpha = 0.45f),
-                thickness = 0.6.dp,
+            if (!summary.isAllResolved || summary.skipped > 0 || summary.hasFailed) {
+                TodoSegmentedProgressBar(
+                    todos = todos,
+                    summary = summary,
+                    accentColor = accentColor,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter =
+                    expandVertically(animationSpec = MotionTokens.SheetExpandSpring) +
+                        fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit =
+                    shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) +
+                        fadeOut(tween(140, easing = FastOutSlowInEasing)),
+            ) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp)
+                            .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (item in visibleTodos) {
+                        TodoRow(
+                            item = item,
+                            autoBringIntoView = item.isInProgress,
+                        )
+                    }
+                }
+            }
+
+            if (footer != null && expanded) {
+                HorizontalDivider(
+                    color = palette.separator.copy(alpha = 0.45f),
+                    thickness = 0.6.dp,
+                )
+                footer()
+            }
+        }
+    }
+
+    if (embedded) {
+        cardBody(Modifier)
+    } else {
+        LookaheadScope {
+            cardBody(
+                Modifier.animateBounds(
+                    lookaheadScope = this@LookaheadScope,
+                    boundsTransform = MotionTokens.SpatialBoundsTransform,
+                ),
             )
-            footer()
         }
     }
 }
@@ -600,6 +632,7 @@ internal fun TodoRow(
  *   - 开启「全完成后彻底隐藏」时，待办全完成会自动隐去（若同时无子代理则整个侧边条完全消失）；
  * - **丝滑双标签弹出面板**：点按耳标或向左轻拉从停靠高度滑出液态玻璃面板，可在「待办」与「子代理 + 进程回收」间一键切换；右推或点外部即收回。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun SideTodoPopoutOverlay(
     todos: List<TodoItem>,
@@ -633,6 +666,9 @@ fun SideTodoPopoutOverlay(
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val motionScheduler = LocalMotionScheduler.current
     val todoSummary = remember(todos) { summarizeTodoList(todos) }
     val resolvedCount = todoSummary.resolved
     val allTodosDone = hasTodos && todoSummary.isAllResolved
@@ -648,7 +684,10 @@ fun SideTodoPopoutOverlay(
     }
 
     var trackHeightPx by remember { mutableIntStateOf(0) }
-    var verticalBias by remember { mutableFloatStateOf(savedVerticalBias.coerceIn(-0.62f, 0.56f)) }
+    var panelWidthPx by remember { mutableIntStateOf(0) }
+    val verticalBiasAnim = remember { Animatable(savedVerticalBias.coerceIn(-0.62f, 0.56f)) }
+    val earPullOffsetX = remember { Animatable(0f) }
+    val panelDragOffsetX = remember { Animatable(0f) }
     var isDragging by remember { mutableStateOf(false) }
     var isAutoHidden by remember { mutableStateOf(false) }
     var sawIncompleteTodo by remember { mutableStateOf(hasTodos && !allTodosDone) }
@@ -664,9 +703,17 @@ fun SideTodoPopoutOverlay(
         }
     }
 
+    LaunchedEffect(expanded) {
+        if (!expanded) {
+            panelDragOffsetX.snapTo(0f)
+        } else {
+            earPullOffsetX.snapTo(0f)
+        }
+    }
+
     LaunchedEffect(savedVerticalBias) {
         if (!isDragging) {
-            verticalBias = savedVerticalBias.coerceIn(-0.62f, 0.56f)
+            verticalBiasAnim.snapTo(savedVerticalBias.coerceIn(-0.62f, 0.56f))
         }
     }
 
@@ -756,467 +803,637 @@ fun SideTodoPopoutOverlay(
         else -> ExpandedCapsuleDrawer.TODO
     }
 
+    val earExpandThresholdPx = with(density) { 42.dp.toPx() }
+    val earPullMaxPx = with(density) { 76.dp.toPx() }
+    val panelDismissThresholdPx = with(density) { 72.dp.toPx() }
+    val panelRubberLimitPx = with(density) { 26.dp.toPx() }
+    val panelDismissSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.94f,
+            stiffness = 520f,
+            visibilityThreshold = 4f,
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { trackHeightPx = it.height },
     ) {
-        Box(
-            modifier = Modifier.align(BiasAlignment(1f, verticalBias)),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            // 收起态：右侧统一边缘耳标（待办 + 子代理） <-> 自动隐藏极细条
-            AnimatedVisibility(
-                visible = !expanded && showAnyInEar,
-                enter = slideInHorizontally(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 500f),
-                    initialOffsetX = { it },
-                ) + fadeIn(tween(150)),
-                exit = slideOutHorizontally(
-                    animationSpec = tween(140),
-                    targetOffsetX = { it },
-                ) + fadeOut(tween(110)),
+        // LookaheadScope 包裹停靠轨与可变形容器：
+        // 极细贴边条 <-> 双段玻璃耳标 <-> 展开态玻璃面板（含待办/子代理双页签高度变化）全部在 Layout 阶段原地变形，
+        // 中途随时可打断并自然继承速度；竖向拖动停靠位置同样在 Layout 阶段读取 Animatable（零重组）。
+        LookaheadScope {
+            Box(
+                modifier = Modifier.layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                    val maxX = (constraints.maxWidth - placeable.width).coerceAtLeast(0)
+                    val maxY = (constraints.maxHeight - placeable.height).coerceAtLeast(0)
+                    val biasY = verticalBiasAnim.value.coerceIn(-0.62f, 0.56f)
+                    val y = (((biasY + 1f) * 0.5f) * maxY).roundToInt().coerceIn(0, maxY)
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.placeRelative(maxX, y)
+                    }
+                },
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                Box(
-                    modifier = Modifier
-                        .pointerInput(trackHeightPx, showTodoInEar, hasSubagents, runningSubagentCount, allTodosDone) {
-                            var totalX = 0f
-                            var totalY = 0f
-                            var expandedFired = false
-                            var verticalLocked = false
-                            detectDragGestures(
-                                onDragStart = {
-                                    totalX = 0f
-                                    totalY = 0f
-                                    expandedFired = false
-                                    verticalLocked = false
-                                },
-                                onDragEnd = {
-                                    if (isDragging) {
-                                        isDragging = false
-                                        onSaveVerticalBias(verticalBias)
-                                    }
-                                },
-                                onDragCancel = {
-                                    if (isDragging) {
-                                        isDragging = false
-                                        onSaveVerticalBias(verticalBias)
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    totalX += dragAmount.x
-                                    totalY += dragAmount.y
-                                    if (!verticalLocked && !expandedFired && totalX < -26f && abs(totalX) > abs(totalY) * 1.2f) {
-                                        expandedFired = true
-                                        change.consume()
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectTab(pickDefaultExpandTab())
-                                        return@detectDragGestures
-                                    }
-                                    if (!expandedFired && (verticalLocked || (abs(totalY) > 10f && abs(totalY) >= abs(totalX)))) {
-                                        if (!verticalLocked) {
-                                            verticalLocked = true
-                                            isDragging = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        change.consume()
-                                        val halfH = (trackHeightPx * 0.5f).coerceAtLeast(240f)
-                                        verticalBias = (verticalBias + dragAmount.y / halfH).coerceIn(-0.62f, 0.56f)
-                                    }
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.CenterEnd,
+                AnimatedVisibility(
+                    visible = expanded || showAnyInEar,
+                    enter = slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 500f),
+                        initialOffsetX = { it },
+                    ) + fadeIn(MotionTokens.FadeTween),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(150, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it },
+                    ) + fadeOut(MotionTokens.ExitFadeTween),
                 ) {
-                    AnimatedContent(
-                        targetState = isAutoHidden,
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 2 }) togetherWith
-                                (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { it / 2 })
-                        },
-                        label = "side-tools-auto-hide",
-                    ) { slim ->
-                        if (slim) {
-                            // 自动隐藏态：宽裕隐形触控热区 + 6–8dp 极细贴边微光把手（零正文遮挡）
+                    Box(
+                        modifier = Modifier.animateBounds(
+                            lookaheadScope = this@LookaheadScope,
+                            boundsTransform = MotionTokens.CompactBoundsTransform,
+                        ),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        if (!expanded) {
+                            // 收起态：右侧统一边缘耳标（待办 + 子代理） <-> 自动隐藏极细条
+                            // 支持左拉跟手拉出展开 + 上下拖动速度继承惯性停靠
                             Box(
                                 modifier = Modifier
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectTab(pickDefaultExpandTab())
+                                    .pointerInput(trackHeightPx, showTodoInEar, hasSubagents, runningSubagentCount, allTodosDone) {
+                                        var totalX = 0f
+                                        var totalY = 0f
+                                        var seededStart = false
+                                        var dragAxis = 0 // 0=undecided, 1=horizontal, 2=vertical
+                                        val velocityTracker = VelocityTracker()
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                totalX = 0f
+                                                totalY = 0f
+                                                seededStart = false
+                                                dragAxis = 0
+                                                velocityTracker.resetTracking()
+                                                motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 320_000_000L)
+                                            },
+                                            onDragEnd = {
+                                                val vel = velocityTracker.calculateVelocity()
+                                                if (dragAxis == 1) {
+                                                    val vx = MotionPhysics.clampInitialVelocity(vel.x)
+                                                    val shouldExpand = MotionPhysics.shouldDismissWithVelocity(
+                                                        offsetPx = -earPullOffsetX.value,
+                                                        velocityPxPerSec = -vx,
+                                                        distanceThresholdPx = earExpandThresholdPx,
+                                                        velocityThresholdPxPerSec = 760f,
+                                                        minOffsetForFlingPx = 14f,
+                                                    )
+                                                    if (shouldExpand) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        scope.launch { earPullOffsetX.snapTo(0f) }
+                                                        onSelectTab(pickDefaultExpandTab())
+                                                    } else {
+                                                        scope.launch {
+                                                            earPullOffsetX.animateTo(
+                                                                targetValue = 0f,
+                                                                animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                                initialVelocity = vx,
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (dragAxis == 2 || isDragging) {
+                                                    isDragging = false
+                                                    val halfH = (trackHeightPx * 0.5f).coerceAtLeast(240f)
+                                                    val velocityBiasPerSec = MotionPhysics.clampInitialVelocity(vel.y / halfH, 8f)
+                                                    val settledBias = MotionPhysics.projectFlingBias(
+                                                        currentBias = verticalBiasAnim.value,
+                                                        velocityBiasPerSec = velocityBiasPerSec,
+                                                        minBias = -0.62f,
+                                                        maxBias = 0.56f,
+                                                    )
+                                                    onSaveVerticalBias(settledBias)
+                                                    scope.launch {
+                                                        verticalBiasAnim.animateTo(
+                                                            targetValue = settledBias,
+                                                            animationSpec = MotionTokens.DockVerticalSettleSpring,
+                                                            initialVelocity = velocityBiasPerSec,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (dragAxis == 1) {
+                                                    scope.launch {
+                                                        earPullOffsetX.animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                        )
+                                                    }
+                                                }
+                                                if (isDragging) {
+                                                    isDragging = false
+                                                    onSaveVerticalBias(verticalBiasAnim.value)
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (!seededStart) {
+                                                    seededStart = true
+                                                    velocityTracker.addPosition(change.previousUptimeMillis, Offset(totalX, totalY))
+                                                }
+                                                totalX += dragAmount.x
+                                                totalY += dragAmount.y
+                                                velocityTracker.addPosition(change.uptimeMillis, Offset(totalX, totalY))
+                                                if (dragAxis == 0) {
+                                                    if (totalX < -10f && abs(totalX) > abs(totalY) * 1.15f) {
+                                                        dragAxis = 1
+                                                    } else if (abs(totalY) > 10f && abs(totalY) >= abs(totalX)) {
+                                                        dragAxis = 2
+                                                        isDragging = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                                if (dragAxis == 1) {
+                                                    change.consume()
+                                                    val mapped = if (totalX <= 0f) {
+                                                        -MotionPhysics.rubberBandOffset(
+                                                            rawOffsetPx = -totalX,
+                                                            limitPx = earPullMaxPx,
+                                                            coefficient = 0.85f,
+                                                        )
+                                                    } else {
+                                                        MotionPhysics.rubberBandOffset(
+                                                            rawOffsetPx = totalX,
+                                                            limitPx = 12f,
+                                                            coefficient = 0.3f,
+                                                        )
+                                                    }
+                                                    scope.launch { earPullOffsetX.snapTo(mapped) }
+                                                } else if (dragAxis == 2) {
+                                                    change.consume()
+                                                    val halfH = (trackHeightPx * 0.5f).coerceAtLeast(240f)
+                                                    val nextBias = (verticalBiasAnim.value + dragAmount.y / halfH).coerceIn(-0.62f, 0.56f)
+                                                    scope.launch { verticalBiasAnim.snapTo(nextBias) }
+                                                }
+                                            },
+                                        )
                                     }
-                                    .padding(start = 18.dp, top = 8.dp, bottom = 8.dp),
+                                    .offset { IntOffset(earPullOffsetX.value.roundToInt(), 0) },
                                 contentAlignment = Alignment.CenterEnd,
                             ) {
-                                val barShape = RoundedCornerShape(
-                                    topStart = 999.dp,
-                                    bottomStart = 999.dp,
-                                    topEnd = 0.dp,
-                                    bottomEnd = 0.dp,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(if (anyActiveWork) 6.5.dp else 5.dp)
-                                        .height(if (anyActiveWork) 48.dp else 38.dp)
-                                        .clip(barShape)
-                                        .background(
-                                            accentColor.copy(
-                                                alpha = when {
-                                                    anyActiveWork && dark -> 0.58f
-                                                    anyActiveWork -> 0.52f
-                                                    dark -> 0.34f
-                                                    else -> 0.36f
-                                                },
-                                            ),
+                                AnimatedContent(
+                                    targetState = isAutoHidden,
+                                    transitionSpec = {
+                                        fadeIn(MotionTokens.FadeTween) togetherWith fadeOut(MotionTokens.ExitFadeTween)
+                                    },
+                                    label = "side-tools-auto-hide",
+                                ) { slim ->
+                                    if (slim) {
+                                        // 自动隐藏态：宽裕隐形触控热区 + 6–8dp 极细贴边微光把手（零正文遮挡）
+                                        Box(
+                                            modifier = Modifier
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onSelectTab(pickDefaultExpandTab())
+                                                }
+                                                .padding(start = 18.dp, top = 8.dp, bottom = 8.dp),
+                                            contentAlignment = Alignment.CenterEnd,
+                                        ) {
+                                            val barShape = RoundedCornerShape(
+                                                topStart = 999.dp,
+                                                bottomStart = 999.dp,
+                                                topEnd = 0.dp,
+                                                bottomEnd = 0.dp,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(if (anyActiveWork) 6.5.dp else 5.dp)
+                                                    .height(if (anyActiveWork) 48.dp else 38.dp)
+                                                    .clip(barShape)
+                                                    .background(
+                                                        accentColor.copy(
+                                                            alpha = when {
+                                                                anyActiveWork && dark -> 0.58f
+                                                                anyActiveWork -> 0.52f
+                                                                dark -> 0.34f
+                                                                else -> 0.36f
+                                                            },
+                                                        ),
+                                                    )
+                                                    .border(
+                                                        width = 0.5.dp,
+                                                        color = accentColor.copy(alpha = if (anyActiveWork) 0.72f else 0.45f),
+                                                        shape = barShape,
+                                                    ),
+                                            )
+                                        }
+                                    } else {
+                                        // 活跃亮相态：紧凑统一的光场玻璃双段耳标（上半待办、下半子代理，各自点按直达对应页签）
+                                        val earShape = RoundedCornerShape(
+                                            topStart = 14.dp,
+                                            bottomStart = 14.dp,
+                                            topEnd = 0.dp,
+                                            bottomEnd = 0.dp,
                                         )
-                                        .border(
-                                            width = 0.5.dp,
-                                            color = accentColor.copy(alpha = if (anyActiveWork) 0.72f else 0.45f),
-                                            shape = barShape,
-                                        ),
-                                )
+                                        Column(
+                                            modifier = Modifier
+                                                .graphicsLayer { alpha = if (isDragging) 1f else 0.88f }
+                                                .liquidGlassPopover(
+                                                    shape = earShape,
+                                                    dark = dark,
+                                                    baseColor = palette.card,
+                                                )
+                                                .border(
+                                                    width = if (isDragging) 1.2.dp else 0.75.dp,
+                                                    color = accentColor.copy(
+                                                        alpha = if (isDragging) 0.82f else if (dark) 0.36f else 0.28f,
+                                                    ),
+                                                    shape = earShape,
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onSelectTab(pickDefaultExpandTab())
+                                                }
+                                                .padding(start = 4.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronLeft,
+                                                contentDescription = "展开侧边面板",
+                                                tint = palette.mutedText.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(12.dp),
+                                            )
+
+                                            if (showTodoInEar) {
+                                                val todoAccent = when {
+                                                    hasFailedTodo -> palette.danger
+                                                    allTodosDone -> palette.success
+                                                    else -> palette.accent
+                                                }
+                                                Column(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onSelectTab(ExpandedCapsuleDrawer.TODO)
+                                                        }
+                                                        .padding(vertical = 2.dp, horizontal = 1.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    when {
+                                                        hasFailedTodo -> Icon(
+                                                            imageVector = Icons.Rounded.Cancel,
+                                                            contentDescription = "待办有失败项",
+                                                            tint = palette.danger,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        allTodosDone -> Icon(
+                                                            imageVector = Icons.Rounded.CheckCircle,
+                                                            contentDescription = "待办已完成",
+                                                            tint = palette.success,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        hasInProgressTodo -> CircularProgressIndicator(
+                                                            strokeWidth = 1.7.dp,
+                                                            color = palette.accent,
+                                                            modifier = Modifier.size(13.dp),
+                                                        )
+                                                        else -> KcIcon(
+                                                            resId = R.drawable.ic_tree_todo,
+                                                            size = 13.5.dp,
+                                                            tint = palette.accent,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "$resolvedCount/${todos.size}",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 9.5.sp,
+                                                            lineHeight = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                        color = todoAccent,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+
+                                            if (showTodoInEar && showSubagentsInEar) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(16.dp)
+                                                        .height(0.6.dp)
+                                                        .background(palette.separator.copy(alpha = 0.65f)),
+                                                )
+                                            }
+
+                                            if (showSubagentsInEar) {
+                                                val subAccent = if (runningSubagentCount > 0) palette.accent else palette.mutedText
+                                                Column(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onSelectTab(ExpandedCapsuleDrawer.SUBAGENTS)
+                                                        }
+                                                        .padding(vertical = 2.dp, horizontal = 1.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    if (runningSubagentCount > 0) {
+                                                        CircularProgressIndicator(
+                                                            strokeWidth = 1.7.dp,
+                                                            color = palette.accent,
+                                                            modifier = Modifier.size(13.dp),
+                                                        )
+                                                    } else {
+                                                        KcIcon(
+                                                            resId = R.drawable.ic_tree_subagent,
+                                                            size = 13.5.dp,
+                                                            tint = palette.mutedText,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (runningSubagentCount > 0) "$runningSubagentCount" else "${subagents.size}",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 9.5.sp,
+                                                            lineHeight = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                        color = subAccent,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } else {
-                            // 活跃亮相态：紧凑统一的液态玻璃双段耳标（上半待办、下半子代理，各自点按直达对应页签）
-                            val earShape = RoundedCornerShape(
-                                topStart = 14.dp,
-                                bottomStart = 14.dp,
-                                topEnd = 0.dp,
-                                bottomEnd = 0.dp,
-                            )
+                            // 展开态：原地从停靠耳标绽放的光场玻璃面板，支持实时跟手右滑 + 手指末速继承关闭/弹回
+                            val panelShape = RoundedCornerShape(22.dp)
+                            val showTabBar = hasTodos && hasSubagents
+                            val panelInteractionSource = remember { MutableInteractionSource() }
                             Column(
                                 modifier = Modifier
-                                    .graphicsLayer { alpha = if (isDragging) 1f else 0.86f }
+                                    .padding(end = 10.dp)
+                                    .widthIn(min = 276.dp, max = 336.dp)
+                                    .onSizeChanged { panelWidthPx = it.width }
+                                    .pointerInput(panelWidthPx, onCollapse) {
+                                        var rawDragX = 0f
+                                        var seededStart = false
+                                        val velocityTracker = VelocityTracker()
+                                        detectHorizontalDragGestures(
+                                            onDragStart = {
+                                                rawDragX = panelDragOffsetX.value
+                                                seededStart = false
+                                                velocityTracker.resetTracking()
+                                                GlassMotion.beginGesture()
+                                                motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 320_000_000L)
+                                            },
+                                            onDragEnd = {
+                                                val vx = MotionPhysics.clampInitialVelocity(velocityTracker.calculateVelocity().x)
+                                                val shouldClose = MotionPhysics.shouldDismissWithVelocity(
+                                                    offsetPx = panelDragOffsetX.value,
+                                                    velocityPxPerSec = vx,
+                                                    distanceThresholdPx = panelDismissThresholdPx,
+                                                    velocityThresholdPxPerSec = 820f,
+                                                )
+                                                if (shouldClose) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    val targetOut = (panelWidthPx.coerceAtLeast(300) + 48).toFloat()
+                                                    scope.launch {
+                                                        try {
+                                                            panelDragOffsetX.animateTo(
+                                                                targetValue = targetOut,
+                                                                animationSpec = panelDismissSpring,
+                                                                initialVelocity = vx.coerceAtLeast(0f),
+                                                            )
+                                                            onCollapse()
+                                                        } finally {
+                                                            GlassMotion.endGesture()
+                                                        }
+                                                    }
+                                                } else {
+                                                    scope.launch {
+                                                        try {
+                                                            panelDragOffsetX.animateTo(
+                                                                targetValue = 0f,
+                                                                animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                                initialVelocity = vx,
+                                                            )
+                                                        } finally {
+                                                            GlassMotion.endGesture()
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch {
+                                                    try {
+                                                        panelDragOffsetX.animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = MotionTokens.GestureSnapBackSpring,
+                                                        )
+                                                    } finally {
+                                                        GlassMotion.endGesture()
+                                                    }
+                                                }
+                                            },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (!seededStart) {
+                                                    seededStart = true
+                                                    velocityTracker.addPosition(change.previousUptimeMillis, Offset(rawDragX, 0f))
+                                                }
+                                                rawDragX += dragAmount
+                                                velocityTracker.addPosition(change.uptimeMillis, Offset(rawDragX, 0f))
+                                                val mapped = if (rawDragX >= 0f) {
+                                                    rawDragX
+                                                } else {
+                                                    MotionPhysics.rubberBandOffset(
+                                                        rawOffsetPx = rawDragX,
+                                                        limitPx = panelRubberLimitPx,
+                                                        coefficient = 0.42f,
+                                                    )
+                                                }
+                                                scope.launch { panelDragOffsetX.snapTo(mapped) }
+                                            },
+                                        )
+                                    }
+                                    .offset { IntOffset(panelDragOffsetX.value.roundToInt(), 0) }
+                                    .graphicsLayer {
+                                        val dx = panelDragOffsetX.value
+                                        val w = panelWidthPx.coerceAtLeast(240).toFloat()
+                                        if (dx > 0f) {
+                                            val progress = (dx / w).coerceIn(0f, 1f)
+                                            alpha = (1f - progress * 0.45f).coerceIn(0.45f, 1f)
+                                            val s = 1f - progress * 0.03f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    }
                                     .liquidGlassPopover(
-                                        shape = earShape,
+                                        shape = panelShape,
                                         dark = dark,
                                         baseColor = palette.card,
                                     )
-                                    .border(
-                                        width = if (isDragging) 1.2.dp else 0.75.dp,
-                                        color = accentColor.copy(
-                                            alpha = if (isDragging) 0.82f else if (dark) 0.36f else 0.28f,
-                                        ),
-                                        shape = earShape,
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectTab(pickDefaultExpandTab())
-                                    }
-                                    .padding(start = 4.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    .clickable(
+                                        interactionSource = panelInteractionSource,
+                                        indication = null,
+                                        onClick = {},
+                                    ),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronLeft,
-                                    contentDescription = "展开侧边面板",
-                                    tint = palette.mutedText.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(12.dp),
-                                )
-
-                                if (showTodoInEar) {
-                                    val todoAccent = when {
-                                        hasFailedTodo -> palette.danger
-                                        allTodosDone -> palette.success
-                                        else -> palette.accent
-                                    }
-                                    Column(
+                                if (showTabBar) {
+                                    Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SidePanelTabChip(
+                                            label = "待办 $resolvedCount/${todos.size}",
+                                            selected = expandedTab == ExpandedCapsuleDrawer.TODO,
+                                            activeDot = hasInProgressTodo || hasFailedTodo,
+                                            dotColor = if (hasFailedTodo) palette.danger else palette.accent,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onSelectTab(ExpandedCapsuleDrawer.TODO)
-                                            }
-                                            .padding(vertical = 2.dp, horizontal = 1.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        when {
-                                            hasFailedTodo -> Icon(
-                                                imageVector = Icons.Rounded.Cancel,
-                                                contentDescription = "待办有失败项",
-                                                tint = palette.danger,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            allTodosDone -> Icon(
-                                                imageVector = Icons.Rounded.CheckCircle,
-                                                contentDescription = "待办已完成",
-                                                tint = palette.success,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            hasInProgressTodo -> CircularProgressIndicator(
-                                                strokeWidth = 1.7.dp,
-                                                color = palette.accent,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            else -> KcIcon(
-                                                resId = R.drawable.ic_tree_todo,
-                                                size = 13.5.dp,
-                                                tint = palette.accent,
-                                            )
-                                        }
-                                        Text(
-                                            text = "$resolvedCount/${todos.size}",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.5.sp,
-                                                lineHeight = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = todoAccent,
-                                            maxLines = 1,
+                                            },
+                                        )
+                                        SidePanelTabChip(
+                                            label = if (runningSubagentCount > 0) "子代理 $runningSubagentCount 运行中" else "子代理 (${subagents.size})",
+                                            selected = expandedTab == ExpandedCapsuleDrawer.SUBAGENTS,
+                                            activeDot = runningSubagentCount > 0,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectTab(ExpandedCapsuleDrawer.SUBAGENTS)
+                                            },
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = "收起侧边面板",
+                                            tint = palette.mutedText,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onCollapse()
+                                                }
+                                                .padding(2.dp),
                                         )
                                     }
-                                }
-
-                                if (showTodoInEar && showSubagentsInEar) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(16.dp)
-                                            .height(0.6.dp)
-                                            .background(palette.separator.copy(alpha = 0.65f)),
+                                    HorizontalDivider(
+                                        color = palette.separator.copy(alpha = 0.42f),
+                                        thickness = 0.6.dp,
                                     )
                                 }
 
-                                if (showSubagentsInEar) {
-                                    val subAccent = if (runningSubagentCount > 0) palette.accent else palette.mutedText
-                                    Column(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSelectTab(ExpandedCapsuleDrawer.SUBAGENTS)
+                                if (expandedTab == ExpandedCapsuleDrawer.SUBAGENTS && hasSubagents) {
+                                    SubagentCapsuleDrawer(
+                                        subagents = subagents,
+                                        processReport = processReport,
+                                        recyclingProcesses = recyclingProcesses,
+                                        onRefreshProcesses = onRefreshProcesses,
+                                        onRecycleIdleProcesses = onRecycleIdleProcesses,
+                                        onSelect = { entry ->
+                                            onCollapse()
+                                            onOpenSubagent(entry.childId)
+                                        },
+                                        embedded = true,
+                                        footer = onToggleHideSubagentsWhenAllDone?.let { toggle ->
+                                            {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            toggle(!hideSubagentsWhenAllDone)
+                                                        }
+                                                        .padding(vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = "无活跃子代理时隐藏侧边标签",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.mutedText,
+                                                    )
+                                                    Text(
+                                                        text = if (hideSubagentsWhenAllDone) "已开启" else "保留入口",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        color = if (hideSubagentsWhenAllDone) palette.accent else palette.secondaryText,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(
+                                                                if (hideSubagentsWhenAllDone) palette.accentSoft else palette.cardAlt.copy(alpha = 0.7f),
+                                                            )
+                                                            .border(
+                                                                width = 0.6.dp,
+                                                                color = if (hideSubagentsWhenAllDone) palette.accent.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.5f),
+                                                                shape = RoundedCornerShape(999.dp),
+                                                            )
+                                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
                                             }
-                                            .padding(vertical = 2.dp, horizontal = 1.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        if (runningSubagentCount > 0) {
-                                            CircularProgressIndicator(
-                                                strokeWidth = 1.7.dp,
-                                                color = palette.accent,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                        } else {
-                                            KcIcon(
-                                                resId = R.drawable.ic_tree_subagent,
-                                                size = 13.5.dp,
-                                                tint = palette.mutedText,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (runningSubagentCount > 0) "$runningSubagentCount" else "${subagents.size}",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.5.sp,
-                                                lineHeight = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = subAccent,
-                                            maxLines = 1,
-                                        )
-                                    }
+                                        },
+                                    )
+                                } else if (hasTodos) {
+                                    TodoListCard(
+                                        todos = todos,
+                                        floatingGlass = true,
+                                        embedded = true,
+                                        onRequestCollapse = onCollapse,
+                                        footer = onToggleHideWhenAllDone?.let { toggle ->
+                                            {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            toggle(!hideWhenAllDone)
+                                                        }
+                                                        .padding(vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = "全完成后彻底隐藏待办",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.mutedText,
+                                                    )
+                                                    Text(
+                                                        text = if (hideWhenAllDone) "已开启" else "保留极细条",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        color = if (hideWhenAllDone) palette.accent else palette.secondaryText,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(
+                                                                if (hideWhenAllDone) palette.accentSoft else palette.cardAlt.copy(alpha = 0.7f),
+                                                            )
+                                                            .border(
+                                                                width = 0.6.dp,
+                                                                color = if (hideWhenAllDone) palette.accent.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.5f),
+                                                                shape = RoundedCornerShape(999.dp),
+                                                            )
+                                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // 展开态：从停靠高度滑出的液态玻璃侧边面板（支持待办 / 子代理+进程回收 双页签与右滑收回）
-            AnimatedVisibility(
-                visible = expanded,
-                enter = slideInHorizontally(
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
-                    initialOffsetX = { it },
-                ) + fadeIn(tween(160, easing = FastOutSlowInEasing)),
-                exit = slideOutHorizontally(
-                    animationSpec = tween(170, easing = FastOutSlowInEasing),
-                    targetOffsetX = { it },
-                ) + fadeOut(tween(120)),
-            ) {
-                val panelShape = RoundedCornerShape(22.dp)
-                val showTabBar = hasTodos && hasSubagents
-                val panelInteractionSource = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .widthIn(min = 276.dp, max = 336.dp)
-                        .liquidGlassPopover(
-                            shape = panelShape,
-                            dark = dark,
-                            baseColor = palette.card,
-                        )
-                        .clickable(
-                            interactionSource = panelInteractionSource,
-                            indication = null,
-                            onClick = {},
-                        )
-                        .pointerInput(Unit) {
-                            var totalDrag = 0f
-                            var fired = false
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    totalDrag = 0f
-                                    fired = false
-                                },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    totalDrag += dragAmount
-                                    if (!fired && totalDrag > 44f) {
-                                        fired = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCollapse()
-                                    }
-                                },
-                            )
-                        },
-                ) {
-                    if (showTabBar) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SidePanelTabChip(
-                                label = "待办 $resolvedCount/${todos.size}",
-                                selected = expandedTab == ExpandedCapsuleDrawer.TODO,
-                                activeDot = hasInProgressTodo || hasFailedTodo,
-                                dotColor = if (hasFailedTodo) palette.danger else palette.accent,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectTab(ExpandedCapsuleDrawer.TODO)
-                                },
-                            )
-                            SidePanelTabChip(
-                                label = if (runningSubagentCount > 0) "子代理 $runningSubagentCount 运行中" else "子代理 (${subagents.size})",
-                                selected = expandedTab == ExpandedCapsuleDrawer.SUBAGENTS,
-                                activeDot = runningSubagentCount > 0,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectTab(ExpandedCapsuleDrawer.SUBAGENTS)
-                                },
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = "收起侧边面板",
-                                tint = palette.mutedText,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onCollapse()
-                                    }
-                                    .padding(2.dp),
-                            )
-                        }
-                        HorizontalDivider(
-                            color = palette.separator.copy(alpha = 0.42f),
-                            thickness = 0.6.dp,
-                        )
-                    }
-
-                    if (expandedTab == ExpandedCapsuleDrawer.SUBAGENTS && hasSubagents) {
-                        SubagentCapsuleDrawer(
-                            subagents = subagents,
-                            processReport = processReport,
-                            recyclingProcesses = recyclingProcesses,
-                            onRefreshProcesses = onRefreshProcesses,
-                            onRecycleIdleProcesses = onRecycleIdleProcesses,
-                            onSelect = { entry ->
-                                onCollapse()
-                                onOpenSubagent(entry.childId)
-                            },
-                            embedded = true,
-                            footer = onToggleHideSubagentsWhenAllDone?.let { toggle ->
-                                {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                toggle(!hideSubagentsWhenAllDone)
-                                            }
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "无活跃子代理时隐藏侧边标签",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                        )
-                                        Text(
-                                            text = if (hideSubagentsWhenAllDone) "已开启" else "保留入口",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = if (hideSubagentsWhenAllDone) palette.accent else palette.secondaryText,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(
-                                                    if (hideSubagentsWhenAllDone) palette.accentSoft else palette.cardAlt.copy(alpha = 0.7f),
-                                                )
-                                                .border(
-                                                    width = 0.6.dp,
-                                                    color = if (hideSubagentsWhenAllDone) palette.accent.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.5f),
-                                                    shape = RoundedCornerShape(999.dp),
-                                                )
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                            },
-                        )
-                    } else if (hasTodos) {
-                        TodoListCard(
-                            todos = todos,
-                            floatingGlass = true,
-                            embedded = true,
-                            onRequestCollapse = onCollapse,
-                            footer = onToggleHideWhenAllDone?.let { toggle ->
-                                {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                toggle(!hideWhenAllDone)
-                                            }
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "全完成后彻底隐藏待办",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                        )
-                                        Text(
-                                            text = if (hideWhenAllDone) "已开启" else "保留极细条",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = if (hideWhenAllDone) palette.accent else palette.secondaryText,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(
-                                                    if (hideWhenAllDone) palette.accentSoft else palette.cardAlt.copy(alpha = 0.7f),
-                                                )
-                                                .border(
-                                                    width = 0.6.dp,
-                                                    color = if (hideWhenAllDone) palette.accent.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.5f),
-                                                    shape = RoundedCornerShape(999.dp),
-                                                )
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                            },
-                        )
                     }
                 }
             }

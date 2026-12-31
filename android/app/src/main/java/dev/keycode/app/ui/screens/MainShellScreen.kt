@@ -31,6 +31,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -211,6 +213,7 @@ import dev.keycode.app.ui.components.formatSnoozeRemaining
 import dev.keycode.app.ui.components.highlightMatches
 import dev.keycode.app.ui.components.isThreadSnoozed
 import dev.keycode.app.ui.components.resolveDrawerSwipeAction
+import dev.keycode.app.ui.components.resolveDrawerSwipeActionWithVelocity
 import dev.keycode.app.ui.components.resolveThreadRowBrandAlpha
 import dev.keycode.app.ui.components.resolveThreadRowStatus
 import dev.keycode.app.ui.components.resolveThreadTimerStartIso
@@ -3448,6 +3451,8 @@ private fun DrawerThreadRow(
     val thresholdPx = with(density) { 74.dp.toPx() }
     val maxSwipePx = with(density) { 104.dp.toPx() }
     val swipeOffset = remember(thread.id, isArchived) { Animatable(0f) }
+    val rawDragRef = remember(thread.id, isArchived) { floatArrayOf(0f) }
+    val motionScheduler = LocalMotionScheduler.current
     var lastDetentAction by remember(thread.id, isArchived) { mutableStateOf(DrawerSwipeAction.NONE) }
     // 仅在越过 1px / 切换左右方向时翻转，拖拽与回弹期间的连续偏移全部延迟到 Layout/Draw 阶段读取（0 重组）
     val isSwiping by remember(swipeOffset) {
@@ -3524,15 +3529,22 @@ private fun DrawerThreadRow(
     }
     val dragState = rememberDraggableState { delta ->
         if (menuOpen) return@rememberDraggableState
-        val resistance = if (abs(swipeOffset.value) > thresholdPx &&
-            ((delta > 0f && swipeOffset.value > 0f) || (delta < 0f && swipeOffset.value < 0f))
-        ) {
-            0.35f
+        val minRaw = if (isArchived) 0f else -maxSwipePx * 2.4f
+        val raw = (rawDragRef[0] + delta).coerceIn(minRaw, maxSwipePx * 2.4f)
+        rawDragRef[0] = raw
+        val mapped = if (abs(raw) <= thresholdPx) {
+            raw
         } else {
-            1f
+            val over = abs(raw) - thresholdPx
+            val dampedOver = dev.keycode.app.ui.theme.MotionPhysics.rubberBandOffset(
+                rawOffsetPx = over,
+                limitPx = (maxSwipePx - thresholdPx).coerceAtLeast(12f),
+                coefficient = 0.48f,
+            )
+            (thresholdPx + dampedOver) * if (raw >= 0f) 1f else -1f
         }
         val next = clampDrawerSwipeOffset(
-            rawOffsetPx = swipeOffset.value + delta * resistance,
+            rawOffsetPx = mapped,
             maxOffsetPx = maxSwipePx,
             isArchived = isArchived,
         )
@@ -3623,32 +3635,50 @@ private fun DrawerThreadRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = dragState,
                     enabled = !menuOpen,
-                    onDragStopped = {
-                        val action = resolveDrawerSwipeAction(
+                    onDragStarted = {
+                        rawDragRef[0] = swipeOffset.value
+                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 260_000_000L)
+                    },
+                    onDragStopped = { velocity ->
+                        val clampedVelocity = dev.keycode.app.ui.theme.MotionPhysics.clampInitialVelocity(velocity)
+                        val action = resolveDrawerSwipeActionWithVelocity(
                             offsetPx = swipeOffset.value,
+                            velocityPxPerSec = clampedVelocity,
                             thresholdPx = thresholdPx,
                             isArchived = isArchived,
                         )
+                        rawDragRef[0] = 0f
                         lastDetentAction = DrawerSwipeAction.NONE
+                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 260_000_000L)
                         swipeScope.launch {
                             swipeOffset.animateTo(
                                 targetValue = 0f,
-                                animationSpec = MotionTokens.MicroSpring,
+                                animationSpec = MotionTokens.GestureSnapBackSpring,
+                                initialVelocity = clampedVelocity,
                             )
                         }
                         when (action) {
-                            DrawerSwipeAction.PIN_TOGGLE -> onPinToggle()
-                            DrawerSwipeAction.ARCHIVE -> onArchive()
-                            DrawerSwipeAction.UNARCHIVE -> onArchive()
+                            DrawerSwipeAction.PIN_TOGGLE -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPinToggle()
+                            }
+                            DrawerSwipeAction.ARCHIVE -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onArchive()
+                            }
+                            DrawerSwipeAction.UNARCHIVE -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onArchive()
+                            }
                             DrawerSwipeAction.NONE -> Unit
                         }
                     },
                 )
+                .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
                 .springPress(0.985f)
                 .clip(rowShape)
                 .drawBehind {
@@ -4081,6 +4111,7 @@ private fun extractWelcomeCanvasSlice(s: dev.keycode.app.data.KeyCodeUiState): W
 /**
  * Gemini Web 对话优先根画布（无底栏，顶栏悬浮液态玻璃三联 + 中央极简问候/快捷起始 + 底部 28dp 液态玻璃药丸输入框）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GeminiWelcomeCanvas(
     store: KeyCodeStore,
@@ -4460,6 +4491,7 @@ private fun GeminiWelcomeCanvas(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (isActiveInShell) Modifier.imeNestedScroll() else Modifier)
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(activeHomeImeInsets.union(WindowInsets.navigationBars))

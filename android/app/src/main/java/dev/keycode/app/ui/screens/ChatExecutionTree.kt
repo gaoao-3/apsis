@@ -912,13 +912,13 @@ internal fun AssistantExecutionTree(
             )
         }
 
-        // agy web 展开态：pl-2 (8dp) 轻缩进极简列表，无重型树枝与繁琐徽章
+        // agy web 展开态：pl-2 (8dp) 轻缩进极简列表，沿用可随时打断的空间弹簧曲线
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(180, easing = FastOutSlowInEasing)) +
-                fadeIn(tween(140)),
-            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
-                fadeOut(tween(110)),
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = MotionTokens.TreeNodeSpring) +
+                fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = MotionTokens.SheetCollapseSpring) +
+                fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier =

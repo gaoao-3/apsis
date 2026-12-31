@@ -167,6 +167,46 @@ fun resolveDrawerSwipeAction(
     }
 }
 
+/**
+ * 速度继承版抽屉线程行滑动判定：
+ * - 支持短距快甩直接触发置顶/归档/恢复；
+ * - 支持拉过阈值后反向甩回即时取消；
+ * - 归档行同样禁止左滑，保持手势语义一致。
+ */
+fun resolveDrawerSwipeActionWithVelocity(
+    offsetPx: Float,
+    velocityPxPerSec: Float,
+    thresholdPx: Float,
+    isArchived: Boolean,
+    velocityThresholdPxPerSec: Float = 840f,
+): DrawerSwipeAction {
+    if (thresholdPx <= 0f) return DrawerSwipeAction.NONE
+    if (offsetPx > 0f) {
+        val triggerStart = dev.keycode.app.ui.theme.MotionPhysics.shouldDismissWithVelocity(
+            offsetPx = offsetPx,
+            velocityPxPerSec = velocityPxPerSec,
+            distanceThresholdPx = thresholdPx,
+            velocityThresholdPxPerSec = velocityThresholdPxPerSec,
+            minOffsetForFlingPx = (thresholdPx * 0.28f).coerceAtLeast(14f),
+        )
+        if (triggerStart) {
+            return if (isArchived) DrawerSwipeAction.UNARCHIVE else DrawerSwipeAction.PIN_TOGGLE
+        }
+    } else if (!isArchived && offsetPx < 0f) {
+        val triggerEnd = dev.keycode.app.ui.theme.MotionPhysics.shouldDismissWithVelocity(
+            offsetPx = -offsetPx,
+            velocityPxPerSec = -velocityPxPerSec,
+            distanceThresholdPx = thresholdPx,
+            velocityThresholdPxPerSec = velocityThresholdPxPerSec,
+            minOffsetForFlingPx = (thresholdPx * 0.28f).coerceAtLeast(14f),
+        )
+        if (triggerEnd) {
+            return DrawerSwipeAction.ARCHIVE
+        }
+    }
+    return DrawerSwipeAction.NONE
+}
+
 /** 阻尼限位抽屉行水平拖拽偏移量（归档行禁止左滑）。 */
 fun clampDrawerSwipeOffset(
     rawOffsetPx: Float,

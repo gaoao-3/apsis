@@ -1310,8 +1310,6 @@ export class AgyHubSessionManager {
         },
       });
     } catch (err) {
-      sub.awaitingTurnSinceByThread.delete(threadId);
-      sub.pendingLocalUserTurnByThread.delete(threadId);
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[AgyHubSessionManager] HandleCascadeUserInteraction failed: ${msg}`);
       // Re-surface error to thread status if interaction failed to submit.

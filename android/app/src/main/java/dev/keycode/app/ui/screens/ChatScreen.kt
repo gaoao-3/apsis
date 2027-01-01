@@ -814,6 +814,15 @@ fun ChatScreen(
             }
         }
     }
+    LaunchedEffect(state.preferences.hubVoiceLowBandwidth, state.preferences.hubVoiceDsp) {
+        voiceController.syncTransportPreferences(
+            lowBandwidthOpus = state.preferences.hubVoiceLowBandwidth,
+            dspEnabled = state.preferences.hubVoiceDsp,
+        )
+    }
+    val serverSupportsVoiceOpus = voiceHealth?.supportedCodecs.orEmpty().let { codecs ->
+        codecs.isEmpty() || codecs.any { it.equals("opus", ignoreCase = true) }
+    }
     LaunchedEffect(showVoiceCallSheet, threadId) {
         if (!showVoiceCallSheet || thread?.channelId != "agy-hub") return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
@@ -834,6 +843,7 @@ fun ChatScreen(
                 threadTitle = thread?.title.orEmpty(),
                 hasMicPermission = granted,
                 keepTranscript = voiceCallUiState.phase == dev.keycode.app.voice.HubVoiceCallPhase.ERROR,
+                serverSupportsOpus = serverSupportsVoiceOpus,
             )
         }
     }
@@ -2249,8 +2259,17 @@ fun ChatScreen(
             uiState = voiceCallUiState,
             voices = voiceHealth?.voices.orEmpty(),
             hubVoiceReady = voiceHealth?.ready ?: true,
+            serverSupportsOpus = serverSupportsVoiceOpus,
             onSelectVoice = { voiceController.selectVoice(it) },
             onSelectSpeed = { voiceController.setPlaybackSpeed(it) },
+            onToggleLowBandwidth = { enabled ->
+                voiceController.setLowBandwidthOpus(enabled)
+                scope.launch { store.prefs.setHubVoiceLowBandwidth(enabled) }
+            },
+            onToggleDsp = { enabled ->
+                voiceController.setDspEnabled(enabled)
+                scope.launch { store.prefs.setHubVoiceDsp(enabled) }
+            },
             onStartCall = requestStartVoiceCall,
             onHangup = { voiceController.stopCall(keepTranscript = true) },
             onToggleMute = { voiceController.toggleMute() },

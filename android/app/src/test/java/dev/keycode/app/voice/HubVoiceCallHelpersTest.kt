@@ -170,4 +170,100 @@ class HubVoiceCallHelpersTest {
         assertTrue(buildAcceptLanguageHeader(java.util.Locale.SIMPLIFIED_CHINESE).startsWith("zh-CN"))
         assertTrue(buildAcceptLanguageHeader(java.util.Locale.US).contains("zh-CN"))
     }
+
+    @Test
+    fun `buildHubVoiceWsUrl appends codec=opus, opusBitrate, and dsp=1 when enabled`() {
+        val opusUrl = buildHubVoiceWsUrl(
+            baseUrl = "https://host.local:3888/",
+            threadId = "t-456",
+            voiceName = "Fola",
+            sampleRate = 16000,
+            playbackSpeed = 1.0f,
+            codec = "opus",
+            enableDsp = true,
+            opusBitrate = 24_000,
+        )
+        assertEquals(
+            "wss://host.local:3888/api/hub/voice/ws?threadId=t-456&voice=Fola&sampleRate=16000&playbackSpeed=1.0&codec=opus&opusBitrate=24000&dsp=1",
+            opusUrl,
+        )
+
+        val pcmDspUrl = buildHubVoiceWsUrl(
+            baseUrl = "http://10.0.0.2:3888",
+            threadId = "t-789",
+            voiceName = "Arlo",
+            codec = "pcm",
+            enableDsp = true,
+        )
+        assertEquals(
+            "ws://10.0.0.2:3888/api/hub/voice/ws?threadId=t-789&voice=Arlo&sampleRate=16000&playbackSpeed=1.0&dsp=1",
+            pcmDspUrl,
+        )
+    }
+
+    @Test
+    fun `OpusHead CSD header, header detection, and 48kHz to 24kHz anti-aliased decimation work accurately`() {
+        val head = buildOpusHeadCsd(channels = 1, preSkipSamples = 312, inputSampleRate = 24_000)
+        assertEquals(19, head.size)
+        assertTrue(isOpusHeadPacket(head))
+        assertEquals(1.toByte(), head[8]) // version
+        assertEquals(1.toByte(), head[9]) // mono
+        // 312 = 0x0138 LE
+        assertEquals(0x38.toByte(), head[10])
+        assertEquals(0x01.toByte(), head[11])
+        // 24000 = 0x00005DC0 LE
+        assertEquals(0xC0.toByte(), head[12])
+        assertEquals(0x5D.toByte(), head[13])
+        assertEquals(0x00.toByte(), head[14])
+        assertEquals(0x00.toByte(), head[15])
+        assertEquals(false, isOpusHeadPacket(byteArrayOf(0x78, 0x01, 0x02, 0x03)))
+
+        val leLong = buildLongLeBytes(80_000_000L)
+        assertEquals(8, leLong.size)
+
+        // 48 kHz -> 24 kHz decimation: 960 samples (20ms) -> 480 samples (20ms), preserving DC/tone amplitude
+        val pcm48 = ByteArray(960 * 2)
+        for (i in 0 until 960) {
+            val s = (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 48_000.0) * 16000.0).toInt()
+            pcm48[i * 2] = (s and 0xFF).toByte()
+            pcm48[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+        val pcm24 = resamplePcm16Mono(pcm48, fromRate = 48_000, toRate = 24_000)
+        assertEquals(480 * 2, pcm24.size)
+        val lvl48 = computePcm16RmsLevel(pcm48)
+        val lvl24 = computePcm16RmsLevel(pcm24)
+        assertTrue("Expected decimated level ($lvl24) close to source ($lvl48)", kotlin.math.abs(lvl48 - lvl24) < 0.08f)
+
+        // Identity rate returns original without modifying length
+        val same = resamplePcm16Mono(pcm24, fromRate = 24_000, toRate = 24_000)
+        assertEquals(pcm24.size, same.size)
+    }
+
+    @Test
+    fun `parseVoiceBridgeOpenNegotiation and formatVoiceTransportBadge handle opus, pcm, dsp, and legacy daemons`() {
+        val opusJson = kotlinx.serialization.json.buildJsonObject {
+            put("type", kotlinx.serialization.json.JsonPrimitive("bridge_open"))
+            put("codec", kotlinx.serialization.json.JsonPrimitive("opus"))
+            put("nativeDsp", kotlinx.serialization.json.JsonPrimitive(true))
+            put("opusBitrate", kotlinx.serialization.json.JsonPrimitive(24000))
+            put("opusFrameMs", kotlinx.serialization.json.JsonPrimitive(20))
+        }
+        val n1 = parseVoiceBridgeOpenNegotiation(opusJson)
+        assertEquals("opus", n1.codec)
+        assertEquals(true, n1.nativeDsp)
+        assertEquals(24000, n1.opusBitrate)
+        assertEquals("Opus 24k · DSP", formatVoiceTransportBadge(n1.codec, n1.nativeDsp, n1.opusBitrate))
+
+        // Legacy daemon omits codec & nativeDsp -> cleanly negotiates PCM
+        val legacyJson = kotlinx.serialization.json.buildJsonObject {
+            put("type", kotlinx.serialization.json.JsonPrimitive("bridge_open"))
+            put("voice", kotlinx.serialization.json.JsonPrimitive("Fola"))
+        }
+        val n2 = parseVoiceBridgeOpenNegotiation(legacyJson)
+        assertEquals("pcm", n2.codec)
+        assertEquals(false, n2.nativeDsp)
+        assertEquals("PCM", formatVoiceTransportBadge(n2.codec, n2.nativeDsp))
+        assertEquals("PCM · DSP", formatVoiceTransportBadge("pcm", true))
+        assertEquals("Opus 16k", formatVoiceTransportBadge("opus", false, 16_000))
+    }
 }

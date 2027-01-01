@@ -104,8 +104,11 @@ fun HubVoiceCallSheet(
     uiState: HubVoiceCallUiState,
     voices: List<HubVoicePresetDto> = DEFAULT_HUB_VOICE_PRESETS,
     hubVoiceReady: Boolean = true,
+    serverSupportsOpus: Boolean = true,
     onSelectVoice: (String) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onToggleLowBandwidth: ((Boolean) -> Unit)? = null,
+    onToggleDsp: ((Boolean) -> Unit)? = null,
     onStartCall: () -> Unit,
     onHangup: () -> Unit,
     onToggleMute: () -> Unit,
@@ -277,6 +280,28 @@ fun HubVoiceCallSheet(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
+                    if (uiState.isLive) {
+                        val isOpus = uiState.negotiatedCodec.equals("opus", ignoreCase = true)
+                        val badgeAccent = if (isOpus) palette.success else palette.secondaryText
+                        Text(
+                            text = uiState.transportBadgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = badgeAccent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isOpus) palette.success.copy(alpha = 0.12f) else palette.well)
+                                .border(
+                                    0.6.dp,
+                                    if (isOpus) palette.success.copy(alpha = 0.35f) else palette.hairline,
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
 
@@ -439,6 +464,96 @@ fun HubVoiceCallSheet(
                                 ),
                                 color = if (selected) palette.foreground else palette.secondaryText,
                             )
+                        }
+                    }
+                }
+
+                // Low-Bandwidth Opus + Rust Mic DSP Controls
+                if (onToggleLowBandwidth != null || onToggleDsp != null) {
+                    val canUseOpus = uiState.opusSupportedOnDevice && serverSupportsOpus
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (onToggleLowBandwidth != null) {
+                            val active = canUseOpus && uiState.lowBandwidthOpus
+                            val pillShape = RoundedCornerShape(8.dp)
+                            Row(
+                                modifier = Modifier
+                                    .clip(pillShape)
+                                    .background(if (active) palette.success.copy(alpha = 0.13f) else palette.well)
+                                    .border(
+                                        0.75.dp,
+                                        if (active) palette.success.copy(alpha = 0.42f) else palette.hairline,
+                                        pillShape,
+                                    )
+                                    .clickable(enabled = canUseOpus) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleLowBandwidth(!uiState.lowBandwidthOpus)
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) palette.success else palette.mutedText.copy(alpha = 0.45f)),
+                                )
+                                Text(
+                                    text = when {
+                                        !uiState.opusSupportedOnDevice -> "Opus（需 Android 10+）"
+                                        !serverSupportsOpus -> "Opus（宿主机未启用）"
+                                        active -> "Opus 省流 · 15×"
+                                        else -> "无损 PCM"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) palette.foreground else palette.mutedText,
+                                )
+                            }
+                        }
+                        if (onToggleDsp != null) {
+                            val active = uiState.dspEnabled
+                            val pillShape = RoundedCornerShape(8.dp)
+                            Row(
+                                modifier = Modifier
+                                    .clip(pillShape)
+                                    .background(if (active) palette.selected else palette.well)
+                                    .border(
+                                        0.75.dp,
+                                        if (active) palette.border else palette.hairline,
+                                        pillShape,
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleDsp(!uiState.dspEnabled)
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) coreColor else palette.mutedText.copy(alpha = 0.45f)),
+                                )
+                                Text(
+                                    text = if (active) "Rust DSP 降噪" else "关闭 DSP",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) palette.foreground else palette.mutedText,
+                                )
+                            }
                         }
                     }
                 }

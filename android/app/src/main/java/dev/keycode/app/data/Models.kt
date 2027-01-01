@@ -3028,6 +3028,7 @@ data class HubVoiceHealthResponse(
     val state: String = "offline",
     val voices: List<HubVoicePresetDto> = emptyList(),
     val defaultVoice: String = "Fola",
+    val supportedCodecs: List<String> = emptyList(),
 )
 
 // --- Milestone 6: Engineering Workbench (Swarm, Side Question, PTY Terminal, MCP Apps, Native Memory, Chapters, Snapshots) ---

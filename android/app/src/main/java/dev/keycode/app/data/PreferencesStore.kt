@@ -159,6 +159,10 @@ data class AppPreferences(
     val voiceContinuous: Boolean = true,
     /** 语音识别完成后是否直接发送消息（默认关闭，填入输入框供核对）。 */
     val voiceAutoSend: Boolean = false,
+    /** Hub 实时语音通话低带宽 Opus 模式（Android 10+ & Rust Stage 4 守护进程自动协商，节省 ~15× 流量）。 */
+    val hubVoiceLowBandwidth: Boolean = true,
+    /** Hub 实时语音通话启用宿主机 Rust Mic DSP（80Hz 去直流高通 + AGC + 软限幅 + 拖尾 VAD）。 */
+    val hubVoiceDsp: Boolean = true,
     /** Whisper 兼容接口地址（默认 Groq 极速免费档）。 */
     val voiceWhisperEndpoint: String = "https://api.groq.com/openai/v1/audio/transcriptions",
     /** Whisper 兼容接口 API Key。 */
@@ -264,6 +268,8 @@ class PreferencesStore(
         val VOICE_LANGUAGE = stringPreferencesKey("voice_language")
         val VOICE_CONTINUOUS = booleanPreferencesKey("voice_continuous")
         val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
+        val HUB_VOICE_LOW_BANDWIDTH = booleanPreferencesKey("hub_voice_low_bandwidth")
+        val HUB_VOICE_DSP = booleanPreferencesKey("hub_voice_dsp")
         val OFFLINE_OUTBOX_JSON = stringPreferencesKey("offline_outbox_json")
         val THREAD_DRAFTS_JSON = stringPreferencesKey("thread_drafts_json")
         val THREAD_BOOKMARKS_JSON = stringPreferencesKey("thread_bookmarks_json")
@@ -490,6 +496,8 @@ class PreferencesStore(
                 voiceLanguage = prefs[Keys.VOICE_LANGUAGE] ?: "zh-CN",
                 voiceContinuous = prefs[Keys.VOICE_CONTINUOUS] ?: true,
                 voiceAutoSend = prefs[Keys.VOICE_AUTO_SEND] ?: false,
+                hubVoiceLowBandwidth = prefs[Keys.HUB_VOICE_LOW_BANDWIDTH] ?: true,
+                hubVoiceDsp = prefs[Keys.HUB_VOICE_DSP] ?: true,
                 voiceWhisperEndpoint = prefs[Keys.VOICE_WHISPER_ENDPOINT]
                     ?: "https://api.groq.com/openai/v1/audio/transcriptions",
                 voiceWhisperApiKey = prefs[Keys.VOICE_WHISPER_API_KEY].orEmpty(),
@@ -947,6 +955,14 @@ class PreferencesStore(
 
     suspend fun setVoiceAutoSend(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.VOICE_AUTO_SEND] = enabled }
+    }
+
+    suspend fun setHubVoiceLowBandwidth(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.HUB_VOICE_LOW_BANDWIDTH] = enabled }
+    }
+
+    suspend fun setHubVoiceDsp(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.HUB_VOICE_DSP] = enabled }
     }
 
     suspend fun setVoiceWhisperEndpoint(endpoint: String) {

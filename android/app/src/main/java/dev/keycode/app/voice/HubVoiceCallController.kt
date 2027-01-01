@@ -112,12 +112,25 @@ data class HubVoiceCallUiState(
     val activeThreadId: String? = null,
     val activeThreadTitle: String = "",
     val rttMs: Long? = null,
+    val lowBandwidthOpus: Boolean = true,
+    val dspEnabled: Boolean = true,
+    val opusSupportedOnDevice: Boolean = false,
+    val negotiatedCodec: String = "pcm",
+    val negotiatedDsp: Boolean = false,
+    val negotiatedOpusBitrate: Int = 24_000,
 ) {
     val isLive: Boolean
         get() = phase == HubVoiceCallPhase.CONNECTING ||
             phase == HubVoiceCallPhase.LISTENING ||
             phase == HubVoiceCallPhase.SPEAKING ||
             phase == HubVoiceCallPhase.RETRYING
+
+    val transportBadgeLabel: String
+        get() = formatVoiceTransportBadge(
+            codec = negotiatedCodec,
+            dspEnabled = negotiatedDsp,
+            opusBitrate = negotiatedOpusBitrate,
+        )
 }
 
 val DEFAULT_HUB_VOICE_PRESETS: List<HubVoicePresetDto> = listOf(
@@ -134,18 +147,64 @@ val DEFAULT_HUB_VOICE_PRESETS: List<HubVoicePresetDto> = listOf(
 
 // ── Pure Helper Functions (Unit Tested) ──
 
+internal data class VoiceBridgeNegotiation(
+    val codec: String,
+    val nativeDsp: Boolean,
+    val opusBitrate: Int,
+    val opusFrameMs: Int,
+)
+
+internal fun parseVoiceBridgeOpenNegotiation(obj: JsonObject): VoiceBridgeNegotiation {
+    val rawCodec = obj["codec"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT)
+    val codec = if (rawCodec == "opus") "opus" else "pcm"
+    val nativeDsp = obj["nativeDsp"]?.jsonPrimitive?.booleanOrNull == true
+    val bitrate = obj["opusBitrate"]?.jsonPrimitive?.intOrNull?.coerceIn(8_000, 64_000) ?: 24_000
+    val frameMs = obj["opusFrameMs"]?.jsonPrimitive?.intOrNull?.coerceIn(10, 60) ?: 20
+    return VoiceBridgeNegotiation(
+        codec = codec,
+        nativeDsp = nativeDsp,
+        opusBitrate = bitrate,
+        opusFrameMs = frameMs,
+    )
+}
+
+internal fun formatVoiceTransportBadge(
+    codec: String,
+    dspEnabled: Boolean,
+    opusBitrate: Int = 24_000,
+): String {
+    val codecPart = if (codec.equals("opus", ignoreCase = true)) {
+        val kbps = (opusBitrate / 1000).coerceIn(8, 64)
+        "Opus ${kbps}k"
+    } else {
+        "PCM"
+    }
+    return if (dspEnabled) "$codecPart · DSP" else codecPart
+}
+
 internal fun buildHubVoiceWsUrl(
     baseUrl: String,
     threadId: String,
     voiceName: String,
     sampleRate: Int = 16000,
     playbackSpeed: Float = 1.0f,
+    codec: String = "pcm",
+    enableDsp: Boolean = false,
+    opusBitrate: Int = 24_000,
 ): String {
     val wsBase = baseUrl.trimEnd('/')
         .replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
         .replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "ws://")
     fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
-    return "$wsBase/api/hub/voice/ws?threadId=${enc(threadId)}&voice=${enc(voiceName)}&sampleRate=$sampleRate&playbackSpeed=$playbackSpeed"
+    val sb = StringBuilder()
+    sb.append("$wsBase/api/hub/voice/ws?threadId=${enc(threadId)}&voice=${enc(voiceName)}&sampleRate=$sampleRate&playbackSpeed=$playbackSpeed")
+    if (codec.equals("opus", ignoreCase = true)) {
+        sb.append("&codec=opus&opusBitrate=${opusBitrate.coerceIn(8_000, 64_000)}")
+    }
+    if (enableDsp) {
+        sb.append("&dsp=1")
+    }
+    return sb.toString()
 }
 
 internal fun computePcm16RmsLevel(bytes: ByteArray, length: Int = bytes.size): Float {
@@ -385,7 +444,9 @@ class HubVoiceCallController(
     private val scope: CoroutineScope,
     baseClient: OkHttpClient? = null,
 ) {
-    private val _state = MutableStateFlow(HubVoiceCallUiState())
+    private val _state = MutableStateFlow(
+        HubVoiceCallUiState(opusSupportedOnDevice = AndroidOpusSupport.isAvailable()),
+    )
     val state: StateFlow<HubVoiceCallUiState> = _state.asStateFlow()
 
     private val ownsWsClient = baseClient == null
@@ -405,6 +466,7 @@ class HubVoiceCallController(
     private val timerStarted = AtomicBoolean(false)
     private val micStarted = AtomicBoolean(false)
     private val bridgeReady = AtomicBoolean(false)
+    private val activeOpusMode = AtomicBoolean(false)
     private val callSessionId = AtomicLong(0L)
     private val activeWs = AtomicReference<WebSocket?>(null)
     private val playbackQueue = LinkedBlockingQueue<ByteArray>(96)
@@ -427,6 +489,8 @@ class HubVoiceCallController(
     @Volatile private var agcRef: AutomaticGainControl? = null
     @Volatile private var focusRequest: AudioFocusRequest? = null
     @Volatile private var deviceCallback: AudioDeviceCallback? = null
+    @Volatile private var opusEncoderRef: AndroidOpusEncoder? = null
+    @Volatile private var opusDecoderRef: AndroidOpusDecoder? = null
 
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
@@ -437,6 +501,8 @@ class HubVoiceCallController(
     private var activeThreadId: String? = null
     private var activeThreadTitle: String = ""
     private var activeHasMicPermission: Boolean = true
+    private var activeServerSupportsOpus: Boolean = true
+    private var activeForcePcmFallback: Boolean = false
 
     private val maxReconnectAttempts = 3
     private val silentKeepaliveFrame = ByteArray(640)
@@ -514,6 +580,59 @@ class HubVoiceCallController(
         }
     }
 
+    fun syncTransportPreferences(lowBandwidthOpus: Boolean, dspEnabled: Boolean) {
+        val supported = AndroidOpusSupport.isAvailable()
+        _state.update { st ->
+            if (st.lowBandwidthOpus == lowBandwidthOpus && st.dspEnabled == dspEnabled && st.opusSupportedOnDevice == supported) {
+                st
+            } else {
+                st.copy(
+                    lowBandwidthOpus = lowBandwidthOpus,
+                    dspEnabled = dspEnabled,
+                    opusSupportedOnDevice = supported,
+                )
+            }
+        }
+    }
+
+    fun setLowBandwidthOpus(enabled: Boolean) {
+        val prev = _state.value
+        if (prev.lowBandwidthOpus == enabled) return
+        _state.update { it.copy(lowBandwidthOpus = enabled) }
+        val creds = activeCreds
+        val tid = activeThreadId
+        if (prev.isLive && creds != null && tid != null) {
+            startCall(
+                creds = creds,
+                threadId = tid,
+                threadTitle = activeThreadTitle,
+                hasMicPermission = prev.hasMicPermission,
+                keepTranscript = true,
+                resetElapsed = false,
+                serverSupportsOpus = activeServerSupportsOpus,
+            )
+        }
+    }
+
+    fun setDspEnabled(enabled: Boolean) {
+        val prev = _state.value
+        if (prev.dspEnabled == enabled) return
+        _state.update { it.copy(dspEnabled = enabled) }
+        val creds = activeCreds
+        val tid = activeThreadId
+        if (prev.isLive && creds != null && tid != null) {
+            startCall(
+                creds = creds,
+                threadId = tid,
+                threadTitle = activeThreadTitle,
+                hasMicPermission = prev.hasMicPermission,
+                keepTranscript = true,
+                resetElapsed = false,
+                serverSupportsOpus = activeServerSupportsOpus,
+            )
+        }
+    }
+
     fun selectVoice(name: String) {
         val prev = _state.value
         if (prev.voiceName == name) return
@@ -530,6 +649,7 @@ class HubVoiceCallController(
                 hasMicPermission = perm,
                 keepTranscript = true,
                 resetElapsed = false,
+                serverSupportsOpus = activeServerSupportsOpus,
             )
         }
     }
@@ -617,6 +737,8 @@ class HubVoiceCallController(
         keepTranscript: Boolean = false,
         resetElapsed: Boolean = true,
         isReconnect: Boolean = false,
+        serverSupportsOpus: Boolean = true,
+        forcePcmFallback: Boolean = false,
     ) {
         reconnectJob?.cancel()
         reconnectJob = null
@@ -630,11 +752,14 @@ class HubVoiceCallController(
         activeThreadId = threadId
         if (threadTitle.isNotBlank()) activeThreadTitle = threadTitle
         activeHasMicPermission = hasMicPermission
+        activeServerSupportsOpus = serverSupportsOpus
+        activeForcePcmFallback = forcePcmFallback
         userStopped.set(false)
         running.set(true)
         playbackPrimed.set(false)
         micStarted.set(false)
         bridgeReady.set(false)
+        activeOpusMode.set(false)
         if (!isReconnect) {
             reconnectAttempt.set(0)
             autoMutedByFocus.set(false)
@@ -660,6 +785,10 @@ class HubVoiceCallController(
         } else {
             current.speakerOn
         }
+        val opusAvailable = AndroidOpusSupport.isAvailable()
+        val requestOpus = !forcePcmFallback && current.lowBandwidthOpus && opusAvailable && serverSupportsOpus
+        val requestedCodec = if (requestOpus) "opus" else "pcm"
+        val requestedOpusBitrate = 24_000
         _state.update {
             it.copy(
                 phase = if (isReconnect) HubVoiceCallPhase.RETRYING else HubVoiceCallPhase.CONNECTING,
@@ -673,6 +802,10 @@ class HubVoiceCallController(
                 rttMs = if (isReconnect) it.rttMs else null,
                 micLevel = 0f,
                 agentLevel = 0f,
+                opusSupportedOnDevice = opusAvailable,
+                negotiatedCodec = "pcm",
+                negotiatedDsp = false,
+                negotiatedOpusBitrate = requestedOpusBitrate,
                 statusMessage = if (isReconnect) {
                     "网络波动，正在自动重连 (${reconnectAttempt.get()}/$maxReconnectAttempts)…"
                 } else {
@@ -694,6 +827,9 @@ class HubVoiceCallController(
             voiceName = current.voiceName,
             sampleRate = 16000,
             playbackSpeed = current.playbackSpeed,
+            codec = requestedCodec,
+            enableDsp = current.dspEnabled,
+            opusBitrate = requestedOpusBitrate,
         )
         val req = Request.Builder()
             .url(wsUrl)
@@ -721,7 +857,13 @@ class HubVoiceCallController(
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (!isCurrentSession(webSocket)) return
                     activeWs.compareAndSet(null, webSocket)
-                    val pcm = bytes.toByteArray()
+                    val incoming = bytes.toByteArray()
+                    if (incoming.isEmpty()) return
+                    val pcm = if (activeOpusMode.get()) {
+                        opusDecoderRef?.decodeOpusPacket(incoming) ?: return
+                    } else {
+                        incoming
+                    }
                     if (pcm.isEmpty()) return
                     val nowMs = monotonicNowMs()
                     lastAgentAudioAtMs = nowMs
@@ -861,6 +1003,8 @@ class HubVoiceCallController(
                         keepTranscript = true,
                         resetElapsed = false,
                         isReconnect = true,
+                        serverSupportsOpus = activeServerSupportsOpus,
+                        forcePcmFallback = activeForcePcmFallback,
                     )
                 }
             }
@@ -890,6 +1034,16 @@ class HubVoiceCallController(
         }
     }
 
+    private fun releaseOpusCodecs() {
+        activeOpusMode.set(false)
+        val enc = opusEncoderRef
+        opusEncoderRef = null
+        val dec = opusDecoderRef
+        opusDecoderRef = null
+        runCatching { enc?.release() }
+        runCatching { dec?.release() }
+    }
+
     private fun teardownAudioAndWs(
         clearPhase: Boolean,
         keepTranscript: Boolean = true,
@@ -897,6 +1051,7 @@ class HubVoiceCallController(
     ) {
         running.set(false)
         bridgeReady.set(false)
+        activeOpusMode.set(false)
         micStarted.set(false)
         timerStarted.set(false)
         timerJob?.cancel()
@@ -946,6 +1101,7 @@ class HubVoiceCallController(
             runCatching { audioTrackRef?.release() }
             audioTrackRef = null
         }
+        releaseOpusCodecs()
 
         releaseAudioFocusAndRouting()
         if (stopForegroundService) {
@@ -979,14 +1135,57 @@ class HubVoiceCallController(
                 _state.update { it.copy(phase = HubVoiceCallPhase.CONNECTING, statusMessage = "正在接入 Hub 语音…") }
             }
             "bridge_open" -> {
+                val negotiation = parseVoiceBridgeOpenNegotiation(obj)
+                if (negotiation.codec == "opus") {
+                    releaseOpusCodecs()
+                    val enc = AndroidOpusEncoder.create(
+                        sampleRate = 16_000,
+                        bitrateBps = negotiation.opusBitrate.coerceAtMost(24_000),
+                    )
+                    val dec = AndroidOpusDecoder.create(targetSampleRate = 24_000)
+                    if (enc != null && dec != null) {
+                        opusEncoderRef = enc
+                        opusDecoderRef = dec
+                        activeOpusMode.set(true)
+                    } else {
+                        runCatching { enc?.release() }
+                        runCatching { dec?.release() }
+                        // Fallback cleanly to PCM once if MediaCodec Opus fails to initialize on this OEM
+                        val creds = activeCreds
+                        val tid = activeThreadId
+                        if (!activeForcePcmFallback && creds != null && tid != null) {
+                            scope.launch(Dispatchers.Default) {
+                                startCall(
+                                    creds = creds,
+                                    threadId = tid,
+                                    threadTitle = activeThreadTitle,
+                                    hasMicPermission = activeHasMicPermission,
+                                    keepTranscript = true,
+                                    resetElapsed = false,
+                                    serverSupportsOpus = false,
+                                    forcePcmFallback = true,
+                                )
+                            }
+                            return
+                        }
+                    }
+                } else {
+                    releaseOpusCodecs()
+                }
+                val finalCodec = if (activeOpusMode.get()) "opus" else "pcm"
                 bridgeReady.set(true)
                 reconnectAttempt.set(0)
                 ensureMicCaptureStarted()
                 _state.update { st ->
-                    if (st.phase == HubVoiceCallPhase.LISTENING || st.phase == HubVoiceCallPhase.SPEAKING) {
-                        st
+                    val base = st.copy(
+                        negotiatedCodec = finalCodec,
+                        negotiatedDsp = negotiation.nativeDsp,
+                        negotiatedOpusBitrate = negotiation.opusBitrate,
+                    )
+                    if (base.phase == HubVoiceCallPhase.LISTENING || base.phase == HubVoiceCallPhase.SPEAKING) {
+                        base
                     } else {
-                        st.copy(
+                        base.copy(
                             phase = HubVoiceCallPhase.CONNECTING,
                             statusMessage = "通道已连，正在唤醒语音模型…",
                         )
@@ -1114,6 +1313,7 @@ class HubVoiceCallController(
         playbackQueue.clear()
         lastAgentAudioAtMs = 0L
         smoothedAgentLevel = 0f
+        opusDecoderRef?.reset()
         synchronized(playbackLock) {
             val track = audioTrackRef ?: return
             runCatching {
@@ -1254,10 +1454,10 @@ class HubVoiceCallController(
                         lastMicEmitAtMs = monotonicNowMs()
                         _state.update { if (it.micLevel > 0f) it.copy(micLevel = 0f) else it }
                     }
-                    // Send sparse silent PCM frames while muted to prevent upstream VOICE_STALLED idle timeouts
+                    // Send sparse silent frames while muted to prevent upstream VOICE_STALLED idle timeouts
                     mutedSkippedFrames += 1
                     if (shouldSendMutedKeepalive(mutedSkippedFrames)) {
-                        activeWs.get()?.send(silentKeepaliveFrame.toByteString(0, silentKeepaliveFrame.size))
+                        sendUplinkMicFrame(silentKeepaliveFrame, silentKeepaliveFrame.size)
                     }
                     continue
                 }
@@ -1271,7 +1471,7 @@ class HubVoiceCallController(
                     lastMicEmitAtMs = nowMs
                     _state.update { it.copy(micLevel = nextSmooth) }
                 }
-                activeWs.get()?.send(frame.toByteString(0, read))
+                sendUplinkMicFrame(frame, read)
             }
         }, "HubVoiceMicCapture").apply {
             priority = Thread.MAX_PRIORITY
@@ -1279,6 +1479,21 @@ class HubVoiceCallController(
             start()
         }
         return true
+    }
+
+    private fun sendUplinkMicFrame(pcm: ByteArray, length: Int) {
+        val ws = activeWs.get() ?: return
+        if (activeOpusMode.get()) {
+            val enc = opusEncoderRef ?: return
+            val packets = runCatching { enc.encodePcm16(pcm, length) }.getOrDefault(emptyList())
+            for (pkt in packets) {
+                if (pkt.isNotEmpty()) {
+                    ws.send(pkt.toByteString(0, pkt.size))
+                }
+            }
+        } else {
+            ws.send(pcm.toByteString(0, length))
+        }
     }
 
     private fun startPlaybackPipeline() {

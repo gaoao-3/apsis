@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { MAX_ARTIFACT_BYTES, normalizeArtifactKind } from "./artifacts.ts";
 import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
 import { applyDaemonUpdate, checkDaemonUpdate } from "./update.ts";
@@ -5007,26 +5008,100 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.get("/api/attachments/:id", (c) => {
-    const att = ctx.db.getAttachment(c.req.param("id"));
-    if (!att || !fs.existsSync(att.path)) {
+    const attachmentId = c.req.param("id");
+    const isHubAtt = attachmentId.startsWith("hub-att-");
+    let att = ctx.db.getAttachment(attachmentId);
+    let fromHubMessage = false;
+    if (!att && isHubAtt) {
+      att = ctx.db.findMessageAttachment(attachmentId, c.req.query("threadId") ?? null);
+      fromHubMessage = Boolean(att);
+    }
+    if (!att || !att.path) {
       return c.json({ error: "附件不存在" }, 404);
     }
-    const uploadsBase = path.resolve(ctx.config.uploadsDir);
+
+    let candidatePath = att.path;
+    if (candidatePath.startsWith("file://")) {
+      try {
+        candidatePath = fileURLToPath(candidatePath);
+      } catch {
+        return c.json({ error: "附件路径无效" }, 400);
+      }
+    }
+    if (!fs.existsSync(candidatePath)) {
+      return c.json({ error: "附件不存在" }, 404);
+    }
+
     let realPath: string;
     try {
-      realPath = fs.realpathSync(att.path);
+      realPath = fs.realpathSync(candidatePath);
+      if (!fs.statSync(realPath).isFile()) {
+        return c.json({ error: "附件不可读" }, 404);
+      }
     } catch {
       return c.json({ error: "附件不可读" }, 404);
     }
-    if (!realPath.startsWith(uploadsBase + path.sep)) {
+
+    const resolveSafeRoot = (dir: string): string => {
+      try {
+        return fs.realpathSync(dir);
+      } catch {
+        return path.resolve(dir);
+      }
+    };
+    const allowedRoots = [resolveSafeRoot(ctx.config.uploadsDir)];
+    if (fromHubMessage) {
+      const hubBrainDir =
+        process.env.APSIS_HUB_BRAIN_DIR?.trim() ||
+        path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+      allowedRoots.push(resolveSafeRoot(hubBrainDir));
+    }
+    const insideAllowedRoot = allowedRoots.some((root) =>
+      realPath.startsWith(root.endsWith(path.sep) ? root : root + path.sep),
+    );
+    if (!insideAllowedRoot) {
       return c.json({ error: "拒绝访问越界附件路径" }, 403);
     }
+
+    const inferAttachmentContentType = (mimeType: string, filePath: string): string => {
+      const trimmed = mimeType?.trim();
+      if (trimmed && trimmed !== "application/octet-stream") return trimmed;
+      switch (path.extname(filePath).toLowerCase()) {
+        case ".png":
+          return "image/png";
+        case ".jpg":
+        case ".jpeg":
+          return "image/jpeg";
+        case ".webp":
+          return "image/webp";
+        case ".gif":
+          return "image/gif";
+        case ".svg":
+          return "image/svg+xml";
+        case ".bmp":
+          return "image/bmp";
+        case ".avif":
+          return "image/avif";
+        case ".wav":
+          return "audio/wav";
+        case ".mp3":
+          return "audio/mpeg";
+        case ".mp4":
+          return "video/mp4";
+        case ".pdf":
+          return "application/pdf";
+        default:
+          return trimmed || "application/octet-stream";
+      }
+    };
+
     const bytes = fs.readFileSync(realPath);
     return new Response(bytes, {
       status: 200,
       headers: {
-        "Content-Type": att.mimeType || "application/octet-stream",
+        "Content-Type": inferAttachmentContentType(att.mimeType, realPath),
         "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   });

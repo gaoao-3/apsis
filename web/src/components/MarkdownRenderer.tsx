@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
 import { Globe, Layers, Sparkles, Users } from "lucide-react";
-import { extractArtifactRefs, stripApsisDirectives } from "../lib/format";
+import { copyTextToClipboard, extractArtifactRefs, stripApsisDirectives } from "../lib/format";
 import { extractLocalhostUrlsFromMarkdown, parseLocalhostUrl } from "../lib/previewUrl";
 
 const markedInstance = new Marked({
@@ -111,7 +111,8 @@ export function MarkdownRenderer({
       const copyBtn = target?.closest<HTMLButtonElement>("[data-copy-code]");
       if (copyBtn) {
         const raw = decodeURIComponent(copyBtn.dataset.copyCode || "");
-        void navigator.clipboard.writeText(raw).then(() => {
+        void copyTextToClipboard(raw).then((copied) => {
+          if (!copied) return;
           const prev = copyBtn.textContent;
           copyBtn.textContent = "已复制";
           window.setTimeout(() => {

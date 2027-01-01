@@ -125,3 +125,49 @@ export function stripApsisDirectives(markdown: string): { clean: string; nextSte
     .trim();
   return { clean, nextSteps };
 }
+
+/**
+ * 复制文本到剪贴板：优先使用 Clipboard API，非 HTTPS 局域网（`navigator.clipboard` 不可用）
+ * 或权限受限时自动降级为隐藏 `<textarea>` + `document.execCommand("copy")`。
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to legacy textarea copy fallback
+    }
+  }
+  if (typeof document === "undefined" || !document.body) {
+    return false;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  const selection = typeof window !== "undefined" ? window.getSelection() : null;
+  const savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    return typeof document.execCommand === "function" ? Boolean(document.execCommand("copy")) : false;
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+    if (selection && savedRange) {
+      try {
+        selection.removeAllRanges();
+        selection.addRange(savedRange);
+      } catch {
+        // ignore selection restore error
+      }
+    }
+  }
+}

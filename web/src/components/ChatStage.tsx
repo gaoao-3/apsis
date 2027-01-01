@@ -1235,6 +1235,7 @@ export function ChatStage({
                           <AuthenticatedAttachmentImage
                             api={api}
                             attachment={att}
+                            threadId={thread?.id}
                             compact
                             className="h-full w-full object-cover"
                           />
@@ -1369,6 +1370,7 @@ export function ChatStage({
         <AttachmentLightboxModal
           api={api}
           attachment={lightboxAttachment}
+          threadId={thread?.id}
           onClose={() => setLightboxAttachment(null)}
         />
       )}
@@ -1405,12 +1407,14 @@ function isImageAttachment(att: AttachmentRef): boolean {
 function AuthenticatedAttachmentImage({
   api,
   attachment,
+  threadId,
   compact = false,
   className,
   onClick,
 }: {
   api: ApsisApiClient;
   attachment: AttachmentRef;
+  threadId?: string | null;
   compact?: boolean;
   className?: string;
   onClick?: () => void;
@@ -1428,7 +1432,7 @@ function AuthenticatedAttachmentImage({
     setBlobUrl(null);
 
     void api
-      .fetchAttachmentBlob(attachment.id, controller.signal)
+      .fetchAttachmentBlob(attachment.id, controller.signal, threadId)
       .then(({ blob, contentType }) => {
         if (controller.signal.aborted) return;
         const fallbackMime = inferAttachmentImageMime(attachment) || "image/png";
@@ -1449,7 +1453,7 @@ function AuthenticatedAttachmentImage({
       controller.abort();
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [api, attachment.id, attachment.mimeType, attachment.name, nonce]);
+  }, [api, attachment.id, attachment.mimeType, attachment.name, threadId, nonce]);
 
   if (loading) {
     return (
@@ -1513,10 +1517,12 @@ function AuthenticatedAttachmentImage({
 function AttachmentLightboxModal({
   api,
   attachment,
+  threadId,
   onClose,
 }: {
   api: ApsisApiClient;
   attachment: AttachmentRef;
+  threadId?: string | null;
   onClose: () => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -1534,7 +1540,7 @@ function AttachmentLightboxModal({
     setDims(null);
 
     void api
-      .fetchAttachmentBlob(attachment.id, controller.signal)
+      .fetchAttachmentBlob(attachment.id, controller.signal, threadId)
       .then(({ blob, contentType }) => {
         if (controller.signal.aborted) return;
         const fallbackMime = inferAttachmentImageMime(attachment) || "image/png";
@@ -1557,7 +1563,7 @@ function AttachmentLightboxModal({
       controller.abort();
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [api, attachment]);
+  }, [api, attachment, threadId]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -1721,7 +1727,7 @@ function MessageBubble({
   if (message.role === "user") {
     const handleDownloadAttachment = async (att: AttachmentRef) => {
       try {
-        const { blob } = await api.fetchAttachmentBlob(att.id);
+        const { blob } = await api.fetchAttachmentBlob(att.id, undefined, message.threadId);
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -1746,6 +1752,7 @@ function MessageBubble({
                     key={att.id}
                     api={api}
                     attachment={att}
+                    threadId={message.threadId}
                     onClick={() => onPreviewAttachment?.(att)}
                     className="max-h-44 max-w-[240px] cursor-zoom-in object-cover"
                   />

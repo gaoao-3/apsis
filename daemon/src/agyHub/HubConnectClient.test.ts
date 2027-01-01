@@ -8,6 +8,7 @@ import { gzipSync } from "node:zlib";
 import {
   HubConnectClient,
   HubRpcError,
+  findOrphanHubPidsForPort,
   parseConnectFrames,
 } from "./HubConnectClient.ts";
 
@@ -251,4 +252,44 @@ test("HubConnectClient.stream throws HubRpcError on Connect end-stream error", a
     },
   );
   assert.deepEqual(got, [{ ok: true }]);
+});
+
+test("HubConnectClient.suspendAutoStart blocks concurrent auto-spawns and findOrphanHubPidsForPort filters accurately", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hub-suspend-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const client = new HubConnectClient({
+    hubDescriptorPath: path.join(tmpDir, "missing_hub_4400.json"),
+    autoStart: true,
+    agyBin: "should-not-be-spawned",
+  });
+
+  const release = client.suspendAutoStart();
+  assert.equal(client.isAutoStartSuspended(), true);
+  await assert.rejects(
+    () => client.ensureHubRunning(),
+    (err: unknown) => err instanceof HubRpcError && err.code === "unavailable",
+  );
+  release();
+  release(); // idempotent
+  assert.equal(client.isAutoStartSuspended(), false);
+
+  // Synthetic /proc layout to verify orphan PID port matching
+  const fakeProc = path.join(tmpDir, "proc");
+  const addProc = (pid: number, args: string[]) => {
+    const dir = path.join(fakeProc, String(pid));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "cmdline"), `${args.join("\u0000")}\u0000`);
+  };
+  addProc(2001, ["agy", "--hub", "--hub-port", "4400"]);
+  addProc(2002, ["/usr/local/bin/agy", "--hub", "--hub-port=4400"]);
+  addProc(2003, ["agy", "--hub"]); // default port 4400
+  addProc(2004, ["agy", "--hub", "--hub-port", "4401"]); // different port
+  addProc(2005, ["/home/hina/.local/bin/agy", "remote-control", "serve"]); // not hub
+  addProc(2006, ["node", "server.js", "--hub", "--hub-port", "4400"]); // not agy
+
+  const pids4400 = findOrphanHubPidsForPort(4400, { procDir: fakeProc, selfPid: 9999 }).sort((a, b) => a - b);
+  assert.deepEqual(pids4400, [2001, 2002, 2003]);
+  const pids4401 = findOrphanHubPidsForPort(4401, { procDir: fakeProc, selfPid: 9999 });
+  assert.deepEqual(pids4401, [2004]);
 });

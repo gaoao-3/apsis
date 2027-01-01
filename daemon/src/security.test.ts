@@ -231,3 +231,103 @@ test("配对限流忽略伪造的 X-Forwarded-For 头，且 Git baseRef 拦截 -
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("GET /api/attachments/:id 支持读取 Hub 历史消息附件并阻止目录越界", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-sec-hub-att-"));
+  const cfg = makeTempConfig(root);
+  fs.mkdirSync(cfg.uploadsDir, { recursive: true });
+  const fakeBrainDir = path.join(root, "fake-brain");
+  const mediaDir = path.join(fakeBrainDir, "conv-123", ".user_uploaded");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const validMediaPath = path.join(mediaDir, "uploaded_media_1.png");
+  fs.writeFileSync(validMediaPath, pngBytes);
+
+  const outsideSecret = path.join(root, "outside-secret.txt");
+  fs.writeFileSync(outsideSecret, "DO_NOT_LEAK");
+
+  const prevBrainEnv = process.env.APSIS_HUB_BRAIN_DIR;
+  process.env.APSIS_HUB_BRAIN_DIR = fakeBrainDir;
+
+  const db = new KeyCodeDatabase(cfg.dbPath);
+  const deviceToken = "kc_hub_att_test_token_0123456789abcdef";
+  db.registerDevice("dev-hub-att", "Test Web", sha256(deviceToken));
+  db.createThread({
+    id: "thread-hub-1",
+    projectId: null,
+    title: "Hub Media Thread",
+    cwd: root,
+    engine: "agy",
+    channelId: "agy-hub",
+  });
+  db.appendMessage({
+    id: "msg-hub-1",
+    threadId: "thread-hub-1",
+    role: "user",
+    text: "看图",
+    thinking: null,
+    toolCalls: [],
+    attachments: [
+      {
+        id: "hub-att-0-uploaded_media_1.png",
+        name: "uploaded_media_1.png",
+        mimeType: "image/png",
+        sizeBytes: 0,
+        path: validMediaPath,
+      },
+      {
+        id: "hub-att-1-escape.txt",
+        name: "escape.txt",
+        mimeType: "text/plain",
+        sizeBytes: 0,
+        path: outsideSecret,
+      },
+    ],
+    usage: null,
+    createdAt: new Date().toISOString(),
+  });
+
+  const channels = new ChannelRegistry(cfg, db);
+  const app = createApiRouter({
+    config: cfg,
+    db,
+    pi: {} as never,
+    engines: {} as never,
+    channels,
+    providers: new PiModelProviderStore(),
+    wsHub: new WsHub(),
+    sseHub: new SseHub(),
+    environmentId: "env-hub-att-test",
+  });
+
+  try {
+    const okRes = await app.request(
+      "/api/attachments/hub-att-0-uploaded_media_1.png?threadId=thread-hub-1",
+      { headers: { authorization: `Bearer ${deviceToken}` } },
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get("content-type"), "image/png");
+    const gotBuf = Buffer.from(await okRes.arrayBuffer());
+    assert.deepEqual(gotBuf, pngBytes);
+
+    // 不带 threadId 也必须兼容旧客户端（如 Android）
+    const okNoThread = await app.request("/api/attachments/hub-att-0-uploaded_media_1.png", {
+      headers: { authorization: `Bearer ${deviceToken}` },
+    });
+    assert.equal(okNoThread.status, 200);
+
+    // 越界路径必须被 403 拦截
+    const blockedRes = await app.request("/api/attachments/hub-att-1-escape.txt", {
+      headers: { authorization: `Bearer ${deviceToken}` },
+    });
+    assert.equal(blockedRes.status, 403);
+  } finally {
+    if (prevBrainEnv === undefined) {
+      delete process.env.APSIS_HUB_BRAIN_DIR;
+    } else {
+      process.env.APSIS_HUB_BRAIN_DIR = prevBrainEnv;
+    }
+    db.sqlite.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

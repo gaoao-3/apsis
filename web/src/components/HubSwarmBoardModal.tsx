@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
-import { formatRelativeTime } from "../lib/format";
+import { copyTextToClipboard, formatRelativeTime } from "../lib/format";
 import type {
   SwarmAttentionItem,
   SwarmBoardPost,
@@ -383,7 +383,8 @@ export function HubSwarmBoardModal({
                     <button
                       type="button"
                       onClick={() => {
-                        void navigator.clipboard?.writeText("/swarm ").then(() => {
+                        void copyTextToClipboard("/swarm ").then((copied) => {
+                          if (!copied) return;
                           setCopiedCmd(true);
                           window.setTimeout(() => setCopiedCmd(false), 1800);
                         });

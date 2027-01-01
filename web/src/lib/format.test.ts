@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  copyTextToClipboard,
   extractArtifactRefs,
   formatBytes,
   formatElapsed,
@@ -58,5 +59,58 @@ describe("format and pairing helpers", () => {
     expect(formatUsd(12.345)).toBe("$12.35");
     expect(formatBytes(2048)).toBe("2.0 KB");
     expect(formatElapsed("2026-12-31T10:00:00.000Z", Date.parse("2026-12-31T10:03:09.000Z"))).toBe("3:09");
+  });
+
+  it("copies text via Clipboard API and falls back cleanly on insecure HTTP contexts", async () => {
+    const origNav = globalThis.navigator;
+    const origDoc = globalThis.document;
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(globalThis, "navigator", {
+        value: { clipboard: { writeText } },
+        configurable: true,
+      });
+      expect(await copyTextToClipboard("hello-secure")).toBe(true);
+      expect(writeText).toHaveBeenCalledWith("hello-secure");
+
+      // Simulate non-HTTPS LAN where navigator.clipboard is undefined
+      Object.defineProperty(globalThis, "navigator", {
+        value: {},
+        configurable: true,
+      });
+      let appendedValue = "";
+      let removed = false;
+      const execCommand = vi.fn().mockReturnValue(true);
+      const fakeTextarea = {
+        value: "",
+        style: {} as Record<string, string>,
+        setAttribute: vi.fn(),
+        focus: vi.fn(),
+        select: vi.fn(),
+        setSelectionRange: vi.fn(),
+      };
+      Object.defineProperty(globalThis, "document", {
+        value: {
+          body: {
+            appendChild: vi.fn((el: typeof fakeTextarea) => {
+              appendedValue = el.value;
+            }),
+            removeChild: vi.fn(() => {
+              removed = true;
+            }),
+          },
+          createElement: vi.fn(() => fakeTextarea),
+          execCommand,
+        },
+        configurable: true,
+      });
+      expect(await copyTextToClipboard("hello-lan-http")).toBe(true);
+      expect(appendedValue).toBe("hello-lan-http");
+      expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(removed).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, "navigator", { value: origNav, configurable: true });
+      Object.defineProperty(globalThis, "document", { value: origDoc, configurable: true });
+    }
   });
 });

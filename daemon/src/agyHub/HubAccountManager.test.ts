@@ -18,10 +18,26 @@ class FakeHubClient {
   readonly calls: FakeCall[] = [];
   ensureHubRunningCalls = 0;
   invalidations = 0;
+  suspendCount = 0;
+  releaseCount = 0;
+  activeSuspendDepth = 0;
+  ensureSawSuspended = false;
   private readonly handlers = new Map<string, (payload: unknown) => unknown | Promise<unknown>>();
 
   on(method: string, handler: (payload: unknown) => unknown | Promise<unknown>): void {
     this.handlers.set(method, handler);
+  }
+
+  suspendAutoStart(): () => void {
+    this.suspendCount += 1;
+    this.activeSuspendDepth += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.releaseCount += 1;
+      this.activeSuspendDepth = Math.max(0, this.activeSuspendDepth - 1);
+    };
   }
 
   async unary<T = Record<string, unknown>>(method: string, payload: unknown = {}): Promise<T> {
@@ -35,6 +51,7 @@ class FakeHubClient {
   }
 
   async ensureHubRunning(): Promise<void> {
+    if (this.activeSuspendDepth > 0) this.ensureSawSuspended = true;
     this.ensureHubRunningCalls += 1;
   }
 
@@ -309,4 +326,26 @@ test("HubAccountManager label/remove operations respect the op lock and protect 
   const noopCancel = await mgr.cancelAddAccountLogin();
   assert.equal(noopCancel.restored, null);
   assert.equal(env.client.calls.length, 0);
+});
+
+test("HubAccountManager suspends autoStart during account switch and releases before restart", async (t) => {
+  const env = makeTempEnv(t);
+  writeHostCredentials(env, "personal@gmail.com", "a");
+  const mgr = newManager(env);
+  writeHostCredentials(env, "work@company.com", "b", "company.com");
+  mgr.bootstrapFromHost();
+
+  // Stale descriptor pointing to a dead PID should be cleaned up cleanly
+  const descDir = path.join(env.hostHome, ".gemini", "antigravity-cli", "daemon");
+  const descPath = path.join(descDir, "hub_4400.json");
+  fs.mkdirSync(descDir, { recursive: true });
+  fs.writeFileSync(descPath, JSON.stringify({ pid: 99999999, httpPort: 4400, csrfToken: "stale" }));
+
+  const switched = await mgr.switchAccount("personal@gmail.com");
+  assert.equal(switched.email, "personal@gmail.com");
+  assert.equal(env.client.suspendCount, 1);
+  assert.equal(env.client.releaseCount, 1);
+  assert.equal(env.client.activeSuspendDepth, 0);
+  assert.equal(env.client.ensureSawSuspended, false);
+  assert.equal(fs.existsSync(descPath), false);
 });

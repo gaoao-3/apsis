@@ -108,10 +108,63 @@ function isFetchNetworkError(err: unknown): boolean {
   );
 }
 
+export function findOrphanHubPidsForPort(
+  port: number,
+  opts?: {
+    readonly procDir?: string;
+    readonly selfPid?: number;
+  },
+): number[] {
+  const procDir = opts?.procDir ?? "/proc";
+  const selfPid = opts?.selfPid ?? process.pid;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(procDir);
+  } catch {
+    return [];
+  }
+  const matched: number[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number.parseInt(entry, 10);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid) continue;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(path.join(procDir, entry, "cmdline"), "utf8");
+    } catch {
+      continue;
+    }
+    const args = raw.split("\u0000").filter(Boolean);
+    if (args.length === 0) continue;
+    const cmd = args.join(" ");
+    if (!/(^|\/)(agy|antigravity)(\s|$)/i.test(args[0] ?? "")) continue;
+    if (!args.includes("--hub")) continue;
+    if (args.includes("remote-control")) continue;
+
+    let argPort: number | null = null;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i] ?? "";
+      if (a === "--hub-port" && args[i + 1]) {
+        const parsed = Number.parseInt(args[i + 1]!, 10);
+        if (Number.isInteger(parsed) && parsed > 0) argPort = parsed;
+      } else if (a.startsWith("--hub-port=")) {
+        const parsed = Number.parseInt(a.slice("--hub-port=".length), 10);
+        if (Number.isInteger(parsed) && parsed > 0) argPort = parsed;
+      }
+    }
+    const effectivePort = argPort ?? 4400;
+    if (effectivePort === port && /(^|\/)(agy|antigravity)(\s|$)/i.test(cmd)) {
+      matched.push(pid);
+    }
+  }
+  return matched;
+}
+
 export class HubConnectClient {
   private readonly options: HubDiscoveryOptions;
   private endpoint: ResolvedEndpoint | null = null;
   private startupPromise: Promise<ResolvedEndpoint> | null = null;
+  private autoStartSuspendDepth = 0;
 
   constructor(options: HubDiscoveryOptions = {}) {
     this.options = options;
@@ -119,6 +172,24 @@ export class HubConnectClient {
 
   get descriptorPath(): string {
     return this.options.hubDescriptorPath ?? DEFAULT_HUB_DESCRIPTOR_PATH;
+  }
+
+  /**
+   * Temporarily prevents background callers from auto-spawning `agy --hub`
+   * while an intentional stop/restart (e.g. account switch) is in flight.
+   */
+  suspendAutoStart(): () => void {
+    this.autoStartSuspendDepth += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.autoStartSuspendDepth = Math.max(0, this.autoStartSuspendDepth - 1);
+    };
+  }
+
+  isAutoStartSuspended(): boolean {
+    return this.autoStartSuspendDepth > 0;
   }
 
   invalidateConnection(): void {
@@ -204,6 +275,9 @@ export class HubConnectClient {
   /** Ensures a healthy hub is reachable, launching `agy --hub` if configured. */
   async ensureHubRunning(): Promise<void> {
     if (await this.checkHealth()) return;
+    if (this.autoStartSuspendDepth > 0) {
+      throw new HubRpcError("agy --hub 正在切换账号重启中，请稍候重试", "unavailable");
+    }
     if (!this.options.autoStart) {
       throw new HubRpcError("agy --hub 未在运行（autoStart 未开启）", "unavailable");
     }
@@ -215,8 +289,61 @@ export class HubConnectClient {
     await this.startupPromise;
   }
 
+  private async clearOrphanHubIfPortWedged(port: number): Promise<void> {
+    if (this.options.baseUrl) return;
+    if (this.readDescriptor().httpPort) return;
+    if (path.resolve(this.descriptorPath) !== path.resolve(DEFAULT_HUB_DESCRIPTOR_PATH)) return;
+
+    let wedged = false;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/healthz`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { status?: string };
+        wedged = body.status === "ok";
+      }
+    } catch {
+      wedged = false;
+    }
+    if (!wedged) return;
+
+    const pids = findOrphanHubPidsForPort(port);
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    if (pids.length === 0) return;
+
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const anyAlive = pids.some((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (!anyAlive) return;
+      await sleep(200);
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+    await sleep(300);
+  }
+
   private async launchAndWait(): Promise<ResolvedEndpoint> {
     const port = this.options.hubPort ?? 4400;
+    await this.clearOrphanHubIfPortWedged(port);
     const bin = this.options.agyBin ?? process.env.AGY_HUB_BIN ?? "agy";
     const child = spawn(bin, ["--hub", "--hub-port", String(port)], {
       detached: true,

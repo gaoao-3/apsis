@@ -1158,7 +1158,9 @@ export class ApsisApiClient {
   fetchAttachmentBlob(
     attachmentId: string,
     signal?: AbortSignal,
+    threadId?: string | null,
   ): Promise<{ blob: Blob; contentType: string }> {
-    return this.requestBlob(`/api/attachments/${encodeURIComponent(attachmentId)}`, signal);
+    const query = threadId ? `?threadId=${encodeURIComponent(threadId)}` : "";
+    return this.requestBlob(`/api/attachments/${encodeURIComponent(attachmentId)}${query}`, signal);
   }
 }

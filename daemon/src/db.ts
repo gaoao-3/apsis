@@ -2669,6 +2669,49 @@ export class KeyCodeDatabase {
     };
   }
 
+  /**
+   * Look up a synthesized attachment ref stored inside `messages.attachments_json`
+   * (e.g. `hub-att-*` media projected from Antigravity Hub trajectories).
+   */
+  findMessageAttachment(id: string, threadId?: string | null): AttachmentRef | null {
+    const trimmedId = id.trim();
+    if (!trimmedId) return null;
+    const escaped = trimmedId.replace(/[\\%_]/g, "\\$&");
+    const likePattern = `%${escaped}%`;
+
+    const scanRows = (rows: Array<{ attachments_json: string }>): AttachmentRef | null => {
+      for (const row of rows) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(row.attachments_json);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed)) continue;
+        for (const item of parsed) {
+          if (item && typeof item === "object" && (item as AttachmentRef).id === trimmedId) {
+            return item as AttachmentRef;
+          }
+        }
+      }
+      return null;
+    };
+
+    const trimmedThreadId = threadId?.trim();
+    if (trimmedThreadId) {
+      const scoped = this.stmt(
+        "SELECT attachments_json FROM messages WHERE thread_id = ? AND attachments_json LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 25",
+      ).all(trimmedThreadId, likePattern) as Array<{ attachments_json: string }>;
+      const hit = scanRows(scoped);
+      if (hit) return hit;
+    }
+
+    const globalRows = this.stmt(
+      "SELECT attachments_json FROM messages WHERE attachments_json LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 40",
+    ).all(likePattern) as Array<{ attachments_json: string }>;
+    return scanRows(globalRows);
+  }
+
   resetStaleRunningThreads(): void {
     const now = new Date().toISOString();
     this.stmt(

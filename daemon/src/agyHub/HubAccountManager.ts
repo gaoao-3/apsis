@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { HubConnectClient } from "./HubConnectClient.ts";
+import { findOrphanHubPidsForPort, type HubConnectClient } from "./HubConnectClient.ts";
 
 export interface HubAccountMeta {
   readonly id: string;
@@ -188,6 +188,7 @@ export class HubAccountManager {
   private readonly hostHome: string;
   private readonly hostTokenPath: string;
   private readonly hostScopePath: string;
+  private readonly hubPort: number;
   private readonly descriptorPath: string;
   private readonly client: HubConnectClient;
   private readonly onSwitched?: (account: HubAccountView) => Promise<void> | void;
@@ -202,6 +203,7 @@ export class HubAccountManager {
     this.hostTokenPath = path.join(this.hostHome, HOST_TOKEN_REL);
     this.hostScopePath = path.join(this.hostHome, HOST_SCOPE_REL);
     const port = options.hubPort ?? 4400;
+    this.hubPort = port;
     this.descriptorPath = path.join(this.hostHome, ".gemini", "antigravity-cli", "daemon", `hub_${port}.json`);
     this.client = options.client;
     this.onSwitched = options.onSwitched;
@@ -420,41 +422,77 @@ export class HubAccountManager {
     );
   }
 
-  private async stopHubProcess(): Promise<void> {
-    let pid: number | null = null;
+  private readDescriptorPid(): number | null {
     try {
       const raw = JSON.parse(fs.readFileSync(this.descriptorPath, "utf8")) as { pid?: unknown };
       if (typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 1) {
-        pid = raw.pid;
+        return raw.pid;
       }
     } catch {
-      pid = null;
+      // ignore missing/corrupt descriptor
     }
+    return null;
+  }
 
-    if (pid && isPidAlive(pid) && processLooksLikeHub(pid)) {
+  private async terminateHubPid(pid: number): Promise<void> {
+    if (!isPidAlive(pid) || !processLooksLikeHub(pid)) return;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // ignore
+    }
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && isPidAlive(pid)) {
+      await sleep(200);
+    }
+    if (isPidAlive(pid)) {
       try {
-        process.kill(pid, "SIGTERM");
+        process.kill(pid, "SIGKILL");
       } catch {
         // ignore
       }
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline && isPidAlive(pid)) {
-        await sleep(200);
-      }
-      if (isPidAlive(pid)) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // ignore
-        }
-        await sleep(300);
+      await sleep(300);
+    }
+  }
+
+  private async stopHubProcess(): Promise<void> {
+    const killedPids = new Set<number>();
+
+    for (let round = 0; round < 2; round++) {
+      const pid = this.readDescriptorPid();
+      if (pid && !killedPids.has(pid)) {
+        killedPids.add(pid);
+        await this.terminateHubPid(pid);
+      } else {
+        break;
       }
     }
 
-    try {
-      fs.unlinkSync(this.descriptorPath);
-    } catch {
-      // ignore
+    // If the descriptor was already missing on the real host, also clean up any
+    // wedged orphan `agy --hub --hub-port <port>` still holding the port.
+    if (killedPids.size === 0 && path.resolve(this.hostHome) === path.resolve(os.homedir())) {
+      for (const orphanPid of findOrphanHubPidsForPort(this.hubPort)) {
+        if (!killedPids.has(orphanPid)) {
+          killedPids.add(orphanPid);
+          await this.terminateHubPid(orphanPid);
+        }
+      }
+    }
+
+    // Guard against unlinking a brand-new discovery file written by another
+    // live `agy --hub` process that raced with shutdown.
+    const latestPid = this.readDescriptorPid();
+    const ownedByLiveForeignHub =
+      latestPid !== null &&
+      !killedPids.has(latestPid) &&
+      isPidAlive(latestPid) &&
+      processLooksLikeHub(latestPid);
+    if (!ownedByLiveForeignHub) {
+      try {
+        fs.unlinkSync(this.descriptorPath);
+      } catch {
+        // ignore
+      }
     }
     this.client.invalidateConnection();
   }
@@ -504,8 +542,16 @@ export class HubAccountManager {
     if (!fs.existsSync(this.slotTokenPath(id))) {
       throw new Error(`账号槽位 ${id} 缺少凭据文件，请重新登录`);
     }
-    await this.stopHubProcess();
-    this.writeSlotToHost(id);
+    const releaseAutoStart =
+      typeof this.client.suspendAutoStart === "function"
+        ? this.client.suspendAutoStart()
+        : () => {};
+    try {
+      await this.stopHubProcess();
+      this.writeSlotToHost(id);
+    } finally {
+      releaseAutoStart();
+    }
     await this.restartHubAndWaitAuth();
   }
 

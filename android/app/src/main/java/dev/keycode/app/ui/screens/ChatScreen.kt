@@ -398,6 +398,8 @@ fun ChatScreen(
     var showCheckpointsSheet by remember(threadId) { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
+    var showThreadHandoffSheet by remember(threadId) { mutableStateOf(false) }
+    var showHostFleetFromChat by remember(threadId) { mutableStateOf(false) }
     var showExportMarkdownDialog by remember(threadId) { mutableStateOf(false) }
     var showBookmarksSheet by remember(threadId) { mutableStateOf(false) }
     val threadBookmarkIds = state.bookmarkedMessageIdsByThread[threadId].orEmpty()
@@ -1981,6 +1983,7 @@ fun ChatScreen(
                 },
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
+                onHandoffToHost = { showThreadHandoffSheet = true },
                 onOpenSearchInThread = { showInThreadSearch = true },
                 bookmarkCount = threadBookmarkIds.size,
                 onOpenBookmarks = { showBookmarksSheet = true },
@@ -2433,6 +2436,22 @@ fun ChatScreen(
             store = store,
             threadId = threadId,
             onDismiss = { showExportMarkdownDialog = false },
+        )
+    }
+    if (showThreadHandoffSheet && thread != null) {
+        dev.keycode.app.ui.components.ThreadHandoffSheet(
+            store = store,
+            thread = thread,
+            onDismiss = { showThreadHandoffSheet = false },
+            onOpenHostFleet = { showHostFleetFromChat = true },
+        )
+    }
+    if (showHostFleetFromChat) {
+        dev.keycode.app.ui.components.HostFleetSheet(
+            store = store,
+            savedHosts = state.preferences.savedHosts,
+            activeHost = state.preferences.credentials,
+            onDismiss = { showHostFleetFromChat = false },
         )
     }
     if (showBattleArenaSheet) {

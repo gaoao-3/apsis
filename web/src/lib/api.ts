@@ -9,6 +9,12 @@ import type {
   BootstrapResponse,
   ChannelRecord,
   CodeSearchMatch,
+  DeviceJoinCreateResponse,
+  DeviceJoinPollResponse,
+  DeviceJoinRequest,
+  DeviceRecord,
+  DevicesListResponse,
+  DiscoveredLocalServer,
   DoctorReport,
   ExternalSessionImportResult,
   ExternalSessionSource,
@@ -18,12 +24,15 @@ import type {
   GitCommitSummary,
   GitDiffFile,
   GitStatusReport,
+  HandoffProjectMatchCandidate,
+  HandoffWorkspaceMode,
   HostStatusResponse,
   HubAccountsStateResponse,
   HubControlPlaneState,
   HubPermissionsState,
   IssueDetailResponse,
   IssueInboxItem,
+  PreviewSessionResponse,
   ProcessReportResponse,
   ProjectActionItem,
   ProjectRecord,
@@ -38,6 +47,8 @@ import type {
   TerminalSnapshot,
   ThinkingLevel,
   ThreadDetail,
+  ThreadHandoffBundle,
+  ThreadHandoffImportResult,
   ThreadMessage,
   ThreadSummary,
   ThreadTitleCandidateModel,
@@ -61,6 +72,10 @@ export class ApsisApiClient {
   constructor(creds: Pick<SavedSessionCreds, "baseUrl" | "token">) {
     this.baseUrl = creds.baseUrl.replace(/\/+$/, "");
     this.token = creds.token;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   urlFor(path: string, withTokenQuery = false): string {
@@ -141,6 +156,45 @@ export class ApsisApiClient {
       label: string;
       accessToken: string;
     };
+  }
+
+  static async requestDeviceJoin(
+    baseUrl: string,
+    deviceLabel = "Apsis Web",
+    clientPlatform?: string,
+  ): Promise<DeviceJoinCreateResponse> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const res = await fetch(`${clean}/api/pair/request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceLabel: deviceLabel.trim() || "Apsis Web",
+        clientPlatform: clientPlatform || "Apsis Web Browser",
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      throw new ApiError(data.error || `发起入网审批失败 (HTTP ${res.status})`, res.status);
+    }
+    return data as DeviceJoinCreateResponse;
+  }
+
+  static async pollDeviceJoin(
+    baseUrl: string,
+    requestId: string,
+    pollSecret: string,
+  ): Promise<DeviceJoinPollResponse> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const res = await fetch(`${clean}/api/pair/request/${encodeURIComponent(requestId)}/poll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pollSecret }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      throw new ApiError(data.error || `轮询入网审批失败 (HTTP ${res.status})`, res.status);
+    }
+    return data as DeviceJoinPollResponse;
   }
 
   bootstrap(includeArchived = false): Promise<BootstrapResponse> {
@@ -959,5 +1013,85 @@ export class ApsisApiClient {
         body: JSON.stringify({ text }),
       },
     );
+  }
+
+  // --- Milestone 2: Linked Environments Cross-Host Handoff ---
+  exportThreadHandoff(
+    threadId: string,
+    opts?: { includeGit?: boolean; includeUncommitted?: boolean; maxMessages?: number },
+  ): Promise<{ bundle: ThreadHandoffBundle }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/handoff/export`, {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    });
+  }
+
+  matchHandoffProjects(input: {
+    remoteOriginUrl?: string | null;
+    repoFingerprint?: string | null;
+    projectName?: string | null;
+  }): Promise<{ candidates: HandoffProjectMatchCandidate[] }> {
+    return this.request("/api/handoff/match", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  importThreadHandoff(input: {
+    bundle: ThreadHandoffBundle;
+    targetProjectId?: string | null;
+    workspaceMode?: HandoffWorkspaceMode;
+    branchName?: string | null;
+    channelId?: string | null;
+    title?: string | null;
+    applyGitChanges?: boolean;
+  }): Promise<ThreadHandoffImportResult> {
+    return this.request("/api/handoff/import", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  // --- Milestone 3: Trusted Devices & Remote Localhost Preview ---
+  listDevices(): Promise<DevicesListResponse> {
+    return this.request("/api/devices");
+  }
+
+  revokeDevice(deviceId: string): Promise<{ ok: boolean; devices: DeviceRecord[] }> {
+    return this.request(`/api/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+  }
+
+  approveDeviceJoin(
+    requestId: string,
+    label?: string,
+  ): Promise<{
+    request: DeviceJoinRequest;
+    devices: DeviceRecord[];
+    pendingRequests: DeviceJoinRequest[];
+  }> {
+    return this.request(`/api/devices/join-requests/${encodeURIComponent(requestId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(label ? { label } : {}),
+    });
+  }
+
+  denyDeviceJoin(
+    requestId: string,
+  ): Promise<{
+    request: DeviceJoinRequest;
+    pendingRequests: DeviceJoinRequest[];
+  }> {
+    return this.request(`/api/devices/join-requests/${encodeURIComponent(requestId)}/deny`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  getPreviewPorts(): Promise<{ servers: DiscoveredLocalServer[] }> {
+    return this.request("/api/preview/ports");
+  }
+
+  createPreviewSession(): Promise<PreviewSessionResponse> {
+    return this.request("/api/preview/session", { method: "POST" });
   }
 }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Difference
@@ -49,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,12 +75,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.data.ConnectionCredentials
+import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.FilePreviewResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.RemoteHostSnapshot
+import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.prioritizePeerThreads
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -582,6 +590,39 @@ fun HostFleetSheet(
     var probing by remember { mutableStateOf(false) }
     var switchingId by remember { mutableStateOf<String?>(null) }
 
+    data class FleetSheetLiveSlice(
+        val activeOnline: Boolean,
+        val activeLatencyMs: Long?,
+        val activeProjectsCount: Int,
+        val activeThreads: List<ThreadSummary>,
+        val peerSnapshots: Map<String, RemoteHostSnapshot>,
+    )
+
+    val liveSliceFlow = remember(store) {
+        store.state
+            .map { s ->
+                FleetSheetLiveSlice(
+                    activeOnline = s.connectionState == ConnectionState.CONNECTED,
+                    activeLatencyMs = s.latencyMs,
+                    activeProjectsCount = s.projects.size,
+                    activeThreads = s.threads,
+                    peerSnapshots = s.peerHostSnapshots,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialLiveSlice = remember(store) {
+        val s = store.state.value
+        FleetSheetLiveSlice(
+            activeOnline = s.connectionState == ConnectionState.CONNECTED,
+            activeLatencyMs = s.latencyMs,
+            activeProjectsCount = s.projects.size,
+            activeThreads = s.threads,
+            peerSnapshots = s.peerHostSnapshots,
+        )
+    }
+    val liveSlice by liveSliceFlow.collectAsState(initial = initialLiveSlice)
+
     var editingHost by remember { mutableStateOf<ConnectionCredentials?>(null) }
     var removingHost by remember { mutableStateOf<ConnectionCredentials?>(null) }
     var showAddHostDialog by remember { mutableStateOf(false) }
@@ -622,13 +663,20 @@ fun HostFleetSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val onlineCount = savedHosts.count { host ->
+                        if (activeHost?.environmentId == host.environmentId) {
+                            liveSlice.activeOnline
+                        } else {
+                            liveSlice.peerSnapshots[host.environmentId]?.online == true || (latencies[host.environmentId] ?: -1L) >= 0L
+                        }
+                    }
                     Text(
-                        text = "多宿主机集群 (${savedHosts.size})",
+                        text = "多宿主机集群 ($onlineCount/${savedHosts.size} 在线)",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.foreground,
                     )
                     Text(
-                        text = "点按主机 1 秒热切换并隔离会话缓存，支持徽标色防误触",
+                        text = "所有宿主机保持实时在线，点按主机秒切或直达任一活跃会话",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.secondaryText,
                     )
@@ -671,102 +719,232 @@ fun HostFleetSheet(
             ) {
                 items(savedHosts, key = { it.environmentId }) { host ->
                     val isActive = activeHost?.environmentId == host.environmentId
+                    val peerSnap = if (isActive) null else liveSlice.peerSnapshots[host.environmentId]
                     val badgeCol = resolveHostBadgeColor(host.badgeColorHex, palette.success)
-                    val ms = latencies[host.environmentId]
+                    val ms = latencies[host.environmentId] ?: if (isActive) liveSlice.activeLatencyMs else peerSnap?.latencyMs
+                    val isOnline = if (isActive) liveSlice.activeOnline else (peerSnap?.online == true || (ms != null && ms >= 0L))
+                    val hostProjectsCount = if (isActive) liveSlice.activeProjectsCount else (peerSnap?.projects?.size ?: 0)
+                    val hostThreads = if (isActive) liveSlice.activeThreads else (peerSnap?.threads ?: emptyList())
+                    val runningCount = hostThreads.count { it.archivedAt.isNullOrBlank() && it.status == "running" }
+                    val attentionCount = hostThreads.count {
+                        it.archivedAt.isNullOrBlank() &&
+                            (it.pendingRequest != null || it.status == "waiting" || it.status == "error")
+                    }
+                    val topThreads = remember(hostThreads) { prioritizePeerThreads(hostThreads, limit = 2) }
                     val busy = switchingId == host.environmentId
 
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .apsisSheetCard(
                                 glassCornerRadius = 14.dp,
                                 accentBorder = if (isActive) badgeCol else null,
-                            )
-                            .clickable(enabled = !isActive && switchingId == null) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                switchingId = host.environmentId
-                                scope.launch {
-                                    store.switchToHost(host)
-                                    Toast.makeText(context, "已切换至 ${hostDisplayName(host)}", Toast.LENGTH_SHORT).show()
-                                    switchingId = null
-                                    onDismiss()
-                                }
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ),
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(badgeCol.copy(alpha = 0.16f))
-                                .border(1.dp, badgeCol.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clickable(enabled = !isActive && switchingId == null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    switchingId = host.environmentId
+                                    scope.launch {
+                                        store.switchToHost(host)
+                                        Toast.makeText(context, "已切换至 ${hostDisplayName(host)}", Toast.LENGTH_SHORT).show()
+                                        switchingId = null
+                                        onDismiss()
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Rounded.Dns, contentDescription = null, tint = badgeCol, modifier = Modifier.size(17.dp))
-                        }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(badgeCol.copy(alpha = if (isOnline) 0.16f else 0.08f))
+                                    .border(1.dp, badgeCol.copy(alpha = if (isOnline) 0.55f else 0.25f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = badgeCol, modifier = Modifier.size(17.dp))
+                            }
 
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = hostDisplayName(host),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = "当前",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = badgeCol,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(badgeCol.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    if (ms != null) {
+                                        val (latText, latCol) = if (ms < 0) "离线" to palette.danger else "${ms}ms" to (if (ms < 120) palette.success else palette.warning)
+                                        Text(
+                                            text = latText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
+                                            color = latCol,
+                                        )
+                                    } else if (peerSnap?.connecting == true) {
+                                        Text(
+                                            text = "连接中",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.warning,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = hostDisplayName(host),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = palette.foreground,
+                                    text = host.baseUrl,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (isActive) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     Text(
-                                        text = "当前",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = badgeCol,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(badgeCol.copy(alpha = 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        text = "$hostProjectsCount 项目 · ${hostThreads.size} 会话",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondaryText,
                                     )
-                                }
-                                if (ms != null) {
-                                    val (latText, latCol) = if (ms < 0) "离线" to palette.danger else "${ms}ms" to (if (ms < 120) palette.success else palette.warning)
-                                    Text(
-                                        text = latText,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
-                                        color = latCol,
-                                    )
+                                    if (runningCount > 0) {
+                                        Text(
+                                            text = "$runningCount 运行中",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.accent,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(palette.accentSoft)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    if (attentionCount > 0) {
+                                        Text(
+                                            text = "$attentionCount 待处理",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.warning,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(palette.warning.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
                                 }
                             }
-                            Text(
-                                text = host.baseUrl,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
 
-                        if (busy) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { editingHost = host },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑主机备注与徽标色", tint = palette.secondaryText, modifier = Modifier.size(16.dp))
-                                }
-                                if (savedHosts.size > 1) {
+                            if (busy) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Box(
                                         modifier = Modifier
                                             .size(30.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .clickable { removingHost = host },
+                                            .clickable { editingHost = host },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "移除主机", tint = palette.danger.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Edit, contentDescription = "编辑主机备注与徽标色", tint = palette.secondaryText, modifier = Modifier.size(16.dp))
+                                    }
+                                    if (savedHosts.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { removingHost = host },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "移除主机", tint = palette.danger.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (topThreads.isNotEmpty() && (!isActive || runningCount > 0 || attentionCount > 0)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .height(0.6.dp)
+                                    .background(palette.hairline),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                topThreads.forEach { thread ->
+                                    val dotColor = when {
+                                        thread.pendingRequest != null -> palette.warning
+                                        thread.status == "running" -> palette.accent
+                                        thread.status == "error" -> palette.danger
+                                        else -> palette.mutedText.copy(alpha = 0.55f)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = switchingId == null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                switchingId = host.environmentId
+                                                scope.launch {
+                                                    store.openThreadOnHost(host, thread.id)
+                                                    switchingId = null
+                                                    onDismiss()
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                        )
+                                        Text(
+                                            text = thread.title.ifBlank { "未命名会话" },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (thread.pendingRequest != null) {
+                                            Text(
+                                                text = "审批",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = palette.warning,
+                                            )
+                                        } else if (thread.status == "running") {
+                                            Text(
+                                                text = "运行中",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = palette.accent,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = palette.mutedText.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(14.dp),
+                                        )
                                     }
                                 }
                             }
@@ -859,8 +1037,9 @@ fun HostFleetSheet(
         )
     }
 
-    // 快速配对新增宿主机（粘贴配对链接或手填地址+配对码）
+    // 快速配对新增宿主机（配对码 / 深链 或 免密审批入网）
     if (showAddHostDialog) {
+        var joinMode by remember { mutableStateOf(0) } // 0 = 配对码/深链, 1 = 免密审批入网
         var rawInput by remember { mutableStateOf("") }
         var manualUrl by remember { mutableStateOf("") }
         var manualCode by remember { mutableStateOf("") }
@@ -872,72 +1051,98 @@ fun HostFleetSheet(
             onDismissRequest = { if (!pairingBusy) showAddHostDialog = false },
             title = { Text("添加新宿主机") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = rawInput,
-                        onValueChange = { next ->
-                            rawInput = next
-                            store.parsePairingInput(next)?.let { (u, c) ->
-                                manualUrl = u
-                                manualCode = c
-                            }
-                        },
-                        label = { Text("粘贴配对链接（apsis://...，可选）") },
-                        singleLine = true,
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EditorialSegmentedControl(
+                        items = listOf("配对码 / 深链", "免密审批入网"),
+                        selectedIndex = joinMode,
+                        onSelect = { joinMode = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = manualUrl,
-                        onValueChange = { manualUrl = it },
-                        label = { Text("宿主机地址（如 http://100.x.x.x:3888）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = manualCode,
-                        onValueChange = { manualCode = it },
-                        label = { Text("配对码") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = customLabel,
-                        onValueChange = { customLabel = it },
-                        label = { Text("主机备注名（可选）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (!pairError.isNullOrBlank()) {
-                        Text(pairError!!, style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                    if (joinMode == 1) {
+                        PasswordlessJoinSection(
+                            store = store,
+                            initialUrl = manualUrl,
+                            showHostAliasField = true,
+                            onUrlChange = { manualUrl = it },
+                            onJoined = { creds ->
+                                showAddHostDialog = false
+                                Toast.makeText(
+                                    context,
+                                    "已通过审批接入 ${creds.label.ifBlank { creds.hostname }}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                onDismiss()
+                            },
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = rawInput,
+                            onValueChange = { next ->
+                                rawInput = next
+                                store.parsePairingInput(next)?.let { (u, c) ->
+                                    manualUrl = u
+                                    manualCode = c
+                                }
+                            },
+                            label = { Text("粘贴配对链接（apsis://...，可选）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = manualUrl,
+                            onValueChange = { manualUrl = it },
+                            label = { Text("宿主机地址（如 http://100.x.x.x:3888）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = manualCode,
+                            onValueChange = { manualCode = it },
+                            label = { Text("配对码") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = customLabel,
+                            onValueChange = { customLabel = it },
+                            label = { Text("主机备注名（可选）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (!pairError.isNullOrBlank()) {
+                            Text(pairError!!, style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = !pairingBusy && manualUrl.isNotBlank() && manualCode.isNotBlank(),
-                    onClick = {
-                        pairingBusy = true
-                        pairError = null
-                        scope.launch {
-                            store.pairWithHost(manualUrl.trim(), manualCode.trim())
-                                .onSuccess { creds ->
-                                    if (customLabel.isNotBlank()) {
-                                        store.prefs.updateHostProfile(creds.environmentId, customLabel.trim(), creds.badgeColorHex)
+                if (joinMode == 0) {
+                    TextButton(
+                        enabled = !pairingBusy && manualUrl.isNotBlank() && manualCode.isNotBlank(),
+                        onClick = {
+                            pairingBusy = true
+                            pairError = null
+                            scope.launch {
+                                store.pairWithHost(manualUrl.trim(), manualCode.trim())
+                                    .onSuccess { creds ->
+                                        if (customLabel.isNotBlank()) {
+                                            store.prefs.updateHostProfile(creds.environmentId, customLabel.trim(), creds.badgeColorHex)
+                                        }
+                                        showAddHostDialog = false
+                                        Toast.makeText(context, "已添加并切换至 ${customLabel.ifBlank { creds.hostname }}", Toast.LENGTH_SHORT).show()
+                                        onDismiss()
                                     }
-                                    showAddHostDialog = false
-                                    Toast.makeText(context, "已添加并切换至 ${customLabel.ifBlank { creds.hostname }}", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
-                                }
-                                .onFailure { err ->
-                                    pairError = err.message ?: "配对失败"
-                                }
-                            pairingBusy = false
-                        }
-                    },
-                ) { Text(if (pairingBusy) "配对中…" else "配对并切换") }
+                                    .onFailure { err ->
+                                        pairError = err.message ?: "配对失败"
+                                    }
+                                pairingBusy = false
+                            }
+                        },
+                    ) { Text(if (pairingBusy) "配对中…" else "配对并切换") }
+                }
             },
             dismissButton = {
-                TextButton(enabled = !pairingBusy, onClick = { showAddHostDialog = false }) { Text("取消") }
+                TextButton(enabled = !pairingBusy, onClick = { showAddHostDialog = false }) { Text("关闭") }
             },
         )
     }

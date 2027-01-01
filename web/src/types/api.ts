@@ -983,3 +983,163 @@ export interface ScheduledTaskRunRecord {
   finishedAt: string | null;
   durationMs: number | null;
 }
+
+// --- Milestone 2: Linked Environments Cross-Host Handoff ---
+
+export type HandoffWorkspaceMode = "new_worktree" | "root" | "context_only";
+
+export interface HandoffUntrackedFile {
+  path: string;
+  contentBase64: string;
+  mode: "100644" | "100755";
+}
+
+export interface HandoffGitPackage {
+  isRepo: boolean;
+  remoteOriginUrl: string | null;
+  repoFingerprint: string | null;
+  branch: string | null;
+  headSha: string | null;
+  upstreamRef: string | null;
+  baseSha: string | null;
+  aheadCommitsCount: number;
+  dirtyFilesCount: number;
+  untrackedFilesCount: number;
+  bundleBase64: string | null;
+  uncommittedPatch: string | null;
+  untrackedFiles: HandoffUntrackedFile[];
+  truncatedReasons: string[];
+}
+
+export interface HandoffMessageEntry {
+  role: "user" | "assistant" | "system";
+  text: string;
+  thinking: string | null;
+  toolCalls: ToolCallRecord[];
+  createdAt: string;
+}
+
+export interface ThreadHandoffBundle {
+  schemaVersion: "apsis.handoff.v1";
+  exportedAt: string;
+  source: {
+    environmentId: string;
+    hostname: string;
+    threadId: string;
+    projectId: string | null;
+    projectName: string | null;
+    cwd: string;
+    branch: string | null;
+    engine: ThreadEngine;
+    channelId: string | null;
+    provider: string | null;
+    modelId: string | null;
+    thinkingLevel: ThinkingLevel;
+  };
+  thread: {
+    title: string;
+    engine: ThreadEngine;
+    provider: string | null;
+    modelId: string | null;
+    thinkingLevel: ThinkingLevel;
+  };
+  messages: HandoffMessageEntry[];
+  todos: TodoItem[];
+  contextSeed: string | null;
+  git: HandoffGitPackage;
+}
+
+export interface HandoffProjectMatchCandidate {
+  projectId: string;
+  name: string;
+  rootPath: string;
+  isGitRepo: boolean;
+  remoteOriginUrl: string | null;
+  repoFingerprint: string | null;
+  currentBranch: string | null;
+  matchKind: "remote_exact" | "name_match" | "available";
+  recommended: boolean;
+}
+
+export interface HandoffGitApplyReport {
+  isRepo: boolean;
+  baseMatched: boolean;
+  commitsFetched: boolean;
+  appliedHeadSha: string | null;
+  patchApplied: boolean;
+  patchHasRejects: boolean;
+  restoredUntrackedCount: number;
+  warnings: string[];
+}
+
+export interface ThreadHandoffImportResult {
+  thread: ThreadSummary;
+  importedMessages: number;
+  importedTodos: number;
+  worktreeCreated: boolean;
+  gitReport: HandoffGitApplyReport;
+}
+
+// --- Milestone 3: Trusted Device Approval Join & Remote Localhost Preview ---
+
+export interface DeviceRecord {
+  id: string;
+  label: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export type DeviceJoinRequestStatus = "pending" | "approved" | "denied" | "expired";
+
+export interface DeviceJoinRequest {
+  id: string;
+  deviceLabel: string;
+  clientPlatform: string;
+  remoteIp: string;
+  verificationCode: string;
+  status: DeviceJoinRequestStatus;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  decidedByDeviceLabel: string | null;
+}
+
+export interface DeviceJoinCreateResponse {
+  request: DeviceJoinRequest;
+  pollSecret: string;
+  environmentId: string;
+  hostname: string;
+}
+
+export interface DeviceJoinPollResponse {
+  status: DeviceJoinRequestStatus;
+  expiresAt?: string;
+  environmentId?: string;
+  hostname?: string;
+  deviceId?: string;
+  label?: string;
+  accessToken?: string;
+}
+
+export interface DevicesListResponse {
+  currentDeviceId: string | null;
+  devices: DeviceRecord[];
+  pendingRequests: DeviceJoinRequest[];
+}
+
+export interface DiscoveredLocalServer {
+  port: number;
+  url: string;
+  processName: string;
+  pid: number | null;
+  cwd: string | null;
+  projectName: string | null;
+  title: string | null;
+  statusCode: number;
+  contentType: string | null;
+}
+
+export interface PreviewSessionResponse {
+  previewToken: string;
+  expiresAt: string;
+}

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
@@ -83,13 +84,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.AgentChannel
+import dev.keycode.app.data.ConnectionCredentials
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ProjectWorktreeOptionsResponse
+import dev.keycode.app.data.RemoteHostSnapshot
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.computeFleetTotals
 import dev.keycode.app.data.formatWorktreeBranchNamingLabel
 import dev.keycode.app.data.formatWorktreeFolderName
 import dev.keycode.app.data.formatWorktreeOriginPolicyLabel
+import dev.keycode.app.data.prioritizePeerThreads
+import dev.keycode.app.ui.components.resolveHostBadgeColor
 import dev.keycode.app.ui.components.BentoPortraitHeroCard
 import dev.keycode.app.ui.components.BentoQuickActionDock
 import dev.keycode.app.ui.components.BentoRecentThreadCard
@@ -305,6 +311,8 @@ internal fun WelcomeClassicScrollBody(
     unseenCompletedThreadIds: Set<String> = emptySet(),
     unsentDraftThreadIds: Set<String> = emptySet(),
     activeThemeLabel: String = "默认主题",
+    peerHostSnapshots: Map<String, RemoteHostSnapshot> = emptyMap(),
+    onOpenPeerThread: (ConnectionCredentials, String) -> Unit = { _, _ -> },
 ) {
     val palette = LocalKeyCodePalette.current
 
@@ -319,13 +327,17 @@ internal fun WelcomeClassicScrollBody(
             hostLabel = hostLabel,
             hostBadgeColor = hostBadgeColor,
             hostOnline = hostOnline,
+            savedHostsCount = savedHostsCount,
             latencyMs = latencyMs,
+            peerHostSnapshots = peerHostSnapshots,
             onOpenScheduledTasks = onOpenScheduledTasks,
             onOpenCapabilities = onOpenCapabilities,
             onOpenAppearance = onOpenAppearance,
             onOpenUsage = onOpenUsage,
             onOpenHost = onOpenHost,
+            onSwitchHost = onSwitchHost,
             onOpenExistingThread = onOpenExistingThread,
+            onOpenPeerThread = onOpenPeerThread,
             onLaunchPrompt = onLaunchPrompt,
             unseenCompletedThreadIds = unseenCompletedThreadIds,
             unsentDraftThreadIds = unsentDraftThreadIds,
@@ -449,6 +461,22 @@ internal fun WelcomeClassicScrollBody(
                 onSwitchHost = onSwitchHost,
             )
         }
+
+        if (peerHostSnapshots.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = effectiveHomeStartPad, end = effectiveHomeEndPad),
+            ) {
+                WelcomePeerHostsSection(
+                    peerHostSnapshots = peerHostSnapshots,
+                    cardShape = homeCardShape,
+                    cardAlpha = homeCardAlpha,
+                    onManageHosts = onSwitchHost,
+                    onOpenPeerThread = onOpenPeerThread,
+                )
+            }
+        }
     }
 }
 
@@ -463,13 +491,17 @@ private fun WelcomeOnyxMinimalScrollBody(
     hostLabel: String,
     hostBadgeColor: Color,
     hostOnline: Boolean,
+    savedHostsCount: Int,
     latencyMs: Long?,
+    peerHostSnapshots: Map<String, RemoteHostSnapshot>,
     onOpenScheduledTasks: () -> Unit,
     onOpenCapabilities: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenHost: () -> Unit,
+    onSwitchHost: () -> Unit,
     onOpenExistingThread: (String) -> Unit,
+    onOpenPeerThread: (ConnectionCredentials, String) -> Unit,
     onLaunchPrompt: (String) -> Unit,
     unseenCompletedThreadIds: Set<String> = emptySet(),
     unsentDraftThreadIds: Set<String> = emptySet(),
@@ -544,7 +576,13 @@ private fun WelcomeOnyxMinimalScrollBody(
             )
         }
 
-        // 轻量化单行主机状态与用量胶囊
+        // 轻量化单行主机状态与多机/用量胶囊
+        val fleetTotals = remember(savedHostsCount, hostOnline, peerHostSnapshots) {
+            computeFleetTotals(savedHostsCount, hostOnline, peerHostSnapshots)
+        }
+        val hasPeerActiveWork = remember(peerHostSnapshots) {
+            peerHostSnapshots.values.any { it.runningCount > 0 || it.attentionCount > 0 }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -558,7 +596,7 @@ private fun WelcomeOnyxMinimalScrollBody(
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenHost()
+                        if (savedHostsCount > 1) onSwitchHost() else onOpenHost()
                     }
                     .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -572,8 +610,14 @@ private fun WelcomeOnyxMinimalScrollBody(
                 )
                 val statusSummary = buildString {
                     append(hostLabel.ifBlank { "宿主机" })
+                    if (savedHostsCount > 1) {
+                        append(" · ${fleetTotals.onlineHosts}/${fleetTotals.totalHosts} 在线")
+                    }
                     latencyMs?.let { append(" · ${it}ms") }
                     append(" · $projectsCount 项目")
+                    if (fleetTotals.peerAttentionCount > 0) {
+                        append(" · ${fleetTotals.peerAttentionCount} 跨机待审批")
+                    }
                 }
                 Text(
                     text = statusSummary,
@@ -581,29 +625,69 @@ private fun WelcomeOnyxMinimalScrollBody(
                         fontFeatureSettings = "tnum",
                         fontSize = 11.5.sp,
                     ),
-                    color = palette.mutedText,
+                    color = if (fleetTotals.peerAttentionCount > 0) palette.warning else palette.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = usageHeadline.ifBlank { "用量" },
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFeatureSettings = "tnum",
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 11.5.sp,
-                ),
-                color = palette.secondaryText,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(palette.card)
-                    .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenUsage()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSwitchHost()
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = "多宿主机集群",
+                            tint = if (savedHostsCount > 1) palette.accent else palette.secondaryText,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        if (savedHostsCount > 1) {
+                            Text(
+                                text = "${fleetTotals.onlineHosts}/${fleetTotals.totalHosts}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp,
+                                ),
+                                color = palette.accent,
+                            )
+                        }
                     }
-                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
-            )
+                }
+                Text(
+                    text = usageHeadline.ifBlank { "用量" },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.5.sp,
+                    ),
+                    color = palette.secondaryText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenUsage()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                )
+            }
         }
 
         if (activeThreads.isNotEmpty()) {
@@ -652,6 +736,17 @@ private fun WelcomeOnyxMinimalScrollBody(
                     }
                 }
             }
+        }
+
+        if (peerHostSnapshots.isNotEmpty() && hasPeerActiveWork) {
+            Spacer(Modifier.height(10.dp))
+            WelcomePeerHostsSection(
+                peerHostSnapshots = peerHostSnapshots,
+                cardShape = groupedCardShape,
+                cardAlpha = 1f,
+                onManageHosts = onSwitchHost,
+                onOpenPeerThread = onOpenPeerThread,
+            )
         }
 
         if (quietRecent.isNotEmpty()) {
@@ -762,6 +857,181 @@ private fun WelcomeOnyxMinimalScrollBody(
                             modifier = Modifier.size(15.dp),
                         )
                     }
+                }
+            }
+        }
+
+        if (peerHostSnapshots.isNotEmpty() && !hasPeerActiveWork) {
+            Spacer(Modifier.height(12.dp))
+            WelcomePeerHostsSection(
+                peerHostSnapshots = peerHostSnapshots,
+                cardShape = groupedCardShape,
+                cardAlpha = 1f,
+                onManageHosts = onSwitchHost,
+                onOpenPeerThread = onOpenPeerThread,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WelcomePeerHostsSection(
+    peerHostSnapshots: Map<String, RemoteHostSnapshot>,
+    cardShape: RoundedCornerShape,
+    cardAlpha: Float,
+    onManageHosts: () -> Unit,
+    onOpenPeerThread: (ConnectionCredentials, String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val peers = remember(peerHostSnapshots) {
+        peerHostSnapshots.values.sortedWith(
+            compareByDescending<RemoteHostSnapshot> { it.attentionCount }
+                .thenByDescending { it.runningCount }
+                .thenByDescending { it.online }
+                .thenBy { it.displayName },
+        )
+    }
+    if (peers.isEmpty()) return
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "其他在线宿主机",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                ),
+                color = palette.secondaryText,
+            )
+            Text(
+                text = "管理全部",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                ),
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onManageHosts()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+
+        peers.forEach { snap ->
+            val badgeCol = resolveHostBadgeColor(snap.host.badgeColorHex, palette.accent)
+            val topThreads = remember(snap.threads) { prioritizePeerThreads(snap.threads, limit = 3) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(palette.card.copy(alpha = cardAlpha))
+                    .border(0.75.dp, palette.hairline, cardShape),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onManageHosts()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (snap.online) badgeCol else palette.mutedText.copy(alpha = 0.4f)),
+                    )
+                    Text(
+                        text = snap.displayName,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (snap.attentionCount > 0) {
+                        Text(
+                            text = "${snap.attentionCount} 审批",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                            ),
+                            color = palette.warning,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.warning.copy(alpha = 0.14f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (snap.runningCount > 0) {
+                        Text(
+                            text = "${snap.runningCount} 运行",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                            ),
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    Text(
+                        text = when {
+                            snap.online && snap.latencyMs != null -> "${snap.latencyMs}ms"
+                            snap.online -> "在线"
+                            snap.connecting -> "连接中"
+                            else -> "离线"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                            fontSize = 10.5.sp,
+                        ),
+                        color = if (snap.online) palette.success else palette.mutedText,
+                    )
+                }
+
+                if (topThreads.isNotEmpty()) {
+                    EditorialHairline(startIndent = 12.dp, endIndent = 12.dp)
+                    topThreads.forEachIndexed { idx, thread ->
+                        MinimalHomeThreadRow(
+                            thread = thread,
+                            highlightRecent = false,
+                            onClick = { onOpenPeerThread(snap.host, thread.id) },
+                        )
+                        if (idx < topThreads.lastIndex) {
+                            EditorialHairline(startIndent = 38.dp, endIndent = 12.dp)
+                        }
+                    }
+                } else {
+                    EditorialHairline(startIndent = 12.dp, endIndent = 12.dp)
+                    Text(
+                        text = if (snap.online) {
+                            "${snap.projects.size} 个工作区 · 暂无近期会话"
+                        } else {
+                            snap.lastError ?: "等待宿主机连通…"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
                 }
             }
         }

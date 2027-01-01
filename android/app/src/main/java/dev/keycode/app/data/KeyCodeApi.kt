@@ -4105,5 +4105,145 @@ class KeyCodeApi {
         )
     }
 
+    // --- Milestone 2: Linked Environments Cross-Host Handoff ---
+
+    suspend fun exportThreadHandoff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        includeGit: Boolean = true,
+        includeUncommitted: Boolean = true,
+    ): ThreadHandoffBundleDto {
+        val payload = buildJsonObject {
+            put("includeGit", JsonPrimitive(includeGit))
+            put("includeUncommitted", JsonPrimitive(includeUncommitted))
+        }
+        val resp: ThreadHandoffExportResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/handoff/export",
+            payload.toString(),
+            longOp = true,
+        )
+        return resp.bundle
+    }
+
+    suspend fun matchHandoffProjects(
+        creds: ConnectionCredentials,
+        remoteOriginUrl: String? = null,
+        repoFingerprint: String? = null,
+        projectName: String? = null,
+    ): List<HandoffProjectMatchCandidateDto> {
+        val payload = buildJsonObject {
+            if (!remoteOriginUrl.isNullOrBlank()) put("remoteOriginUrl", JsonPrimitive(remoteOriginUrl))
+            if (!repoFingerprint.isNullOrBlank()) put("repoFingerprint", JsonPrimitive(repoFingerprint))
+            if (!projectName.isNullOrBlank()) put("projectName", JsonPrimitive(projectName))
+        }
+        val resp: HandoffProjectMatchResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/handoff/match",
+            payload.toString(),
+        )
+        return resp.candidates
+    }
+
+    suspend fun importThreadHandoff(
+        creds: ConnectionCredentials,
+        bundle: ThreadHandoffBundleDto,
+        targetProjectId: String? = null,
+        workspaceMode: String = "new_worktree",
+        channelId: String? = null,
+        title: String? = null,
+        applyGitChanges: Boolean = true,
+    ): ThreadHandoffImportResultDto {
+        val bundleElem = KeyCodeJson.instance.encodeToJsonElement(ThreadHandoffBundleDto.serializer(), bundle)
+        val payload = buildJsonObject {
+            put("bundle", bundleElem)
+            if (!targetProjectId.isNullOrBlank()) put("targetProjectId", JsonPrimitive(targetProjectId))
+            put("workspaceMode", JsonPrimitive(workspaceMode))
+            if (!channelId.isNullOrBlank()) put("channelId", JsonPrimitive(channelId))
+            if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
+            put("applyGitChanges", JsonPrimitive(applyGitChanges))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/handoff/import",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    // --- Milestone 3: Trusted Device Approval Join & Device Management ---
+
+    suspend fun requestDeviceJoin(
+        baseUrl: String,
+        deviceLabel: String,
+        clientPlatform: String = "Android",
+    ): DeviceJoinCreateResponse {
+        val body = buildJsonObject {
+            put("deviceLabel", JsonPrimitive(deviceLabel.trim().ifBlank { "Android" }))
+            put("clientPlatform", JsonPrimitive(clientPlatform.trim().ifBlank { "Android" }))
+        }
+        return request(baseUrl, null, "POST", "/api/pair/request", body.toString())
+    }
+
+    suspend fun pollDeviceJoin(
+        baseUrl: String,
+        requestId: String,
+        pollSecret: String,
+    ): DeviceJoinPollResponse {
+        val body = buildJsonObject {
+            put("pollSecret", JsonPrimitive(pollSecret))
+        }
+        return request(baseUrl, null, "POST", "/api/pair/request/${enc(requestId)}/poll", body.toString(), fastRead = true)
+    }
+
+    suspend fun listDevices(creds: ConnectionCredentials): DevicesListResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/devices", fastRead = true)
+
+    suspend fun approveDeviceJoin(
+        creds: ConnectionCredentials,
+        requestId: String,
+        label: String? = null,
+    ): DeviceJoinApproveResponse {
+        val body = buildJsonObject {
+            if (!label.isNullOrBlank()) put("label", JsonPrimitive(label.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/devices/join-requests/${enc(requestId)}/approve",
+            body.toString(),
+        )
+    }
+
+    suspend fun denyDeviceJoin(
+        creds: ConnectionCredentials,
+        requestId: String,
+    ): DeviceJoinDenyResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/devices/join-requests/${enc(requestId)}/deny",
+            "{}",
+        )
+
+    suspend fun revokeDevice(
+        creds: ConnectionCredentials,
+        deviceId: String,
+    ): DeviceRevokeResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/devices/${enc(deviceId)}",
+        )
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

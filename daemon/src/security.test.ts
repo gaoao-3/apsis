@@ -150,7 +150,7 @@ test("PreviewTokenStore 与 proxyLoopbackRequest 强制拦截敏感端口且预�
     });
     assert.equal(privRes.status, 401);
 
-    // 4. GET /api/preview/proxy/:port?token=... 立刻 302 剥离 URL 里的 token 并下发 SameSite=Strict HttpOnly 受限 Cookie
+    // 4. GET /api/preview/proxy/:port?token=... 立刻 302 剥离 URL 里的主令牌并下发 SameSite=Lax HttpOnly 受限 Cookie
     const redirRes = await app.request(`/api/preview/proxy/3100/?token=${encodeURIComponent(deviceToken)}`);
     assert.equal(redirRes.status, 302);
     assert.equal(redirRes.headers.get("location"), "/api/preview/proxy/3100/");
@@ -158,7 +158,7 @@ test("PreviewTokenStore 与 proxyLoopbackRequest 强制拦截敏感端口且预�
     assert.ok(setCookie.includes("apsis_preview_token=pv_"));
     assert.ok(!setCookie.includes(deviceToken));
     assert.ok(setCookie.includes("HttpOnly"));
-    assert.ok(setCookie.includes("SameSite=Strict"));
+    assert.ok(setCookie.includes("SameSite=Lax"));
 
     // 5. 未鉴权 /health 不暴露 hostname 与内网/Tailscale urls
     const healthUnauth = await app.request("/health");

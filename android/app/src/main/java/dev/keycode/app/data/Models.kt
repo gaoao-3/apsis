@@ -2,6 +2,7 @@ package dev.keycode.app.data
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class HealthResponse(
@@ -3340,4 +3341,208 @@ data class HubAccountsStateResponse(
     val pendingLogin: HubPendingLoginDto? = null,
     val availableModels: List<String> = emptyList(),
     val account: HubAccountItemDto? = null,
+)
+
+// --- Milestone 2: Linked Environments Cross-Host Handoff ---
+
+@Immutable
+@Serializable
+data class HandoffUntrackedFileDto(
+    val path: String = "",
+    val contentBase64: String = "",
+    val mode: String = "100644",
+)
+
+@Immutable
+@Serializable
+data class HandoffGitPackageDto(
+    val isRepo: Boolean = false,
+    val remoteOriginUrl: String? = null,
+    val repoFingerprint: String? = null,
+    val branch: String? = null,
+    val headSha: String? = null,
+    val upstreamRef: String? = null,
+    val baseSha: String? = null,
+    val aheadCommitsCount: Int = 0,
+    val dirtyFilesCount: Int = 0,
+    val untrackedFilesCount: Int = 0,
+    val bundleBase64: String? = null,
+    val uncommittedPatch: String? = null,
+    val untrackedFiles: List<HandoffUntrackedFileDto> = emptyList(),
+    val truncatedReasons: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HandoffSourceInfoDto(
+    val environmentId: String = "",
+    val hostname: String = "",
+    val threadId: String = "",
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val cwd: String = "",
+    val branch: String? = null,
+    val engine: String = "pi",
+    val channelId: String? = null,
+    val provider: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String = "medium",
+)
+
+@Immutable
+@Serializable
+data class HandoffThreadMetaDto(
+    val title: String = "",
+    val engine: String = "pi",
+    val provider: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String = "medium",
+)
+
+@Immutable
+@Serializable
+data class HandoffMessageEntryDto(
+    val role: String = "user",
+    val text: String = "",
+    val thinking: String? = null,
+    val toolCalls: List<JsonElement> = emptyList(),
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ThreadHandoffBundleDto(
+    val schemaVersion: String = "apsis.handoff.v1",
+    val exportedAt: String = "",
+    val source: HandoffSourceInfoDto = HandoffSourceInfoDto(),
+    val thread: HandoffThreadMetaDto = HandoffThreadMetaDto(),
+    val messages: List<HandoffMessageEntryDto> = emptyList(),
+    val todos: List<TodoItem> = emptyList(),
+    val contextSeed: String? = null,
+    val git: HandoffGitPackageDto = HandoffGitPackageDto(),
+)
+
+@Serializable
+data class ThreadHandoffExportResponse(
+    val bundle: ThreadHandoffBundleDto,
+)
+
+@Immutable
+@Serializable
+data class HandoffProjectMatchCandidateDto(
+    val projectId: String = "",
+    val name: String = "",
+    val rootPath: String = "",
+    val isGitRepo: Boolean = false,
+    val remoteOriginUrl: String? = null,
+    val repoFingerprint: String? = null,
+    val currentBranch: String? = null,
+    val matchKind: String = "available",
+    val recommended: Boolean = false,
+)
+
+@Serializable
+data class HandoffProjectMatchResponse(
+    val candidates: List<HandoffProjectMatchCandidateDto> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class HandoffGitApplyReportDto(
+    val isRepo: Boolean = false,
+    val baseMatched: Boolean = false,
+    val commitsFetched: Boolean = false,
+    val appliedHeadSha: String? = null,
+    val patchApplied: Boolean = false,
+    val patchHasRejects: Boolean = false,
+    val restoredUntrackedCount: Int = 0,
+    val warnings: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ThreadHandoffImportResultDto(
+    val thread: ThreadSummary,
+    val importedMessages: Int = 0,
+    val importedTodos: Int = 0,
+    val worktreeCreated: Boolean = false,
+    val gitReport: HandoffGitApplyReportDto = HandoffGitApplyReportDto(),
+)
+
+// --- Milestone 3: Trusted Device Approval Join & Trusted Devices Management ---
+
+@Immutable
+@Serializable
+data class DeviceRecordDto(
+    val id: String = "",
+    val label: String = "",
+    val createdAt: String = "",
+    val lastSeenAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class DeviceJoinRequestDto(
+    val id: String = "",
+    val deviceLabel: String = "",
+    val clientPlatform: String = "",
+    val remoteIp: String = "",
+    val verificationCode: String = "",
+    val status: String = "pending",
+    val createdAt: String = "",
+    val expiresAt: String = "",
+    val decidedAt: String? = null,
+    val decidedByDeviceLabel: String? = null,
+)
+
+@Serializable
+data class DeviceJoinCreateResponse(
+    val request: DeviceJoinRequestDto,
+    val pollSecret: String = "",
+    val environmentId: String = "",
+    val hostname: String = "",
+)
+
+@Serializable
+data class DeviceJoinPollResponse(
+    val status: String = "pending",
+    val expiresAt: String? = null,
+    val environmentId: String? = null,
+    val hostname: String? = null,
+    val deviceId: String? = null,
+    val label: String? = null,
+    val accessToken: String? = null,
+)
+
+@Serializable
+data class DevicesListResponse(
+    val currentDeviceId: String? = null,
+    val devices: List<DeviceRecordDto> = emptyList(),
+    val pendingRequests: List<DeviceJoinRequestDto> = emptyList(),
+)
+
+@Serializable
+data class DeviceJoinApproveResponse(
+    val request: DeviceJoinRequestDto,
+    val devices: List<DeviceRecordDto> = emptyList(),
+    val pendingRequests: List<DeviceJoinRequestDto> = emptyList(),
+)
+
+@Serializable
+data class DeviceJoinDenyResponse(
+    val request: DeviceJoinRequestDto,
+    val pendingRequests: List<DeviceJoinRequestDto> = emptyList(),
+)
+
+@Serializable
+data class DeviceRevokeResponse(
+    val ok: Boolean = true,
+    val devices: List<DeviceRecordDto> = emptyList(),
+)
+
+@Immutable
+data class PendingHostJoinRequest(
+    val host: ConnectionCredentials,
+    val hostDisplayName: String,
+    val request: DeviceJoinRequestDto,
 )

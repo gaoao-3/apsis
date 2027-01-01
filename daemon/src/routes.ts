@@ -94,7 +94,15 @@ import type { PullRequestInboxService } from "./vcs/PullRequestInboxService.ts";
 import type { VcsAdapterRouter } from "./vcs/VcsAdapterRouter.ts";
 import { VcsProvidersService, isVcsProviderId } from "./vcs/VcsProvidersService.ts";
 import type { FcmPushService } from "./fcm.ts";
+import { DeviceJoinService } from "./devices/deviceJoinService.ts";
 import { forkThread } from "./fork/forkThread.ts";
+import {
+  exportThreadHandoffBundle,
+  importThreadHandoffBundle,
+  matchHandoffProjects,
+  type HandoffWorkspaceMode,
+  type ThreadHandoffBundle,
+} from "./handoff/linkedHandoff.ts";
 import type { CheckpointService } from "./git/CheckpointService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { PiPackagesError, PiPackagesService } from "./pi/PiPackagesService.ts";
@@ -171,6 +179,8 @@ export interface AppContext {
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
+  /** Milestone 3: 受信任设备审批入网服务；未注入时由路由层自建。 */
+  readonly deviceJoin?: DeviceJoinService;
 }
 
 function toAgyAccountJson(account: {
@@ -287,6 +297,36 @@ function resolveClientIp(c: {
 export function createApiRouter(ctx: AppContext): Hono {
   const app = new Hono();
   const previewTokens = new PreviewTokenStore();
+  const deviceJoin = ctx.deviceJoin ?? new DeviceJoinService();
+  const authedDevices = new WeakMap<Request, { readonly id: string; readonly label: string }>();
+  // Milestone 1 Multi-Host CORS: allow Apsis Web hosted on Host A to connect directly to
+  // Host B/C over LAN / Tailscale / HTTPS using Bearer tokens (plus Chrome Private Network Access).
+  app.use("*", async (c, next) => {
+    const reqOrigin = c.req.header("origin")?.trim();
+    const allowOrigin = reqOrigin || "*";
+    const applyCorsHeaders = () => {
+      c.header("Access-Control-Allow-Origin", allowOrigin);
+      c.header("Vary", "Origin");
+      c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      c.header(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, X-Requested-With, Last-Event-ID",
+      );
+      c.header("Access-Control-Max-Age", "86400");
+      if (c.req.header("access-control-request-private-network") === "true") {
+        c.header("Access-Control-Allow-Private-Network", "true");
+      }
+    };
+
+    if (c.req.method === "OPTIONS") {
+      applyCorsHeaders();
+      return c.body(null, 204);
+    }
+
+    await next();
+    applyCorsHeaders();
+  });
+
   // 大响应（会话历史单次可能几 MB）统一 gzip。SSE 路由带 Cache-Control: no-transform，
   // compress() 会自动跳过，不影响流式输出。
   app.use("*", compress());
@@ -372,6 +412,74 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  // Milestone 3: Passwordless Trusted-Device Join Request (unauthenticated, rate-limited)
+  const joinReqRateMap = new Map<string, { count: number; resetAt: number }>();
+  app.use("/api/pair/request", async (c, next) => {
+    const ip = resolveClientIp(c);
+    const now = Date.now();
+    const entry = joinReqRateMap.get(ip);
+    if (entry && now < entry.resetAt) {
+      if (entry.count >= 6) {
+        return c.json({ error: "入网请求过于频繁，请 5 分钟后再试" }, 429);
+      }
+      entry.count += 1;
+    } else {
+      joinReqRateMap.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+    }
+    await next();
+  });
+
+  app.post("/api/pair/request", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      deviceLabel?: string;
+      clientPlatform?: string;
+    };
+    try {
+      const created = deviceJoin.createRequest({
+        deviceLabel: body.deviceLabel,
+        clientPlatform: body.clientPlatform || c.req.header("user-agent")?.slice(0, 60) || "Apsis Client",
+        remoteIp: resolveClientIp(c),
+      });
+      ctx.wsHub.broadcastAll({
+        type: "device.join.updated",
+        payload: {
+          pendingRequests: deviceJoin.listPending(),
+        },
+      });
+      return c.json(
+        {
+          request: created.request,
+          pollSecret: created.pollSecret,
+          environmentId: ctx.environmentId,
+          hostname: os.hostname(),
+        },
+        201,
+      );
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "发起入网审批请求失败" }, 429);
+    }
+  });
+
+  app.post("/api/pair/request/:id/poll", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { pollSecret?: string };
+    const polled = deviceJoin.pollRequest(id, body.pollSecret?.trim() ?? "");
+    if (!polled) {
+      return c.json({ error: "入网请求不存在或凭据无效" }, 404);
+    }
+    if (polled.status === "approved") {
+      return c.json({
+        status: "approved",
+        environmentId: ctx.environmentId,
+        hostname: os.hostname(),
+        deviceId: polled.deviceId,
+        label: polled.label,
+        accessToken: polled.accessToken,
+      });
+    }
+    return c.json(polled);
+  });
+
   app.use("*", async (c, next) => {
     const p = c.req.path;
     if (p === "/health" || p === "/ws" || p.startsWith("/api/")) {
@@ -425,7 +533,74 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!device) {
       return c.json({ error: "认证令牌无效" }, 401);
     }
+    authedDevices.set(c.req.raw, { id: device.id, label: device.label });
     await next();
+  });
+
+  // Milestone 3: Trusted Device Management & Join Request Approval (authenticated)
+  app.get("/api/devices", (c) => {
+    const cur = authedDevices.get(c.req.raw);
+    return c.json({
+      currentDeviceId: cur?.id ?? null,
+      devices: ctx.db.listDevices(),
+      pendingRequests: deviceJoin.listPending(),
+    });
+  });
+
+  app.delete("/api/devices/:id", (c) => {
+    const targetId = c.req.param("id");
+    const cur = authedDevices.get(c.req.raw);
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    if (cur && cur.id === targetId && !force) {
+      return c.json({ error: "不能直接撤销当前正在使用的设备，请先在其他设备操作或改用退出连接" }, 400);
+    }
+    const deleted = ctx.db.deleteDevice(targetId);
+    if (!deleted) {
+      return c.json({ error: "设备不存在或已被撤销" }, 404);
+    }
+    return c.json({ ok: true, devices: ctx.db.listDevices() });
+  });
+
+  app.post("/api/devices/join-requests/:id/approve", async (c) => {
+    const reqId = c.req.param("id");
+    const cur = authedDevices.get(c.req.raw);
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string };
+    try {
+      const approved = deviceJoin.approveRequest(ctx.db, reqId, {
+        approverLabel: cur?.label ?? "受信任设备",
+        overrideLabel: body.label ?? null,
+      });
+      const pendingRequests = deviceJoin.listPending();
+      ctx.wsHub.broadcastAll({
+        type: "device.join.updated",
+        payload: { pendingRequests },
+      });
+      return c.json({
+        request: approved,
+        devices: ctx.db.listDevices(),
+        pendingRequests,
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "批准入网失败" }, 400);
+    }
+  });
+
+  app.post("/api/devices/join-requests/:id/deny", (c) => {
+    const reqId = c.req.param("id");
+    const cur = authedDevices.get(c.req.raw);
+    try {
+      const denied = deviceJoin.denyRequest(reqId, {
+        approverLabel: cur?.label ?? "受信任设备",
+      });
+      const pendingRequests = deviceJoin.listPending();
+      ctx.wsHub.broadcastAll({
+        type: "device.join.updated",
+        payload: { pendingRequests },
+      });
+      return c.json({ request: denied, pendingRequests });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "拒绝入网失败" }, 400);
+    }
   });
 
   // Create additional pairing link from an already authenticated client
@@ -2513,14 +2688,18 @@ export function createApiRouter(ctx: AppContext): Hono {
       ? incomingToken!
       : previewTokens.mint().token;
 
-    // GET 请求若 URL 含 ?token=，立刻 302 剥离查询串并写入 HttpOnly Cookie，防止页面 JS / 外链 Referer 窃取
-    if (hadQueryToken && c.req.method.toUpperCase() === "GET") {
+    // GET 请求若 URL 含 ?token=：
+    // - 若是主设备 kc_... 令牌或顶层导航，立刻 302 剥离查询串并写入 HttpOnly SameSite=Lax Cookie；
+    // - 若已是受限 pv_... 预览令牌且在 iframe 中加载（跨宿主机预览场景），直接响应并种 Cookie 避免三方 iframe 重定向丢 Cookie。
+    const queryTokenIsScopedPreview = previewTokens.verify(c.req.query("token")?.trim());
+    const isIframeLoad = (c.req.header("sec-fetch-dest") ?? "").toLowerCase() === "iframe";
+    if (hadQueryToken && c.req.method.toUpperCase() === "GET" && !(queryTokenIsScopedPreview && isIframeLoad)) {
       const cleanLocation = qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname;
       return new Response(null, {
         status: 302,
         headers: {
           location: cleanLocation,
-          "set-cookie": `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(scopedCookieToken)}; Path=/; HttpOnly; SameSite=Strict`,
+          "set-cookie": `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(scopedCookieToken)}; Path=/; HttpOnly; SameSite=Lax`,
           "cache-control": "no-store",
         },
       });
@@ -5230,6 +5409,88 @@ export function createApiRouter(ctx: AppContext): Hono {
     } catch (err) {
       const msg = err instanceof Error ? err.message : "导出会话失败";
       return c.json({ error: msg }, msg.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  // --- Milestone 2: Linked Environments Cross-Host Handoff ---
+
+  app.post("/api/threads/:id/handoff/export", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      includeGit?: boolean;
+      includeUncommitted?: boolean;
+      maxMessages?: number;
+    };
+    try {
+      const bundle = await exportThreadHandoffBundle(ctx.db, {
+        threadId: id,
+        environmentId: ctx.environmentId,
+        hostname: os.hostname(),
+        includeGit: body.includeGit !== false,
+        includeUncommitted: body.includeUncommitted !== false,
+        maxMessages: typeof body.maxMessages === "number" ? body.maxMessages : undefined,
+      });
+      return c.json({ bundle });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "打包跨机移交快照失败";
+      return c.json({ error: msg }, msg.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  app.post("/api/handoff/match", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      remoteOriginUrl?: string | null;
+      repoFingerprint?: string | null;
+      projectName?: string | null;
+    };
+    try {
+      const candidates = await matchHandoffProjects(ctx.db, {
+        remoteOriginUrl: body.remoteOriginUrl ?? null,
+        repoFingerprint: body.repoFingerprint ?? null,
+        projectName: body.projectName ?? null,
+      });
+      return c.json({ candidates });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "匹配目标工作区失败" }, 400);
+    }
+  });
+
+  app.post("/api/handoff/import", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      bundle?: ThreadHandoffBundle;
+      targetProjectId?: string | null;
+      workspaceMode?: string;
+      branchName?: string | null;
+      channelId?: string | null;
+      title?: string | null;
+      applyGitChanges?: boolean;
+    };
+    if (!body.bundle) {
+      return c.json({ error: "缺少跨机交接数据包 (bundle)" }, 400);
+    }
+    const modeRaw = body.workspaceMode?.trim();
+    const workspaceMode: HandoffWorkspaceMode =
+      modeRaw === "root" || modeRaw === "context_only" ? modeRaw : "new_worktree";
+    try {
+      const result = await importThreadHandoffBundle(ctx.db, {
+        bundle: body.bundle,
+        targetHostname: os.hostname(),
+        defaultCwd: os.homedir(),
+        worktreesBaseDir: ctx.config.worktreesDir,
+        targetProjectId: body.targetProjectId ?? null,
+        workspaceMode,
+        branchName: body.branchName ?? null,
+        channelId: body.channelId ?? null,
+        title: body.title ?? null,
+        applyGitChanges: body.applyGitChanges !== false,
+      });
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "导入跨机移交会话失败" }, 400);
     }
   });
 

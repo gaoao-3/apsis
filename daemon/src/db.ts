@@ -842,6 +842,11 @@ export class KeyCodeDatabase {
     }));
   }
 
+  deleteDevice(id: string): boolean {
+    const res = this.sqlite.prepare("DELETE FROM devices WHERE id = ?").run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   // --- Projects ---
 
   listProjects(): ProjectRecord[] {

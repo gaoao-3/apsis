@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -226,6 +227,7 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenBrowser: () -> Unit,
     onOpenCheckpoints: () -> Unit,
     onForkThread: () -> Unit,
+    onHandoffToHost: (() -> Unit)? = null,
     onOpenSearchInThread: (() -> Unit)? = null,
     bookmarkCount: Int = 0,
     onOpenBookmarks: (() -> Unit)? = null,
@@ -502,6 +504,15 @@ fun ChatWorkspaceExtensionOverlay(
                         onClick = { onDismiss(); onForkThread() },
                     ),
                 )
+                if (onHandoffToHost != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = "跨机移交",
+                            iconVector = Icons.Rounded.SwapHoriz,
+                            onClick = { onDismiss(); onHandoffToHost() },
+                        ),
+                    )
+                }
                 if (onWorktreeAction != null) {
                     add(
                         WorkspaceMenuTileSpec(

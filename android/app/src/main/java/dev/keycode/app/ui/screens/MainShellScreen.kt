@@ -303,6 +303,8 @@ private data class MainShellUiSlice(
     val threadRowShowElapsedTimer: Boolean = true,
     val activityAttentionCount: Int = 0,
     val offlineOutboxCount: Int = 0,
+    val peerAttentionCount: Int = 0,
+    val pendingJoinRequests: List<dev.keycode.app.data.PendingHostJoinRequest> = emptyList(),
 )
 
 internal fun computeActivityInboxBadgeCount(attentionCount: Int, offlineOutboxCount: Int): Int =
@@ -348,6 +350,8 @@ fun MainShellScreen(
                     threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
                     activityAttentionCount = s.activityFeed?.attentionCount ?: 0,
                     offlineOutboxCount = s.offlineOutbox.size,
+                    peerAttentionCount = s.peerHostSnapshots.values.sumOf { it.attentionCount },
+                    pendingJoinRequests = s.pendingJoinRequests,
                 )
             }
             .distinctUntilChanged()
@@ -374,6 +378,8 @@ fun MainShellScreen(
             threadRowShowElapsedTimer = s.preferences.threadRowShowElapsedTimer,
             activityAttentionCount = s.activityFeed?.attentionCount ?: 0,
             offlineOutboxCount = s.offlineOutbox.size,
+            peerAttentionCount = s.peerHostSnapshots.values.sumOf { it.attentionCount },
+            pendingJoinRequests = s.pendingJoinRequests,
         )
     }
     val state by shellSliceFlow.collectAsState(initial = initialShellSlice)
@@ -1352,6 +1358,18 @@ fun MainShellScreen(
                             )
                         }
                     }
+                }
+
+                // Milestone 3: 跨宿主机悬浮入网审批通知卡片（覆盖 Home 与 Chat 顶层，自动避让状态栏）
+                if (state.pendingJoinRequests.isNotEmpty()) {
+                    dev.keycode.app.ui.components.DeviceJoinApprovalOverlay(
+                        requests = state.pendingJoinRequests,
+                        store = store,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
             }
         }
@@ -4502,6 +4520,7 @@ private data class WelcomeCanvasUiSlice(
     val unseenCompletedThreadIds: Set<String>,
     val unsentDraftThreadIds: Set<String>,
     val preferences: dev.keycode.app.data.AppPreferences,
+    val peerHostSnapshots: Map<String, dev.keycode.app.data.RemoteHostSnapshot>,
 )
 
 private fun extractWelcomeCanvasSlice(s: dev.keycode.app.data.KeyCodeUiState): WelcomeCanvasUiSlice =
@@ -4515,6 +4534,7 @@ private fun extractWelcomeCanvasSlice(s: dev.keycode.app.data.KeyCodeUiState): W
         unseenCompletedThreadIds = s.unseenCompletedThreadIds,
         unsentDraftThreadIds = s.unsentDraftThreadIds,
         preferences = s.preferences,
+        peerHostSnapshots = s.peerHostSnapshots,
     )
 
 /**
@@ -4984,6 +5004,10 @@ private fun GeminiWelcomeCanvas(
                     onLaunchPrompt = { launchWithPrompt(it) },
                     unseenCompletedThreadIds = state.unseenCompletedThreadIds,
                     unsentDraftThreadIds = state.unsentDraftThreadIds,
+                    peerHostSnapshots = state.peerHostSnapshots,
+                    onOpenPeerThread = { host, tid ->
+                        scope.launch { store.openThreadOnHost(host, tid) }
+                    },
                     activeThemeLabel = remember(
                         dark,
                         state.preferences.darkThemePresetId,
@@ -5065,7 +5089,7 @@ private fun GeminiWelcomeCanvas(
                 connectionState = connectionState,
                 connectionError = connectionError,
                 latencyMs = latencyMs,
-                attentionCount = attentionCount,
+                attentionCount = attentionCount + state.peerHostSnapshots.values.sumOf { it.attentionCount },
                 onOpenDrawer = onOpenDrawer,
                 onOpenNewThreadSheet = onOpenNewThreadSheet,
                 onOpenHost = onOpenHost,

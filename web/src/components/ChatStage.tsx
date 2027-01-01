@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRightLeft,
   Bell,
   Bot,
   Brain,
@@ -22,7 +23,9 @@ import {
   PanelRight,
   Paperclip,
   PauseCircle,
+  Plus,
   Send,
+  Server,
   ShieldAlert,
   Square,
   Trash2,
@@ -30,6 +33,14 @@ import {
   X,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import {
+  aggregateThreadsAcrossEnvs,
+  computeFleetSummary,
+  displayHostName,
+  prioritizeRecentThreads,
+  type EnvironmentRuntimeState,
+  type SavedEnvironmentHost,
+} from "../lib/environments";
 import { formatBytes, formatTokens, formatUsd } from "../lib/format";
 import type {
   AttachmentRef,
@@ -54,6 +65,9 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 interface ChatStageProps {
   api: ApsisApiClient;
   hostname?: string;
+  activeHost?: SavedEnvironmentHost | null;
+  environments?: SavedEnvironmentHost[];
+  runtimeByEnv?: Record<string, EnvironmentRuntimeState>;
   detail: ThreadDetail | null;
   loading: boolean;
   projects: ProjectRecord[];
@@ -70,7 +84,13 @@ interface ChatStageProps {
   onOpenMobileMenu?: () => void;
   onToggleInspector: () => void;
   onOpenArtifact: (artifactId: string) => void;
+  onOpenRemotePreview?: (url: string) => void;
   onSelectThread: (threadId: string) => void;
+  onSelectEnvThread?: (envId: string, threadId: string) => void;
+  onChangeTargetEnv?: (envId: string) => void;
+  onOpenAddHost?: () => void;
+  onOpenManageHosts?: () => void;
+  onOpenHandoff?: (thread: ThreadSummary) => void;
   onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
   onReloadThread: () => Promise<void>;
   onLoadOlder: () => Promise<void>;
@@ -79,6 +99,9 @@ interface ChatStageProps {
 export function ChatStage({
   api,
   hostname,
+  activeHost,
+  environments,
+  runtimeByEnv,
   detail,
   loading,
   projects,
@@ -95,7 +118,13 @@ export function ChatStage({
   onOpenMobileMenu,
   onToggleInspector,
   onOpenArtifact,
+  onOpenRemotePreview,
   onSelectThread,
+  onSelectEnvThread,
+  onChangeTargetEnv,
+  onOpenAddHost,
+  onOpenManageHosts,
+  onOpenHandoff,
   onQuickCreateThread,
   onReloadThread,
   onLoadOlder,
@@ -173,7 +202,11 @@ export function ChatStage({
   }, [detail]);
 
   useEffect(() => {
-    if (!homeProjectId && projects.length > 0) {
+    if (projects.length === 0) {
+      if (homeProjectId) setHomeProjectId("");
+      return;
+    }
+    if (!homeProjectId || !projects.some((p) => p.id === homeProjectId)) {
       setHomeProjectId(projects[0].id);
     }
   }, [projects, homeProjectId]);
@@ -253,6 +286,19 @@ export function ChatStage({
     [detail?.messages],
   );
 
+  const fleetSummary = useMemo(() => {
+    if (!environments || !runtimeByEnv) return null;
+    return computeFleetSummary(environments, runtimeByEnv);
+  }, [environments, runtimeByEnv]);
+
+  const welcomeRecentItems = useMemo(() => {
+    if (environments && runtimeByEnv && environments.length > 0) {
+      const aggregated = aggregateThreadsAcrossEnvs(environments, runtimeByEnv, { scopeEnvId: "all" });
+      return prioritizeRecentThreads(aggregated, environments.length > 1 ? 8 : 6);
+    }
+    return [];
+  }, [environments, runtimeByEnv]);
+
   async function handleFilesUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
@@ -317,7 +363,9 @@ export function ChatStage({
 
   // --- Welcome Canvas when no thread selected ---
   if (!thread) {
-    const recent = [...threads]
+    const isMultiHost = (environments?.length ?? 0) > 1;
+    const totalThreadsCount = fleetSummary ? fleetSummary.totalThreads : threads.length;
+    const fallbackRecent = [...threads]
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       .slice(0, 6);
     return (
@@ -331,105 +379,251 @@ export function ChatStage({
             >
               <Menu className="h-4 w-4 text-[var(--accent)]" />
               <span>会话列表</span>
-              {threads.length > 0 && (
+              {totalThreadsCount > 0 && (
                 <span className="rounded-full bg-[var(--bg-card-alt)] px-1.5 py-px font-mono-tabular text-[10px] text-[var(--fg-muted)]">
-                  {threads.length}
+                  {totalThreadsCount}
                 </span>
               )}
             </button>
-            <div className="flex items-center gap-1.5 text-xs text-[var(--fg-muted)]">
-              <img src="/apsis-icon.svg" alt="Apsis" className="h-4 w-4" />
-              <span className="max-w-[140px] truncate font-mono-tabular">{hostname || "Apsis"}</span>
-            </div>
+            <button
+              type="button"
+              onClick={onOpenManageHosts}
+              className="flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs text-[var(--fg-muted)] transition hover:bg-[var(--bg-card-alt)]"
+            >
+              {activeHost && (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: activeHost.badgeColorHex }}
+                />
+              )}
+              <span className="max-w-[140px] truncate font-mono-tabular">
+                {isMultiHost && fleetSummary
+                  ? `${fleetSummary.onlineHosts}/${fleetSummary.totalHosts} 台在线`
+                  : hostname || "Apsis"}
+              </span>
+            </button>
           </header>
         )}
 
         <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-3.5 py-5 sm:justify-center sm:px-6 sm:py-10">
-        <div className="w-full max-w-2xl space-y-5 sm:space-y-6">
-          <div className="space-y-2 text-center">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-sm sm:h-12 sm:w-12">
-              <img src="/apsis-icon.svg" alt="Apsis" className="h-6 w-6 sm:h-7 sm:w-7" />
-            </div>
-            <h2 className="text-xl font-semibold tracking-tight text-[var(--fg-primary)] sm:text-2xl">
-              精工墨纸 · 智能体开发工作台
-            </h2>
-            <p className="text-xs text-[var(--fg-secondary)] sm:text-sm">
-              <span className="md:hidden">点击左上角选择会话，或直接在下方输入指令发起新任务</span>
-              <span className="hidden md:inline">选择左侧会话继续协作，或直接在下方输入指令发起新任务</span>
-            </p>
-          </div>
+          <div className="w-full max-w-2xl space-y-5 sm:space-y-6">
+            <div className="space-y-2 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-sm sm:h-12 sm:w-12">
+                <img src="/apsis-icon.svg" alt="Apsis" className="h-6 w-6 sm:h-7 sm:w-7" />
+              </div>
+              <h2 className="text-xl font-semibold tracking-tight text-[var(--fg-primary)] sm:text-2xl">
+                {isMultiHost ? "多宿主机聚合 · 智能体开发工作台" : "精工墨纸 · 智能体开发工作台"}
+              </h2>
+              <p className="text-xs text-[var(--fg-secondary)] sm:text-sm">
+                <span className="md:hidden">点击左上角选择会话，或直接在下方输入指令发起新任务</span>
+                <span className="hidden md:inline">
+                  {isMultiHost
+                    ? "所有宿主机保持实时在线，随时跨机切换对话或在指定主机发起新任务"
+                    : "选择左侧会话继续协作，或直接在下方输入指令发起新任务"}
+                </span>
+              </p>
 
-          <div className="luminous-composer focus-prism-bar rounded-2xl p-3">
-            <textarea
-              ref={textareaRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              rows={2}
-              placeholder="输入开发需求、问题排查或代码重构指令，Enter 立即开始…"
-              className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
-            />
-            <div className="mt-2 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2">
-              <select
-                value={homeProjectId}
-                onChange={(e) => setHomeProjectId(e.target.value)}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs text-[var(--fg-secondary)] outline-none"
-              >
-                {projects.length === 0 && <option value="">默认工作目录</option>}
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={sending || !input.trim()}
-                onClick={() => void handleSend()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45"
-              >
-                {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                发起会话
-              </button>
+              {isMultiHost && environments && runtimeByEnv && fleetSummary && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                  {environments.map((host) => {
+                    const m = fleetSummary.perHost[host.id];
+                    const selected = host.id === activeHost?.id;
+                    const name = displayHostName(host, runtimeByEnv[host.id]?.bootstrap?.hostname);
+                    return (
+                      <button
+                        key={host.id}
+                        type="button"
+                        onClick={() => onChangeTargetEnv?.(host.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          selected
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-card)]/85 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${m?.online ? "" : "opacity-35"}`}
+                          style={{ backgroundColor: host.badgeColorHex }}
+                        />
+                        <span className="max-w-[120px] truncate">{name}</span>
+                        <span className="font-mono-tabular text-[10px] opacity-75">
+                          {m?.online ? (m.latencyMs !== null ? `${m.latencyMs}ms` : "在线") : "离线"}
+                        </span>
+                        {(m?.running ?? 0) > 0 && (
+                          <span className="rounded bg-[var(--accent)]/15 px-1 font-mono-tabular text-[9.5px] text-[var(--accent)]">
+                            {m.running}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {onOpenAddHost && (
+                    <button
+                      type="button"
+                      onClick={onOpenAddHost}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-[11px] text-[var(--fg-muted)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      添加宿主机
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-          </div>
 
-          {recent.length > 0 && (
-            <div className="space-y-2">
-              <div className="px-1 text-xs font-medium text-[var(--fg-muted)]">继续最近会话</div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {recent.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => onSelectThread(t.id)}
-                    className="luminous-glass flex flex-col items-start gap-1 rounded-2xl p-3.5 text-left transition hover:border-[var(--accent-border)]"
+            <div className="luminous-composer focus-prism-bar rounded-2xl p-3">
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                rows={2}
+                placeholder="输入开发需求、问题排查或代码重构指令，Enter 立即开始…"
+                className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
+              />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {isMultiHost && environments && runtimeByEnv && activeHost && (
+                    <select
+                      aria-label="选择目标宿主机"
+                      value={activeHost.id}
+                      onChange={(e) => onChangeTargetEnv?.(e.target.value)}
+                      className="max-w-[140px] truncate rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-2 py-1 text-xs font-medium text-[var(--fg-primary)] outline-none sm:max-w-[170px]"
+                    >
+                      {environments.map((host) => (
+                        <option key={host.id} value={host.id}>
+                          {displayHostName(host, runtimeByEnv[host.id]?.bootstrap?.hostname)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    aria-label="选择项目工作区"
+                    value={homeProjectId}
+                    onChange={(e) => setHomeProjectId(e.target.value)}
+                    className="max-w-[155px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs text-[var(--fg-secondary)] outline-none sm:max-w-[200px]"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-[var(--fg-primary)]">
-                        {t.title || "未命名会话"}
-                      </span>
-                      {t.status === "running" && (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
-                      <span>{t.projectName || "默认目录"}</span>
-                      <span>·</span>
-                      <span className="uppercase">{t.engine}</span>
-                      {t.branch && (
-                        <>
-                          <span>·</span>
-                          <span className="truncate font-mono-tabular">{t.branch}</span>
-                        </>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                    {projects.length === 0 && <option value="">默认工作目录</option>}
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={sending || !input.trim()}
+                  onClick={() => void handleSend()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                >
+                  {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  发起会话
+                </button>
               </div>
             </div>
-          )}
-        </div>
+
+            {welcomeRecentItems.length > 0 ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-1 text-xs font-medium text-[var(--fg-muted)]">
+                  <span>{isMultiHost ? "跨宿主机最近与活跃会话" : "继续最近会话"}</span>
+                  {isMultiHost && fleetSummary && (
+                    <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
+                      <Server className="h-3 w-3" />
+                      {fleetSummary.onlineHosts}/{fleetSummary.totalHosts} 在线
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {welcomeRecentItems.map((item) => {
+                    const t = item.thread;
+                    const hostLabel = displayHostName(
+                      item.host,
+                      runtimeByEnv?.[item.envId]?.bootstrap?.hostname,
+                    );
+                    return (
+                      <button
+                        key={`${item.envId}:${t.id}`}
+                        type="button"
+                        onClick={() =>
+                          onSelectEnvThread ? onSelectEnvThread(item.envId, t.id) : onSelectThread(t.id)
+                        }
+                        className="luminous-glass flex flex-col items-start gap-1 rounded-2xl p-3.5 text-left transition hover:border-[var(--accent-border)]"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="truncate text-sm font-medium text-[var(--fg-primary)]">
+                            {t.title || "未命名会话"}
+                          </span>
+                          {t.pendingRequest ? (
+                            <span className="shrink-0 rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warning)]">
+                              待审批
+                            </span>
+                          ) : t.status === "running" ? (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
+                          ) : null}
+                        </div>
+                        <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                          {isMultiHost && (
+                            <span className="inline-flex max-w-[110px] items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-1.5 py-px text-[10px] font-medium text-[var(--fg-secondary)]">
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: item.host.badgeColorHex }}
+                              />
+                              <span className="truncate">{hostLabel}</span>
+                            </span>
+                          )}
+                          <span className="truncate">{t.projectName || "默认目录"}</span>
+                          <span>·</span>
+                          <span className="uppercase">{t.engine}</span>
+                          {t.branch && (
+                            <>
+                              <span>·</span>
+                              <span className="max-w-[100px] truncate font-mono-tabular">{t.branch}</span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              fallbackRecent.length > 0 && (
+                <div className="space-y-2">
+                  <div className="px-1 text-xs font-medium text-[var(--fg-muted)]">继续最近会话</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {fallbackRecent.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onSelectThread(t.id)}
+                        className="luminous-glass flex flex-col items-start gap-1 rounded-2xl p-3.5 text-left transition hover:border-[var(--accent-border)]"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="truncate text-sm font-medium text-[var(--fg-primary)]">
+                            {t.title || "未命名会话"}
+                          </span>
+                          {t.status === "running" && (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                          <span>{t.projectName || "默认目录"}</span>
+                          <span>·</span>
+                          <span className="uppercase">{t.engine}</span>
+                          {t.branch && (
+                            <>
+                              <span>·</span>
+                              <span className="truncate font-mono-tabular">{t.branch}</span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            )}
+          </div>
         </div>
       </div>
     );
@@ -479,7 +673,21 @@ export function ChatStage({
               )}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--fg-muted)] sm:gap-2">
-              {thread.projectName && <span className="truncate max-w-[110px] sm:max-w-none">{thread.projectName}</span>}
+              {activeHost && (environments?.length ?? 0) > 1 && (
+                <button
+                  type="button"
+                  onClick={onOpenManageHosts}
+                  title="查看多宿主机在线状态"
+                  className="inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-px text-[10px] font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)]"
+                >
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: activeHost.badgeColorHex }}
+                  />
+                  <span className="truncate">{displayHostName(activeHost, hostname)}</span>
+                </button>
+              )}
+              {thread.projectName && <span className="max-w-[110px] truncate sm:max-w-none">{thread.projectName}</span>}
               {thread.branch && (
                 <span className="hidden items-center gap-1 font-mono-tabular sm:inline-flex">
                   <GitBranch className="h-3 w-3" />
@@ -562,6 +770,18 @@ export function ChatStage({
             )}
           </div>
 
+          {onOpenHandoff && (
+            <button
+              type="button"
+              title="跨宿主机移交代码与会话（Linked Environments）"
+              onClick={() => onOpenHandoff(thread)}
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">移交</span>
+            </button>
+          )}
+
           <button
             type="button"
             title="压缩上下文"
@@ -634,6 +854,7 @@ export function ChatStage({
               liveSubagents={liveSubagents}
               isLast={idx === detail.messages.length - 1 && !detail.liveStream}
               onOpenArtifact={onOpenArtifact}
+              onOpenRemotePreview={onOpenRemotePreview}
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
               onSelectNextStep={(prompt) => void handleSend(prompt)}
             />
@@ -645,6 +866,7 @@ export function ChatStage({
               todos={todos}
               liveSubagents={liveSubagents}
               onOpenArtifact={onOpenArtifact}
+              onOpenRemotePreview={onOpenRemotePreview}
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
             />
           )}
@@ -931,6 +1153,7 @@ function MessageBubble({
   liveSubagents,
   isLast,
   onOpenArtifact,
+  onOpenRemotePreview,
   onOpenSubagent,
   onSelectNextStep,
 }: {
@@ -942,6 +1165,7 @@ function MessageBubble({
   liveSubagents: SubagentSummary[];
   isLast: boolean;
   onOpenArtifact: (id: string) => void;
+  onOpenRemotePreview?: (url: string) => void;
   onOpenSubagent: (childId: string) => void;
   onSelectNextStep: (prompt: string) => void;
 }) {
@@ -1036,6 +1260,7 @@ function MessageBubble({
         <MarkdownRenderer
           markdown={message.text}
           onOpenArtifact={onOpenArtifact}
+          onOpenRemotePreview={onOpenRemotePreview}
           onSelectNextStep={isLast ? onSelectNextStep : undefined}
         />
       )}
@@ -1061,12 +1286,14 @@ function LiveStreamCard({
   todos,
   liveSubagents,
   onOpenArtifact,
+  onOpenRemotePreview,
   onOpenSubagent,
 }: {
   live: LiveStreamState;
   todos: TodoItem[];
   liveSubagents: SubagentSummary[];
   onOpenArtifact: (id: string) => void;
+  onOpenRemotePreview?: (url: string) => void;
   onOpenSubagent: (childId: string) => void;
 }) {
   const subagentRefs = useMemo(
@@ -1106,7 +1333,13 @@ function LiveStreamCard({
         <WebAgentRepliesAndNotices replies={agentReplies} notices={systemNotices} />
       )}
       {hasTodos && <WebStepPlanCard todos={todos} isStreaming />}
-      {live.text && <MarkdownRenderer markdown={live.text} onOpenArtifact={onOpenArtifact} />}
+      {live.text && (
+        <MarkdownRenderer
+          markdown={live.text}
+          onOpenArtifact={onOpenArtifact}
+          onOpenRemotePreview={onOpenRemotePreview}
+        />
+      )}
     </div>
   );
 }

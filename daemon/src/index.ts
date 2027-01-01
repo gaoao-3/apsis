@@ -25,6 +25,7 @@ import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { ActivityService } from "./activity/ActivityService.ts";
+import { DeviceJoinService } from "./devices/deviceJoinService.ts";
 import { DoctorService } from "./doctor/DoctorService.ts";
 import { GitHubService } from "./github/GitHubService.ts";
 import { IssueInboxService } from "./vcs/IssueInboxService.ts";
@@ -263,6 +264,7 @@ function main(): void {
   });
 
   const app = new Hono();
+  const deviceJoin = new DeviceJoinService();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
 
   app.get(
@@ -288,6 +290,15 @@ function main(): void {
               payload: { threads: db.listThreadSummaries(false) },
             }),
           );
+          const pendingJoinRequests = deviceJoin.listPending();
+          if (pendingJoinRequests.length > 0) {
+            ws.send(
+              JSON.stringify({
+                type: "device.join.updated",
+                payload: { pendingRequests: pendingJoinRequests },
+              }),
+            );
+          }
         },
         onMessage(evt) {
           if (!registered) return;
@@ -469,6 +480,7 @@ function main(): void {
       titleService,
       environmentId,
       localArtifactToken,
+      deviceJoin,
     }),
   );
 

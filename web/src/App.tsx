@@ -8,17 +8,33 @@ import {
   LogOut,
   MessageSquareText,
   Moon,
+  Plus,
+  Server,
   Settings,
+  ShieldCheck,
   Sun,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
 import { ApiError, ApsisApiClient } from "./lib/api";
-import { ApsisWsClient, type DaemonWsEvent, type WsConnectionStatus } from "./lib/ws";
+import {
+  computeFleetSummary,
+  createEmptyRuntimeState,
+  displayHostName,
+  loadEnvironmentsState,
+  removeEnvironmentHost,
+  saveEnvironmentsState,
+  updateEnvironmentHostMeta,
+  upsertEnvironmentHost,
+  type EnvironmentRuntimeState,
+  type SavedEnvironmentHost,
+  type StoredEnvironmentsState,
+} from "./lib/environments";
+import { ApsisWsClient, type DaemonWsEvent } from "./lib/ws";
 import type {
-  BootstrapResponse,
   ContextStats,
+  DeviceJoinRequest,
   LiveStreamState,
   PendingUiRequest,
   QueuedMessageRecord,
@@ -30,30 +46,25 @@ import type {
 } from "./types/api";
 import { AutomationView, type AutomationTab } from "./components/AutomationView";
 import { ChatStage } from "./components/ChatStage";
+import { HostFleetModal } from "./components/HostFleetModal";
 import { IssuesView } from "./components/IssuesView";
 import { PairingGate } from "./components/PairingGate";
 import { PullRequestsView } from "./components/PullRequestsView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import type { TerminalChunkEvent, TerminalStateEvent } from "./components/TerminalPane";
+import { ThreadHandoffModal } from "./components/ThreadHandoffModal";
 import { UsageView } from "./components/UsageView";
 import { WorkspaceInspector, type InspectorTab } from "./components/WorkspaceInspector";
 
-const CREDS_STORAGE_KEY = "apsis.web.creds.v1";
 const THEME_STORAGE_KEY = "apsis.web.theme.v1";
 
 type MainView = "chat" | "pulls" | "issues" | "usage" | "automation" | "settings";
 
-function loadSavedCreds(): SavedSessionCreds | null {
-  try {
-    const raw = localStorage.getItem(CREDS_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SavedSessionCreds;
-    if (parsed?.token) return parsed;
-  } catch {
-    // ignore
-  }
-  return null;
+interface EnvPoolEntry {
+  sig: string;
+  api: ApsisApiClient;
+  ws: ApsisWsClient;
 }
 
 function loadTheme(): "dark" | "light" {
@@ -67,21 +78,50 @@ function loadTheme(): "dark" | "light" {
 }
 
 export function App() {
-  const [creds, setCreds] = useState<SavedSessionCreds | null>(() => loadSavedCreds());
+  const [envStore, setEnvStore] = useState<StoredEnvironmentsState>(() => loadEnvironmentsState());
+  const [runtimeByEnv, setRuntimeByEnv] = useState<Record<string, EnvironmentRuntimeState>>({});
+  const [poolVersion, setPoolVersion] = useState(0);
+
   const [theme, setTheme] = useState<"dark" | "light">(() => loadTheme());
   const [mainView, setMainView] = useState<MainView>("chat");
   const [automationTab, setAutomationTab] = useState<AutomationTab>("schedules");
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("disconnected");
-  const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
-  const [archivedThreads, setArchivedThreads] = useState<ThreadSummary[]>([]);
+
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [threadDetail, setThreadDetail] = useState<ThreadDetail | null>(null);
   const [loadingThread, setLoadingThread] = useState(false);
   const [queue, setQueue] = useState<QueuedMessageRecord[]>([]);
+
   const [inspectorOpen, setInspectorOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 1024,
   );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [previewTargetUrl, setPreviewTargetUrl] = useState<string | null>(null);
+  const [draftInsertText, setDraftInsertText] = useState<string | null>(null);
+  const [pendingJoinByEnv, setPendingJoinByEnv] = useState<Record<string, DeviceJoinRequest[]>>({});
+  const [joinDecisionBusyId, setJoinDecisionBusyId] = useState<string | null>(null);
+  const [pairDialog, setPairDialog] = useState<{
+    hostName: string;
+    code: string;
+    pairLink: string;
+    expiresAt: string;
+  } | null>(null);
+  const [showAddHostModal, setShowAddHostModal] = useState(false);
+  const [showHostFleetModal, setShowHostFleetModal] = useState(false);
+  const [handoffTarget, setHandoffTarget] = useState<{ envId: string; thread: ThreadSummary } | null>(null);
+  const [handoffBanner, setHandoffBanner] = useState<string | null>(null);
+
+  const poolRef = useRef<Map<string, EnvPoolEntry>>(new Map());
+  const activeEnvIdRef = useRef<string | null>(envStore.activeEnvId);
+  activeEnvIdRef.current = envStore.activeEnvId;
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+  const detailReqSeqRef = useRef(0);
+
+  const termOutputListeners = useRef(new Set<(ev: TerminalChunkEvent) => void>());
+  const termStateListeners = useRef(new Set<(ev: TerminalStateEvent) => void>());
+
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(min-width: 1024px)");
@@ -91,17 +131,21 @@ export function App() {
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
-  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
-  const [draftInsertText, setDraftInsertText] = useState<string | null>(null);
-  const [pairDialog, setPairDialog] = useState<{ code: string; pairLink: string; expiresAt: string } | null>(null);
 
-  const wsRef = useRef<ApsisWsClient | null>(null);
-  const activeThreadIdRef = useRef<string | null>(null);
-  activeThreadIdRef.current = activeThreadId;
+  useEffect(() => {
+    saveEnvironmentsState(envStore);
+  }, [envStore]);
 
-  const termOutputListeners = useRef(new Set<(ev: TerminalChunkEvent) => void>());
-  const termStateListeners = useRef(new Set<(ev: TerminalStateEvent) => void>());
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove("dark", "light");
+    root.classList.add(theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   const subscribeTerminalOutput = useCallback((cb: (ev: TerminalChunkEvent) => void) => {
     termOutputListeners.current.add(cb);
@@ -117,122 +161,203 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove("dark", "light");
-    root.classList.add(theme);
+  const fetchBootstrapForEnv = useCallback(async (envId: string, includeArchived = false) => {
+    const entry = poolRef.current.get(envId);
+    if (!entry) return;
+    const startedAt = performance.now();
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore
+      const res = await entry.api.bootstrap(includeArchived);
+      const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+      setRuntimeByEnv((prev) => {
+        const cur = prev[envId] ?? createEmptyRuntimeState(envId);
+        if (includeArchived) {
+          return {
+            ...prev,
+            [envId]: {
+              ...cur,
+              latencyMs,
+              lastError: null,
+              authFailed: false,
+              archivedThreads: res.threads.filter((t) => Boolean(t.archivedAt)),
+              bootstrap: {
+                ...res,
+                threads: res.threads.filter((t) => !t.archivedAt),
+              },
+            },
+          };
+        }
+        return {
+          ...prev,
+          [envId]: {
+            ...cur,
+            latencyMs,
+            lastError: null,
+            authFailed: false,
+            bootstrap: res,
+          },
+        };
+      });
+      if (res.hostname) {
+        setEnvStore((prev) => {
+          const matched = prev.hosts.find((h) => h.id === envId);
+          if (!matched || matched.hostname === res.hostname) return prev;
+          return { ...prev, hosts: updateEnvironmentHostMeta(prev.hosts, envId, { hostname: res.hostname }) };
+        });
+      }
+      // Best-effort hydrate pending trusted-device join requests (ignored on older Daemons)
+      void entry.api
+        .listDevices()
+        .then((devRes) => {
+          setPendingJoinByEnv((prev) => ({
+            ...prev,
+            [envId]: Array.isArray(devRes.pendingRequests) ? devRes.pendingRequests : [],
+          }));
+        })
+        .catch(() => {
+          // ignore on older daemon versions
+        });
+    } catch (err) {
+      const isAuthErr = err instanceof ApiError && err.status === 401;
+      setRuntimeByEnv((prev) => {
+        const cur = prev[envId] ?? createEmptyRuntimeState(envId);
+        return {
+          ...prev,
+          [envId]: {
+            ...cur,
+            lastError: err instanceof Error ? err.message : "宿主机连接异常",
+            authFailed: isAuthErr,
+          },
+        };
+      });
+      if (isAuthErr) {
+        setEnvStore((prev) => {
+          if (prev.hosts.length <= 1) {
+            return removeEnvironmentHost(prev, envId);
+          }
+          return prev;
+        });
+      }
     }
-  }, [theme]);
-
-  const api = useMemo(() => (creds ? new ApsisApiClient(creds) : null), [creds]);
-
-  const handleDisconnect = useCallback(() => {
-    wsRef.current?.close();
-    wsRef.current = null;
-    try {
-      localStorage.removeItem(CREDS_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-    setCreds(null);
-    setBootstrap(null);
-    setActiveThreadId(null);
-    setThreadDetail(null);
   }, []);
 
-  const fetchBootstrap = useCallback(
-    async (includeArchived = false) => {
-      if (!api) return;
-      try {
-        const res = await api.bootstrap(includeArchived);
-        if (includeArchived) {
-          setArchivedThreads(res.threads.filter((t) => Boolean(t.archivedAt)));
-          setBootstrap((prev) => ({
-            ...res,
-            threads: res.threads.filter((t) => !t.archivedAt),
-            ...(prev ? {} : {}),
-          }));
-        } else {
-          setBootstrap(res);
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          handleDisconnect();
-        }
+  const loadThreadDetail = useCallback(async (envId: string, tid: string) => {
+    const entry = poolRef.current.get(envId);
+    if (!entry) return;
+    const reqId = ++detailReqSeqRef.current;
+    setLoadingThread(true);
+    try {
+      const [detail, q] = await Promise.all([
+        entry.api.getThread(tid, 80),
+        entry.api.getQueue(tid).catch(() => ({ items: [] })),
+      ]);
+      if (
+        detailReqSeqRef.current === reqId &&
+        activeEnvIdRef.current === envId &&
+        activeThreadIdRef.current === tid
+      ) {
+        setThreadDetail(detail);
+        setQueue(q.items);
       }
-    },
-    [api, handleDisconnect],
-  );
-
-  const loadThreadDetail = useCallback(
-    async (tid: string) => {
-      if (!api) return;
-      setLoadingThread(true);
-      try {
-        const [detail, q] = await Promise.all([
-          api.getThread(tid, 80),
-          api.getQueue(tid).catch(() => ({ items: [] })),
-        ]);
-        if (activeThreadIdRef.current === tid) {
-          setThreadDetail(detail);
-          setQueue(q.items);
-        }
-      } finally {
+    } finally {
+      if (detailReqSeqRef.current === reqId) {
         setLoadingThread(false);
       }
-    },
-    [api],
-  );
+    }
+  }, []);
 
-  // Initial bootstrap + WebSocket setup
-  useEffect(() => {
-    if (!creds || !api) return;
-    void fetchBootstrap(false);
-
-    const handleWsEvent = (ev: DaemonWsEvent) => {
+  const handleWsEventForEnv = useCallback(
+    (envId: string, ev: DaemonWsEvent) => {
       const p = (ev.payload ?? {}) as Record<string, unknown>;
+      const isActiveEnv = activeEnvIdRef.current === envId;
+      const curTid = activeThreadIdRef.current;
+
       switch (ev.type) {
         case "shell.snapshot": {
           const threads = Array.isArray(p.threads) ? (p.threads as ThreadSummary[]) : null;
           if (threads) {
-            setBootstrap((prev) => (prev ? { ...prev, threads } : prev));
-            const curId = activeThreadIdRef.current;
-            if (curId) {
-              const matched = threads.find((t) => t.id === curId);
+            setRuntimeByEnv((prev) => {
+              const cur = prev[envId] ?? createEmptyRuntimeState(envId);
+              if (!cur.bootstrap) return prev;
+              return {
+                ...prev,
+                [envId]: {
+                  ...cur,
+                  bootstrap: { ...cur.bootstrap, threads },
+                },
+              };
+            });
+            if (isActiveEnv && curTid) {
+              const matched = threads.find((t) => t.id === curTid);
               if (matched) {
-                setThreadDetail((prev) => (prev && prev.thread.id === curId ? { ...prev, thread: matched } : prev));
+                setThreadDetail((prev) => (prev && prev.thread.id === curTid ? { ...prev, thread: matched } : prev));
               }
             }
           }
           break;
         }
         case "projects.updated": {
-          void fetchBootstrap(false);
+          void fetchBootstrapForEnv(envId, false);
           break;
         }
         case "thread.updated": {
           const updated = (p.thread ?? p) as ThreadSummary;
           if (!updated?.id) break;
-          setBootstrap((prev) => {
-            if (!prev) return prev;
-            const exists = prev.threads.some((t) => t.id === updated.id);
+          setRuntimeByEnv((prev) => {
+            const cur = prev[envId] ?? createEmptyRuntimeState(envId);
+            if (!cur.bootstrap) return prev;
+            const exists = cur.bootstrap.threads.some((t) => t.id === updated.id);
             const nextThreads = exists
-              ? prev.threads.map((t) => (t.id === updated.id ? updated : t))
-              : [updated, ...prev.threads];
-            return { ...prev, threads: nextThreads.filter((t) => !t.archivedAt) };
+              ? cur.bootstrap.threads.map((t) => (t.id === updated.id ? updated : t))
+              : [updated, ...cur.bootstrap.threads];
+            return {
+              ...prev,
+              [envId]: {
+                ...cur,
+                bootstrap: {
+                  ...cur.bootstrap,
+                  threads: nextThreads.filter((t) => !t.archivedAt),
+                },
+              },
+            };
           });
-          if (activeThreadIdRef.current === updated.id) {
+          if (isActiveEnv && curTid === updated.id) {
             setThreadDetail((prev) => (prev ? { ...prev, thread: updated } : prev));
+          }
+          break;
+        }
+        case "ui.request": {
+          const tid = typeof p.threadId === "string" ? p.threadId : null;
+          const req = (p.request ?? null) as PendingUiRequest | null;
+          if (!tid) break;
+          // Always reflect pending approval badges across every connected host!
+          setRuntimeByEnv((prev) => {
+            const cur = prev[envId];
+            if (!cur?.bootstrap) return prev;
+            return {
+              ...prev,
+              [envId]: {
+                ...cur,
+                bootstrap: {
+                  ...cur.bootstrap,
+                  threads: cur.bootstrap.threads.map((t) =>
+                    t.id === tid ? { ...t, pendingRequest: req } : t,
+                  ),
+                },
+              },
+            };
+          });
+          if (isActiveEnv && tid === curTid) {
+            setThreadDetail((prev) =>
+              prev && prev.thread.id === tid
+                ? { ...prev, thread: { ...prev.thread, pendingRequest: req } }
+                : prev,
+            );
           }
           break;
         }
         case "stream.delta": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
-          if (!tid || tid !== activeThreadIdRef.current) break;
+          if (!isActiveEnv || !tid || tid !== curTid) break;
           const live = (p.liveStream ?? null) as LiveStreamState | null;
           setThreadDetail((prev) => (prev && prev.thread.id === tid ? { ...prev, liveStream: live } : prev));
           break;
@@ -240,7 +365,7 @@ export function App() {
         case "message.committed": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
           const msg = p.message as ThreadMessage | undefined;
-          if (!tid || !msg || tid !== activeThreadIdRef.current) break;
+          if (!isActiveEnv || !tid || !msg || tid !== curTid) break;
           setThreadDetail((prev) => {
             if (!prev || prev.thread.id !== tid) return prev;
             const exists = prev.messages.some((m) => m.id === msg.id);
@@ -254,44 +379,34 @@ export function App() {
         case "todos.updated": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
           const todos = Array.isArray(p.todos) ? (p.todos as TodoItem[]) : null;
-          if (!tid || !todos || tid !== activeThreadIdRef.current) break;
+          if (!isActiveEnv || !tid || !todos || tid !== curTid) break;
           setThreadDetail((prev) => (prev && prev.thread.id === tid ? { ...prev, todos } : prev));
           break;
         }
         case "context.updated": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
           const stats = p.contextStats as ContextStats | undefined;
-          if (!tid || !stats || tid !== activeThreadIdRef.current) break;
+          if (!isActiveEnv || !tid || !stats || tid !== curTid) break;
           setThreadDetail((prev) => (prev && prev.thread.id === tid ? { ...prev, contextStats: stats } : prev));
-          break;
-        }
-        case "ui.request": {
-          const tid = typeof p.threadId === "string" ? p.threadId : null;
-          const req = (p.request ?? null) as PendingUiRequest | null;
-          if (!tid || tid !== activeThreadIdRef.current) break;
-          setThreadDetail((prev) =>
-            prev && prev.thread.id === tid
-              ? { ...prev, thread: { ...prev.thread, pendingRequest: req } }
-              : prev,
-          );
           break;
         }
         case "thread.queue.updated": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
           const items = Array.isArray(p.items) ? (p.items as QueuedMessageRecord[]) : null;
-          if (tid && items && tid === activeThreadIdRef.current) {
+          if (isActiveEnv && tid && items && tid === curTid) {
             setQueue(items);
           }
           break;
         }
         case "thread.reset": {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
-          if (tid && tid === activeThreadIdRef.current) {
-            void loadThreadDetail(tid);
+          if (isActiveEnv && tid && tid === curTid) {
+            void loadThreadDetail(envId, tid);
           }
           break;
         }
         case "terminal.output": {
+          if (!isActiveEnv) break;
           const evOut: TerminalChunkEvent = {
             threadId: String(p.threadId ?? ""),
             chunk: String(p.chunk ?? ""),
@@ -301,6 +416,7 @@ export function App() {
           break;
         }
         case "terminal.state": {
+          if (!isActiveEnv) break;
           const evSt: TerminalStateEvent = {
             threadId: String(p.threadId ?? ""),
             running: Boolean(p.running),
@@ -309,42 +425,191 @@ export function App() {
           for (const cb of termStateListeners.current) cb(evSt);
           break;
         }
+        case "device.join.updated": {
+          const pending = Array.isArray(p.pendingRequests)
+            ? (p.pendingRequests as DeviceJoinRequest[])
+            : [];
+          setPendingJoinByEnv((prev) => ({
+            ...prev,
+            [envId]: pending,
+          }));
+          break;
+        }
       }
-    };
+    },
+    [fetchBootstrapForEnv, loadThreadDetail],
+  );
 
-    const ws = new ApsisWsClient({
-      baseUrl: creds.baseUrl,
-      token: creds.token,
-      onEvent: handleWsEvent,
-      onStatus: setWsStatus,
-    });
-    wsRef.current = ws;
-    ws.connect();
-
-    return () => {
-      ws.close();
-      wsRef.current = null;
-    };
-  }, [creds, api, fetchBootstrap, loadThreadDetail]);
-
-  // Subscribe WS & fetch detail when activeThreadId changes
+  // Sync live WebSocket + API client pool for EVERY saved host simultaneously
   useEffect(() => {
-    wsRef.current?.setSubscribedThread(activeThreadId);
-    if (!activeThreadId) {
+    const pool = poolRef.current;
+    const desiredIds = new Set(envStore.hosts.map((h) => h.id));
+    let changed = false;
+
+    for (const [envId, entry] of pool.entries()) {
+      if (!desiredIds.has(envId)) {
+        entry.ws.close();
+        pool.delete(envId);
+        changed = true;
+      }
+    }
+
+    for (const host of envStore.hosts) {
+      const sig = `${host.baseUrl}|${host.token}`;
+      const existing = pool.get(host.id);
+      if (existing && existing.sig === sig) continue;
+
+      existing?.ws.close();
+      const api = new ApsisApiClient(host);
+      const ws = new ApsisWsClient({
+        baseUrl: host.baseUrl,
+        token: host.token,
+        onEvent: (ev) => handleWsEventForEnv(host.id, ev),
+        onStatus: (status) => {
+          setRuntimeByEnv((prev) => {
+            const cur = prev[host.id] ?? createEmptyRuntimeState(host.id);
+            return { ...prev, [host.id]: { ...cur, wsStatus: status } };
+          });
+          if (status === "connected") {
+            void fetchBootstrapForEnv(host.id, false);
+          }
+        },
+      });
+      pool.set(host.id, { sig, api, ws });
+      setRuntimeByEnv((prev) =>
+        prev[host.id] ? prev : { ...prev, [host.id]: createEmptyRuntimeState(host.id) },
+      );
+      ws.connect();
+      void fetchBootstrapForEnv(host.id, false);
+      changed = true;
+    }
+
+    if (changed) {
+      setRuntimeByEnv((prev) => {
+        const next: Record<string, EnvironmentRuntimeState> = {};
+        for (const h of envStore.hosts) {
+          next[h.id] = prev[h.id] ?? createEmptyRuntimeState(h.id);
+        }
+        return next;
+      });
+      setPoolVersion((v) => v + 1);
+    }
+  }, [envStore.hosts, fetchBootstrapForEnv, handleWsEventForEnv]);
+
+  // Clean up entire pool on App unmount
+  useEffect(() => {
+    const pool = poolRef.current;
+    return () => {
+      for (const entry of pool.values()) {
+        entry.ws.close();
+      }
+      pool.clear();
+    };
+  }, []);
+
+  // Subscribe active thread ONLY on activeEnvId; keep all other hosts subscribed to shell events only
+  useEffect(() => {
+    const activeEnvId = envStore.activeEnvId;
+    for (const [envId, entry] of poolRef.current.entries()) {
+      entry.ws.setSubscribedThread(envId === activeEnvId ? activeThreadId : null);
+    }
+    if (!activeEnvId || !activeThreadId) {
       setThreadDetail(null);
       setQueue([]);
       return;
     }
-    void loadThreadDetail(activeThreadId);
-  }, [activeThreadId, loadThreadDetail]);
+    void loadThreadDetail(activeEnvId, activeThreadId);
+  }, [envStore.activeEnvId, activeThreadId, poolVersion, loadThreadDetail]);
 
-  async function handleQuickCreateAndSend(prompt: string, projectId?: string | null, createWorktree = false, title?: string) {
-    if (!api) return;
+  const apiByEnv = useMemo(() => {
+    const map: Record<string, ApsisApiClient> = {};
+    for (const host of envStore.hosts) {
+      const entry = poolRef.current.get(host.id);
+      map[host.id] = entry ? entry.api : new ApsisApiClient(host);
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [envStore.hosts, poolVersion]);
+
+  const fleet = useMemo(() => computeFleetSummary(envStore.hosts, runtimeByEnv), [envStore.hosts, runtimeByEnv]);
+
+  const activeHost: SavedEnvironmentHost | null = useMemo(() => {
+    if (envStore.hosts.length === 0) return null;
+    return envStore.hosts.find((h) => h.id === envStore.activeEnvId) ?? envStore.hosts[0];
+  }, [envStore.hosts, envStore.activeEnvId]);
+
+  const activeEnvId = activeHost?.id ?? null;
+  const activeApi = activeEnvId ? apiByEnv[activeEnvId] ?? null : null;
+  const activeRuntime = activeEnvId ? runtimeByEnv[activeEnvId] : undefined;
+  const activeBootstrap = activeRuntime?.bootstrap ?? null;
+  const activeWsStatus = activeRuntime?.wsStatus ?? "disconnected";
+
+  const handleSelectEnvThread = useCallback((envId: string, threadId: string) => {
+    setMainView("chat");
+    setEnvStore((prev) => (prev.activeEnvId === envId ? prev : { ...prev, activeEnvId: envId }));
+    setActiveThreadId(threadId);
+  }, []);
+
+  const handleActivateHost = useCallback((envId: string) => {
+    setEnvStore((prev) => (prev.activeEnvId === envId ? prev : { ...prev, activeEnvId: envId }));
+    setActiveThreadId(null);
+    setThreadDetail(null);
+  }, []);
+
+  const handleRemoveHost = useCallback((envId: string) => {
+    const removingActive = activeEnvIdRef.current === envId;
+    setEnvStore((prev) => removeEnvironmentHost(prev, envId));
+    setPendingJoinByEnv((prev) => {
+      if (!(envId in prev)) return prev;
+      const next = { ...prev };
+      delete next[envId];
+      return next;
+    });
+    if (removingActive) {
+      setActiveThreadId(null);
+      setThreadDetail(null);
+    }
+  }, []);
+
+  const handleConnectedHost = useCallback((incoming: SavedSessionCreds, isAddingMore: boolean) => {
+    setEnvStore((prev) => {
+      const { hosts, host } = upsertEnvironmentHost(prev.hosts, incoming);
+      return {
+        hosts,
+        activeEnvId: host.id,
+        scopeEnvId: isAddingMore ? "all" : prev.scopeEnvId,
+      };
+    });
+    if (isAddingMore) {
+      setShowAddHostModal(false);
+    }
+  }, []);
+
+  const handleRefreshBootstrap = useCallback(
+    (envId?: string, includeArchived = false) => {
+      if (envId) {
+        void fetchBootstrapForEnv(envId, includeArchived);
+        return;
+      }
+      for (const host of envStore.hosts) {
+        void fetchBootstrapForEnv(host.id, includeArchived);
+      }
+    },
+    [envStore.hosts, fetchBootstrapForEnv],
+  );
+
+  async function handleQuickCreateAndSend(
+    prompt: string,
+    projectId?: string | null,
+    createWorktree = false,
+    title?: string,
+  ) {
+    if (!activeApi || !activeEnvId) return;
     const defaultCh =
-      bootstrap?.channels.find((c) => c.enabled && c.isDefault) ||
-      bootstrap?.channels.find((c) => c.enabled) ||
-      bootstrap?.channels[0];
-    const created = await api.createThread({
+      activeBootstrap?.channels.find((c) => c.enabled && c.isDefault) ||
+      activeBootstrap?.channels.find((c) => c.enabled) ||
+      activeBootstrap?.channels[0];
+    const created = await activeApi.createThread({
       projectId: projectId ?? null,
       title: title || prompt.slice(0, 36),
       engine: defaultCh?.driver || "pi",
@@ -355,26 +620,35 @@ export function App() {
     });
     setMainView("chat");
     setActiveThreadId(created.thread.id);
-    await fetchBootstrap(false);
-    await api.sendMessage(created.thread.id, { text: prompt, mode: "auto" });
+    await fetchBootstrapForEnv(activeEnvId, false);
+    await activeApi.sendMessage(created.thread.id, { text: prompt, mode: "auto" });
   }
 
-  if (!creds || !api) {
-    return (
-      <PairingGate
-        onConnected={(next) => {
-          try {
-            localStorage.setItem(CREDS_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // ignore
-          }
-          setCreds(next);
-        }}
-      />
-    );
+  const allPendingJoins = useMemo(() => {
+    const items: Array<{ envId: string; host: SavedEnvironmentHost; hostName: string; request: DeviceJoinRequest }> = [];
+    for (const host of envStore.hosts) {
+      const list = pendingJoinByEnv[host.id];
+      if (!list || list.length === 0) continue;
+      const hostName = displayHostName(host, runtimeByEnv[host.id]?.bootstrap?.hostname);
+      for (const req of list) {
+        if (req.status === "pending") {
+          items.push({ envId: host.id, host, hostName, request: req });
+        }
+      }
+    }
+    return items;
+  }, [envStore.hosts, pendingJoinByEnv, runtimeByEnv]);
+
+  if (!activeHost || !activeApi || !activeEnvId) {
+    return <PairingGate onConnected={(next) => handleConnectedHost(next, false)} />;
   }
 
-  const activeThread = threadDetail?.thread ?? bootstrap?.threads.find((t) => t.id === activeThreadId) ?? null;
+  const isMultiHost = envStore.hosts.length > 1;
+  const activeHostLabel = displayHostName(activeHost, activeBootstrap?.hostname);
+  const activeThread =
+    (threadDetail && activeThreadId === threadDetail.thread.id ? threadDetail.thread : null) ??
+    activeBootstrap?.threads.find((t) => t.id === activeThreadId) ??
+    null;
   const showMobileBottomBar = !(mainView === "chat" && activeThreadId !== null);
 
   return (
@@ -409,41 +683,62 @@ export function App() {
               type="button"
               title={label}
               onClick={() => setMainView(id)}
-              className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+              className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition ${
                 mainView === id
                   ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
                   : "text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
               }`}
             >
               <Icon className="h-4 w-4" />
+              {id === "chat" && fleet.attentionCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--warning)] ring-2 ring-[var(--bg-shell)]" />
+              )}
+              {id === "settings" && allPendingJoins.length > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-shell)]" />
+              )}
             </button>
           ))}
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          <div
+          <button
+            type="button"
+            onClick={() => setShowHostFleetModal(true)}
             title={
-              wsStatus === "connected"
-                ? "WebSocket 实时连接正常"
-                : wsStatus === "connecting"
-                  ? "正在重连…"
-                  : "连接已断开"
+              isMultiHost
+                ? `多宿主机舰队：${fleet.onlineHosts}/${fleet.totalHosts} 台在线（点击管理）`
+                : activeWsStatus === "connected"
+                  ? `${activeHostLabel} · 实时连接正常（点击管理或添加宿主机）`
+                  : `${activeHostLabel} · 正在重连…`
             }
-            className="flex h-8 w-8 items-center justify-center rounded-xl"
+            className="relative flex h-9 w-9 flex-col items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] transition hover:border-[var(--accent-border)]"
           >
-            {wsStatus === "connected" ? (
-              <Wifi className="h-4 w-4 text-[var(--success)]" />
+            {fleet.onlineHosts > 0 ? (
+              <Wifi className="h-3.5 w-3.5 text-[var(--success)]" />
             ) : (
-              <WifiOff className="h-4 w-4 text-[var(--warning)]" />
+              <WifiOff className="h-3.5 w-3.5 text-[var(--warning)]" />
             )}
-          </div>
+            {isMultiHost && (
+              <span className="font-mono-tabular text-[9px] leading-none font-semibold text-[var(--fg-secondary)]">
+                {fleet.onlineHosts}/{fleet.totalHosts}
+              </span>
+            )}
+            {fleet.attentionCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--warning)]" />
+            )}
+          </button>
 
           <button
             type="button"
-            title="生成新设备配对码"
+            title={`为 ${activeHostLabel} 生成新设备配对码`}
             onClick={() => {
-              void api.createPairingCode("Apsis Web / 移动设备").then((res) => {
-                setPairDialog({ code: res.code, pairLink: res.pairLink, expiresAt: res.expiresAt });
+              void activeApi.createPairingCode("Apsis Web / 移动设备").then((res) => {
+                setPairDialog({
+                  hostName: activeHostLabel,
+                  code: res.code,
+                  pairLink: res.pairLink,
+                  expiresAt: res.expiresAt,
+                });
               });
             }}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--fg-muted)] transition hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
@@ -462,9 +757,17 @@ export function App() {
 
           <button
             type="button"
-            title="退出当前宿主机连接"
+            title={isMultiHost ? `移除当前宿主机（${activeHostLabel}）` : "退出当前宿主机连接"}
             onClick={() => {
-              if (window.confirm("确认退出当前宿主机连接？")) handleDisconnect();
+              if (
+                window.confirm(
+                  isMultiHost
+                    ? `确认移除当前宿主机「${activeHostLabel}」？（其余宿主机仍保持在线）`
+                    : `确认退出宿主机「${activeHostLabel}」连接？`,
+                )
+              ) {
+                handleRemoveHost(activeEnvId);
+              }
             }}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--fg-muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
           >
@@ -474,231 +777,354 @@ export function App() {
       </nav>
 
       {/* Main Content Area */}
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      {mainView === "chat" && (
-        <>
-          <Sidebar
-            api={api}
-            hostname={bootstrap?.hostname || creds.hostname || ""}
-            projects={bootstrap?.projects ?? []}
-            threads={bootstrap?.threads ?? []}
-            archivedThreads={archivedThreads}
-            channels={bootstrap?.channels ?? []}
-            models={bootstrap?.models ?? []}
-            activeThreadId={activeThreadId}
-            mobileOpen={mobileSidebarOpen}
-            onCloseMobile={() => setMobileSidebarOpen(false)}
-            mobileFooter={
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      ["chat", "对话", MessageSquareText],
-                      ["pulls", "PR", GitPullRequest],
-                      ["issues", "Issues", CircleDot],
-                      ["usage", "用量", BarChart3],
-                      ["automation", "定时/接力", CalendarClock],
-                      ["settings", "设置", Settings],
-                    ] as const
-                  ).map(([id, label, Icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setMainView(id);
-                        setMobileSidebarOpen(false);
-                      }}
-                      className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] font-medium ${
-                        mainView === id
-                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "text-[var(--fg-muted)]"
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--fg-muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    {wsStatus === "connected" ? (
-                      <Wifi className="h-3.5 w-3.5 text-[var(--success)]" />
-                    ) : (
-                      <WifiOff className="h-3.5 w-3.5 text-[var(--warning)]" />
-                    )}
-                    {wsStatus === "connected" ? "实时在线" : "重连中"}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      title="生成配对码"
-                      onClick={() => {
-                        setMobileSidebarOpen(false);
-                        void api.createPairingCode("Apsis Web / 移动设备").then((res) => {
-                          setPairDialog({ code: res.code, pairLink: res.pairLink, expiresAt: res.expiresAt });
-                        });
-                      }}
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)]"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="切换深浅色"
-                      onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)]"
-                    >
-                      {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      title="断开连接"
-                      onClick={() => {
-                        if (window.confirm("确认退出当前宿主机连接？")) handleDisconnect();
-                      }}
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--danger)]"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                    </button>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Compact Host Switcher Strip for Secondary Views when >= 2 hosts */}
+        {mainView !== "chat" && isMultiHost && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-shell)] px-3 py-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+              <span className="shrink-0 text-[11px] font-medium text-[var(--fg-muted)]">目标宿主机：</span>
+              {envStore.hosts.map((host) => {
+                const m = fleet.perHost[host.id];
+                const selected = host.id === activeEnvId;
+                const name = displayHostName(host, runtimeByEnv[host.id]?.bootstrap?.hostname);
+                return (
+                  <button
+                    key={host.id}
+                    type="button"
+                    onClick={() => handleActivateHost(host.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
+                        : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${m?.online ? "" : "opacity-35"}`}
+                      style={{ backgroundColor: host.badgeColorHex }}
+                    />
+                    <span>{name}</span>
+                    <span className="font-mono-tabular text-[10px] opacity-75">
+                      {m?.online ? (m.latencyMs !== null ? `${m.latencyMs}ms` : "在线") : "离线"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddHostModal(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[11px] font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+            >
+              <Plus className="h-3 w-3" />
+              添加
+            </button>
+          </div>
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {mainView === "chat" && (
+            <>
+              <Sidebar
+                environments={envStore.hosts}
+                runtimeByEnv={runtimeByEnv}
+                apiByEnv={apiByEnv}
+                activeEnvId={activeEnvId}
+                scopeEnvId={envStore.scopeEnvId}
+                activeThreadEnvId={activeEnvId}
+                activeThreadId={activeThreadId}
+                mobileOpen={mobileSidebarOpen}
+                onCloseMobile={() => setMobileSidebarOpen(false)}
+                onChangeScopeEnv={(scope) => setEnvStore((prev) => ({ ...prev, scopeEnvId: scope }))}
+                onOpenAddHost={() => {
+                  setMobileSidebarOpen(false);
+                  setShowAddHostModal(true);
+                }}
+                onOpenManageHosts={() => {
+                  setMobileSidebarOpen(false);
+                  setShowHostFleetModal(true);
+                }}
+                mobileFooter={
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ["chat", "对话", MessageSquareText],
+                          ["pulls", "PR", GitPullRequest],
+                          ["issues", "Issues", CircleDot],
+                          ["usage", "用量", BarChart3],
+                          ["automation", "定时/接力", CalendarClock],
+                          ["settings", "设置", Settings],
+                        ] as const
+                      ).map(([id, label, Icon]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setMainView(id);
+                            setMobileSidebarOpen(false);
+                          }}
+                          className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] font-medium ${
+                            mainView === id
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "text-[var(--fg-muted)]"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--fg-muted)]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileSidebarOpen(false);
+                          setShowHostFleetModal(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-card-alt)]"
+                      >
+                        {fleet.onlineHosts > 0 ? (
+                          <Wifi className="h-3.5 w-3.5 text-[var(--success)]" />
+                        ) : (
+                          <WifiOff className="h-3.5 w-3.5 text-[var(--warning)]" />
+                        )}
+                        <span>
+                          {isMultiHost
+                            ? `${fleet.onlineHosts}/${fleet.totalHosts} 台在线`
+                            : activeWsStatus === "connected"
+                              ? "实时在线"
+                              : "重连中"}
+                        </span>
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="多宿主机管理"
+                          onClick={() => {
+                            setMobileSidebarOpen(false);
+                            setShowHostFleetModal(true);
+                          }}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)]"
+                        >
+                          <Server className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="生成配对码"
+                          onClick={() => {
+                            setMobileSidebarOpen(false);
+                            void activeApi.createPairingCode("Apsis Web / 移动设备").then((res) => {
+                              setPairDialog({
+                                hostName: activeHostLabel,
+                                code: res.code,
+                                pairLink: res.pairLink,
+                                expiresAt: res.expiresAt,
+                              });
+                            });
+                          }}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)]"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="切换深浅色"
+                          onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)]"
+                        >
+                          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          title="移除当前宿主机"
+                          onClick={() => {
+                            if (window.confirm(`确认退出宿主机「${activeHostLabel}」连接？`)) {
+                              handleRemoveHost(activeEnvId);
+                            }
+                          }}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--danger)]"
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            }
-            onSelectThread={(tid) => setActiveThreadId(tid)}
-            onGoHome={() => setActiveThreadId(null)}
-            onOpenImport={() => {
-              setAutomationTab("import");
-              setMainView("automation");
-              setMobileSidebarOpen(false);
-            }}
-            onThreadCreated={(t) => {
-              setActiveThreadId(t.id);
-              void fetchBootstrap(false);
-            }}
-            onRefreshBootstrap={(inc) => void fetchBootstrap(inc)}
-            onPatchThread={async (tid, patch) => {
-              await api.patchThread(tid, patch);
-              await fetchBootstrap(Boolean(patch.archived === false));
-            }}
-            onDeleteThread={async (tid) => {
-              await api.deleteThread(tid);
-              if (activeThreadId === tid) setActiveThreadId(null);
-              await fetchBootstrap(false);
-            }}
-          />
+                }
+                onSelectThread={handleSelectEnvThread}
+                onGoHome={() => setActiveThreadId(null)}
+                onOpenImport={() => {
+                  setAutomationTab("import");
+                  setMainView("automation");
+                  setMobileSidebarOpen(false);
+                }}
+                onThreadCreated={(envId, t) => {
+                  handleSelectEnvThread(envId, t.id);
+                  void fetchBootstrapForEnv(envId, false);
+                }}
+                onRefreshBootstrap={handleRefreshBootstrap}
+                onPatchThread={async (envId, tid, patch) => {
+                  const targetApi = apiByEnv[envId];
+                  if (!targetApi) return;
+                  await targetApi.patchThread(tid, patch);
+                  await fetchBootstrapForEnv(envId, Boolean(patch.archived === false));
+                }}
+                onDeleteThread={async (envId, tid) => {
+                  const targetApi = apiByEnv[envId];
+                  if (!targetApi) return;
+                  await targetApi.deleteThread(tid);
+                  if (activeEnvId === envId && activeThreadId === tid) setActiveThreadId(null);
+                  await fetchBootstrapForEnv(envId, false);
+                }}
+                onOpenHandoff={(envId, t) => {
+                  setMobileSidebarOpen(false);
+                  setHandoffTarget({ envId, thread: t });
+                }}
+              />
 
-          <ChatStage
-            api={api}
-            hostname={bootstrap?.hostname || creds.hostname || ""}
-            detail={threadDetail}
-            loading={loadingThread}
-            projects={bootstrap?.projects ?? []}
-            threads={bootstrap?.threads ?? []}
-            channels={bootstrap?.channels ?? []}
-            models={bootstrap?.models ?? []}
-            harnessModels={bootstrap?.harnessModels}
-            commands={bootstrap?.commands ?? []}
-            agyCommands={bootstrap?.agyCommands ?? []}
-            queue={queue}
-            inspectorOpen={inspectorOpen}
-            draftInsertText={draftInsertText}
-            onDraftInsertConsumed={() => setDraftInsertText(null)}
-            onOpenMobileMenu={() => setMobileSidebarOpen(true)}
-            onToggleInspector={() => setInspectorOpen((v) => !v)}
-            onOpenArtifact={(artId) => {
-              setInspectorOpen(true);
-              setInspectorTab("artifacts");
-              setSelectedArtifactId(artId);
-            }}
-            onSelectThread={(tid) => setActiveThreadId(tid)}
-            onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
-            onReloadThread={async () => {
-              if (activeThreadId) await loadThreadDetail(activeThreadId);
-            }}
-            onLoadOlder={async () => {
-              if (!activeThreadId || !threadDetail || threadDetail.messages.length === 0) return;
-              const oldest = threadDetail.messages[0];
-              const older = await api.getOlderMessages(activeThreadId, oldest.createdAt, oldest.id, 60);
-              setThreadDetail((prev) =>
-                prev && prev.thread.id === activeThreadId
-                  ? {
-                      ...prev,
-                      messages: [...older.messages, ...prev.messages],
-                      hasMoreHistory: older.hasMoreHistory,
-                    }
-                  : prev,
-              );
-            }}
-          />
+              <ChatStage
+                api={activeApi}
+                hostname={activeBootstrap?.hostname || activeHost.hostname || ""}
+                activeHost={activeHost}
+                environments={envStore.hosts}
+                runtimeByEnv={runtimeByEnv}
+                detail={threadDetail}
+                loading={loadingThread}
+                projects={activeBootstrap?.projects ?? []}
+                threads={activeBootstrap?.threads ?? []}
+                channels={activeBootstrap?.channels ?? []}
+                models={activeBootstrap?.models ?? []}
+                harnessModels={activeBootstrap?.harnessModels}
+                commands={activeBootstrap?.commands ?? []}
+                agyCommands={activeBootstrap?.agyCommands ?? []}
+                queue={queue}
+                inspectorOpen={inspectorOpen}
+                draftInsertText={draftInsertText}
+                onDraftInsertConsumed={() => setDraftInsertText(null)}
+                onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+                onToggleInspector={() => setInspectorOpen((v) => !v)}
+                onOpenArtifact={(artId) => {
+                  setInspectorOpen(true);
+                  setInspectorTab("artifacts");
+                  setSelectedArtifactId(artId);
+                }}
+                onOpenRemotePreview={(url) => {
+                  setInspectorOpen(true);
+                  setInspectorTab("preview");
+                  setPreviewTargetUrl(url);
+                }}
+                onSelectThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
+                onSelectEnvThread={handleSelectEnvThread}
+                onChangeTargetEnv={handleActivateHost}
+                onOpenAddHost={() => setShowAddHostModal(true)}
+                onOpenManageHosts={() => setShowHostFleetModal(true)}
+                onOpenHandoff={(t) => setHandoffTarget({ envId: activeEnvId, thread: t })}
+                onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
+                onReloadThread={async () => {
+                  if (activeEnvId && activeThreadId) await loadThreadDetail(activeEnvId, activeThreadId);
+                }}
+                onLoadOlder={async () => {
+                  if (!activeThreadId || !threadDetail || threadDetail.messages.length === 0) return;
+                  const oldest = threadDetail.messages[0];
+                  const older = await activeApi.getOlderMessages(
+                    activeThreadId,
+                    oldest.createdAt,
+                    oldest.id,
+                    60,
+                  );
+                  setThreadDetail((prev) =>
+                    prev && prev.thread.id === activeThreadId
+                      ? {
+                          ...prev,
+                          messages: [...older.messages, ...prev.messages],
+                          hasMoreHistory: older.hasMoreHistory,
+                        }
+                      : prev,
+                  );
+                }}
+              />
 
-          {inspectorOpen && activeThread && (
-            <WorkspaceInspector
-              api={api}
-              threadId={activeThread.id}
-              workspaceCwd={activeThread.worktreePath || activeThread.cwd}
-              theme={theme}
-              activeTab={inspectorTab}
-              selectedArtifactId={selectedArtifactId}
-              onChangeTab={setInspectorTab}
-              onSelectArtifact={setSelectedArtifactId}
-              onInsertReference={(txt) => setDraftInsertText(txt)}
-              onClose={() => setInspectorOpen(false)}
-              subscribeTerminalOutput={subscribeTerminalOutput}
-              subscribeTerminalState={subscribeTerminalState}
+              {inspectorOpen && activeThread && (
+                <WorkspaceInspector
+                  key={`${activeEnvId}:${activeThread.id}`}
+                  api={activeApi}
+                  hostLabel={activeHostLabel}
+                  threadId={activeThread.id}
+                  workspaceCwd={activeThread.worktreePath || activeThread.cwd}
+                  theme={theme}
+                  activeTab={inspectorTab}
+                  selectedArtifactId={selectedArtifactId}
+                  previewTargetUrl={previewTargetUrl}
+                  onChangeTab={setInspectorTab}
+                  onSelectArtifact={setSelectedArtifactId}
+                  onChangePreviewUrl={setPreviewTargetUrl}
+                  onInsertReference={(txt) => setDraftInsertText(txt)}
+                  onClose={() => setInspectorOpen(false)}
+                  subscribeTerminalOutput={subscribeTerminalOutput}
+                  subscribeTerminalState={subscribeTerminalState}
+                />
+              )}
+            </>
+          )}
+
+          {mainView === "pulls" && (
+            <PullRequestsView
+              key={activeEnvId}
+              api={activeApi}
+              onHandoffToAgent={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, false, title)}
             />
           )}
-        </>
-      )}
 
-      {mainView === "pulls" && (
-        <PullRequestsView
-          api={api}
-          onHandoffToAgent={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, false, title)}
-        />
-      )}
+          {mainView === "issues" && (
+            <IssuesView
+              key={activeEnvId}
+              api={activeApi}
+              projects={activeBootstrap?.projects ?? []}
+              onHandoffIssue={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, true, title)}
+            />
+          )}
 
-      {mainView === "issues" && (
-        <IssuesView
-          api={api}
-          projects={bootstrap?.projects ?? []}
-          onHandoffIssue={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, true, title)}
-        />
-      )}
+          {mainView === "usage" && (
+            <UsageView
+              key={activeEnvId}
+              api={activeApi}
+              onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
+            />
+          )}
 
-      {mainView === "usage" && (
-        <UsageView
-          api={api}
-          onOpenThread={(tid) => {
-            setMainView("chat");
-            setActiveThreadId(tid);
-          }}
-        />
-      )}
+          {mainView === "automation" && (
+            <AutomationView
+              key={activeEnvId}
+              api={activeApi}
+              projects={activeBootstrap?.projects ?? []}
+              homeDir={activeBootstrap?.homeDir}
+              initialTab={automationTab}
+              onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
+              onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
+            />
+          )}
 
-      {mainView === "automation" && (
-        <AutomationView
-          api={api}
-          projects={bootstrap?.projects ?? []}
-          homeDir={bootstrap?.homeDir}
-          initialTab={automationTab}
-          onOpenThread={(tid) => {
-            setMainView("chat");
-            setActiveThreadId(tid);
-          }}
-          onRefreshBootstrap={() => void fetchBootstrap(false)}
-        />
-      )}
-
-      {mainView === "settings" && (
-        <SettingsView
-          api={api}
-          channels={bootstrap?.channels ?? []}
-          onChannelsUpdated={(nextChannels) =>
-            setBootstrap((prev) => (prev ? { ...prev, channels: nextChannels } : prev))
-          }
-          onRefreshBootstrap={() => void fetchBootstrap(false)}
-        />
-      )}
+          {mainView === "settings" && (
+            <SettingsView
+              key={activeEnvId}
+              api={activeApi}
+              channels={activeBootstrap?.channels ?? []}
+              onChannelsUpdated={(nextChannels) =>
+                setRuntimeByEnv((prev) => {
+                  const cur = prev[activeEnvId];
+                  if (!cur?.bootstrap) return prev;
+                  return {
+                    ...prev,
+                    [activeEnvId]: {
+                      ...cur,
+                      bootstrap: { ...cur.bootstrap, channels: nextChannels },
+                    },
+                  };
+                })
+              }
+              onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
+            />
+          )}
+        </div>
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
@@ -717,15 +1143,181 @@ export function App() {
               key={id}
               type="button"
               onClick={() => setMainView(id)}
-              className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10.5px] font-medium transition ${
+              className={`relative flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10.5px] font-medium transition ${
                 mainView === id ? "text-[var(--accent)]" : "text-[var(--fg-muted)]"
               }`}
             >
               <Icon className="h-4 w-4" />
               <span>{label}</span>
+              {id === "chat" && fleet.attentionCount > 0 && (
+                <span className="absolute top-1 right-3 h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />
+              )}
             </button>
           ))}
         </nav>
+      )}
+
+      {showAddHostModal && (
+        <PairingGate
+          mode="add"
+          onCancel={() => setShowAddHostModal(false)}
+          onConnected={(next) => handleConnectedHost(next, true)}
+        />
+      )}
+
+      {showHostFleetModal && (
+        <HostFleetModal
+          hosts={envStore.hosts}
+          activeEnvId={activeEnvId}
+          runtimeByEnv={runtimeByEnv}
+          onClose={() => setShowHostFleetModal(false)}
+          onAddHost={() => setShowAddHostModal(true)}
+          onActivateHost={handleActivateHost}
+          onRefreshHost={(envId) => fetchBootstrapForEnv(envId, false)}
+          onUpdateHostMeta={(envId, patch) =>
+            setEnvStore((prev) => ({
+              ...prev,
+              hosts: updateEnvironmentHostMeta(prev.hosts, envId, patch),
+            }))
+          }
+          onRemoveHost={handleRemoveHost}
+        />
+      )}
+
+      {handoffTarget && (
+        <ThreadHandoffModal
+          sourceEnvId={handoffTarget.envId}
+          thread={handoffTarget.thread}
+          environments={envStore.hosts}
+          runtimeByEnv={runtimeByEnv}
+          apiByEnv={apiByEnv}
+          onClose={() => setHandoffTarget(null)}
+          onOpenAddHost={() => setShowAddHostModal(true)}
+          onHandoffComplete={(targetEnvId, result, targetHostName) => {
+            setHandoffTarget(null);
+            void fetchBootstrapForEnv(targetEnvId, false);
+            if (handoffTarget.envId !== targetEnvId) {
+              void fetchBootstrapForEnv(handoffTarget.envId, false);
+            }
+            handleSelectEnvThread(targetEnvId, result.thread.id);
+            const parts = [
+              `已移交至 ${targetHostName}`,
+              result.worktreeCreated ? "已建隔离 Worktree" : null,
+              result.gitReport.commitsFetched ? "已同步未推送提交" : null,
+              result.gitReport.patchApplied ? "已还原改动" : null,
+              result.gitReport.restoredUntrackedCount > 0
+                ? `+${result.gitReport.restoredUntrackedCount} 新文件`
+                : null,
+              `${result.importedMessages} 条消息`,
+              result.importedTodos > 0 ? `${result.importedTodos} 条待办` : null,
+            ].filter(Boolean);
+            setHandoffBanner(parts.join(" · "));
+          }}
+        />
+      )}
+
+      {/* Milestone 3: Floating Trusted-Device Approval Overlay (across ALL connected hosts) */}
+      {allPendingJoins.length > 0 && (
+        <div className="safe-top fixed top-3 right-3 z-50 flex w-[min(360px,calc(100vw-1.5rem))] flex-col gap-2">
+          {allPendingJoins.slice(0, 3).map(({ envId, host, hostName, request }) => {
+            const busy = joinDecisionBusyId === request.id;
+            return (
+              <div
+                key={`${envId}:${request.id}`}
+                className="luminous-glass animate-bloom rounded-2xl border border-[var(--accent-border)] p-3.5 text-xs shadow-2xl"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate font-semibold text-[var(--fg-primary)]">
+                      新设备请求入网审批
+                    </span>
+                  </div>
+                  <span className="inline-flex max-w-[130px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--fg-secondary)]">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: host.badgeColorHex }}
+                    />
+                    <span className="truncate">{hostName}</span>
+                  </span>
+                </div>
+
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/85 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[var(--fg-primary)]">
+                      {request.deviceLabel}
+                    </div>
+                    <div className="truncate text-[10.5px] text-[var(--fg-muted)]">
+                      {request.clientPlatform} · {request.remoteIp}
+                    </div>
+                  </div>
+                  <div className="shrink-0 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 font-mono-tabular text-sm font-bold tracking-widest text-[var(--accent)]">
+                    {request.verificationCode}
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const targetApi = apiByEnv[envId];
+                      if (!targetApi) return;
+                      setJoinDecisionBusyId(request.id);
+                      try {
+                        const res = await targetApi.denyDeviceJoin(request.id);
+                        setPendingJoinByEnv((prev) => ({ ...prev, [envId]: res.pendingRequests }));
+                        setHandoffBanner(`已拒绝「${request.deviceLabel}」接入 ${hostName}`);
+                      } catch (err) {
+                        setHandoffBanner(err instanceof Error ? err.message : "拒绝入网失败");
+                      } finally {
+                        setJoinDecisionBusyId(null);
+                      }
+                    }}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--danger)] disabled:opacity-50"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const targetApi = apiByEnv[envId];
+                      if (!targetApi) return;
+                      setJoinDecisionBusyId(request.id);
+                      try {
+                        const res = await targetApi.approveDeviceJoin(request.id);
+                        setPendingJoinByEnv((prev) => ({ ...prev, [envId]: res.pendingRequests }));
+                        setHandoffBanner(`已批准「${request.deviceLabel}」免密接入 ${hostName}`);
+                      } catch (err) {
+                        setHandoffBanner(err instanceof Error ? err.message : "批准入网失败");
+                      } finally {
+                        setJoinDecisionBusyId(null);
+                      }
+                    }}
+                    className="rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    批准入网
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {handoffBanner && (
+        <div className="fixed bottom-4 left-1/2 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-card)] px-4 py-2.5 text-xs font-medium text-[var(--fg-primary)] shadow-2xl">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--success)]" />
+          <span className="truncate">{handoffBanner}</span>
+          <button
+            type="button"
+            onClick={() => setHandoffBanner(null)}
+            className="shrink-0 rounded-lg p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
       {pairDialog && (
@@ -738,17 +1330,23 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">一次性配对凭证（30 分钟有效）</h3>
-              <button type="button" onClick={() => setPairDialog(null)} className="text-[var(--fg-muted)]">
+              <h3 className="text-sm font-semibold">
+                {pairDialog.hostName} · 一次性配对凭证（30 分钟有效）
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPairDialog(null)}
+                className="text-[var(--fg-muted)]"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3 text-center font-mono-tabular text-xl font-bold tracking-widest text-[var(--accent)] select-all">
+            <div className="select-all rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3 text-center font-mono-tabular text-xl font-bold tracking-widest text-[var(--accent)]">
               {pairDialog.code}
             </div>
             <div className="space-y-1">
               <div className="text-[var(--fg-muted)]">配对深链：</div>
-              <code className="block break-all rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono-tabular text-[11px] select-all">
+              <code className="block select-all break-all rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono-tabular text-[11px]">
                 {pairDialog.pairLink}
               </code>
             </div>

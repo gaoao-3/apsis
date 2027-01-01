@@ -1,21 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
   Code2,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   Folder,
   GitBranch,
   GitCommitHorizontal,
+  Globe,
   Layers,
   Loader2,
+  Monitor,
   Quote,
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Terminal as TerminalIcon,
   Undo2,
@@ -23,10 +28,12 @@ import {
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import { formatBytes, formatRelativeTime } from "../lib/format";
+import { buildRemotePreviewProxyUrl, parseLocalhostUrl } from "../lib/previewUrl";
 import type {
   ArtifactDetail,
   ArtifactSummary,
   CodeSearchMatch,
+  DiscoveredLocalServer,
   FileEntry,
   FilePreview,
   GitCommitSummary,
@@ -36,17 +43,20 @@ import type {
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TerminalPane, type TerminalChunkEvent, type TerminalStateEvent } from "./TerminalPane";
 
-export type InspectorTab = "files" | "git" | "terminal" | "artifacts";
+export type InspectorTab = "files" | "git" | "terminal" | "artifacts" | "preview";
 
 interface WorkspaceInspectorProps {
   api: ApsisApiClient;
+  hostLabel?: string;
   threadId: string;
   workspaceCwd: string;
   theme: "dark" | "light";
   activeTab: InspectorTab;
   selectedArtifactId: string | null;
+  previewTargetUrl?: string | null;
   onChangeTab: (tab: InspectorTab) => void;
   onSelectArtifact: (id: string | null) => void;
+  onChangePreviewUrl?: (url: string | null) => void;
   onInsertReference: (refText: string) => void;
   onClose: () => void;
   subscribeTerminalOutput: (cb: (ev: TerminalChunkEvent) => void) => () => void;
@@ -55,13 +65,16 @@ interface WorkspaceInspectorProps {
 
 export function WorkspaceInspector({
   api,
+  hostLabel,
   threadId,
   workspaceCwd,
   theme,
   activeTab,
   selectedArtifactId,
+  previewTargetUrl,
   onChangeTab,
   onSelectArtifact,
+  onChangePreviewUrl,
   onInsertReference,
   onClose,
   subscribeTerminalOutput,
@@ -121,20 +134,21 @@ export function WorkspaceInspector({
         )}
 
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-2">
-        <div className="flex items-center gap-1 overflow-x-auto">
+        <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]">
           {(
             [
               ["files", "文件", FileCode2],
               ["git", "Git", GitBranch],
               ["terminal", "终端", TerminalIcon],
               ["artifacts", "产物", Layers],
+              ["preview", "预览", Globe],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
               onClick={() => onChangeTab(id)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
                 activeTab === id
                   ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
                   : "text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
@@ -177,6 +191,14 @@ export function WorkspaceInspector({
             workspaceCwd={workspaceCwd}
             selectedArtifactId={selectedArtifactId}
             onSelectArtifact={onSelectArtifact}
+          />
+        )}
+        {activeTab === "preview" && (
+          <RemotePreviewInspectorTab
+            api={api}
+            hostLabel={hostLabel}
+            targetUrl={previewTargetUrl ?? null}
+            onChangeTargetUrl={onChangePreviewUrl}
           />
         )}
       </div>
@@ -879,6 +901,270 @@ function ArtifactsInspectorTab({
             <Layers className="h-4 w-4 shrink-0 text-[var(--accent)]" />
           </button>
         ))}
+      </div>
+    </div>
+  );
+}
+
+const QUICK_PREVIEW_PORTS = [5173, 3000, 8080, 4173];
+
+function RemotePreviewInspectorTab({
+  api,
+  hostLabel,
+  targetUrl,
+  onChangeTargetUrl,
+}: {
+  api: ApsisApiClient;
+  hostLabel?: string;
+  targetUrl: string | null;
+  onChangeTargetUrl?: (url: string | null) => void;
+}) {
+  const [servers, setServers] = useState<DiscoveredLocalServer[]>([]);
+  const [loadingPorts, setLoadingPorts] = useState(false);
+  const [previewToken, setPreviewToken] = useState<string | null>(null);
+  const [mintingToken, setMintingToken] = useState(false);
+  const [addressDraft, setAddressDraft] = useState(targetUrl || "");
+  const [activeUrl, setActiveUrl] = useState<string | null>(targetUrl || null);
+  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (targetUrl) {
+      setAddressDraft(targetUrl);
+      setActiveUrl(targetUrl);
+      setError(null);
+    }
+  }, [targetUrl]);
+
+  const ensureSession = useCallback(async () => {
+    setMintingToken(true);
+    try {
+      const res = await api.createPreviewSession();
+      setPreviewToken(res.previewToken);
+      return res.previewToken;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "签发受限预览令牌失败");
+      return null;
+    } finally {
+      setMintingToken(false);
+    }
+  }, [api]);
+
+  const refreshPorts = useCallback(async () => {
+    setLoadingPorts(true);
+    try {
+      const res = await api.getPreviewPorts();
+      setServers(res.servers ?? []);
+    } catch {
+      setServers([]);
+    } finally {
+      setLoadingPorts(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void refreshPorts();
+    void ensureSession();
+  }, [refreshPorts, ensureSession]);
+
+  function openTarget(raw: string) {
+    const parsed = parseLocalhostUrl(raw, { allowBarePort: true });
+    if (!parsed) {
+      setError("请输入宿主机本机端口或 localhost 地址（如 localhost:5173 或 3000）");
+      return;
+    }
+    setError(null);
+    setAddressDraft(parsed.displayUrl);
+    setActiveUrl(parsed.displayUrl);
+    onChangeTargetUrl?.(parsed.displayUrl);
+    setReloadNonce((n) => n + 1);
+    if (!previewToken) {
+      void ensureSession();
+    }
+  }
+
+  const parsedActive = useMemo(
+    () => (activeUrl ? parseLocalhostUrl(activeUrl, { allowBarePort: true }) : null),
+    [activeUrl],
+  );
+
+  const proxiedUrl = useMemo(() => {
+    if (!parsedActive || !previewToken) return null;
+    return buildRemotePreviewProxyUrl(api.getBaseUrl(), parsedActive, previewToken);
+  }, [api, parsedActive, previewToken]);
+
+  return (
+    <div className="flex h-full flex-col text-xs">
+      {/* Address Bar & Controls */}
+      <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            openTarget(addressDraft);
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <div className="relative min-w-0 flex-1">
+            <Globe className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--accent)]" />
+            <input
+              type="text"
+              value={addressDraft}
+              onChange={(e) => setAddressDraft(e.target.value)}
+              placeholder="localhost:5173 或端口号 (如 3000)"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pr-2.5 pl-8 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
+            />
+          </div>
+          <button
+            type="submit"
+            className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 font-medium text-white transition hover:bg-[var(--accent-hover)]"
+          >
+            预览
+          </button>
+          <button
+            type="button"
+            title="刷新宿主机监听端口与预览画面"
+            onClick={() => {
+              void refreshPorts();
+              if (proxiedUrl) setReloadNonce((n) => n + 1);
+            }}
+            className="shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingPorts || mintingToken ? "animate-spin" : ""}`} />
+          </button>
+        </form>
+
+        {/* Discovered Servers / Quick Ports (single horizontal scroll row to maximize iframe height) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          {servers.length > 0 ? (
+            servers.map((srv) => {
+              const isSelected = parsedActive?.port === srv.port;
+              return (
+                <button
+                  key={srv.port}
+                  type="button"
+                  onClick={() => openTarget(`http://localhost:${srv.port}`)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
+                    isSelected
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]" />
+                  <span className="font-mono-tabular font-semibold">:{srv.port}</span>
+                  <span className="max-w-[110px] truncate text-[10.5px] opacity-80">
+                    {srv.title || srv.projectName || srv.processName}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <>
+              <span className="shrink-0 text-[10.5px] text-[var(--fg-muted)]">
+                {loadingPorts ? "正在探测宿主机端口…" : "快捷端口："}
+              </span>
+              {QUICK_PREVIEW_PORTS.map((port) => (
+                <button
+                  key={port}
+                  type="button"
+                  onClick={() => openTarget(`http://localhost:${port}`)}
+                  className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  :{port}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+
+        {/* Toolbar: Security Badge + Viewport Switcher + External Open */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--fg-muted)]">
+          <span className="inline-flex items-center gap-1 truncate">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+            <span className="truncate">
+              {hostLabel ? `${hostLabel} · ` : ""}受限令牌直通代理
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5">
+              <button
+                type="button"
+                title="桌面自适应宽度"
+                onClick={() => setViewport("desktop")}
+                className={`rounded-md p-1 transition ${
+                  viewport === "desktop"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="移动端视口 (390px)"
+                onClick={() => setViewport("mobile")}
+                className={`rounded-md p-1 transition ${
+                  viewport === "mobile"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {proxiedUrl && (
+              <a
+                href={proxiedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="在新浏览器标签页中全屏打开"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+              >
+                <ExternalLink className="h-3 w-3" />
+                新标签
+              </a>
+            )}
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]">
+            {error}
+          </div>
+        )}
+      </div>
+
+      {/* Preview Frame */}
+      <div className="relative flex min-h-0 flex-1 items-stretch justify-center overflow-auto bg-[var(--bg-canvas)]/90">
+        {proxiedUrl ? (
+          <div
+            className={
+              viewport === "mobile"
+                ? "my-3 flex h-[min(780px,calc(100%-1.5rem))] w-[390px] max-w-[calc(100%-1.5rem)] shrink-0 overflow-hidden rounded-3xl border border-[var(--border-strong)] bg-white shadow-2xl"
+                : "h-full w-full bg-white"
+            }
+          >
+            <iframe
+              key={`${proxiedUrl}:${reloadNonce}`}
+              title={`远端预览 ${parsedActive?.hostLabel || ""}`}
+              src={proxiedUrl}
+              className="h-full w-full border-0 bg-white"
+            />
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--accent)]">
+              <Globe className="h-5 w-5" />
+            </div>
+            <div className="text-sm font-medium text-[var(--fg-primary)]">
+              远端宿主机 localhost 一键预览
+            </div>
+            <p className="max-w-[280px] text-[11.5px] leading-relaxed text-[var(--fg-muted)]">
+              无需配置 SSH 隧道或内网穿透。点击上方自动探测到的开发端口，或在对话中直接点击 AI 输出的{" "}
+              <span className="font-mono-tabular text-[var(--fg-primary)]">localhost:PORT</span> 链接即可直连预览。
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

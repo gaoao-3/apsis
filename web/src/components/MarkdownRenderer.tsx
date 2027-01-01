@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef } from "react";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
-import { Layers, Sparkles } from "lucide-react";
+import { Globe, Layers, Sparkles } from "lucide-react";
 import { extractArtifactRefs, stripApsisDirectives } from "../lib/format";
+import { extractLocalhostUrlsFromMarkdown, parseLocalhostUrl } from "../lib/previewUrl";
 
 const markedInstance = new Marked({
   gfm: true,
@@ -47,26 +48,34 @@ const markedInstance = new Marked({
 interface MarkdownRendererProps {
   markdown: string;
   onOpenArtifact?: (artifactId: string) => void;
+  onOpenRemotePreview?: (url: string) => void;
   onSelectNextStep?: (prompt: string) => void;
 }
 
 export function MarkdownRenderer({
   markdown,
   onOpenArtifact,
+  onOpenRemotePreview,
   onSelectNextStep,
 }: MarkdownRendererProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const { html, artifacts, nextSteps } = useMemo(() => {
+  const { html, artifacts, nextSteps, localPreviews } = useMemo(() => {
     const foundArtifacts = extractArtifactRefs(markdown);
     const { clean, nextSteps: steps } = stripApsisDirectives(markdown);
+    const foundLocalPreviews = extractLocalhostUrlsFromMarkdown(clean);
     const rawHtml = markedInstance.parse(clean, { async: false }) as string;
     const sanitized = DOMPurify.sanitize(rawHtml, {
       USE_PROFILES: { html: true, svg: true, svgFilters: true },
       ADD_ATTR: ["data-copy-code", "target", "rel"],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
-    return { html: sanitized, artifacts: foundArtifacts, nextSteps: steps };
+    return {
+      html: sanitized,
+      artifacts: foundArtifacts,
+      nextSteps: steps,
+      localPreviews: foundLocalPreviews,
+    };
   }, [markdown]);
 
   useEffect(() => {
@@ -93,7 +102,15 @@ export function MarkdownRenderer({
         if (artMatch && onOpenArtifact) {
           evt.preventDefault();
           onOpenArtifact(artMatch[1]);
-        } else if (/^https?:\/\//i.test(href)) {
+          return;
+        }
+        const localTarget = parseLocalhostUrl(href);
+        if (localTarget && onOpenRemotePreview) {
+          evt.preventDefault();
+          onOpenRemotePreview(localTarget.displayUrl);
+          return;
+        }
+        if (/^https?:\/\//i.test(href)) {
           anchor.target = "_blank";
           anchor.rel = "noopener noreferrer";
         }
@@ -101,7 +118,7 @@ export function MarkdownRenderer({
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);
-  }, [onOpenArtifact]);
+  }, [onOpenArtifact, onOpenRemotePreview]);
 
   return (
     <div className="space-y-2.5">
@@ -111,7 +128,7 @@ export function MarkdownRenderer({
         dangerouslySetInnerHTML={{ __html: html }}
       />
 
-      {artifacts.length > 0 && (
+      {(artifacts.length > 0 || (localPreviews.length > 0 && Boolean(onOpenRemotePreview))) && (
         <div className="flex flex-wrap gap-2 pt-1">
           {artifacts.map((art) => (
             <button
@@ -125,6 +142,19 @@ export function MarkdownRenderer({
               <span className="font-mono-tabular text-[10px] text-[var(--fg-muted)]">打开产物</span>
             </button>
           ))}
+          {onOpenRemotePreview &&
+            localPreviews.map((target) => (
+              <button
+                key={target.displayUrl}
+                type="button"
+                onClick={() => onOpenRemotePreview(target.displayUrl)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+              >
+                <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span className="font-mono-tabular">{target.hostLabel}</span>
+                <span className="text-[10.5px] text-[var(--fg-muted)]">远端一键预览</span>
+              </button>
+            ))}
         </div>
       )}
 

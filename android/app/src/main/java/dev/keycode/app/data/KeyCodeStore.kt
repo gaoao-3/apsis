@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
@@ -48,6 +49,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import kotlin.coroutines.resume
 import kotlin.math.min
 
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
@@ -116,6 +118,10 @@ data class KeyCodeUiState(
     val unsentDraftThreadIds: Set<String> = emptySet(),
     /** Wave P12-3: 按会话 ID 持久化的关键回复书签（消息 ID 列表，按收藏顺序）。 */
     val bookmarkedMessageIdsByThread: Map<String, List<String>> = emptyMap(),
+    /** Milestone 1: 多宿主机同时在线后台监听快照（key = environmentId，不含当前激活主机）。 */
+    val peerHostSnapshots: Map<String, RemoteHostSnapshot> = emptyMap(),
+    /** Milestone 3: 跨宿主机待审批入网设备请求（含当前激活主机与后台在线宿主机）。 */
+    val pendingJoinRequests: List<PendingHostJoinRequest> = emptyList(),
 )
 
 internal fun computeUnseenCompletedThreads(
@@ -402,6 +408,12 @@ class KeyCodeStore(private val appContext: Context) {
     private var usageFetchJob: Job? = null
     private var widgetSyncJob: Job? = null
     @Volatile private var lastBackgroundAtMs: Long = 0L
+
+    /** Milestone 1: 非当前激活宿主机的轻量后台在线监听池（独立 WS + 引导快照）。 */
+    private val peerHostLock = Any()
+    private val peerHostSignatures = HashMap<String, String>()
+    private val peerHostJobs = HashMap<String, Job>()
+    private val peerHostSockets = HashMap<String, WebSocket>()
     /** 最近访问过的会话详情内存缓存（LRU 上限 10 条），切回会话或从后台恢复时 0ms 秒开再后台刷新。 */
     private val detailCacheLock = Any()
     private val threadDetailCache = object : LinkedHashMap<String, ThreadDetail>(12, 0.75f, true) {
@@ -478,6 +490,7 @@ class KeyCodeStore(private val appContext: Context) {
                 activeCredentials = pref.credentials
                 if (pref.credentials == null) {
                     disconnectWs()
+                    stopAllPeerWatchers(preserveSnapshots = false)
                     stopThreadSse()
                     pingJob?.cancel()
                     clearThreadDetailCache()
@@ -505,18 +518,22 @@ class KeyCodeStore(private val appContext: Context) {
                             titleCandidateModels = emptyList(),
                             piModelsFilePath = "",
                             activeThreadDetail = null,
+                            peerHostSnapshots = emptyMap(),
                         )
                     }
-                } else if (prevCreds != pref.credentials) {
-                    antigravityBusyOps.set(0)
-                    _state.update {
-                        it.copy(
-                            antigravityRuntime = null,
-                            antigravityAuth = null,
-                            antigravityRuntimeBusy = false,
-                        )
+                } else {
+                    if (prevCreds != pref.credentials) {
+                        antigravityBusyOps.set(0)
+                        _state.update {
+                            it.copy(
+                                antigravityRuntime = null,
+                                antigravityAuth = null,
+                                antigravityRuntimeBusy = false,
+                            )
+                        }
+                        connectAndBootstrap(pref.credentials)
                     }
-                    connectAndBootstrap(pref.credentials)
+                    syncPeerHostWatchers(pref.savedHosts, pref.credentials)
                 }
                 syncKeepAliveService()
             }
@@ -528,11 +545,12 @@ class KeyCodeStore(private val appContext: Context) {
         syncKeepAliveService()
     }
 
-    /** App 进入后台：记录时间、暂停前台心跳，并立刻同步流体云，确保切到桌面/其他应用瞬间上岛。 */
+    /** App 进入后台：记录时间、暂停前台心跳与伴随宿主机轻量监听，并立刻同步流体云，确保切到桌面/其他应用瞬间上岛。 */
     fun onAppBackground() {
         lastBackgroundAtMs = SystemClock.elapsedRealtime()
         pingJob?.cancel()
         pingJob = null
+        stopAllPeerWatchers(preserveSnapshots = true)
         syncKeepAliveService()
     }
 
@@ -551,6 +569,7 @@ class KeyCodeStore(private val appContext: Context) {
 
         val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
         activeCredentials = creds
+        syncPeerHostWatchers(_state.value.preferences.savedHosts, creds)
 
         val st = _state.value
         val needsFullReconnect =
@@ -594,6 +613,8 @@ class KeyCodeStore(private val appContext: Context) {
             }
         }
         connectAndBootstrap(creds)
+        stopAllPeerWatchers(preserveSnapshots = true)
+        syncPeerHostWatchers(_state.value.preferences.savedHosts, creds)
         if (!threadIdToReload.isNullOrBlank()) {
             scope.launch { openThread(threadIdToReload) }
         }
@@ -1085,29 +1106,423 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     /**
-     * P4-2: 1 秒热切换宿主机：隔离旧主机内存缓存、关闭旧长连接、重建新主机 WebSocket 并拉取引导数据。
+     * P4-2 + Milestone 1: 1 秒热切换宿主机：
+     * - 若目标主机已在后台在线监听池（peerHostSnapshots），立刻复用已缓存项目与会话，消除空白闪烁；
+     * - 将切出的旧主机当前快照平滑转入 peerHostSnapshots，隔离详情缓存并重建新主机 WebSocket。
      */
     suspend fun switchToHost(target: ConnectionCredentials) {
+        val prevCreds = activeCredentials
+        val curSnapshot = _state.value
+        val cachedTarget = curSnapshot.peerHostSnapshots[target.environmentId]
+
         disconnectWs()
         synchronized(detailCacheLock) { threadDetailCache.clear() }
         activeCredentials = target
-        _state.update {
-            it.copy(
-                connectionState = ConnectionState.CONNECTING,
+
+        _state.update { st ->
+            val nextPeers = LinkedHashMap(st.peerHostSnapshots)
+            nextPeers.remove(target.environmentId)
+            if (prevCreds != null && prevCreds.environmentId != target.environmentId &&
+                st.preferences.savedHosts.any { it.environmentId == prevCreds.environmentId }
+            ) {
+                nextPeers[prevCreds.environmentId] = RemoteHostSnapshot(
+                    host = prevCreds,
+                    online = st.connectionState == ConnectionState.CONNECTED,
+                    connecting = false,
+                    latencyMs = st.latencyMs,
+                    hostname = st.hostname.ifBlank { prevCreds.hostname },
+                    projects = st.projects,
+                    threads = st.threads,
+                    lastError = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
+            st.copy(
+                connectionState = if (cachedTarget?.online == true) ConnectionState.CONNECTED else ConnectionState.CONNECTING,
                 connectionError = null,
-                hostname = target.label.ifBlank { target.hostname },
-                latencyMs = null,
-                projects = emptyList(),
-                threads = emptyList(),
+                hostname = target.label.ifBlank { cachedTarget?.hostname ?: target.hostname },
+                latencyMs = cachedTarget?.latencyMs,
+                projects = cachedTarget?.projects ?: emptyList(),
+                threads = cachedTarget?.threads ?: emptyList(),
                 archivedThreads = emptyList(),
                 activeThreadDetail = null,
                 activityFeed = null,
+                peerHostSnapshots = nextPeers,
             )
         }
         prefs.switchHost(target)
+        syncPeerHostWatchers(_state.value.preferences.savedHosts, target)
         openWebSocket(target)
         refreshBootstrap()
         refreshActivity()
+    }
+
+    /** Milestone 1: 跨宿主机一键打开指定会话（若为远端在线主机则先热切再直达该会话）。 */
+    suspend fun openThreadOnHost(host: ConnectionCredentials, threadId: String) {
+        if (threadId.isBlank()) return
+        if (activeCredentials?.environmentId != host.environmentId) {
+            switchToHost(host)
+        }
+        requestOpenThreadInShell(threadId)
+    }
+
+    /**
+     * Milestone 2: Linked Environments 跨宿主机无缝移交：
+     * 1. 从当前宿主机只读打包 Git 未推送提交、未提交补丁、新建文件、会话历史与待办；
+     * 2. 直连导入目标宿主机并自动还原隔离 Worktree / 待办 / 交接上下文；
+     * 3. 可选归档原宿主机旧会话，并立即热切直达目标宿主机的新会话。
+     */
+    suspend fun handoffThreadToHost(
+        threadId: String,
+        targetHost: ConnectionCredentials,
+        targetProjectId: String?,
+        workspaceMode: String = "new_worktree",
+        archiveSource: Boolean = false,
+        onPhaseChanged: (String) -> Unit = {},
+    ): Result<ThreadHandoffImportResultDto> = runCatching {
+        val sourceCreds = activeCredentials ?: error("尚未连接到源宿主机")
+        val transferGit = workspaceMode != "context_only"
+        onPhaseChanged("exporting")
+        val bundle = api.exportThreadHandoff(
+            creds = sourceCreds,
+            threadId = threadId,
+            includeGit = transferGit,
+            includeUncommitted = transferGit,
+        )
+        onPhaseChanged("importing")
+        val imported = api.importThreadHandoff(
+            creds = targetHost,
+            bundle = bundle,
+            targetProjectId = targetProjectId,
+            workspaceMode = workspaceMode,
+            applyGitChanges = transferGit,
+        )
+        if (archiveSource) {
+            runCatching { api.patchThread(sourceCreds, threadId, archived = true) }
+        }
+        openThreadOnHost(targetHost, imported.thread.id)
+        imported
+    }
+
+    /** Milestone 1: 同步维护所有非当前激活宿主机的轻量后台在线监听（独立 bootstrap + shell WS）。 */
+    private fun syncPeerHostWatchers(
+        savedHosts: List<ConnectionCredentials>,
+        activeHost: ConnectionCredentials?,
+    ) {
+        if (activeHost == null || !NotificationHelper.isAppForeground) {
+            if (activeHost == null) stopAllPeerWatchers(preserveSnapshots = false)
+            return
+        }
+        val peers = savedHosts.filter {
+            it.environmentId != activeHost.environmentId &&
+                it.baseUrl.isNotBlank() &&
+                it.accessToken.isNotBlank()
+        }
+        val desiredIds = peers.mapTo(HashSet()) { it.environmentId }
+
+        val toStop = ArrayList<Pair<Job?, WebSocket?>>()
+        val toStart = ArrayList<ConnectionCredentials>()
+
+        synchronized(peerHostLock) {
+            val staleIds = peerHostJobs.keys.filter { it !in desiredIds }
+            for (id in staleIds) {
+                toStop.add(peerHostJobs.remove(id) to peerHostSockets.remove(id))
+                peerHostSignatures.remove(id)
+            }
+            for (peer in peers) {
+                val sig = "${peer.baseUrl}|${peer.accessToken}"
+                val prevSig = peerHostSignatures[peer.environmentId]
+                val existingJob = peerHostJobs[peer.environmentId]
+                if (prevSig == sig && existingJob?.isActive == true) {
+                    continue
+                }
+                toStop.add(peerHostJobs.remove(peer.environmentId) to peerHostSockets.remove(peer.environmentId))
+                peerHostSignatures[peer.environmentId] = sig
+                toStart.add(peer)
+            }
+        }
+
+        for ((job, ws) in toStop) {
+            runCatching { ws?.close(1000, "peer sync stop") }
+            job?.cancel()
+        }
+
+        // 同步主机元数据（如别名/徽标色更新）并清理已移除或刚切换为当前主机的快照
+        _state.update { st ->
+            val next = LinkedHashMap<String, RemoteHostSnapshot>()
+            for (peer in peers) {
+                val existing = st.peerHostSnapshots[peer.environmentId]
+                next[peer.environmentId] = existing?.copy(host = peer)
+                    ?: RemoteHostSnapshot(host = peer, connecting = true)
+            }
+            if (next == st.peerHostSnapshots) st else st.copy(peerHostSnapshots = next)
+        }
+
+        for (peer in toStart) {
+            val sig = "${peer.baseUrl}|${peer.accessToken}"
+            val job = scope.launch(KeyCodeThreadScheduler.Global.backgroundIoDispatcher) {
+                var attempt = 0
+                while (isActive && NotificationHelper.isAppForeground) {
+                    val stillMatched = synchronized(peerHostLock) { peerHostSignatures[peer.environmentId] == sig }
+                    if (!stillMatched) break
+                    refreshPeerHostSnapshot(peer)
+                    val authRejected = awaitPeerWebSocketSession(peer, sig) {
+                        attempt = 0
+                    }
+                    if (authRejected || !isActive) break
+                    val backoffMs = min(20_000L, 2_000L * (attempt + 1))
+                    attempt += 1
+                    delay(backoffMs)
+                }
+            }
+            synchronized(peerHostLock) {
+                if (peerHostSignatures[peer.environmentId] == sig) {
+                    peerHostJobs[peer.environmentId] = job
+                } else {
+                    job.cancel()
+                }
+            }
+        }
+    }
+
+    private fun stopAllPeerWatchers(preserveSnapshots: Boolean) {
+        val jobs: List<Job>
+        val sockets: List<WebSocket>
+        synchronized(peerHostLock) {
+            jobs = peerHostJobs.values.toList()
+            sockets = peerHostSockets.values.toList()
+            peerHostJobs.clear()
+            peerHostSockets.clear()
+            peerHostSignatures.clear()
+        }
+        sockets.forEach { ws -> runCatching { ws.close(1000, "peer stop") } }
+        jobs.forEach { it.cancel() }
+        if (!preserveSnapshots) {
+            _state.update { st ->
+                val activeKey = activeCredentials?.let { it.environmentId.ifBlank { it.baseUrl } }
+                val keptJoins = if (activeKey == null) {
+                    emptyList()
+                } else {
+                    st.pendingJoinRequests.filter { (it.host.environmentId.ifBlank { it.host.baseUrl }) == activeKey }
+                }
+                if (st.peerHostSnapshots.isEmpty() && st.pendingJoinRequests.size == keptJoins.size) {
+                    st
+                } else {
+                    st.copy(peerHostSnapshots = emptyMap(), pendingJoinRequests = keptJoins)
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshPeerHostSnapshot(peer: ConnectionCredentials) {
+        val start = SystemClock.elapsedRealtime()
+        runCatching { api.bootstrap(peer, archived = false) }
+            .onSuccess { boot ->
+                val rtt = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+                val activeList = boot.threads.filter { it.archivedAt.isNullOrBlank() }
+                _state.update { st ->
+                    val existing = st.peerHostSnapshots[peer.environmentId] ?: return@update st
+                    val updated = existing.copy(
+                        host = peer,
+                        online = true,
+                        connecting = false,
+                        latencyMs = rtt,
+                        hostname = boot.hostname.ifBlank { existing.hostname },
+                        projects = boot.projects,
+                        threads = activeList,
+                        lastError = null,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    st.copy(peerHostSnapshots = st.peerHostSnapshots + (peer.environmentId to updated))
+                }
+                // Best-effort hydrate pending trusted-device join requests for peer host
+                runCatching { api.listDevices(peer) }
+                    .onSuccess { devRes ->
+                        val name = peer.label.ifBlank { boot.hostname.ifBlank { peer.hostname } }
+                        updatePendingJoinRequestsForHost(peer, name, devRes.pendingRequests)
+                    }
+            }
+            .onFailure { err ->
+                _state.update { st ->
+                    val existing = st.peerHostSnapshots[peer.environmentId] ?: return@update st
+                    val updated = existing.copy(
+                        online = false,
+                        connecting = false,
+                        lastError = err.message ?: "连接失败",
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    st.copy(peerHostSnapshots = st.peerHostSnapshots + (peer.environmentId to updated))
+                }
+            }
+    }
+
+    private suspend fun awaitPeerWebSocketSession(
+        peer: ConnectionCredentials,
+        expectedSig: String,
+        onConnected: () -> Unit,
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        val wsUrl = peer.baseUrl
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://") + "/ws?token=${Uri.encode(peer.accessToken)}"
+        val req = Request.Builder().url(wsUrl).build()
+        var resumed = false
+        fun finish(authRejected: Boolean) {
+            if (resumed) return
+            resumed = true
+            synchronized(peerHostLock) {
+                if (peerHostSignatures[peer.environmentId] == expectedSig) {
+                    peerHostSockets.remove(peer.environmentId)
+                }
+            }
+            if (cont.isActive) cont.resume(authRejected)
+        }
+
+        val socket = api.httpClient.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    onConnected()
+                    _state.update { st ->
+                        val cur = st.peerHostSnapshots[peer.environmentId] ?: return@update st
+                        st.copy(
+                            peerHostSnapshots = st.peerHostSnapshots + (
+                                peer.environmentId to cur.copy(
+                                    online = true,
+                                    connecting = false,
+                                    lastError = null,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            ),
+                        )
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handlePeerWsMessage(peer, text)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val authRejected = response?.code == 401
+                    _state.update { st ->
+                        val cur = st.peerHostSnapshots[peer.environmentId] ?: return@update st
+                        st.copy(
+                            peerHostSnapshots = st.peerHostSnapshots + (
+                                peer.environmentId to cur.copy(
+                                    online = false,
+                                    connecting = false,
+                                    lastError = if (authRejected) "访问令牌已失效" else (t.message ?: "连接断开"),
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            ),
+                        )
+                    }
+                    finish(authRejected)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    val authRejected = code == 4401
+                    _state.update { st ->
+                        val cur = st.peerHostSnapshots[peer.environmentId] ?: return@update st
+                        st.copy(
+                            peerHostSnapshots = st.peerHostSnapshots + (
+                                peer.environmentId to cur.copy(
+                                    online = false,
+                                    connecting = false,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            ),
+                        )
+                    }
+                    finish(authRejected || code == 1000)
+                }
+            },
+        )
+        synchronized(peerHostLock) {
+            if (peerHostSignatures[peer.environmentId] == expectedSig) {
+                peerHostSockets[peer.environmentId] = socket
+            } else {
+                socket.close(1000, "stale peer")
+                finish(true)
+            }
+        }
+        cont.invokeOnCancellation {
+            runCatching { socket.close(1000, "cancelled") }
+            synchronized(peerHostLock) {
+                if (peerHostSockets[peer.environmentId] === socket) {
+                    peerHostSockets.remove(peer.environmentId)
+                }
+            }
+        }
+    }
+
+    private fun handlePeerWsMessage(peer: ConnectionCredentials, raw: String) {
+        val root = runCatching { KeyCodeJson.instance.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+        val type = root["type"]?.jsonPrimitive?.content ?: return
+        val payload = root["payload"]?.jsonObject ?: return
+        val envId = peer.environmentId
+        val nowMs = System.currentTimeMillis()
+
+        when (type) {
+            "shell.snapshot" -> {
+                val arr = payload["threads"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), it) }.getOrNull()
+                }
+                _state.update { st ->
+                    val cur = st.peerHostSnapshots[envId] ?: return@update st
+                    st.copy(peerHostSnapshots = st.peerHostSnapshots + (envId to applyPeerShellSnapshot(cur, list, nowMs)))
+                }
+            }
+
+            "thread.updated" -> {
+                val threadEl = payload["thread"] ?: payload
+                val updated = runCatching {
+                    KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), threadEl)
+                }.getOrNull() ?: return
+                _state.update { st ->
+                    val cur = st.peerHostSnapshots[envId] ?: return@update st
+                    st.copy(peerHostSnapshots = st.peerHostSnapshots + (envId to applyPeerThreadUpdated(cur, updated, nowMs)))
+                }
+            }
+
+            "projects.updated" -> {
+                val arr = payload["projects"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(ProjectRecord.serializer(), it) }.getOrNull()
+                }
+                _state.update { st ->
+                    val cur = st.peerHostSnapshots[envId] ?: return@update st
+                    st.copy(
+                        peerHostSnapshots = st.peerHostSnapshots + (
+                            envId to cur.copy(projects = list, updatedAtMs = nowMs)
+                        ),
+                    )
+                }
+            }
+
+            "ui.request" -> {
+                val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
+                val reqEl = payload["request"]
+                val req = if (reqEl == null || reqEl.toString() == "null") {
+                    null
+                } else {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(PendingUiRequest.serializer(), reqEl) }.getOrNull()
+                }
+                _state.update { st ->
+                    val cur = st.peerHostSnapshots[envId] ?: return@update st
+                    st.copy(peerHostSnapshots = st.peerHostSnapshots + (envId to applyPeerUiRequest(cur, tid, req, nowMs)))
+                }
+            }
+
+            "device.join.updated" -> {
+                val arr = payload["pendingRequests"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(DeviceJoinRequestDto.serializer(), it) }.getOrNull()
+                }
+                val peerName = _state.value.peerHostSnapshots[envId]?.displayName ?: peer.label.ifBlank { peer.hostname }
+                updatePendingJoinRequestsForHost(peer, peerName, list)
+            }
+        }
     }
 
     fun upsertProjectLocally(project: ProjectRecord) {
@@ -1215,6 +1630,11 @@ class KeyCodeStore(private val appContext: Context) {
                     }
                 }
                 syncPushTokenAndStatusInternal(creds)
+                runCatching { api.listDevices(creds) }
+                    .onSuccess { devRes ->
+                        val name = creds.label.ifBlank { _state.value.hostname.ifBlank { creds.hostname } }
+                        updatePendingJoinRequestsForHost(creds, name, devRes.pendingRequests)
+                    }
             }
             // 若用户当前停留在某个会话页（例如后台久了切回 App），连接恢复后立即自动刷新该会话。
             subscribedThreadId?.let { activeTid ->
@@ -1752,7 +2172,81 @@ class KeyCodeStore(private val appContext: Context) {
                     upsertArtifactSummary(parsed)
                 }
             }
+
+            "device.join.updated" -> {
+                val arr = payload["pendingRequests"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(DeviceJoinRequestDto.serializer(), it) }.getOrNull()
+                }
+                val creds = activeCredentials ?: return
+                val name = creds.label.ifBlank { _state.value.hostname.ifBlank { creds.hostname } }
+                scope.launch {
+                    updatePendingJoinRequestsForHost(creds, name, list)
+                }
+            }
         }
+    }
+
+    private fun updatePendingJoinRequestsForHost(
+        host: ConnectionCredentials,
+        hostDisplayName: String,
+        incoming: List<DeviceJoinRequestDto>,
+    ) {
+        _state.update { st ->
+            st.copy(
+                pendingJoinRequests = mergePendingJoinRequests(
+                    current = st.pendingJoinRequests,
+                    host = host,
+                    hostDisplayName = hostDisplayName,
+                    incoming = incoming,
+                ),
+            )
+        }
+    }
+
+    suspend fun approveDeviceJoinRequest(
+        host: ConnectionCredentials,
+        requestId: String,
+        label: String? = null,
+    ): Result<DeviceJoinApproveResponse> = runCatching {
+        val res = api.approveDeviceJoin(host, requestId, label)
+        val hostName = host.label.ifBlank { host.hostname.ifBlank { _state.value.hostname } }
+        updatePendingJoinRequestsForHost(host, hostName, res.pendingRequests)
+        res
+    }
+
+    suspend fun denyDeviceJoinRequest(
+        host: ConnectionCredentials,
+        requestId: String,
+    ): Result<DeviceJoinDenyResponse> = runCatching {
+        val res = api.denyDeviceJoin(host, requestId)
+        val hostName = host.label.ifBlank { host.hostname.ifBlank { _state.value.hostname } }
+        updatePendingJoinRequestsForHost(host, hostName, res.pendingRequests)
+        res
+    }
+
+    suspend fun completeApprovedHostJoin(
+        baseUrl: String,
+        poll: DeviceJoinPollResponse,
+        customLabel: String? = null,
+    ): ConnectionCredentials {
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        val token = poll.accessToken?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("宿主机未返回有效访问令牌")
+        val envId = poll.environmentId?.takeIf { it.isNotBlank() } ?: cleanUrl
+        val hostName = poll.hostname?.takeIf { it.isNotBlank() } ?: "Apsis Host"
+        val creds = ConnectionCredentials(
+            baseUrl = cleanUrl,
+            accessToken = token,
+            environmentId = envId,
+            hostname = hostName,
+            label = customLabel?.trim().orEmpty(),
+        )
+        prefs.saveCredentials(creds)
+        if (!customLabel.isNullOrBlank()) {
+            prefs.updateHostProfile(creds.environmentId, customLabel.trim(), creds.badgeColorHex)
+        }
+        return creds
     }
 
     private fun upsertArtifactSummary(item: ArtifactSummary) {

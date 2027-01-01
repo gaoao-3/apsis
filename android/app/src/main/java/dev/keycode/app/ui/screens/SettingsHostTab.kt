@@ -56,8 +56,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.DeviceJoinRequestDto
+import dev.keycode.app.data.DeviceRecordDto
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.service.NotificationHelper
@@ -252,6 +256,22 @@ internal fun HostTab(
     }
 
     var showAddHostDialog by remember { mutableStateOf(false) }
+    var trustedDevices by remember(creds?.environmentId) { mutableStateOf<List<DeviceRecordDto>>(emptyList()) }
+    var currentDeviceId by remember(creds?.environmentId) { mutableStateOf<String?>(null) }
+    var hostPendingJoins by remember(creds?.environmentId) { mutableStateOf<List<DeviceJoinRequestDto>>(emptyList()) }
+    var devicesRefreshTick by remember { mutableIntStateOf(0) }
+    var deviceActionBusyId by remember { mutableStateOf<String?>(null) }
+    var revokingDevice by remember { mutableStateOf<DeviceRecordDto?>(null) }
+
+    LaunchedEffect(creds?.baseUrl, creds?.accessToken, state.pendingJoinRequests.size, devicesRefreshTick) {
+        val activeCreds = creds ?: return@LaunchedEffect
+        runCatching { store.api.listDevices(activeCreds) }
+            .onSuccess { res ->
+                currentDeviceId = res.currentDeviceId
+                trustedDevices = res.devices
+                hostPendingJoins = res.pendingRequests
+            }
+    }
 
     Column(
         modifier = Modifier
@@ -371,6 +391,170 @@ internal fun HostTab(
                                     },
                                     label = { Text(url.removePrefix("https://").removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2.5: 受信任设备与入网审批 (Milestone 3)
+        if (creds != null) {
+            SectionCard("受信任设备与入网审批 (${trustedDevices.size})") {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    if (hostPendingJoins.isNotEmpty()) {
+                        hostPendingJoins.forEach { req ->
+                            val busy = deviceActionBusyId == req.id
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.deviceLabel.ifBlank { "新设备" },
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.foreground,
+                                        )
+                                        Text(
+                                            text = "${req.clientPlatform} · ${req.remoteIp}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.accentSoft)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = req.verificationCode,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = palette.accent,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    OutlinedButton(
+                                        enabled = !busy,
+                                        onClick = {
+                                            deviceActionBusyId = req.id
+                                            scope.launch {
+                                                store.denyDeviceJoinRequest(creds, req.id)
+                                                    .onSuccess {
+                                                        hostPendingJoins = it.pendingRequests
+                                                        Toast.makeText(context, "已拒绝「${req.deviceLabel}」入网", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    .onFailure {
+                                                        Toast.makeText(context, it.message ?: "拒绝失败", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                deviceActionBusyId = null
+                                            }
+                                        },
+                                    ) { Text("拒绝") }
+                                    Button(
+                                        enabled = !busy,
+                                        onClick = {
+                                            deviceActionBusyId = req.id
+                                            scope.launch {
+                                                store.approveDeviceJoinRequest(creds, req.id)
+                                                    .onSuccess {
+                                                        hostPendingJoins = it.pendingRequests
+                                                        trustedDevices = it.devices
+                                                        Toast.makeText(context, "已批准「${req.deviceLabel}」入网", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    .onFailure {
+                                                        Toast.makeText(context, it.message ?: "批准失败", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                deviceActionBusyId = null
+                                            }
+                                        },
+                                    ) { Text("批准入网") }
+                                }
+                            }
+                            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        }
+                    }
+
+                    if (trustedDevices.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "暂无设备列表（宿主机升级后可管理）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { devicesRefreshTick += 1 }) {
+                                Text("刷新")
+                            }
+                        }
+                    } else {
+                        trustedDevices.forEachIndexed { idx, dev ->
+                            val isSelf = dev.id == currentDeviceId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = dev.label.ifBlank { "已授权设备" },
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.foreground,
+                                        )
+                                        if (isSelf) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(palette.accentSoft)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Text("当前设备", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "活跃：${dev.lastSeenAt.take(16).replace('T', ' ')}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                                if (!isSelf) {
+                                    TextButton(
+                                        enabled = deviceActionBusyId != dev.id,
+                                        onClick = { revokingDevice = dev },
+                                    ) {
+                                        Text("撤销", style = MaterialTheme.typography.labelMedium, color = palette.danger)
+                                    }
+                                }
+                            }
+                            if (idx < trustedDevices.lastIndex) {
+                                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
                             }
                         }
                     }
@@ -520,6 +704,38 @@ internal fun HostTab(
             onDismiss = { showAddHostDialog = false },
         )
     }
+
+    revokingDevice?.let { target ->
+        AlertDialog(
+            onDismissRequest = { revokingDevice = null },
+            title = { Text("撤销设备授权？") },
+            text = { Text("撤销后，设备「${target.label}」的访问令牌将立即失效，需重新配对或审批入网。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val activeCreds = creds ?: return@Button
+                        revokingDevice = null
+                        deviceActionBusyId = target.id
+                        scope.launch {
+                            runCatching { store.api.revokeDevice(activeCreds, target.id) }
+                                .onSuccess { res ->
+                                    trustedDevices = res.devices
+                                    Toast.makeText(context, "已撤销「${target.label}」授权", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "撤销失败", Toast.LENGTH_SHORT).show()
+                                }
+                            deviceActionBusyId = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("确认撤销") }
+            },
+            dismissButton = {
+                TextButton(onClick = { revokingDevice = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -529,6 +745,7 @@ internal fun AddHostDialog(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var joinMode by remember { mutableIntStateOf(0) } // 0 = 配对码, 1 = 免密审批
     var url by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -538,58 +755,79 @@ internal fun AddHostDialog(
         title = { Text("配对新主机") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("输入新主机的访问地址与 30 分钟配对码：", style = MaterialTheme.typography.bodySmall)
-                androidx.compose.material3.OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("主机地址") },
-                    placeholder = { Text("例如 http://192.168.1.10:3888") },
-                    singleLine = true,
+                dev.keycode.app.ui.components.EditorialSegmentedControl(
+                    items = listOf("配对码", "免密审批"),
+                    selectedIndex = joinMode,
+                    onSelect = { joinMode = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                androidx.compose.material3.OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase() },
-                    label = { Text("12 位配对码") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (joinMode == 1) {
+                    dev.keycode.app.ui.components.PasswordlessJoinSection(
+                        store = store,
+                        initialUrl = url,
+                        showHostAliasField = true,
+                        onUrlChange = { url = it },
+                        onJoined = { creds ->
+                            Toast.makeText(context, "审批通过并已切换至 ${creds.label.ifBlank { creds.hostname }}", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        },
+                    )
+                } else {
+                    Text("输入新主机的访问地址与 30 分钟配对码：", style = MaterialTheme.typography.bodySmall)
+                    androidx.compose.material3.OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("主机地址") },
+                        placeholder = { Text("例如 http://192.168.1.10:3888") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.uppercase() },
+                        label = { Text("12 位配对码") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val cleanUrl = url.trim().trimEnd('/')
-                    val cleanCode = code.trim().uppercase()
-                    if (cleanUrl.isBlank() || cleanCode.isBlank()) return@Button
-                    loading = true
-                    scope.launch {
-                        runCatching {
-                            val deviceModel = android.os.Build.MODEL?.trim().orEmpty().ifBlank { "Android" }
-                            val res = store.api.exchangePair(cleanUrl, cleanCode, deviceModel)
-                            val creds = dev.keycode.app.data.ConnectionCredentials(
-                                baseUrl = cleanUrl,
-                                accessToken = res.accessToken,
-                                environmentId = res.environmentId,
-                                hostname = res.hostname,
-                            )
-                            store.prefs.saveCredentials(creds)
-                            Toast.makeText(context, "配对新主机成功并已切换", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }.onFailure { err ->
-                            loading = false
-                            Toast.makeText(context, err.message ?: "配对失败", Toast.LENGTH_LONG).show()
+            if (joinMode == 0) {
+                Button(
+                    onClick = {
+                        val cleanUrl = url.trim().trimEnd('/')
+                        val cleanCode = code.trim().uppercase()
+                        if (cleanUrl.isBlank() || cleanCode.isBlank()) return@Button
+                        loading = true
+                        scope.launch {
+                            runCatching {
+                                val deviceModel = android.os.Build.MODEL?.trim().orEmpty().ifBlank { "Android" }
+                                val res = store.api.exchangePair(cleanUrl, cleanCode, deviceModel)
+                                val creds = dev.keycode.app.data.ConnectionCredentials(
+                                    baseUrl = cleanUrl,
+                                    accessToken = res.accessToken,
+                                    environmentId = res.environmentId,
+                                    hostname = res.hostname,
+                                )
+                                store.prefs.saveCredentials(creds)
+                                Toast.makeText(context, "配对新主机成功并已切换", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }.onFailure { err ->
+                                loading = false
+                                Toast.makeText(context, err.message ?: "配对失败", Toast.LENGTH_LONG).show()
+                            }
                         }
-                    }
-                },
-                enabled = !loading && url.isNotBlank() && code.isNotBlank(),
-            ) {
-                Text(if (loading) "配对中…" else "确认配对")
+                    },
+                    enabled = !loading && url.isNotBlank() && code.isNotBlank(),
+                ) {
+                    Text(if (loading) "配对中…" else "确认配对")
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消")
+                Text("关闭")
             }
         },
     )

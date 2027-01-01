@@ -124,6 +124,7 @@ import kotlinx.coroutines.launch
 
 private const val MODE_QUICK = 0
 private const val MODE_MANUAL = 1
+private const val MODE_APPROVAL = 2
 
 private data class ProbeSuccessInfo(
     val hostname: String,
@@ -477,7 +478,7 @@ fun PairingScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         EditorialSegmentedControl(
-                            items = listOf("快捷配对", "手动配置"),
+                            items = listOf("快捷配对", "手动配置", "免密审批"),
                             selectedIndex = mode,
                             onSelect = { mode = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -491,61 +492,80 @@ fun PairingScreen(
                             },
                             label = "pairing-mode-content",
                         ) { targetMode ->
-                            if (targetMode == MODE_QUICK) {
-                                PairingQuickModeContent(
-                                    dark = dark,
-                                    connecting = connecting,
-                                    errorMsg = errorMsg,
-                                    errorHint = errorHint,
-                                    onScanClick = startScanFlow,
-                                    onPasteClick = { pasteFromClipboard() },
-                                    onCopyPairCommand = {
-                                        copyCommand("pair command", PairingInputHelper.CLI_PAIR_COMMAND)
-                                    },
-                                    onHintAction = onHintAction,
-                                )
-                            } else {
-                                PairingManualModeContent(
-                                    dark = dark,
-                                    hostUrl = hostUrl,
-                                    code = code,
-                                    prefillNotice = prefillNotice,
-                                    discoveredCandidates = discoveredCandidates,
-                                    probing = probing,
-                                    probeSuccess = probeSuccess,
-                                    connecting = connecting,
-                                    errorMsg = errorMsg,
-                                    errorHint = errorHint,
-                                    onHostUrlChange = { next ->
-                                        val parsed = PairingInputHelper.extractFromRawInput(next)
-                                        if (parsed.source == PairingParseSource.DEEP_LINK || parsed.source == PairingParseSource.TERMINAL_OUTPUT) {
-                                            applyParsedSnippet(parsed, autoSwitchToManual = false)
-                                        } else {
-                                            hostUrl = next
+                            when (targetMode) {
+                                MODE_QUICK -> {
+                                    PairingQuickModeContent(
+                                        dark = dark,
+                                        connecting = connecting,
+                                        errorMsg = errorMsg,
+                                        errorHint = errorHint,
+                                        onScanClick = startScanFlow,
+                                        onPasteClick = { pasteFromClipboard() },
+                                        onCopyPairCommand = {
+                                            copyCommand("pair command", PairingInputHelper.CLI_PAIR_COMMAND)
+                                        },
+                                        onHintAction = onHintAction,
+                                    )
+                                }
+                                MODE_APPROVAL -> {
+                                    dev.keycode.app.ui.components.PasswordlessJoinSection(
+                                        store = store,
+                                        initialUrl = hostUrl,
+                                        showHostAliasField = false,
+                                        onUrlChange = { hostUrl = it },
+                                        onJoined = { creds ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            Toast.makeText(
+                                                context,
+                                                "审批通过，已连接 ${creds.hostname}",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        },
+                                    )
+                                }
+                                else -> {
+                                    PairingManualModeContent(
+                                        dark = dark,
+                                        hostUrl = hostUrl,
+                                        code = code,
+                                        prefillNotice = prefillNotice,
+                                        discoveredCandidates = discoveredCandidates,
+                                        probing = probing,
+                                        probeSuccess = probeSuccess,
+                                        connecting = connecting,
+                                        errorMsg = errorMsg,
+                                        errorHint = errorHint,
+                                        onHostUrlChange = { next ->
+                                            val parsed = PairingInputHelper.extractFromRawInput(next)
+                                            if (parsed.source == PairingParseSource.DEEP_LINK || parsed.source == PairingParseSource.TERMINAL_OUTPUT) {
+                                                applyParsedSnippet(parsed, autoSwitchToManual = false)
+                                            } else {
+                                                hostUrl = next
+                                                clearFeedback()
+                                                prefillNotice = null
+                                            }
+                                        },
+                                        onCodeChange = { next ->
+                                            val parsed = PairingInputHelper.extractFromRawInput(next)
+                                            if (parsed.source == PairingParseSource.DEEP_LINK || parsed.source == PairingParseSource.TERMINAL_OUTPUT) {
+                                                applyParsedSnippet(parsed, autoSwitchToManual = false)
+                                            } else {
+                                                code = next.uppercase()
+                                                errorMsg = null
+                                                prefillNotice = null
+                                            }
+                                        },
+                                        onApplyPreset = { presetUrl ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            hostUrl = presetUrl
                                             clearFeedback()
-                                            prefillNotice = null
-                                        }
-                                    },
-                                    onCodeChange = { next ->
-                                        val parsed = PairingInputHelper.extractFromRawInput(next)
-                                        if (parsed.source == PairingParseSource.DEEP_LINK || parsed.source == PairingParseSource.TERMINAL_OUTPUT) {
-                                            applyParsedSnippet(parsed, autoSwitchToManual = false)
-                                        } else {
-                                            code = next.uppercase()
-                                            errorMsg = null
-                                            prefillNotice = null
-                                        }
-                                    },
-                                    onApplyPreset = { presetUrl ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        hostUrl = presetUrl
-                                        clearFeedback()
-                                    },
-                                    onPasteClick = { pasteFromClipboard() },
-                                    onProbeClick = { probeCurrentHost() },
-                                    onSubmitClick = { submitPair(hostUrl, code) },
-                                    onHintAction = onHintAction,
-                                )
+                                        },
+                                        onPasteClick = { pasteFromClipboard() },
+                                        onProbeClick = { probeCurrentHost() },
+                                        onSubmitClick = { submitPair(hostUrl, code) },
+                                        onHintAction = onHintAction,
+                                    )
+                                }
                             }
                         }
                     }

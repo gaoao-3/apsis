@@ -526,7 +526,7 @@ export async function proxyLoopbackRequest(
   if (opts.authToken) {
     resHeaders.append(
       "set-cookie",
-      `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(opts.authToken)}; Path=/; HttpOnly; SameSite=Strict`,
+      `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(opts.authToken)}; Path=/; HttpOnly; SameSite=Lax`,
     );
   }
 

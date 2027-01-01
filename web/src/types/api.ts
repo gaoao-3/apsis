@@ -1143,3 +1143,20 @@ export interface PreviewSessionResponse {
   previewToken: string;
   expiresAt: string;
 }
+
+export interface HubVoicePreset {
+  name: string;
+  toneLabel: string;
+  deepRgb: [number, number, number];
+  coreRgb: [number, number, number];
+  glintRgb: [number, number, number];
+}
+
+export interface HubVoiceHealthResponse {
+  hubConnected: boolean;
+  ready: boolean;
+  state: string;
+  voices: HubVoicePreset[];
+  defaultVoice: string;
+  supportedCodecs?: ("pcm" | "opus")[];
+}

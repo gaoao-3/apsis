@@ -83,6 +83,7 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.voice.DEFAULT_HUB_VOICE_PRESETS
 import dev.keycode.app.voice.HubVoiceCallPhase
 import dev.keycode.app.voice.HubVoiceCallUiState
+import dev.keycode.app.voice.formatVoiceBitrateKbps
 import java.util.Locale
 
 private fun rgbColor(rgb: List<Int>, fallback: Color): Color {
@@ -302,6 +303,12 @@ fun HubVoiceCallSheet(
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
+                }
+                if (uiState.isLive) {
+                    HubVoiceBitratePill(
+                        uplinkKbps = uiState.uplinkKbps,
+                        downlinkKbps = uiState.downlinkKbps,
+                    )
                 }
             }
 
@@ -881,6 +888,63 @@ private fun VoiceRoundControlButton(
     }
 }
 
+@Composable
+private fun HubVoiceBitratePill(
+    uplinkKbps: Float,
+    downlinkKbps: Float,
+    compact: Boolean = false,
+) {
+    val palette = LocalKeyCodePalette.current
+    val rateSize = if (compact) 9.5.sp else 10.sp
+    val unitSize = if (compact) 9.sp else 9.5.sp
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.5.dp else 5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(palette.well)
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(999.dp))
+            .padding(
+                horizontal = if (compact) 6.5.dp else 9.dp,
+                vertical = if (compact) 1.5.dp else 2.5.dp,
+            ),
+    ) {
+        Text(
+            text = "↑ ${formatVoiceBitrateKbps(uplinkKbps)}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = rateSize,
+                fontFeatureSettings = "tnum",
+            ),
+            color = palette.accent,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = "/",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = rateSize),
+            color = palette.mutedText.copy(alpha = 0.5f),
+            maxLines = 1,
+        )
+        Text(
+            text = "↓ ${formatVoiceBitrateKbps(downlinkKbps)}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = rateSize,
+                fontFeatureSettings = "tnum",
+            ),
+            color = palette.success,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = "kbps",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = unitSize),
+            color = palette.mutedText,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 /**
  * Floating minimized call pill docked below the chat top bar while the user inspects diffs/code mid-call.
  */
@@ -898,7 +962,8 @@ fun HubVoiceCallMiniPill(
             ?: DEFAULT_HUB_VOICE_PRESETS.first()
     }
     val coreColor = remember(voicePreset) { rgbColor(voicePreset.coreRgb, palette.accent) }
-    val shape = RoundedCornerShape(999.dp)
+    val snippet = uiState.lines.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+    val shape = RoundedCornerShape(if (snippet != null) 22.dp else 999.dp)
     Row(
         modifier = modifier
             .shadow(10.dp, shape, ambientColor = coreColor.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.55f))
@@ -922,23 +987,39 @@ fun HubVoiceCallMiniPill(
                 .clip(CircleShape)
                 .background(dotColor),
         )
-        Text(
-            text = "${uiState.voiceName} · ${formatCallDuration(uiState.elapsedSeconds)}",
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum",
-            ),
-            color = palette.foreground,
-        )
-        uiState.lines.lastOrNull()?.text?.takeIf { it.isNotBlank() }?.let { snippet ->
-            Text(
-                text = snippet,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${uiState.voiceName} · ${formatCallDuration(uiState.elapsedSeconds)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                HubVoiceBitratePill(
+                    uplinkKbps = uiState.uplinkKbps,
+                    downlinkKbps = uiState.downlinkKbps,
+                    compact = true,
+                )
+            }
+            if (snippet != null) {
+                Text(
+                    text = snippet,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Box(
             modifier = Modifier

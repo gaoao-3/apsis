@@ -30,6 +30,7 @@ import type {
   HubAccountsStateResponse,
   HubControlPlaneState,
   HubPermissionsState,
+  HubVoiceHealthResponse,
   IssueDetailResponse,
   IssueInboxItem,
   PreviewSessionResponse,
@@ -76,6 +77,10 @@ export class ApsisApiClient {
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  getToken(): string {
+    return this.token;
   }
 
   urlFor(path: string, withTokenQuery = false): string {
@@ -1093,5 +1098,10 @@ export class ApsisApiClient {
 
   createPreviewSession(): Promise<PreviewSessionResponse> {
     return this.request("/api/preview/session", { method: "POST" });
+  }
+
+  // --- Hub Live Full-Duplex Voice Call ---
+  getHubVoiceHealth(): Promise<HubVoiceHealthResponse> {
+    return this.request("/api/antigravity/hub/voice/health");
   }
 }

@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 enum class HubVoiceCallPhase {
@@ -118,6 +119,8 @@ data class HubVoiceCallUiState(
     val negotiatedCodec: String = "pcm",
     val negotiatedDsp: Boolean = false,
     val negotiatedOpusBitrate: Int = 24_000,
+    val uplinkKbps: Float = 0f,
+    val downlinkKbps: Float = 0f,
 ) {
     val isLive: Boolean
         get() = phase == HubVoiceCallPhase.CONNECTING ||
@@ -389,6 +392,26 @@ internal fun computeRttMs(sentAtMs: Long, receivedAtMs: Long): Long? {
     return if (rtt in 0L..60_000L) rtt else null
 }
 
+internal fun computeVoiceBitrateKbps(bytesDelta: Long, windowMs: Long): Float {
+    if (bytesDelta <= 0L || windowMs <= 0L) return 0f
+    return (bytesDelta.toDouble() * 8.0 / windowMs.toDouble()).toFloat()
+}
+
+internal fun smoothVoiceBitrateKbps(previousKbps: Float, rawKbps: Float): Float {
+    if (!rawKbps.isFinite() || rawKbps <= 0.05f) return 0f
+    if (!previousKbps.isFinite() || previousKbps <= 0.05f) return rawKbps
+    return previousKbps * 0.35f + rawKbps * 0.65f
+}
+
+fun formatVoiceBitrateKbps(kbps: Float): String {
+    if (!kbps.isFinite() || kbps < 0.05f) return "0"
+    return if (kbps >= 100f) {
+        kbps.roundToInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", kbps)
+    }
+}
+
 /**
  * Pure audio focus transition rule:
  * - On focus loss, auto-mute only if not already muted by user (remembering `autoMutedByFocus = true`).
@@ -474,7 +497,11 @@ class HubVoiceCallController(
     private val playbackEpoch = AtomicInteger(0)
     private val syntheticSeqCounter = AtomicInteger(0)
     private val reconnectAttempt = AtomicInteger(0)
+    private val txAudioBytesWindow = AtomicLong(0L)
+    private val rxAudioBytesWindow = AtomicLong(0L)
     @Volatile private var userToggledSpeaker = false
+    @Volatile private var smoothedTxKbps: Float = 0f
+    @Volatile private var smoothedRxKbps: Float = 0f
     @Volatile private var lastPlayedSample: Short = 0
     @Volatile private var lastAgentAudioAtMs: Long = 0L
     @Volatile private var lastMicEmitAtMs: Long = 0L
@@ -799,6 +826,8 @@ class HubVoiceCallController(
                 activeThreadId = threadId,
                 activeThreadTitle = activeThreadTitle,
                 elapsedSeconds = if (resetElapsed) 0L else it.elapsedSeconds,
+                uplinkKbps = 0f,
+                downlinkKbps = 0f,
                 rttMs = if (isReconnect) it.rttMs else null,
                 micLevel = 0f,
                 agentLevel = 0f,
@@ -859,6 +888,7 @@ class HubVoiceCallController(
                     activeWs.compareAndSet(null, webSocket)
                     val incoming = bytes.toByteArray()
                     if (incoming.isEmpty()) return
+                    rxAudioBytesWindow.addAndGet(incoming.size.toLong())
                     val pcm = if (activeOpusMode.get()) {
                         opusDecoderRef?.decodeOpusPacket(incoming) ?: return
                     } else {
@@ -1059,6 +1089,10 @@ class HubVoiceCallController(
         lastAgentAudioAtMs = 0L
         smoothedMicLevel = 0f
         smoothedAgentLevel = 0f
+        txAudioBytesWindow.set(0L)
+        rxAudioBytesWindow.set(0L)
+        smoothedTxKbps = 0f
+        smoothedRxKbps = 0f
         playbackEpoch.incrementAndGet()
 
         activeWs.getAndSet(null)?.let { ws ->
@@ -1115,6 +1149,8 @@ class HubVoiceCallController(
                     micLevel = 0f,
                     agentLevel = 0f,
                     rttMs = null,
+                    uplinkKbps = 0f,
+                    downlinkKbps = 0f,
                     statusMessage = null,
                     errorMessage = null,
                     activeAskQuestion = null,
@@ -1362,9 +1398,28 @@ class HubVoiceCallController(
                         },
                     )
                 }
-                if (nowMs - lastTickAtMs >= 1000L) {
-                    lastTickAtMs += 1000L
-                    _state.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1L) }
+                val elapsedWindowMs = nowMs - lastTickAtMs
+                if (elapsedWindowMs >= 1000L) {
+                    lastTickAtMs = nowMs
+                    val txBytes = txAudioBytesWindow.getAndSet(0L)
+                    val rxBytes = rxAudioBytesWindow.getAndSet(0L)
+                    val nextTx = smoothVoiceBitrateKbps(
+                        smoothedTxKbps,
+                        computeVoiceBitrateKbps(txBytes, elapsedWindowMs),
+                    )
+                    val nextRx = smoothVoiceBitrateKbps(
+                        smoothedRxKbps,
+                        computeVoiceBitrateKbps(rxBytes, elapsedWindowMs),
+                    )
+                    smoothedTxKbps = nextTx
+                    smoothedRxKbps = nextRx
+                    _state.update {
+                        it.copy(
+                            elapsedSeconds = it.elapsedSeconds + 1L,
+                            uplinkKbps = nextTx,
+                            downlinkKbps = nextRx,
+                        )
+                    }
                 }
             }
         }
@@ -1488,10 +1543,12 @@ class HubVoiceCallController(
             val packets = runCatching { enc.encodePcm16(pcm, length) }.getOrDefault(emptyList())
             for (pkt in packets) {
                 if (pkt.isNotEmpty()) {
+                    txAudioBytesWindow.addAndGet(pkt.size.toLong())
                     ws.send(pkt.toByteString(0, pkt.size))
                 }
             }
         } else {
+            txAudioBytesWindow.addAndGet(length.toLong())
             ws.send(pcm.toByteString(0, length))
         }
     }

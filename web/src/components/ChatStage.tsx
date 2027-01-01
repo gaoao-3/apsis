@@ -23,6 +23,7 @@ import {
   PanelRight,
   Paperclip,
   PauseCircle,
+  Phone,
   Plus,
   Send,
   Server,
@@ -42,6 +43,7 @@ import {
   type SavedEnvironmentHost,
 } from "../lib/environments";
 import { formatBytes, formatTokens, formatUsd } from "../lib/format";
+import { formatWebVoiceDuration, type WebVoiceCallSnapshot } from "../lib/voiceCall";
 import type {
   AttachmentRef,
   ChannelRecord,
@@ -91,6 +93,8 @@ interface ChatStageProps {
   onOpenAddHost?: () => void;
   onOpenManageHosts?: () => void;
   onOpenHandoff?: (thread: ThreadSummary) => void;
+  voiceCallSnapshot?: WebVoiceCallSnapshot | null;
+  onOpenVoiceCall?: (thread: ThreadSummary) => void;
   onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
   onReloadThread: () => Promise<void>;
   onLoadOlder: () => Promise<void>;
@@ -125,6 +129,8 @@ export function ChatStage({
   onOpenAddHost,
   onOpenManageHosts,
   onOpenHandoff,
+  voiceCallSnapshot,
+  onOpenVoiceCall,
   onQuickCreateThread,
   onReloadThread,
   onLoadOlder,
@@ -740,7 +746,7 @@ export function ChatStage({
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] sm:gap-1.5 sm:px-2.5"
             >
               <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-              <span className="hidden max-w-[140px] truncate sm:inline">{thread.modelId || "默认模型"}</span>
+              <span className="hidden max-w-[108px] truncate sm:inline 2xl:max-w-[148px]">{thread.modelId || "默认模型"}</span>
               <ChevronDown className="h-3 w-3 shrink-0" />
             </button>
 
@@ -770,6 +776,44 @@ export function ChatStage({
             )}
           </div>
 
+          {onOpenVoiceCall &&
+            (thread.channelId === "agy-hub" ||
+              channels.some(
+                (c) =>
+                  c.id === thread.channelId &&
+                  c.driver === "agy" &&
+                  c.config.transport === "hub",
+              )) && (() => {
+              const callActiveHere =
+                Boolean(voiceCallSnapshot?.isLive) &&
+                voiceCallSnapshot?.activeThreadId === thread.id;
+              return (
+                <button
+                  type="button"
+                  title={
+                    callActiveHere
+                      ? "展开当前实时语音通话面板"
+                      : "开启浏览器端 Hub 实时语音通话（48kHz 自动重采样 + Rust DSP）"
+                  }
+                  onClick={() => onOpenVoiceCall(thread)}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition ${
+                    callActiveHere
+                      ? "border-[var(--success)]/45 bg-[var(--success-soft)] text-[var(--success)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  }`}
+                >
+                  <Phone className={`h-3.5 w-3.5 ${callActiveHere ? "animate-pulse" : ""}`} />
+                  {callActiveHere ? (
+                    <span className="font-mono-tabular">
+                      {formatWebVoiceDuration(voiceCallSnapshot?.elapsedSeconds ?? 0)}
+                    </span>
+                  ) : (
+                    <span className="hidden 2xl:inline">语音通话</span>
+                  )}
+                </button>
+              );
+            })()}
+
           {onOpenHandoff && (
             <button
               type="button"
@@ -778,7 +822,7 @@ export function ChatStage({
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
             >
               <ArrowRightLeft className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">移交</span>
+              <span className="hidden 2xl:inline">移交</span>
             </button>
           )}
 

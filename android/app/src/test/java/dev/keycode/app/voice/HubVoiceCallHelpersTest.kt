@@ -266,4 +266,21 @@ class HubVoiceCallHelpersTest {
         assertEquals("PCM · DSP", formatVoiceTransportBadge("pcm", true))
         assertEquals("Opus 16k", formatVoiceTransportBadge("opus", false, 16_000))
     }
+
+    @Test
+    fun `bitrate telemetry helpers compute smooth and format uplink downlink kbps`() {
+        assertEquals(24.0f, computeVoiceBitrateKbps(3_000L, 1_000L), 0.01f)
+        assertEquals(384.0f, computeVoiceBitrateKbps(48_000L, 1_000L), 0.01f)
+        assertEquals(0f, computeVoiceBitrateKbps(0L, 1_000L), 0.001f)
+        assertEquals(0f, computeVoiceBitrateKbps(1_000L, 0L), 0.001f)
+
+        assertEquals(24.0f, smoothVoiceBitrateKbps(0f, 24.0f), 0.01f)
+        assertEquals(27.9f, smoothVoiceBitrateKbps(24.0f, 30.0f), 0.05f)
+        assertEquals(0f, smoothVoiceBitrateKbps(24.0f, 0f), 0.001f)
+
+        assertEquals("0", formatVoiceBitrateKbps(0f))
+        assertEquals("0", formatVoiceBitrateKbps(0.02f))
+        assertEquals("24.2", formatVoiceBitrateKbps(24.16f))
+        assertEquals("384", formatVoiceBitrateKbps(384.4f))
+    }
 }

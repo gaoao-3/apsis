@@ -32,9 +32,15 @@ import {
   type StoredEnvironmentsState,
 } from "./lib/environments";
 import { ApsisWsClient, type DaemonWsEvent } from "./lib/ws";
+import {
+  DEFAULT_HUB_VOICE_PRESETS,
+  WebHubVoiceCallController,
+  type WebVoiceCallSnapshot,
+} from "./lib/voiceCall";
 import type {
   ContextStats,
   DeviceJoinRequest,
+  HubVoiceHealthResponse,
   LiveStreamState,
   PendingUiRequest,
   QueuedMessageRecord,
@@ -47,6 +53,7 @@ import type {
 import { AutomationView, type AutomationTab } from "./components/AutomationView";
 import { ChatStage } from "./components/ChatStage";
 import { HostFleetModal } from "./components/HostFleetModal";
+import { HubVoiceCallMiniPill, HubVoiceCallModal } from "./components/HubVoiceCallModal";
 import { IssuesView } from "./components/IssuesView";
 import { PairingGate } from "./components/PairingGate";
 import { PullRequestsView } from "./components/PullRequestsView";
@@ -111,6 +118,21 @@ export function App() {
   const [showHostFleetModal, setShowHostFleetModal] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState<{ envId: string; thread: ThreadSummary } | null>(null);
   const [handoffBanner, setHandoffBanner] = useState<string | null>(null);
+  const voiceControllerRef = useRef<WebHubVoiceCallController | null>(null);
+  if (!voiceControllerRef.current) {
+    voiceControllerRef.current = new WebHubVoiceCallController();
+  }
+  const [voiceSnapshot, setVoiceSnapshot] = useState<WebVoiceCallSnapshot>(() =>
+    voiceControllerRef.current!.getSnapshot(),
+  );
+  const [voiceModalTarget, setVoiceModalTarget] = useState<{
+    envId: string;
+    threadId: string;
+    threadTitle: string;
+    hostLabel: string;
+  } | null>(null);
+  const [voiceHealth, setVoiceHealth] = useState<HubVoiceHealthResponse | null>(null);
+  const [voiceHealthLoading, setVoiceHealthLoading] = useState(false);
 
   const poolRef = useRef<Map<string, EnvPoolEntry>>(new Map());
   const activeEnvIdRef = useRef<string | null>(envStore.activeEnvId);
@@ -135,6 +157,38 @@ export function App() {
   useEffect(() => {
     saveEnvironmentsState(envStore);
   }, [envStore]);
+
+  useEffect(() => {
+    const controller = voiceControllerRef.current!;
+    const unsub = controller.subscribe(setVoiceSnapshot);
+    return () => {
+      unsub();
+      controller.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!voiceModalTarget) return;
+    void voiceControllerRef.current?.refreshOpusSupport();
+    const targetApi = poolRef.current.get(voiceModalTarget.envId)?.api;
+    if (!targetApi) return;
+    let cancelled = false;
+    setVoiceHealthLoading(true);
+    void targetApi
+      .getHubVoiceHealth()
+      .then((res) => {
+        if (!cancelled) setVoiceHealth(res);
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceHealth(null);
+      })
+      .finally(() => {
+        if (!cancelled) setVoiceHealthLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [voiceModalTarget]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1018,6 +1072,15 @@ export function App() {
                 onOpenAddHost={() => setShowAddHostModal(true)}
                 onOpenManageHosts={() => setShowHostFleetModal(true)}
                 onOpenHandoff={(t) => setHandoffTarget({ envId: activeEnvId, thread: t })}
+                voiceCallSnapshot={voiceSnapshot}
+                onOpenVoiceCall={(t) =>
+                  setVoiceModalTarget({
+                    envId: activeEnvId,
+                    threadId: t.id,
+                    threadTitle: t.title,
+                    hostLabel: activeHostLabel,
+                  })
+                }
                 onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
                 onReloadThread={async () => {
                   if (activeEnvId && activeThreadId) await loadThreadDetail(activeEnvId, activeThreadId);
@@ -1318,6 +1381,77 @@ export function App() {
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
+      )}
+
+      {voiceModalTarget && (() => {
+        const serverSupportsOpus =
+          !voiceHealth?.supportedCodecs?.length ||
+          voiceHealth.supportedCodecs.includes("opus");
+        return (
+          <HubVoiceCallModal
+            open={true}
+            threadTitle={
+              voiceSnapshot.isLive && voiceSnapshot.activeThreadTitle
+                ? voiceSnapshot.activeThreadTitle
+                : voiceModalTarget.threadTitle
+            }
+            hostLabel={
+              voiceSnapshot.isLive && voiceSnapshot.activeHostLabel
+                ? voiceSnapshot.activeHostLabel
+                : voiceModalTarget.hostLabel
+            }
+            snapshot={voiceSnapshot}
+            voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
+            hubVoiceReady={voiceHealth ? voiceHealth.ready : true}
+            serverSupportsOpus={serverSupportsOpus}
+            healthLoading={voiceHealthLoading}
+            onSelectVoice={(voiceName) => voiceControllerRef.current?.selectVoice(voiceName)}
+            onSelectSpeed={(speed) => voiceControllerRef.current?.setPlaybackSpeed(speed)}
+            onToggleDsp={(enabled) => voiceControllerRef.current?.setDspEnabled(enabled)}
+            onToggleLowBandwidthOpus={(enabled) =>
+              voiceControllerRef.current?.setLowBandwidthOpus(enabled)
+            }
+            onStartCall={() => {
+              const targetHost =
+                envStore.hosts.find((h) => h.id === voiceModalTarget.envId) ?? activeHost;
+              if (!targetHost) return;
+              void voiceControllerRef.current?.startCall({
+                baseUrl: targetHost.baseUrl,
+                token: targetHost.token,
+                envId: targetHost.id,
+                hostLabel: voiceModalTarget.hostLabel,
+                threadId: voiceModalTarget.threadId,
+                threadTitle: voiceModalTarget.threadTitle,
+                keepTranscript: voiceSnapshot.phase === "error",
+                resetElapsed: true,
+                serverSupportsOpus,
+              });
+            }}
+            onHangup={() => voiceControllerRef.current?.stopCall(true)}
+            onToggleMute={() => voiceControllerRef.current?.toggleMute()}
+            onToggleSpeakerMute={() => voiceControllerRef.current?.toggleSpeakerMute()}
+            onSendText={(text) => voiceControllerRef.current?.sendTextTranscript(text)}
+            onMinimize={() => setVoiceModalTarget(null)}
+            onClose={() => setVoiceModalTarget(null)}
+          />
+        );
+      })()}
+
+      {voiceSnapshot.isLive && !voiceModalTarget && (
+        <HubVoiceCallMiniPill
+          snapshot={voiceSnapshot}
+          voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
+          onExpand={() =>
+            setVoiceModalTarget({
+              envId: voiceSnapshot.activeEnvId || activeEnvId,
+              threadId: voiceSnapshot.activeThreadId || activeThreadId || "",
+              threadTitle: voiceSnapshot.activeThreadTitle || activeThread?.title || "Hub 实时语音通话",
+              hostLabel: voiceSnapshot.activeHostLabel || activeHostLabel,
+            })
+          }
+          onToggleMute={() => voiceControllerRef.current?.toggleMute()}
+          onHangup={() => voiceControllerRef.current?.stopCall(true)}
+        />
       )}
 
       {pairDialog && (

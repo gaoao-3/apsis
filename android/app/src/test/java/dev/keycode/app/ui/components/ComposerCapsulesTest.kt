@@ -232,4 +232,43 @@ class ComposerCapsulesTest {
         assertTrue(matchesModelSelection(models[0], "agy", "gemini-helium-high"))
         org.junit.Assert.assertFalse(matchesModelSelection(models[1], "agy", "gemini-helium-high"))
     }
+
+    @Test
+    fun `buildChatCompanionItems hides redundant swarm workers when swarm top pill is active`() {
+        val subagents = listOf(
+            SubagentCapsuleEntry(childId = "conv-monitor", label = "Swarm Worker (monitor)", status = "completed"),
+            SubagentCapsuleEntry(childId = "conv-worker-1", label = "daemon-swarm", status = "running", stepCount = 4),
+            SubagentCapsuleEntry(childId = "conv-research", label = "Codebase Researcher", status = "running", stepCount = 2),
+        )
+        val sides = listOf(
+            dev.keycode.app.data.HubSideQuestionItem(
+                sideId = "side-1",
+                title = "协议核对",
+                status = "idle",
+                messageCount = 2,
+                lastAssistantPreview = "已完成",
+            ),
+        )
+
+        val filtered = buildChatCompanionItems(
+            subagents = subagents,
+            sideQuestions = sides,
+            isThreadBusy = true,
+            excludeSwarmWorkers = true,
+            swarmMemberIds = setOf("conv-worker-1"),
+        )
+        assertEquals(listOf("conv-research", "side-1"), filtered.map { it.id })
+
+        val unfiltered = buildChatCompanionItems(
+            subagents = subagents,
+            sideQuestions = sides,
+            isThreadBusy = true,
+            excludeSwarmWorkers = false,
+            swarmMemberIds = setOf("conv-worker-1"),
+        )
+        assertEquals(
+            listOf("conv-worker-1", "conv-research", "conv-monitor", "side-1"),
+            unfiltered.map { it.id },
+        )
+    }
 }

@@ -2285,11 +2285,19 @@ fun ChatScreen(
             }
 
             // Milestone 5 + P2-3 + Swarm: unified TopCenter overlay column (Voice mini pill + Live Swarm pill + Companion strip) — zero Z-overlap
-            val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy) {
+            val swarmMemberConvIds = remember(liveSwarmSnap) {
+                liveSwarmSnap?.members
+                    ?.mapNotNull { it.conversationId.trim().takeIf(String::isNotBlank) }
+                    ?.toSet()
+                    .orEmpty()
+            }
+            val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy, hasLiveSwarm, swarmMemberConvIds) {
                 dev.keycode.app.ui.components.buildChatCompanionItems(
                     subagents = subagentEntries,
                     sideQuestions = hubSideQuestions,
                     isThreadBusy = isThreadBusy,
+                    excludeSwarmWorkers = hasLiveSwarm,
+                    swarmMemberIds = swarmMemberConvIds,
                 )
             }
             val showSwarmTopPill = hasLiveSwarm && !showSwarmBoardSheet && !showWorkspaceMenu
@@ -2327,8 +2335,10 @@ fun ChatScreen(
                             liveSwarmErrorAlert -> "蜂群 · 成员报错"
                             liveSwarmStallAlert -> "蜂群 · 检测到停滞"
                             liveSwarmNeedsYou -> "蜂群 · 待处理"
-                            liveSwarmHeadSeq > 0 -> "蜂群 · $liveSwarmTotal 成员 · #$liveSwarmHeadSeq"
-                            else -> "蜂群 · $liveSwarmTotal 成员"
+                            liveSwarmTotal > 0 && liveSwarmHeadSeq > 0 -> "蜂群 · $liveSwarmTotal 成员 · #$liveSwarmHeadSeq"
+                            liveSwarmTotal > 0 -> "蜂群 · $liveSwarmTotal 成员"
+                            liveSwarmHeadSeq > 0 -> "蜂群看板 · #$liveSwarmHeadSeq"
+                            else -> "蜂群看板"
                         }
                         Surface(
                             onClick = {

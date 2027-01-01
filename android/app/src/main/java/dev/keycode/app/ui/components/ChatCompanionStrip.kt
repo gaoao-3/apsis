@@ -59,21 +59,39 @@ data class ChatCompanionChip(
     val tone: ChatCompanionTone,
 )
 
+internal fun isSwarmWorkerCompanionEntry(
+    entry: SubagentCapsuleEntry,
+    swarmMemberIds: Set<String> = emptySet(),
+): Boolean {
+    val normalizedId = entry.childId.trim()
+    if (normalizedId.isNotEmpty() && normalizedId in swarmMemberIds) return true
+    val label = entry.label.trim()
+    return label.startsWith("Swarm Worker", ignoreCase = true) ||
+        label.startsWith("Swarm (", ignoreCase = true)
+}
+
 /**
  * 构建主会话顶部的「子代理 / Side Chat」伴随胶囊列表。
  * 规则：
  * 1. 任何运行中或异常的子代理始终前置露出，方便随时一键切入 transcript；
  * 2. 主会话忙碌期间同时展示刚完成的子代理，空闲且全部完成时自动折叠不占位；
- * 3. `agy-hub` 旁路问答存在运行中或有回复记录时露出紧凑胶囊，一键打开 Side Chat。
+ * 3. 当主会话已展示 Swarm 顶部胶囊（`excludeSwarmWorkers = true`）时，自动隐藏归属该 Swarm 的
+ *    成员子代理胶囊（避免与顶部的「蜂群」胶囊重复堆叠遮挡消息区），但保留普通子代理与侧聊胶囊；
+ * 4. `agy-hub` 旁路问答存在运行中或有回复记录时露出紧凑胶囊，一键打开 Side Chat。
  */
 internal fun buildChatCompanionItems(
     subagents: List<SubagentCapsuleEntry>,
     sideQuestions: List<HubSideQuestionItem>,
     isThreadBusy: Boolean,
+    excludeSwarmWorkers: Boolean = false,
+    swarmMemberIds: Set<String> = emptySet(),
 ): List<ChatCompanionChip> {
     val result = mutableListOf<ChatCompanionChip>()
 
     val visibleSubagents = subagents.filter { entry ->
+        if (excludeSwarmWorkers && isSwarmWorkerCompanionEntry(entry, swarmMemberIds)) {
+            return@filter false
+        }
         entry.isRunning || entry.isError || (isThreadBusy && entry.status == "completed")
     }.sortedWith(
         compareBy<SubagentCapsuleEntry>(

@@ -867,3 +867,100 @@ test("getPendingInteractions ignores terminal steps and ask_question renders wri
   assert.match(tc!.resultText ?? "", /A, 顺便加单测/);
   assert.match(tc!.resultText ?? "", /（已跳过）/);
 });
+
+test("projectTurns never re-promotes a persisted hub-a:<idx> segment into liveStream on Swarm wakeup or pre-USER_INPUT send", () => {
+  const tid = "ffa69a30-4508-4284-9725-ae84654e3070";
+  const r = new HubTrajectoryReducer();
+
+  // 1. Prior coordinator turn settles on IDLE (step 194 has thinking + swarm_wait, no text).
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_IDLE",
+    fullyIdle: true,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 196,
+        indices: [193, 194, 195],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "开始排查" }, "2027-01-01T15:24:00.000Z"),
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_DONE", "plannerResponse", { thinking: "等待 worker 汇报" }, "2027-01-01T15:24:02.000Z"),
+          {
+            type: "CORTEX_STEP_TYPE_GENERIC",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: { createdAt: "2027-01-01T15:24:03.000Z", toolCall: { id: "call-wait", name: "swarm_wait" } },
+            generic: { args: { since: 30 }, result: { ok: true } },
+          },
+        ],
+      },
+    },
+  });
+
+  const settledProj = r.projectTurns(tid);
+  assert.equal(settledProj.liveStream, null);
+  assert.equal(settledProj.settledMessages.length, 2);
+  const settledAssistant = settledProj.settledMessages[1]!;
+  assert.equal(settledAssistant.id, `${tid}:hub-a:194`);
+  assert.equal(settledAssistant.hubStepEndIndex, 195);
+
+  const persistedIds = new Set<string>(settledProj.settledMessages.map((m) => m.id));
+  const settledEnds = new Map<string, number>([[settledAssistant.id, settledAssistant.hubStepEndIndex!]]);
+
+  // 2. Hub flips RUNNING before new USER_INPUT (or Swarm wakeup before next step arrives):
+  //    MUST NOT reuse `${tid}:hub-a:194` as liveStream.activeMessageId!
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_RUNNING",
+    fullyIdle: false,
+  });
+
+  const preStepProj = r.projectTurns(tid, {
+    persistedMessageIds: persistedIds,
+    settledAssistantStepEnd: settledEnds,
+    hasPendingLocalUserMessage: true,
+  });
+  assert.ok(preStepProj.liveStream, "running turn should still show a pending live stream");
+  assert.notEqual(preStepProj.liveStream!.activeMessageId, `${tid}:hub-a:194`);
+  assert.equal(preStepProj.liveStream!.activeMessageId, `${tid}:hub-a:196`);
+  assert.equal(preStepProj.settledMessages.some((m) => m.id === `${tid}:hub-a:194`), true);
+
+  // 3. Swarm wakes up coordinator and appends step 196 (PLANNER_RESPONSE) without any USER_INPUT:
+  //    settledAssistantStepEnd must split at step 196 so `hub-a:194` stays untouched in SQLite
+  //    and new live tokens stream under fresh `${tid}:hub-a:196`!
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_RUNNING",
+    fullyIdle: false,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 197,
+        indices: [196],
+        steps: [
+          step("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_RUNNING", "plannerResponse", { thinking: "收到 worker 汇报", response: "正在整理结论" }, "2027-01-01T15:25:00.000Z"),
+        ],
+      },
+    },
+  });
+
+  const wakeupProj = r.projectTurns(tid, {
+    persistedMessageIds: persistedIds,
+    settledAssistantStepEnd: settledEnds,
+  });
+  assert.equal(wakeupProj.settledMessages.some((m) => m.id === `${tid}:hub-a:194`), true);
+  assert.ok(wakeupProj.liveStream);
+  assert.equal(wakeupProj.liveStream!.activeMessageId, `${tid}:hub-a:196`);
+  assert.equal(wakeupProj.liveStream!.text, "正在整理结论");
+  assert.equal(r.hasUserStepSince(196, "client-u2"), false);
+
+  // 4. Once Hub appends the new USER_INPUT step, hasUserStepSince returns true.
+  r.applyUpdate({
+    status: "CASCADE_RUN_STATUS_RUNNING",
+    fullyIdle: false,
+    mainTrajectoryUpdate: {
+      stepsUpdate: {
+        totalLength: 198,
+        indices: [197],
+        steps: [
+          step("CORTEX_STEP_TYPE_USER_INPUT", "CORTEX_STEP_STATUS_DONE", "userInput", { userResponse: "下一轮", clientMessageId: "client-u2" }, "2027-01-01T15:26:06.000Z"),
+        ],
+      },
+    },
+  });
+  assert.equal(r.hasUserStepSince(196, "client-u2"), true);
+});

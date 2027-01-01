@@ -403,6 +403,21 @@ export class HubTrajectoryReducer {
     }
     return false;
   }
+
+  /**
+   * Returns true if Hub steps already contain a `USER_INPUT` step matching `clientMessageId`
+   * or appearing at `index >= baselineTotalSteps`.
+   */
+  hasUserStepSince(baselineTotalSteps: number, clientMessageId?: string | null): boolean {
+    const wanted = clientMessageId?.trim() || null;
+    for (const [index, step] of this.steps.entries()) {
+      if (asStr(step.type) !== "CORTEX_STEP_TYPE_USER_INPUT") continue;
+      if (wanted && extractUserClientMessageId(step) === wanted) return true;
+      if (index >= baselineTotalSteps) return true;
+    }
+    return false;
+  }
+
   /** Project current Todo list using Hub Web's exact update_steps projection rules. */
   extractTodos(): TodoItem[] | null {
     return projectHubTodosFromSteps(this.getSortedSteps());
@@ -413,6 +428,24 @@ export class HubTrajectoryReducer {
     opts?: {
       readonly isForeignMessageId?: (id: string) => boolean;
       readonly cascadeId?: string;
+      /**
+       * Assistant message IDs already persisted to SQLite (e.g. settled during a prior IDLE pause).
+       * Never re-promote a persisted ID back into `liveStream.activeMessageId`, otherwise clients
+       * (notably Android LazyColumn keyed by `turn:<id>`) observe the same ID simultaneously in
+       * committed `messages` and `liveStream` and crash with duplicate key on the next user send.
+       */
+      readonly persistedMessageIds?: ReadonlySet<string>;
+      /**
+       * Last settled `hubStepEndIndex` per persisted `hub-a:<start>` message. When new steps arrive
+       * after that boundary (e.g. Swarm wakeup after `swarm_wait` IDLE), flush the settled segment
+       * before accumulating the new step so live streaming gets a fresh non-colliding `hub-a:<index>`.
+       */
+      readonly settledAssistantStepEnd?: ReadonlyMap<string, number>;
+      /**
+       * True while a locally-committed user message awaits Hub's `USER_INPUT` step.
+       * Prevents re-promoting a pre-user assistant segment into `liveStream`.
+       */
+      readonly hasPendingLocalUserMessage?: boolean;
     },
   ): HubTurnProjection {
     const sorted = this.getSortedSteps();
@@ -498,6 +531,15 @@ export class HubTrajectoryReducer {
       resetAccUsage();
     };
 
+    const flushIfAlreadySettled = (nextIndex: number): void => {
+      if (accStart === null) return;
+      const curId = `${threadId}:hub-a:${accStart}`;
+      const settledEnd = opts?.settledAssistantStepEnd?.get(curId);
+      if (settledEnd !== undefined && nextIndex > settledEnd) {
+        flushAssistant();
+      }
+    };
+
     const sortedLastStepIndex =
       sorted.length > 0 ? (sorted[sorted.length - 1]?.index ?? -1) : -1;
     let latestTurnError: string | null = null;
@@ -535,6 +577,7 @@ export class HubTrajectoryReducer {
       // Skip pure internal noise that would clutter chat history.
       const agentReply = extractAgentReply(step);
       if (agentReply) {
+        flushIfAlreadySettled(index);
         if (accStart === null) {
           accStart = index;
           accCreatedAt = stepCreatedAt(step);
@@ -583,6 +626,7 @@ export class HubTrajectoryReducer {
       if (isSkippableSystemStep(step)) continue;
 
       if (type === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
+        flushIfAlreadySettled(index);
         // 多步代理循环中，一旦当前段已包含可见正文（如阶段进度播报、等待后台任务提示或瞬态错误），
         // 后续新的有效 PLANNER_RESPONSE 开启独立步骤段，使客户端执行树将前序播报折叠为 commentaryText，
         // 仅把最后一轮回复作为最终正文，避免十余段过渡播报全部粘连在最终回复顶部。
@@ -628,6 +672,7 @@ export class HubTrajectoryReducer {
       }
 
       if (type === "CORTEX_STEP_TYPE_ERROR_MESSAGE") {
+        flushIfAlreadySettled(index);
         if (accStart === null) {
           accStart = index;
           accCreatedAt = stepCreatedAt(step);
@@ -648,6 +693,7 @@ export class HubTrajectoryReducer {
 
       const tool = mapStepToToolCall(index, step);
       if (tool) {
+        flushIfAlreadySettled(index);
         if (accStart === null) {
           accStart = index;
           accCreatedAt = stepCreatedAt(step);
@@ -685,28 +731,50 @@ export class HubTrajectoryReducer {
     let liveSegment: Extract<Segment, { kind: "assistant" }> | null = null;
     const lastSeg = segments.length > 0 ? segments[segments.length - 1] : undefined;
 
+    const makePendingLiveSegment = (rawBaseIdx: number): Extract<Segment, { kind: "assistant" }> => {
+      let baseIdx = Math.max(0, rawBaseIdx);
+      while (opts?.persistedMessageIds?.has(`${threadId}:hub-a:${baseIdx}`)) {
+        baseIdx += 1;
+      }
+      return {
+        kind: "assistant",
+        stepIndex: baseIdx,
+        draft: {
+          id: `${threadId}:hub-a:${baseIdx}`,
+          role: "assistant",
+          text: "",
+          thinking: null,
+          toolCalls: [],
+          rawMedia: [],
+          createdAt: new Date(prevTime + 1).toISOString(),
+          acpMessageId: null,
+          usage: null,
+        },
+      };
+    };
+
     if (isTurnRunning) {
-      // If a user just sent input and no assistant segment exists yet, synthesize pending live bubble.
-      if (lastSeg?.kind === "assistant") {
+      const canPromoteLastAssistant =
+        lastSeg?.kind === "assistant" &&
+        !opts?.hasPendingLocalUserMessage &&
+        !opts?.persistedMessageIds?.has(lastSeg.draft.id);
+
+      if (canPromoteLastAssistant) {
         liveSegment = lastSeg;
+      } else if (lastSeg?.kind === "assistant") {
+        // The tail assistant segment is already persisted (e.g. settled during a prior IDLE pause)
+        // or precedes a locally-committed user message not yet reflected in Hub steps.
+        // Never reuse its ID in `liveStream`; synthesize a fresh non-colliding pending stream.
+        const nextIdx = Math.max(
+          (lastSeg.draft.hubStepEndIndex ?? lastSeg.stepIndex) + 1,
+          sortedLastStepIndex + 1,
+        );
+        liveSegment = makePendingLiveSegment(nextIdx);
       } else if (lastSeg?.kind === "user" || segments.length === 0) {
-        const baseIdx = lastSeg ? lastSeg.stepIndex + 1 : Math.max(0, sortedLastStepIndex);
-        const seed: Extract<Segment, { kind: "assistant" }> = {
-          kind: "assistant",
-          stepIndex: baseIdx,
-          draft: {
-            id: `${threadId}:hub-a:${baseIdx}`,
-            role: "assistant",
-            text: "",
-            thinking: null,
-            toolCalls: [],
-            rawMedia: [],
-            createdAt: new Date(prevTime + 1).toISOString(),
-            acpMessageId: null,
-            usage: null,
-          },
-        };
-        liveSegment = seed;
+        const nextIdx = lastSeg
+          ? Math.max(lastSeg.stepIndex + 1, sortedLastStepIndex + 1)
+          : Math.max(0, sortedLastStepIndex + 1);
+        liveSegment = makePendingLiveSegment(nextIdx);
       }
     }
 

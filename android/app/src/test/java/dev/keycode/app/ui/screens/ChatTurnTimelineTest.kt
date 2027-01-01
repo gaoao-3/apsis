@@ -356,4 +356,64 @@ class ChatTurnTimelineTest {
             ),
         )
     }
+
+    @Test
+    fun `drops stale liveStream after optimistic user send and guarantees unique LazyColumn stableKeys`() {
+        val tid = "ffa69a30-4508-4284-9725-ae84654e3070"
+        val prevAssistantId = "$tid:hub-a:194"
+        // Exact crash sequence from production logcat:
+        // Previous assistant turn `hub-a:194` is already committed in messages, user sends a new
+        // optimistic message, while stale liveStream still carries `activeMessageId = hub-a:194`.
+        val messages = listOf(
+            ThreadMessage(id = "$tid:hub-u:193", threadId = tid, role = "user", text = "开始排查"),
+            assistantMsg(id = prevAssistantId, text = "已完成第一轮修复。"),
+            ThreadMessage(id = "local-optimistic-1", threadId = tid, role = "user", text = "继续验证", status = "sending"),
+        )
+        val staleLive = LiveStreamState(
+            activeMessageId = prevAssistantId,
+            text = "已完成第一轮修复。",
+            thinking = "",
+        )
+
+        val timeline = buildChatTimeline(messages, liveStream = staleLive)
+        val keys = timeline.map { it.stableKey }
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(3, timeline.size)
+        assertEquals("turn:$prevAssistantId", timeline[1].stableKey)
+        assertTrue(timeline[2] is ChatTimelineItem.UserMessage)
+        assertFalse((timeline[1] as ChatTimelineItem.AssistantTurn).isStreaming)
+
+        // Store-level sanitizer must also drop stale liveStream superseded by a user/system boundary,
+        // while preserving legitimate live updates for the trailing assistant message.
+        assertNull(dev.keycode.app.data.sanitizeLiveStreamForMessages(messages, staleLive))
+        assertNotNull(
+            dev.keycode.app.data.sanitizeLiveStreamForMessages(
+                messages.dropLast(1),
+                staleLive,
+            ),
+        )
+    }
+
+    @Test
+    fun `deduplicates repeated message ids and disambiguates any colliding stableKeys`() {
+        val dupMessages = listOf(
+            ThreadMessage(id = "u1", threadId = "t1", role = "user", text = "hi"),
+            assistantMsg(id = "t1:hub-a:176", thinking = "old thought", text = "old"),
+            assistantMsg(id = "t1:hub-a:176", thinking = "updated thought", text = "updated"),
+            ThreadMessage(id = "sys-1", threadId = "t1", role = "system", text = "上下文已压缩"),
+        )
+        val staleLive = LiveStreamState(
+            activeMessageId = "t1:hub-a:176",
+            text = "stale replay",
+        )
+
+        val timeline = buildChatTimeline(dupMessages, liveStream = staleLive)
+        val keys = timeline.map { it.stableKey }
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(3, timeline.size)
+        val turn = timeline[1] as ChatTimelineItem.AssistantTurn
+        assertEquals("updated", turn.finalAnswerText)
+        assertEquals(1, turn.steps.size)
+        assertEquals("updated thought", turn.steps[0].thinking)
+    }
 }

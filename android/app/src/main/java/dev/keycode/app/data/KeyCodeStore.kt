@@ -214,15 +214,18 @@ class KeyCodeStore(private val appContext: Context) {
         scope = scope,
         baseWindowMs = 16L,
     ) { tid, live ->
-        val liveChanged = fluidCloud.updateLiveStream(tid, live)
+        var appliedLive: LiveStreamState? = live
         _state.update { st ->
             val cur = st.activeThreadDetail
             if (cur?.thread?.id == tid) {
-                st.copy(activeThreadDetail = cur.copy(liveStream = live))
+                val safeLive = sanitizeLiveStreamForMessages(cur.messages, live)
+                appliedLive = safeLive
+                st.copy(activeThreadDetail = cur.copy(liveStream = safeLive))
             } else {
                 st
             }
         }
+        val liveChanged = fluidCloud.updateLiveStream(tid, appliedLive)
         if (liveChanged) {
             syncKeepAliveService()
         }
@@ -1952,7 +1955,7 @@ class KeyCodeStore(private val appContext: Context) {
                         runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
                     }
                 scope.launch {
-                    val liveChanged = fluidCloud.updateLiveStream(threadId, live)
+                    var appliedLive: LiveStreamState? = live
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         val nextThreads =
@@ -1963,9 +1966,11 @@ class KeyCodeStore(private val appContext: Context) {
                             }
                         val nextDetail =
                             if (cur?.thread?.id == threadId) {
+                                val safeLive = sanitizeLiveStreamForMessages(cur.messages, live)
+                                appliedLive = safeLive
                                 cur.copy(
                                     thread = updatedThread ?: cur.thread,
-                                    liveStream = live,
+                                    liveStream = safeLive,
                                 )
                             } else {
                                 cur
@@ -1981,6 +1986,7 @@ class KeyCodeStore(private val appContext: Context) {
                             ),
                         )
                     }
+                    val liveChanged = fluidCloud.updateLiveStream(threadId, appliedLive)
                     if (liveChanged || updatedThread != null) {
                         syncKeepAliveService()
                     }
@@ -2503,7 +2509,13 @@ class KeyCodeStore(private val appContext: Context) {
                         val cur = st.activeThreadDetail
                         if (cur?.thread?.id == tid) {
                             val nextMsgs = cur.messages.filterNot { it.id == msg.id } + msg
-                            st.copy(activeThreadDetail = cur.copy(messages = nextMsgs))
+                            val nextLive =
+                                if (msg.role == "assistant" && cur.liveStream?.activeMessageId == msg.id) {
+                                    null
+                                } else {
+                                    sanitizeLiveStreamForMessages(nextMsgs, cur.liveStream)
+                                }
+                            st.copy(activeThreadDetail = cur.copy(messages = nextMsgs, liveStream = nextLive))
                         } else {
                             st
                         }
@@ -2678,9 +2690,18 @@ class KeyCodeStore(private val appContext: Context) {
             } else {
                 emptyList()
             }
+        val rawMergedMessages = olderPrefix + detail.messages + pending
+        val lastIdxById = HashMap<String, Int>(rawMergedMessages.size)
+        rawMergedMessages.forEachIndexed { idx, m ->
+            if (m.id.isNotBlank()) lastIdxById[m.id] = idx
+        }
+        val dedupedMessages = rawMergedMessages.filterIndexed { idx, m ->
+            m.id.isBlank() || lastIdxById[m.id] == idx
+        }
         val merged =
             detail.copy(
-                messages = olderPrefix + detail.messages + pending,
+                messages = dedupedMessages,
+                liveStream = sanitizeLiveStreamForMessages(dedupedMessages, detail.liveStream),
                 hasMoreHistory = detail.hasMoreHistory || olderPrefix.isNotEmpty(),
             )
         cacheThreadDetail(merged)
@@ -2832,7 +2853,9 @@ class KeyCodeStore(private val appContext: Context) {
         _state.update { st ->
             val cur = st.activeThreadDetail
             if (cur?.thread?.id == threadId) {
-                st.copy(activeThreadDetail = cur.copy(messages = cur.messages + local))
+                val nextMsgs = cur.messages + local
+                val nextLive = sanitizeLiveStreamForMessages(nextMsgs, cur.liveStream)
+                st.copy(activeThreadDetail = cur.copy(messages = nextMsgs, liveStream = nextLive))
             } else st
         }
         scope.launch {
@@ -3464,4 +3487,25 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     fun currentCreds(): ConnectionCredentials? = activeCredentials
+}
+
+/**
+ * 若 [liveStream] 的 `activeMessageId` 已落盘于 [messages] 中且其后已有更新的 user/system 边界消息
+ * （例如用户刚发送新消息而旧回合的 liveStream 尚未清零），丢弃该过期 liveStream，
+ * 避免与已提交的旧回合产生同 ID 冲突。
+ */
+internal fun sanitizeLiveStreamForMessages(
+    messages: List<ThreadMessage>,
+    liveStream: LiveStreamState?,
+): LiveStreamState? {
+    if (liveStream == null) return null
+    val activeId = liveStream.activeMessageId?.takeIf { it.isNotBlank() } ?: return liveStream
+    val existingIdx = messages.indexOfLast { it.id == activeId }
+    if (existingIdx < 0) return liveStream
+    val supersededByBoundary =
+        (existingIdx + 1 until messages.size).any { idx ->
+            val role = messages[idx].role
+            role == "user" || role == "system"
+        }
+    return if (supersededByBoundary) null else liveStream
 }

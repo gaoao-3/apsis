@@ -132,7 +132,9 @@ interface SubscriptionState {
   abortCtrl: AbortController | null;
   lastStatusByThread: Map<string, ThreadStatus | null>;
   awaitingTurnSinceByThread: Map<string, { atMs: number; baselineTotalSteps: number }>;
+  pendingLocalUserTurnByThread: Map<string, { messageId: string; baselineTotalSteps: number; atMs: number }>;
   knownMessageIdsByThread: Map<string, Set<string>>;
+  persistedStepEndByThread: Map<string, Map<string, number>>;
   task: Promise<void> | null;
   disposed: boolean;
   backoffMs: number;
@@ -379,7 +381,9 @@ export class AgyHubSessionManager {
       sub.threadIds.delete(threadId);
       sub.lastLiveIdByThread.delete(threadId);
       sub.lastStatusByThread.delete(threadId);
+      sub.pendingLocalUserTurnByThread.delete(threadId);
       sub.knownMessageIdsByThread.delete(threadId);
+      sub.persistedStepEndByThread.delete(threadId);
       sub.initializedByThread.delete(threadId);
       sub.persistedFingerprintByThread.delete(threadId);
       sub.liveStreamByThread.delete(threadId);
@@ -399,14 +403,32 @@ export class AgyHubSessionManager {
     }
   }
 
+  private sanitizeLiveStream(
+    threadId: string,
+    live: LiveStreamState | null,
+    knownIds?: ReadonlySet<string>,
+  ): LiveStreamState | null {
+    if (!live?.activeMessageId) return live;
+    const persisted =
+      knownIds?.has(live.activeMessageId) === true ||
+      this.db.getMessageById(threadId, live.activeMessageId) !== null;
+    return persisted ? null : live;
+  }
+
   getLiveStream(threadId: string): LiveStreamState | null {
     for (const sub of this.subscriptions.values()) {
       if (sub.threadIds.has(threadId)) {
+        const knownIds = sub.knownMessageIdsByThread.get(threadId);
         const cached = sub.liveStreamByThread.get(threadId);
-        if (cached !== undefined) return cached;
-        const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId);
-        sub.liveStreamByThread.set(threadId, proj.liveStream);
-        return proj.liveStream;
+        if (cached !== undefined) {
+          const safe = this.sanitizeLiveStream(threadId, cached, knownIds);
+          if (safe !== cached) sub.liveStreamByThread.set(threadId, safe);
+          return safe;
+        }
+        const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId, sub);
+        const safe = this.sanitizeLiveStream(threadId, proj.liveStream, knownIds);
+        sub.liveStreamByThread.set(threadId, safe);
+        return safe;
       }
     }
     return null;
@@ -633,17 +655,24 @@ export class AgyHubSessionManager {
     await this.refreshModelCatalog(false);
     summary = this.db.getThreadSummary(threadId) ?? summary;
 
+    const isBusy = this.isCascadeBusy(sub);
     this.db.appendMessage(userMsg);
     if (!sub.knownMessageIdsByThread.has(threadId)) {
       sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
     }
-    sub.knownMessageIdsByThread.get(threadId)!.add(userMsg.id);
+    const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
+    knownIds.add(userMsg.id);
+    // Never leave a stale/colliding liveStream behind a newly committed user message.
+    const curLive = sub.liveStreamByThread.get(threadId) ?? null;
+    if (curLive && (!isBusy || this.sanitizeLiveStream(threadId, curLive, knownIds) === null)) {
+      sub.liveStreamByThread.set(threadId, null);
+      this.flushStreamNow(sub, threadId);
+    }
     this.bus.broadcastThread(threadId, {
       type: "message.committed",
       payload: { threadId, message: userMsg },
     });
 
-    const isBusy = this.isCascadeBusy(sub);
     if (isBusy && input.mode === "follow_up") {
       const q = this.localQueues.get(threadId) ?? [];
       q.push({ messageId: userMsg.id, text: input.text, attachments });
@@ -784,7 +813,14 @@ export class AgyHubSessionManager {
     }
 
     sub.reducer.lastError = null;
-    sub.awaitingTurnSinceByThread.set(threadId, { atMs: Date.now(), baselineTotalSteps: sub.reducer.totalSteps });
+    const nowMs = Date.now();
+    const baselineTotalSteps = sub.reducer.totalSteps;
+    sub.awaitingTurnSinceByThread.set(threadId, { atMs: nowMs, baselineTotalSteps });
+    sub.pendingLocalUserTurnByThread.set(threadId, {
+      messageId: clientMessageId,
+      baselineTotalSteps,
+      atMs: nowMs,
+    });
     sub.lastStatusByThread.set(threadId, "running");
     this.db.updateThread(threadId, { status: "running", lastError: null });
     this.broadcastShellSnapshot();
@@ -815,6 +851,8 @@ export class AgyHubSessionManager {
       }
       void res;
     } catch (err) {
+      sub.awaitingTurnSinceByThread.delete(threadId);
+      sub.pendingLocalUserTurnByThread.delete(threadId);
       const msg = err instanceof Error ? err.message : String(err);
       this.db.updateThread(threadId, { status: "error", lastError: msg });
       this.broadcastShellSnapshot();
@@ -835,7 +873,10 @@ export class AgyHubSessionManager {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) return;
     this.localQueues.delete(threadId);
-    for (const s of this.subscriptions.values()) s.awaitingTurnSinceByThread.delete(threadId);
+    for (const s of this.subscriptions.values()) {
+      s.awaitingTurnSinceByThread.delete(threadId);
+      s.pendingLocalUserTurnByThread.delete(threadId);
+    }
     if (summary.agySessionId) {
       const sub = this.subscriptions.get(summary.agySessionId);
       let stoppedTree = false;
@@ -1269,6 +1310,8 @@ export class AgyHubSessionManager {
         },
       });
     } catch (err) {
+      sub.awaitingTurnSinceByThread.delete(threadId);
+      sub.pendingLocalUserTurnByThread.delete(threadId);
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[AgyHubSessionManager] HandleCascadeUserInteraction failed: ${msg}`);
       // Re-surface error to thread status if interaction failed to submit.
@@ -1740,11 +1783,27 @@ export class AgyHubSessionManager {
     };
   }
 
-  private projectTurnsForThread(reducer: HubTrajectoryReducer, threadId: string, cascadeId?: string) {
+  private projectTurnsForThread(
+    reducer: HubTrajectoryReducer,
+    threadId: string,
+    cascadeId?: string,
+    sub?: SubscriptionState,
+  ) {
     const resolvedCascadeId = cascadeId ?? this.db.getThreadSummary(threadId)?.agySessionId ?? undefined;
+    const persistedMessageIds = sub?.knownMessageIdsByThread.get(threadId);
+    const settledAssistantStepEnd = sub?.persistedStepEndByThread.get(threadId);
+    const pendingUser = sub?.pendingLocalUserTurnByThread.get(threadId);
+    const hasPendingLocalUserMessage = Boolean(
+      pendingUser &&
+        Date.now() - pendingUser.atMs < 30_000 &&
+        !reducer.hasUserStepSince(pendingUser.baselineTotalSteps, pendingUser.messageId),
+    );
     return reducer.projectTurns(threadId, {
       isForeignMessageId: this.foreignMessageIdPredicate(threadId, reducer),
       cascadeId: resolvedCascadeId,
+      ...(persistedMessageIds ? { persistedMessageIds } : {}),
+      ...(settledAssistantStepEnd ? { settledAssistantStepEnd } : {}),
+      ...(hasPendingLocalUserMessage ? { hasPendingLocalUserMessage: true } : {}),
     });
   }
 
@@ -2284,7 +2343,9 @@ export class AgyHubSessionManager {
         reducer: new HubTrajectoryReducer(),
         lastStatusByThread: new Map(),
         awaitingTurnSinceByThread: new Map(),
+        pendingLocalUserTurnByThread: new Map(),
         knownMessageIdsByThread: new Map(),
+        persistedStepEndByThread: new Map(),
         threadIds: new Set([threadId]),
         abortCtrl: null,
         task: null,
@@ -2519,21 +2580,46 @@ export class AgyHubSessionManager {
         for (const m of existingMsgs) fpMap.set(m.id, fingerprintMessage(m));
         sub.persistedFingerprintByThread.set(threadId, fpMap);
       }
+      if (!sub.persistedStepEndByThread.has(threadId)) {
+        sub.persistedStepEndByThread.set(threadId, new Map());
+      }
 
-      const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
-      const fpMap = sub.persistedFingerprintByThread.get(threadId)!;
+      const pendingUser = sub.pendingLocalUserTurnByThread.get(threadId);
+      if (
+        pendingUser &&
+        (sub.reducer.hasUserStepSince(pendingUser.baselineTotalSteps, pendingUser.messageId) ||
+          Date.now() - pendingUser.atMs >= 30_000)
+      ) {
+        sub.pendingLocalUserTurnByThread.delete(threadId);
+      }
+
       const isInitialLoad = !sub.initializedByThread.has(threadId);
       sub.initializedByThread.add(threadId);
 
-      const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId);
+      const proj = this.projectTurnsForThread(sub.reducer, threadId, sub.cascadeId, sub);
       this.pruneRevertedMessages(sub, threadId, proj);
 
+      if (!sub.knownMessageIdsByThread.has(threadId) || !sub.persistedFingerprintByThread.has(threadId)) {
+        const existingMsgs = this.db.listMessages(threadId);
+        sub.knownMessageIdsByThread.set(threadId, new Set(existingMsgs.map((m) => m.id)));
+        const fpMapReload = new Map<string, string>();
+        for (const m of existingMsgs) fpMapReload.set(m.id, fingerprintMessage(m));
+        sub.persistedFingerprintByThread.set(threadId, fpMapReload);
+      }
+      if (!sub.persistedStepEndByThread.has(threadId)) {
+        sub.persistedStepEndByThread.set(threadId, new Map());
+      }
+      const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
+      const fpMap = sub.persistedFingerprintByThread.get(threadId)!;
+      const stepEndMap = sub.persistedStepEndByThread.get(threadId)!;
+
       const prevLiveId = sub.liveStreamByThread.get(threadId)?.activeMessageId ?? null;
-      sub.liveStreamByThread.set(threadId, proj.liveStream);
+      const safeLiveStream = this.sanitizeLiveStream(threadId, proj.liveStream, knownIds);
+      sub.liveStreamByThread.set(threadId, safeLiveStream);
       this.syncTodosForThread(sub, threadId);
       sub.lastProjectedIdsByThread.set(threadId, new Set([
         ...proj.settledMessages.map((d) => d.id),
-        ...(proj.activeAssistantId ? [proj.activeAssistantId] : []),
+        ...(safeLiveStream?.activeMessageId ? [safeLiveStream.activeMessageId] : []),
       ]));
 
       const workspaceCwd = summary.worktreePath || summary.cwd || null;
@@ -2568,6 +2654,7 @@ export class AgyHubSessionManager {
                 this.db.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, existingId);
                 knownIds.delete(existingId);
                 fpMap.delete(existingId);
+                stepEndMap.delete(existingId);
               }
             }
           }
@@ -2577,17 +2664,25 @@ export class AgyHubSessionManager {
           this.db.appendMessage(msg);
           fpMap.set(draft.id, fingerprintDraft(draft));
           knownIds.add(draft.id);
+          if (draft.role === "assistant" && typeof draft.hubStepEndIndex === "number") {
+            stepEndMap.set(draft.id, draft.hubStepEndIndex);
+          }
           if (draft.id === lastSettledAssistantId && msg.text !== draft.text) {
             const p = formatArtifactPreview(msg.text);
             if (p) latestPreview = p;
           }
         }
-        this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+        const initialSafeLive = this.sanitizeLiveStream(threadId, safeLiveStream, knownIds);
+        sub.liveStreamByThread.set(threadId, initialSafeLive);
+        this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: initialSafeLive } });
         this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
       } else {
         let needsFullReset = false;
         let committedTailMessage: ThreadMessage | null = null;
         for (const draft of proj.settledMessages) {
+          if (draft.role === "assistant" && typeof draft.hubStepEndIndex === "number") {
+            stepEndMap.set(draft.id, draft.hubStepEndIndex);
+          }
           const fp = fingerprintDraft(draft);
           if (fpMap.get(draft.id) === fp) continue;
           const msg = this.draftToThreadMessageWithArtifacts(threadId, draft, workspaceCwd);
@@ -2613,15 +2708,18 @@ export class AgyHubSessionManager {
           }
         }
 
+        const finalSafeLive = this.sanitizeLiveStream(threadId, safeLiveStream, knownIds);
+        sub.liveStreamByThread.set(threadId, finalSafeLive);
+
         if (needsFullReset) {
-          this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+          this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: finalSafeLive } });
           this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
         } else if (committedTailMessage) {
           this.bus.broadcastThread(threadId, { type: "message.committed", payload: { threadId, message: committedTailMessage } });
           this.flushStreamNow(sub, threadId);
-        } else if (prevLiveId !== null && proj.liveStream === null) {
+        } else if (prevLiveId !== null && finalSafeLive === null) {
           this.flushStreamNow(sub, threadId);
-        } else if (proj.liveStream !== null) {
+        } else if (finalSafeLive !== null) {
           this.scheduleStreamFlush(sub, threadId);
         }
       }
@@ -2929,6 +3027,7 @@ export class AgyHubSessionManager {
     if (removed > 0) {
       sub.persistedFingerprintByThread.delete(threadId);
       sub.knownMessageIdsByThread.delete(threadId);
+      sub.persistedStepEndByThread.delete(threadId);
       this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
     }
   }
@@ -2949,7 +3048,14 @@ export class AgyHubSessionManager {
       clearTimeout(timer);
       sub.flushTimerByThread.delete(threadId);
     }
-    const live = sub.liveStreamByThread.get(threadId) ?? null;
+    const live = this.sanitizeLiveStream(
+      threadId,
+      sub.liveStreamByThread.get(threadId) ?? null,
+      sub.knownMessageIdsByThread.get(threadId),
+    );
+    if (live !== (sub.liveStreamByThread.get(threadId) ?? null)) {
+      sub.liveStreamByThread.set(threadId, live);
+    }
     this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: live } });
   }
 
@@ -3686,16 +3792,26 @@ export class AgyHubSessionManager {
 
     // Rebuild caches.
     this.hydrateFingerprintCache(sub, threadId);
-    sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
+    const revertedKnownIds = new Set(this.db.listMessages(threadId).map((m) => m.id));
+    sub.knownMessageIdsByThread.set(threadId, revertedKnownIds);
+    const revertedStepEnds = new Map<string, number>();
+    for (const draft of proj.settledMessages) {
+      if (draft.role === "assistant" && typeof draft.hubStepEndIndex === "number") {
+        revertedStepEnds.set(draft.id, draft.hubStepEndIndex);
+      }
+    }
+    sub.persistedStepEndByThread.set(threadId, revertedStepEnds);
     sub.lastProjectedIdsByThread.set(threadId, validIds);
     const revertedTodos = sub.reducer.extractTodos() ?? [];
     this.db.setTodos(threadId, revertedTodos);
     sub.lastTodosFingerprintByThread.set(threadId, JSON.stringify(revertedTodos));
     sub.initializedByThread.add(threadId);
-    sub.liveStreamByThread.set(threadId, proj.liveStream);
-    sub.lastLiveIdByThread.set(threadId, proj.activeAssistantId);
+    const safeRevertLive = this.sanitizeLiveStream(threadId, proj.liveStream, revertedKnownIds);
+    sub.liveStreamByThread.set(threadId, safeRevertLive);
+    sub.lastLiveIdByThread.set(threadId, safeRevertLive?.activeMessageId ?? null);
     sub.lastStatusByThread.set(threadId, "idle");
     sub.awaitingTurnSinceByThread.delete(threadId);
+    sub.pendingLocalUserTurnByThread.delete(threadId);
     sub.suppressSettleUntilByThread.set(threadId, Date.now() + 10_000);
     sub.subagentRegistry.observeRoot(sub.reducer);
 
@@ -3714,7 +3830,7 @@ export class AgyHubSessionManager {
     // ---- Emit events ----
     this.bus.broadcastThread(threadId, { type: "ui.request", payload: { threadId, request: null } });
     this.bus.broadcastThread(threadId, { type: "todos.updated", payload: { threadId, todos: revertedTodos } });
-    this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: proj.liveStream } });
+    this.bus.broadcastThread(threadId, { type: "stream.delta", payload: { threadId, liveStream: safeRevertLive } });
     this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
     this.broadcastShellSnapshot();
 

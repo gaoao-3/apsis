@@ -61,6 +61,7 @@ import {
   parseSwarmToolCallMeta,
   type SwarmBoardOpenIntent,
 } from "../lib/swarm";
+import { reconcileVisibleMessagesAndLiveStream } from "../lib/timeline";
 import { formatWebVoiceDuration, type WebVoiceCallSnapshot } from "../lib/voiceCall";
 import type {
   AttachmentRef,
@@ -190,7 +191,13 @@ export function ChatStage({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const thread = detail?.thread ?? null;
-  const isRunning = thread?.status === "running" || Boolean(detail?.liveStream);
+  const { visibleMessages, effectiveLiveStream } = useMemo(() => {
+    if (!detail) {
+      return { visibleMessages: [] as ThreadMessage[], effectiveLiveStream: null as ThreadDetail["liveStream"] };
+    }
+    return reconcileVisibleMessagesAndLiveStream(detail.messages, detail.liveStream);
+  }, [detail]);
+  const isRunning = thread?.status === "running" || Boolean(effectiveLiveStream);
   const supportsSubagents = thread?.engine === "agy" || thread?.engine === "pi";
   const isHubSwarmCapable = useMemo(() => {
     if (!thread) return false;
@@ -346,12 +353,11 @@ export function ChatStage({
   }, [detail, liveSubagents]);
 
   const lastAssistantMessageId = useMemo(() => {
-    if (!detail) return null;
-    for (let i = detail.messages.length - 1; i >= 0; i--) {
-      if (detail.messages[i].role === "assistant") return detail.messages[i].id;
+    for (let i = visibleMessages.length - 1; i >= 0; i--) {
+      if (visibleMessages[i].role === "assistant") return visibleMessages[i].id;
     }
     return null;
-  }, [detail]);
+  }, [visibleMessages]);
 
   useEffect(() => {
     if (projects.length === 0) {
@@ -1195,16 +1201,16 @@ export function ChatStage({
             </div>
           )}
 
-          {detail?.messages.map((msg, idx) => (
+          {visibleMessages.map((msg, idx) => (
             <MessageBubble
               key={msg.id}
               api={api}
               message={msg}
               todos={todos}
-              showInlinePlan={!detail.liveStream && msg.id === lastAssistantMessageId && todos.length > 0}
+              showInlinePlan={!effectiveLiveStream && msg.id === lastAssistantMessageId && todos.length > 0}
               isPlanStreaming={isRunning}
               liveSubagents={liveSubagents}
-              isLast={idx === detail.messages.length - 1 && !detail.liveStream}
+              isLast={idx === visibleMessages.length - 1 && !effectiveLiveStream}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
               onOpenSwarmBoard={
@@ -1216,9 +1222,9 @@ export function ChatStage({
             />
           ))}
 
-          {detail?.liveStream && (
+          {effectiveLiveStream && (
             <LiveStreamCard
-              live={detail.liveStream}
+              live={effectiveLiveStream}
               todos={todos}
               liveSubagents={liveSubagents}
               onOpenArtifact={onOpenArtifact}

@@ -143,6 +143,7 @@ import type {
   ChannelConfig,
   ChannelDriverId,
   GitWorktreeItem,
+  LiveStreamState,
   PiModelEntry,
   ThinkingLevel,
   ThreadDetail,
@@ -267,6 +268,15 @@ function clampMessageLimit(raw: string | undefined, fallback: number): number {
   return Math.min(Math.floor(n), MAX_MESSAGE_PAGE_LIMIT);
 }
 
+function getSafeLiveStream(ctx: AppContext, threadId: string): LiveStreamState | null {
+  const live = ctx.engines.getLiveStream(threadId);
+  if (!live?.activeMessageId) return live;
+  if (ctx.db.getMessageById(threadId, live.activeMessageId) !== null) {
+    return null;
+  }
+  return live;
+}
+
 function buildThreadDetail(ctx: AppContext, thread: ThreadSummary, limit: number): ThreadDetail {
   const totalMessages = ctx.db.countMessages(thread.id);
   const messages = limit > 0 ? ctx.db.listMessagesTail(thread.id, limit) : ctx.db.listMessages(thread.id);
@@ -276,7 +286,7 @@ function buildThreadDetail(ctx: AppContext, thread: ThreadSummary, limit: number
     messages,
     todos: ctx.db.getTodos(thread.id),
     contextStats: ctx.db.getContextStats(thread.id),
-    liveStream: ctx.engines.getLiveStream(thread.id),
+    liveStream: getSafeLiveStream(ctx, thread.id),
     availableThinkingLevels: ctx.engines.getAvailableThinkingLevels(thread.id),
     sseSeq: ctx.sseHub.currentSeq(thread.id),
     hasMoreHistory: totalMessages > messages.length,
@@ -3304,7 +3314,7 @@ export function createApiRouter(ctx: AppContext): Hono {
                 threadId: id,
                 seq: replay.currentSeq,
                 thread: hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id) ?? thread),
-                liveStream: ctx.engines.getLiveStream(id),
+                liveStream: getSafeLiveStream(ctx, id),
               },
             });
           } else {
@@ -3334,7 +3344,7 @@ export function createApiRouter(ctx: AppContext): Hono {
             threadId: id,
             seq: currentSeq,
             thread: hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id) ?? thread),
-            liveStream: ctx.engines.getLiveStream(id),
+            liveStream: getSafeLiveStream(ctx, id),
           },
         });
       }

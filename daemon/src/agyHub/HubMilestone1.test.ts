@@ -1032,3 +1032,189 @@ test("AgyHubSessionManager maps multi-question ask_question to form, clears desk
   assert.equal(snaps.snapshots[0]!.uri, "file:///tmp/report.md");
   assert.equal(snaps.snapshots[0]!.updatedAt, "2026-12-29T10:00:00Z");
 });
+
+test("AgyHubSessionManager never emits a liveStream activeMessageId that collides with a persisted hub-a message on Swarm wakeup or user send", async (t) => {
+  const db = makeTempDb(t);
+  const emittedEvents: Array<{ threadId: string; type: string; payload: Record<string, unknown> }> = [];
+  const bus: DaemonEventBus = {
+    broadcastAll: () => undefined,
+    broadcastThread: (threadId, event) => {
+      emittedEvents.push({
+        threadId,
+        type: event.type,
+        payload: (event.payload ?? {}) as Record<string, unknown>,
+      });
+    },
+  };
+
+  let streamPhase = 0;
+  let capturedFirstClientMsgId = "";
+  let capturedSecondClientMsgId = "";
+  const { client } = await startMockHub(t, (method, body) => {
+    if (method === "GetCascadeModelConfigData") {
+      return {
+        json: {
+          clientModelConfigs: [
+            { label: "Gemini Neon (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M532" } },
+          ],
+        },
+      };
+    }
+    if (method === "StartCascade") return { json: { cascadeId: "cid-dup-guard" } };
+    if (method === "SendUserCascadeMessage") {
+      const cmid = typeof body.clientMessageId === "string" ? body.clientMessageId : "";
+      if (!capturedFirstClientMsgId) {
+        capturedFirstClientMsgId = cmid;
+      } else {
+        capturedSecondClientMsgId = cmid;
+        streamPhase = 1;
+      }
+      return { json: {} };
+    }
+    if (method === "StreamAgentStateUpdates") {
+      if (streamPhase === 0) {
+        return {
+          stream: [
+            {
+              update: {
+                conversationId: "cid-dup-guard",
+                trajectoryId: "traj-dup-guard",
+                status: "CASCADE_RUN_STATUS_IDLE",
+                fullyIdle: true,
+                mainTrajectoryUpdate: {
+                  stepsUpdate: {
+                    totalLength: 2,
+                    indices: [0, 1],
+                    steps: [
+                      {
+                        type: "CORTEX_STEP_TYPE_USER_INPUT",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2027-01-01T15:24:00.000Z" },
+                        userInput: { userResponse: "先看状态", clientMessageId: capturedFirstClientMsgId },
+                      },
+                      {
+                        type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2027-01-01T15:24:05.000Z" },
+                        plannerResponse: { response: "第一轮已完成" },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (streamPhase === 1) {
+        // Frame 1: Hub flips RUNNING BEFORE appending the new USER_INPUT step (exact trigger of Android crash!)
+        // Frame 2: Hub then appends USER_INPUT + new PLANNER_RESPONSE at step 3
+        streamPhase = 2;
+        return {
+          stream: [
+            {
+              update: {
+                conversationId: "cid-dup-guard",
+                trajectoryId: "traj-dup-guard",
+                status: "CASCADE_RUN_STATUS_RUNNING",
+                fullyIdle: false,
+                mainTrajectoryUpdate: {
+                  stepsUpdate: {
+                    totalLength: 2,
+                    indices: [0, 1],
+                    steps: [
+                      {
+                        type: "CORTEX_STEP_TYPE_USER_INPUT",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2027-01-01T15:24:00.000Z" },
+                        userInput: { userResponse: "先看状态", clientMessageId: capturedFirstClientMsgId },
+                      },
+                      {
+                        type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2027-01-01T15:24:05.000Z" },
+                        plannerResponse: { response: "第一轮已完成" },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            {
+              update: {
+                conversationId: "cid-dup-guard",
+                trajectoryId: "traj-dup-guard",
+                status: "CASCADE_RUN_STATUS_RUNNING",
+                fullyIdle: false,
+                mainTrajectoryUpdate: {
+                  stepsUpdate: {
+                    totalLength: 4,
+                    indices: [2, 3],
+                    steps: [
+                      {
+                        type: "CORTEX_STEP_TYPE_USER_INPUT",
+                        status: "CORTEX_STEP_STATUS_DONE",
+                        metadata: { createdAt: "2027-01-01T15:24:59.000Z" },
+                        userInput: { userResponse: "继续修", clientMessageId: capturedSecondClientMsgId },
+                      },
+                      {
+                        type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                        status: "CORTEX_STEP_STATUS_RUNNING",
+                        metadata: { createdAt: "2027-01-01T15:25:00.000Z" },
+                        plannerResponse: { response: "正在修复" },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        };
+      }
+      return { stream: [] };
+    }
+    return { json: {} };
+  });
+
+  const mgr = new AgyHubSessionManager(db, bus, undefined, { client, enableSummarySync: false });
+  t.after(() => mgr.shutdown());
+
+  const proj = db.upsertProject({ name: "dup-guard", rootPath: os.tmpdir() });
+  const thread = db.createThread({
+    projectId: proj.id,
+    title: "Swarm Dup Key Guard",
+    cwd: os.tmpdir(),
+    engine: "agy",
+    channelId: AGY_HUB_CHANNEL_ID,
+  });
+
+  // Turn 1 settles at IDLE -> persists `${thread.id}:hub-a:1` into SQLite
+  await mgr.sendMessage({ threadId: thread.id, text: "先看状态", mode: "auto" });
+  const settledAssistantId = `${thread.id}:hub-a:1`;
+  for (let i = 0; i < 60 && db.getMessageById(thread.id, settledAssistantId) === null; i += 1) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(db.getMessageById(thread.id, settledAssistantId), "turn 1 assistant must be persisted in SQLite");
+
+  // User sends follow-up message -> Hub flips RUNNING before USER_INPUT step arrives
+  await mgr.sendMessage({ threadId: thread.id, text: "继续修", mode: "auto" });
+
+  // Wait for phase 1 (pre-USER_INPUT RUNNING) & phase 2 (new PLANNER_RESPONSE at step 3) to reconcile
+  for (let i = 0; i < 80; i += 1) {
+    const live = mgr.getLiveStream(thread.id);
+    if (live?.activeMessageId === `${thread.id}:hub-a:3`) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  // Assert NO emitted stream.delta EVER carried the already-persisted `${thread.id}:hub-a:1`!
+  const streamDeltas = emittedEvents
+    .filter((e) => e.threadId === thread.id && e.type === "stream.delta")
+    .map((e) => (e.payload.liveStream as { activeMessageId?: string } | null)?.activeMessageId ?? null);
+  assert.equal(
+    streamDeltas.includes(settledAssistantId),
+    false,
+    `stream.delta must never re-emit persisted ${settledAssistantId}, got: ${JSON.stringify(streamDeltas)}`,
+  );
+  const currentLive = mgr.getLiveStream(thread.id);
+  assert.equal(currentLive?.activeMessageId, `${thread.id}:hub-a:3`);
+});

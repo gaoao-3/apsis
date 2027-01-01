@@ -31,6 +31,7 @@ import {
   type SavedEnvironmentHost,
   type StoredEnvironmentsState,
 } from "./lib/environments";
+import { dedupeMessagesById, sanitizeLiveStreamForMessages } from "./lib/timeline";
 import { ApsisWsClient, type DaemonWsEvent } from "./lib/ws";
 import {
   DEFAULT_HUB_VOICE_PRESETS,
@@ -342,7 +343,12 @@ export function App() {
         activeEnvIdRef.current === envId &&
         activeThreadIdRef.current === tid
       ) {
-        setThreadDetail(detail);
+        const dedupedMessages = dedupeMessagesById(detail.messages);
+        setThreadDetail({
+          ...detail,
+          messages: dedupedMessages,
+          liveStream: sanitizeLiveStreamForMessages(dedupedMessages, detail.liveStream),
+        });
         setQueue(q.items);
       }
     } finally {
@@ -446,7 +452,11 @@ export function App() {
           const tid = typeof p.threadId === "string" ? p.threadId : null;
           if (!isActiveEnv || !tid || tid !== curTid) break;
           const live = (p.liveStream ?? null) as LiveStreamState | null;
-          setThreadDetail((prev) => (prev && prev.thread.id === tid ? { ...prev, liveStream: live } : prev));
+          setThreadDetail((prev) =>
+            prev && prev.thread.id === tid
+              ? { ...prev, liveStream: sanitizeLiveStreamForMessages(prev.messages, live) }
+              : prev,
+          );
           break;
         }
         case "message.committed": {
@@ -459,7 +469,11 @@ export function App() {
             const nextMsgs = exists
               ? prev.messages.map((m) => (m.id === msg.id ? msg : m))
               : [...prev.messages, msg];
-            return { ...prev, messages: nextMsgs };
+            const nextLive =
+              msg.role === "assistant" && prev.liveStream?.activeMessageId === msg.id
+                ? null
+                : sanitizeLiveStreamForMessages(nextMsgs, prev.liveStream);
+            return { ...prev, messages: nextMsgs, liveStream: nextLive };
           });
           break;
         }

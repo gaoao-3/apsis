@@ -98,7 +98,39 @@ internal fun buildChatTimeline(
     messages: List<ThreadMessage>,
     liveStream: LiveStreamState? = null,
 ): List<ChatTimelineItem> {
-    val result = ArrayList<ChatTimelineItem>(messages.size + 1)
+    // 1. 按非空消息 ID 去重（保留最后一条），防止快照合并/事件竞态把同一条消息拼进时间线两次。
+    val dedupedMessages =
+        if (messages.size <= 1) {
+            messages
+        } else {
+            val lastIndexById = HashMap<String, Int>(messages.size)
+            messages.forEachIndexed { idx, msg ->
+                if (msg.id.isNotBlank()) lastIndexById[msg.id] = idx
+            }
+            messages.filterIndexed { idx, msg ->
+                msg.id.isBlank() || lastIndexById[msg.id] == idx
+            }
+        }
+
+    // 2. 若 liveStream.activeMessageId 对应的助手消息已落盘且其后已出现新的 user/system 消息
+    //   （例如用户在 Swarm 唤醒或上一轮刚结束时发送新消息），该 liveStream 属于旧回合残留，必须丢弃，
+    //    避免在用户消息后再次发出同 key 的 AssistantTurn 触发 LazyColumn duplicate key 闪退。
+    val activeLiveId = liveStream?.activeMessageId?.takeIf { it.isNotBlank() }
+    val effectiveLiveStream =
+        if (liveStream == null || activeLiveId == null) {
+            liveStream
+        } else {
+            val existingIdx = dedupedMessages.indexOfLast { it.id == activeLiveId }
+            val supersededByBoundary =
+                existingIdx >= 0 &&
+                    (existingIdx + 1 until dedupedMessages.size).any { idx ->
+                        val role = dedupedMessages[idx].role
+                        role == "user" || role == "system"
+                    }
+            if (supersededByBoundary) null else liveStream
+        }
+
+    val result = ArrayList<ChatTimelineItem>(dedupedMessages.size + 1)
     val assistantBuffer = ArrayList<ThreadMessage>(8)
 
     fun flushAssistantBuffer(attachLive: LiveStreamState?) {
@@ -114,7 +146,7 @@ internal fun buildChatTimeline(
         assistantBuffer.clear()
     }
 
-    for (msg in messages) {
+    for (msg in dedupedMessages) {
         when (msg.role) {
             "user" -> {
                 flushAssistantBuffer(attachLive = null)
@@ -138,18 +170,13 @@ internal fun buildChatTimeline(
         }
     }
 
-    if (liveStream != null) {
-        // 如果最新一条已落盘消息正是 liveStream 正在写的消息，避免把同一步重复挂两次。
-        val activeId = liveStream.activeMessageId
-        val dedupedBuffer =
-            if (!activeId.isNullOrBlank() && assistantBuffer.lastOrNull()?.id == activeId) {
-                assistantBuffer.dropLast(1)
-            } else {
-                assistantBuffer.toList()
-            }
-        assistantBuffer.clear()
-        assistantBuffer.addAll(dedupedBuffer)
-        flushAssistantBuffer(attachLive = liveStream)
+    if (effectiveLiveStream != null) {
+        // 如果尾部缓冲中已有与 liveStream.activeMessageId 同 ID 的已落盘消息，先移除避免同一步重复挂两次。
+        val activeId = effectiveLiveStream.activeMessageId
+        if (!activeId.isNullOrBlank()) {
+            assistantBuffer.removeAll { it.id == activeId }
+        }
+        flushAssistantBuffer(attachLive = effectiveLiveStream)
     } else {
         flushAssistantBuffer(attachLive = null)
     }
@@ -166,6 +193,46 @@ internal fun buildChatTimeline(
             cur.hasExecutionTrace
         ) {
             result[i] = cur.copy(isSupersededBySteer = true)
+        }
+    }
+
+    // 3. 兜底唯一性不变量：保证返回的每个 ChatTimelineItem.stableKey 全局唯一，
+    //    即使远端推送异常数据，LazyColumn 也绝不会再因 Key "..." was already used 崩溃。
+    if (result.size > 1) {
+        val seenKeys = HashSet<String>(result.size * 2)
+        for (i in result.indices) {
+            val item = result[i]
+            if (seenKeys.add(item.stableKey)) continue
+            var suffix = 2
+            val disambiguated: ChatTimelineItem = when (item) {
+                is ChatTimelineItem.AssistantTurn -> {
+                    var candidate = item.copy(id = "${item.id}#dup-$suffix")
+                    while (!seenKeys.add(candidate.stableKey)) {
+                        suffix += 1
+                        candidate = item.copy(id = "${item.id}#dup-$suffix")
+                    }
+                    candidate
+                }
+
+                is ChatTimelineItem.UserMessage -> {
+                    var candidate = item.copy(message = item.message.copy(id = "${item.message.id}#dup-$suffix"))
+                    while (!seenKeys.add(candidate.stableKey)) {
+                        suffix += 1
+                        candidate = item.copy(message = item.message.copy(id = "${item.message.id}#dup-$suffix"))
+                    }
+                    candidate
+                }
+
+                is ChatTimelineItem.SystemMessage -> {
+                    var candidate = item.copy(message = item.message.copy(id = "${item.message.id}#dup-$suffix"))
+                    while (!seenKeys.add(candidate.stableKey)) {
+                        suffix += 1
+                        candidate = item.copy(message = item.message.copy(id = "${item.message.id}#dup-$suffix"))
+                    }
+                    candidate
+                }
+            }
+            result[i] = disambiguated
         }
     }
 

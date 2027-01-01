@@ -8,15 +8,20 @@ import {
   ExternalLink,
   FileCode2,
   FileText,
+  Film,
   Folder,
   GitBranch,
   GitCommitHorizontal,
   Globe,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  Maximize2,
   Monitor,
+  Music,
   Quote,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -25,6 +30,8 @@ import {
   Terminal as TerminalIcon,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import { formatBytes, formatRelativeTime } from "../lib/format";
@@ -229,6 +236,457 @@ export function WorkspaceInspector({
   );
 }
 
+type WorkspaceMediaKind = "image" | "audio" | "video" | "pdf" | "other";
+
+const IMAGE_EXT_MIMES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+};
+
+const AUDIO_EXT_MIMES: Readonly<Record<string, string>> = {
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".aac": "audio/aac",
+};
+
+const VIDEO_EXT_MIMES: Readonly<Record<string, string>> = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+};
+
+function fileExtensionLower(fileName: string): string {
+  const clean = fileName.trim().toLowerCase();
+  const dot = clean.lastIndexOf(".");
+  return dot >= 0 ? clean.slice(dot) : "";
+}
+
+function classifyWorkspaceMedia(fileName: string): { kind: WorkspaceMediaKind; mime: string } {
+  const ext = fileExtensionLower(fileName);
+  if (ext in IMAGE_EXT_MIMES) return { kind: "image", mime: IMAGE_EXT_MIMES[ext]! };
+  if (ext in AUDIO_EXT_MIMES) return { kind: "audio", mime: AUDIO_EXT_MIMES[ext]! };
+  if (ext in VIDEO_EXT_MIMES) return { kind: "video", mime: VIDEO_EXT_MIMES[ext]! };
+  if (ext === ".pdf") return { kind: "pdf", mime: "application/pdf" };
+  return { kind: "other", mime: "application/octet-stream" };
+}
+
+function triggerBlobDownload(blobUrl: string, fileName: string) {
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = fileName || "download";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function WorkspaceBinaryMediaPreview({
+  api,
+  threadId,
+  preview,
+  media,
+}: {
+  api: ApsisApiClient;
+  threadId: string;
+  preview: FilePreview;
+  media: { kind: WorkspaceMediaKind; mime: string };
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [downloading, setDownloading] = useState(false);
+  const [zoom, setZoom] = useState<number>(1);
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  const shouldAutoFetch = media.kind !== "other";
+
+  useEffect(() => {
+    setZoom(1);
+    setNaturalDims(null);
+    setLightboxOpen(false);
+    setError(null);
+    if (!shouldAutoFetch) {
+      setBlobUrl(null);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+    setLoading(true);
+    setBlobUrl(null);
+
+    void api
+      .fetchWorkspaceRawBlob(threadId, preview.relativePath, controller.signal)
+      .then(({ blob, contentType }) => {
+        if (controller.signal.aborted) return;
+        const effectiveType =
+          contentType && !contentType.startsWith("application/octet-stream") ? contentType : media.mime;
+        const typedBlob = blob.type === effectiveType ? blob : new Blob([blob], { type: effectiveType });
+        createdUrl = URL.createObjectURL(typedBlob);
+        setBlobUrl(createdUrl);
+        setError(null);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : "加载文件预览失败");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [api, threadId, preview.relativePath, media.mime, shouldAutoFetch, reloadNonce]);
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxOpen]);
+
+  async function handleDownload() {
+    if (blobUrl) {
+      triggerBlobDownload(blobUrl, preview.name);
+      return;
+    }
+    setDownloading(true);
+    setError(null);
+    try {
+      const { blob } = await api.fetchWorkspaceRawBlob(threadId, preview.relativePath);
+      const url = URL.createObjectURL(blob);
+      triggerBlobDownload(url, preview.name);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "下载文件失败");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  if (media.kind === "other") {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-muted)]">
+          <FileText className="h-5 w-5" />
+        </div>
+        <div className="space-y-1">
+          <div className="font-mono-tabular text-xs font-medium text-[var(--fg-primary)]">{preview.name}</div>
+          <div className="font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
+            二进制文件 · {formatBytes(preview.sizeBytes)}
+          </div>
+        </div>
+        {error && <div className="text-[11px] text-[var(--danger)]">{error}</div>}
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={() => void handleDownload()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent)] transition hover:brightness-110 disabled:opacity-50"
+        >
+          {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          {downloading ? "下载中…" : "下载文件"}
+        </button>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="flex flex-1 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+        <span>正在加载预览…</span>
+      </div>
+    );
+  }
+
+  if (error || !blobUrl) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs">
+        <div className="text-[var(--danger)]">{error || "无法加载文件预览"}</div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            重试
+          </button>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => void handleDownload()}
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[var(--accent)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            下载
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (media.kind === "image") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 px-3 py-1.5 text-[11px] text-[var(--fg-muted)]">
+          <div className="flex items-center gap-2 font-mono-tabular">
+            <span>{formatBytes(preview.sizeBytes)}</span>
+            {naturalDims && (
+              <>
+                <span>·</span>
+                <span>
+                  {naturalDims.w} × {naturalDims.h}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="缩小"
+              onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="重置缩放"
+              onClick={() => setZoom(1)}
+              className="min-w-[44px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-center font-mono-tabular text-[10.5px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              title="放大"
+              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="全屏灯箱预览"
+              onClick={() => setLightboxOpen(true)}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="下载图片"
+              onClick={() => void handleDownload()}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4"
+          style={{
+            backgroundImage:
+              "linear-gradient(45deg, rgba(128,128,128,0.10) 25%, transparent 25%), linear-gradient(-45deg, rgba(128,128,128,0.10) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.10) 75%), linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.10) 75%)",
+            backgroundSize: "16px 16px",
+            backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+          }}
+        >
+          <img
+            src={blobUrl}
+            alt={preview.name}
+            onClick={() => setLightboxOpen(true)}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalDims({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            style={
+              zoom === 1
+                ? undefined
+                : {
+                    width: naturalDims ? `${Math.round(naturalDims.w * zoom)}px` : `${Math.round(zoom * 100)}%`,
+                    maxWidth: "none",
+                    maxHeight: "none",
+                  }
+            }
+            className={`cursor-zoom-in rounded-xl border border-[var(--border-subtle)] shadow-sm transition-transform ${
+              zoom === 1 ? "max-h-full max-w-full object-contain" : "h-auto shrink-0"
+            }`}
+          />
+        </div>
+
+        {lightboxOpen && (
+          <div
+            className="fixed inset-0 z-[60] flex flex-col bg-black/85 p-4 backdrop-blur-sm"
+            onClick={() => setLightboxOpen(false)}
+          >
+            <div
+              className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 pb-3 text-xs text-white/90"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="min-w-0 truncate font-mono-tabular">
+                <span className="font-semibold">{preview.name}</span>
+                <span className="ml-2 text-white/60">
+                  {formatBytes(preview.sizeBytes)}
+                  {naturalDims ? ` · ${naturalDims.w} × ${naturalDims.h}` : ""}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                  title="缩小"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  className="rounded-lg bg-white/10 px-2 py-1 font-mono-tabular text-[11px] text-white hover:bg-white/20"
+                  title="重置"
+                >
+                  <RotateCcw className="inline h-3 w-3 mr-1" />
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                  title="放大"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownload()}
+                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                  title="下载图片"
+                >
+                  <Download className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(false)}
+                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                  title="关闭 (Esc)"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div
+              className="flex min-h-0 flex-1 items-center justify-center overflow-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={blobUrl}
+                alt={preview.name}
+                style={
+                  zoom === 1
+                    ? undefined
+                    : {
+                        width: naturalDims ? `${Math.round(naturalDims.w * zoom)}px` : `${Math.round(zoom * 100)}%`,
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+                }
+                className={zoom === 1 ? "max-h-full max-w-full rounded-lg object-contain shadow-2xl" : "h-auto rounded-lg shadow-2xl"}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (media.kind === "audio") {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+          <Music className="h-6 w-6" />
+        </div>
+        <div className="text-center">
+          <div className="font-mono-tabular text-xs font-medium text-[var(--fg-primary)]">{preview.name}</div>
+          <div className="mt-0.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+            {formatBytes(preview.sizeBytes)}
+          </div>
+        </div>
+        <audio controls src={blobUrl} className="w-full max-w-md" />
+        <button
+          type="button"
+          onClick={() => void handleDownload()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+        >
+          <Download className="h-3.5 w-3.5" />
+          下载音频
+        </button>
+      </div>
+    );
+  }
+
+  if (media.kind === "video") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+          <span>视频文件 · {formatBytes(preview.sizeBytes)}</span>
+          <button
+            type="button"
+            onClick={() => void handleDownload()}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+          >
+            <Download className="h-3 w-3" />
+            下载
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-1 items-center justify-center bg-black/90 p-3">
+          <video controls src={blobUrl} className="max-h-full max-w-full rounded-lg" />
+        </div>
+      </div>
+    );
+  }
+
+  // PDF viewer
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+        <span>PDF 文档 · {formatBytes(preview.sizeBytes)}</span>
+        <button
+          type="button"
+          onClick={() => void handleDownload()}
+          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[var(--fg-secondary)] hover:text-[var(--accent)]"
+        >
+          <Download className="h-3 w-3" />
+          下载
+        </button>
+      </div>
+      <iframe title={preview.name} src={blobUrl} className="min-h-0 flex-1 w-full border-0 bg-white" />
+    </div>
+  );
+}
+
 function FilesInspectorTab({
   api,
   threadId,
@@ -247,6 +705,7 @@ function FilesInspectorTab({
   const [loadingTree, setLoadingTree] = useState(false);
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [editing, setEditing] = useState(false);
+  const [showSvgSource, setShowSvgSource] = useState(false);
   const editingRef = useRef(false);
   editingRef.current = editing;
   const [editDraft, setEditDraft] = useState("");
@@ -298,6 +757,7 @@ function FilesInspectorTab({
 
   async function openFile(path: string) {
     setEditing(false);
+    setShowSvgSource(false);
     setNotice(null);
     const res = await api.getFileContent(threadId, path);
     setPreview(res);
@@ -379,7 +839,11 @@ function FilesInspectorTab({
         </button>
       </div>
 
-      {preview ? (
+      {preview ? (() => {
+        const media = classifyWorkspaceMedia(preview.name);
+        const isSvgPreview = !preview.isBinary && fileExtensionLower(preview.name) === ".svg";
+        const renderMedia = preview.isBinary || (isSvgPreview && !showSvgSource && !editing);
+        return (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -404,6 +868,19 @@ function FilesInspectorTab({
                 <Quote className="h-3 w-3" />
                 引用
               </button>
+              {isSvgPreview && !editing && (
+                <button
+                  type="button"
+                  onClick={() => setShowSvgSource((v) => !v)}
+                  className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                    showSvgSource
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card-alt)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  {showSvgSource ? "图像预览" : "源码"}
+                </button>
+              )}
               {!preview.isBinary && !preview.truncated && (
                 editing ? (
                   <button
@@ -418,7 +895,10 @@ function FilesInspectorTab({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setEditing(true)}
+                    onClick={() => {
+                      setShowSvgSource(true);
+                      setEditing(true);
+                    }}
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
                   >
                     编辑
@@ -432,10 +912,13 @@ function FilesInspectorTab({
             <div className="bg-[var(--accent-soft)] px-3 py-1 text-[11px] text-[var(--accent)]">{notice}</div>
           )}
 
-          {preview.isBinary ? (
-            <div className="flex flex-1 items-center justify-center text-[var(--fg-muted)]">
-              二进制文件（{formatBytes(preview.sizeBytes)}）
-            </div>
+          {renderMedia ? (
+            <WorkspaceBinaryMediaPreview
+              api={api}
+              threadId={threadId}
+              preview={preview}
+              media={media}
+            />
           ) : editing ? (
             <textarea
               value={editDraft}
@@ -461,7 +944,8 @@ function FilesInspectorTab({
             </div>
           )}
         </div>
-      ) : grepMatches !== null ? (
+        );
+      })() : grepMatches !== null ? (
         <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
           <div className="px-1 text-[11px] text-[var(--fg-muted)]">
             找到 {grepMatches.length} 处匹配
@@ -515,9 +999,13 @@ function FilesInspectorTab({
                 <span className="flex min-w-0 items-center gap-2">
                   {entry.kind === "directory" ? (
                     <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
-                  )}
+                  ) : (() => {
+                    const mKind = classifyWorkspaceMedia(entry.name).kind;
+                    if (mKind === "image") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                    if (mKind === "video") return <Film className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                    if (mKind === "audio") return <Music className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                    return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />;
+                  })()}
                   <span className="truncate text-[var(--fg-primary)]">{entry.name}</span>
                 </span>
                 {entry.kind === "file" && (

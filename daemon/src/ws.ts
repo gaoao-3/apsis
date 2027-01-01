@@ -1,5 +1,7 @@
 import type { WSContext } from "hono/ws";
+import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
+import type { ThreadSummary } from "./types.ts";
 
 interface ClientSocket {
   readonly ws: WSContext;
@@ -107,7 +109,20 @@ export class WsHub implements DaemonEventBus {
   }
 
   broadcastAll(event: { readonly type: string; readonly payload: unknown }): void {
-    const encoded = JSON.stringify(event);
+    let effectiveEvent = event;
+    if (event.type === "shell.snapshot") {
+      const payload = event.payload as { threads?: ThreadSummary[] } | null;
+      if (payload && Array.isArray(payload.threads)) {
+        effectiveEvent = {
+          ...event,
+          payload: {
+            ...payload,
+            threads: hydrateThreadSummariesWithSwarm(payload.threads),
+          },
+        };
+      }
+    }
+    const encoded = JSON.stringify(effectiveEvent);
     for (const client of this.clients) {
       try {
         client.ws.send(encoded);

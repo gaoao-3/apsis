@@ -13,6 +13,7 @@ import {
   Circle,
   Clock,
   Cpu,
+  Download,
   FileCode2,
   GitBranch,
   ListTodo,
@@ -25,13 +26,18 @@ import {
   PauseCircle,
   Phone,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Send,
   Server,
   ShieldAlert,
   Square,
   Trash2,
+  Users,
   Wrench,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import {
@@ -55,6 +61,7 @@ import type {
   SlashCommandDescriptor,
   SubagentSummary,
   SubagentTranscript,
+  SwarmSnapshot,
   ThinkingLevel,
   ThreadDetail,
   ThreadMessage,
@@ -95,6 +102,9 @@ interface ChatStageProps {
   onOpenHandoff?: (thread: ThreadSummary) => void;
   voiceCallSnapshot?: WebVoiceCallSnapshot | null;
   onOpenVoiceCall?: (thread: ThreadSummary) => void;
+  onOpenSwarmBoard?: (thread: ThreadSummary, snapshot?: SwarmSnapshot | null) => void;
+  requestedSubagentId?: string | null;
+  onRequestedSubagentConsumed?: () => void;
   onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
   onReloadThread: () => Promise<void>;
   onLoadOlder: () => Promise<void>;
@@ -131,6 +141,9 @@ export function ChatStage({
   onOpenHandoff,
   voiceCallSnapshot,
   onOpenVoiceCall,
+  onOpenSwarmBoard,
+  requestedSubagentId,
+  onRequestedSubagentConsumed,
   onQuickCreateThread,
   onReloadThread,
   onLoadOlder,
@@ -145,6 +158,8 @@ export function ChatStage({
   const [showTodos, setShowTodos] = useState(false);
   const [liveSubagents, setLiveSubagents] = useState<SubagentSummary[]>([]);
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
+  const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
+  const [lightboxAttachment, setLightboxAttachment] = useState<AttachmentRef | null>(null);
   const [atMatches, setAtMatches] = useState<string[]>([]);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [homeProjectId, setHomeProjectId] = useState<string>(projects[0]?.id || "");
@@ -157,6 +172,102 @@ export function ChatStage({
   const thread = detail?.thread ?? null;
   const isRunning = thread?.status === "running" || Boolean(detail?.liveStream);
   const supportsSubagents = thread?.engine === "agy" || thread?.engine === "pi";
+  const isHubSwarmCapable = useMemo(() => {
+    if (!thread) return false;
+    if (thread.swarmSummary) return true;
+    if (thread.channelId === "agy-hub") return true;
+    if (
+      channels.some(
+        (c) => c.id === thread.channelId && c.driver === "agy" && c.config.transport === "hub",
+      )
+    ) {
+      return true;
+    }
+    return thread.engine === "agy" && Boolean(thread.agySessionId);
+  }, [thread, channels]);
+
+  const hasSwarmSignalInMessages = useMemo(() => {
+    if (!detail) return false;
+    const isSwarmTool = (name: string) => {
+      const n = name.trim().toLowerCase();
+      return n === "swarm" || n === "post_message" || n === "read_board" || n === "swarm_wait";
+    };
+    if (detail.liveStream) {
+      if (detail.liveStream.toolCalls.some((tc) => isSwarmTool(tc.toolName))) return true;
+      if (/sidecar:\/\/swarm/i.test(detail.liveStream.text)) return true;
+    }
+    for (let i = detail.messages.length - 1; i >= 0; i--) {
+      const m = detail.messages[i];
+      if (m.toolCalls.some((tc) => isSwarmTool(tc.toolName))) return true;
+      if (/sidecar:\/\/swarm/i.test(m.text)) return true;
+    }
+    return false;
+  }, [detail]);
+
+  // Honor external request to open a specific subagent/swarm member transcript
+  useEffect(() => {
+    if (requestedSubagentId) {
+      setOpenSubagentId(requestedSubagentId);
+      onRequestedSubagentConsumed?.();
+    }
+  }, [requestedSubagentId, onRequestedSubagentConsumed]);
+
+  // Lightly fetch & poll `/api/threads/:id/hub/swarm` for Hub/Agy threads
+  useEffect(() => {
+    setSwarmSnapshot(null);
+    if (!thread || !isHubSwarmCapable) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const pollSwarm = async () => {
+      try {
+        const snap = await api.getThreadHubSwarm(thread.id);
+        if (cancelled) return;
+        setSwarmSnapshot(snap);
+        if (snap.found && (isRunning || snap.workingCount > 0)) {
+          timer = window.setTimeout(() => void pollSwarm(), 5000);
+        } else if (!snap.found && (isRunning || hasSwarmSignalInMessages)) {
+          timer = window.setTimeout(() => void pollSwarm(), 6000);
+        }
+      } catch {
+        // ignore on older daemons
+      }
+    };
+    void pollSwarm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [api, thread?.id, isHubSwarmCapable, isRunning, hasSwarmSignalInMessages, detail?.messages.length]);
+
+  const effectiveSwarmBadge = useMemo(() => {
+    if (swarmSnapshot?.found) {
+      const primary = swarmSnapshot.members.filter(
+        (m) => !m.killed && m.role !== "monitor" && m.role !== "narrator",
+      );
+      const total = primary.length > 0 ? primary.length : swarmSnapshot.members.filter((m) => !m.killed).length;
+      const errorCount = swarmSnapshot.members.filter(
+        (m) => !m.killed && (m.status === "error" || m.status === "quota" || m.status === "stuck"),
+      ).length;
+      const workingCount = primary.filter((m) => m.status === "working").length;
+      return {
+        title: swarmSnapshot.title || "Swarm 蜂群",
+        workingCount,
+        totalCount: total,
+        errorCount,
+        active: workingCount > 0,
+      };
+    }
+    if (thread?.swarmSummary) {
+      return {
+        title: thread.swarmSummary.title || "Swarm 蜂群",
+        workingCount: thread.swarmSummary.workingCount,
+        totalCount: thread.swarmSummary.totalCount,
+        errorCount: thread.swarmSummary.errorCount,
+        active: thread.swarmSummary.active,
+      };
+    }
+    return null;
+  }, [swarmSnapshot, thread?.swarmSummary]);
 
   // Poll `/api/threads/:id/subagents` for Agy & Pi threads (fast when running, single fetch when idle)
   useEffect(() => {
@@ -711,6 +822,37 @@ export function ChatStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {onOpenSwarmBoard && (effectiveSwarmBadge || hasSwarmSignalInMessages) && (
+            <button
+              type="button"
+              onClick={() => onOpenSwarmBoard(thread, swarmSnapshot)}
+              title={
+                effectiveSwarmBadge
+                  ? `${effectiveSwarmBadge.title} · 点击打开 Swarm 蜂群看板`
+                  : "打开 Swarm 蜂群看板"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
+                (effectiveSwarmBadge?.errorCount ?? 0) > 0
+                  ? "border-[var(--warning)]/45 bg-[var(--warning-soft)] text-[var(--warning)]"
+                  : effectiveSwarmBadge?.active
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+              }`}
+            >
+              {effectiveSwarmBadge?.active ? (
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--success)] living-dot" />
+              ) : (
+                <Users className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="font-mono-tabular whitespace-nowrap">
+                {effectiveSwarmBadge
+                  ? effectiveSwarmBadge.workingCount > 0
+                    ? `蜂群 · ${effectiveSwarmBadge.workingCount}/${effectiveSwarmBadge.totalCount} 运行中`
+                    : `蜂群 · ${effectiveSwarmBadge.totalCount}`
+                  : "蜂群"}
+              </span>
+            </button>
+          )}
           {mergedSubagents.length > 0 && (
             <button
               type="button"
@@ -899,6 +1041,8 @@ export function ChatStage({
               isLast={idx === detail.messages.length - 1 && !detail.liveStream}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
+              onOpenSwarmBoard={onOpenSwarmBoard ? () => onOpenSwarmBoard(thread, swarmSnapshot) : undefined}
+              onPreviewAttachment={(att) => setLightboxAttachment(att)}
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
               onSelectNextStep={(prompt) => void handleSend(prompt)}
             />
@@ -911,6 +1055,7 @@ export function ChatStage({
               liveSubagents={liveSubagents}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
+              onOpenSwarmBoard={onOpenSwarmBoard ? () => onOpenSwarmBoard(thread, swarmSnapshot) : undefined}
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
             />
           )}
@@ -927,9 +1072,9 @@ export function ChatStage({
       {/* Bottom Three-Tier Luminous Glass Composer */}
       <div className="relative z-30 shrink-0 px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:px-7 sm:pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
-          {/* Docked Running / Scroll-To-Bottom Status Bar (non-overlapping with message content) */}
-          {!thread.pendingRequest && (!stickToBottom || isRunning) && (
-            <div className="flex items-center justify-center gap-2">
+          {/* Docked Running / Swarm Active / Scroll-To-Bottom Status Bar (non-overlapping with message content) */}
+          {!thread.pendingRequest && (!stickToBottom || isRunning || Boolean(effectiveSwarmBadge?.active)) && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {isRunning && (
                 <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1 text-xs shadow-sm">
                   <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
@@ -945,6 +1090,22 @@ export function ChatStage({
                     停止
                   </button>
                 </div>
+              )}
+              {!isRunning && effectiveSwarmBadge?.active && onOpenSwarmBoard && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSwarmBoard(thread, swarmSnapshot)}
+                  className="luminous-glass inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] px-3.5 py-1 text-xs shadow-sm transition hover:brightness-105"
+                >
+                  <span className="h-2 w-2 rounded-full bg-[var(--success)] living-dot" />
+                  <span className="font-medium text-[var(--fg-primary)]">
+                    蜂群后台协作中 ·{" "}
+                    <span className="font-mono-tabular text-[var(--accent)]">
+                      {effectiveSwarmBadge.workingCount}/{effectiveSwarmBadge.totalCount} 运行中
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-[var(--accent)]">查看看板 →</span>
+                </button>
               )}
               {!stickToBottom && (
                 <button
@@ -1057,23 +1218,42 @@ export function ChatStage({
           <div className="luminous-composer focus-prism-bar rounded-2xl p-2.5">
             {attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1.5 px-1">
-                {attachments.map((att) => (
-                  <span
-                    key={att.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-primary)]"
-                  >
-                    <Paperclip className="h-3 w-3 text-[var(--accent)]" />
-                    <span className="max-w-[160px] truncate">{att.name}</span>
-                    <span className="text-[var(--fg-muted)]">{formatBytes(att.sizeBytes)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
-                      className="text-[var(--fg-muted)] hover:text-[var(--danger)]"
+                {attachments.map((att) => {
+                  const isImg = isImageAttachment(att);
+                  return (
+                    <span
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-primary)]"
                     >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                      {isImg ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxAttachment(att)}
+                          title="点击放大预览"
+                          className="h-7 w-7 shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)]"
+                        >
+                          <AuthenticatedAttachmentImage
+                            api={api}
+                            attachment={att}
+                            compact
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <Paperclip className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                      )}
+                      <span className="max-w-[160px] truncate">{att.name}</span>
+                      <span className="text-[var(--fg-muted)]">{formatBytes(att.sizeBytes)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                        className="text-[var(--fg-muted)] hover:text-[var(--danger)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             )}
 
@@ -1184,7 +1364,318 @@ export function ChatStage({
           onClose={() => setOpenSubagentId(null)}
         />
       )}
+
+      {lightboxAttachment && (
+        <AttachmentLightboxModal
+          api={api}
+          attachment={lightboxAttachment}
+          onClose={() => setLightboxAttachment(null)}
+        />
+      )}
     </section>
+  );
+}
+
+const ATTACHMENT_IMAGE_EXT_MIMES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+};
+
+function inferAttachmentImageMime(att: AttachmentRef): string | null {
+  if (att.mimeType?.toLowerCase().startsWith("image/")) {
+    return att.mimeType;
+  }
+  const lower = att.name.trim().toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  const ext = dot >= 0 ? lower.slice(dot) : "";
+  return ATTACHMENT_IMAGE_EXT_MIMES[ext] ?? null;
+}
+
+function isImageAttachment(att: AttachmentRef): boolean {
+  return inferAttachmentImageMime(att) !== null;
+}
+
+function AuthenticatedAttachmentImage({
+  api,
+  attachment,
+  compact = false,
+  className,
+  onClick,
+}: {
+  api: ApsisApiClient;
+  attachment: AttachmentRef;
+  compact?: boolean;
+  className?: string;
+  onClick?: () => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+    setLoading(true);
+    setFailed(false);
+    setBlobUrl(null);
+
+    void api
+      .fetchAttachmentBlob(attachment.id, controller.signal)
+      .then(({ blob, contentType }) => {
+        if (controller.signal.aborted) return;
+        const fallbackMime = inferAttachmentImageMime(attachment) || "image/png";
+        const effectiveType =
+          contentType && !contentType.startsWith("application/octet-stream") ? contentType : fallbackMime;
+        const typed = blob.type === effectiveType ? blob : new Blob([blob], { type: effectiveType });
+        createdUrl = URL.createObjectURL(typed);
+        setBlobUrl(createdUrl);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [api, attachment.id, attachment.mimeType, attachment.name, nonce]);
+
+  if (loading) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-[var(--bg-card)] text-[var(--fg-muted)] ${
+          compact ? "h-full w-full" : "h-28 w-40 rounded-xl"
+        }`}
+      >
+        <Loader2 className={compact ? "h-3 w-3 animate-spin" : "h-4 w-4 animate-spin"} />
+      </div>
+    );
+  }
+
+  if (failed || !blobUrl) {
+    if (compact) {
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-[var(--bg-card)] text-[var(--fg-muted)]">
+          <Paperclip className="h-3 w-3" />
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => setNonce((n) => n + 1)}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+      >
+        <RefreshCw className="h-3.5 w-3.5" />
+        <span>图片加载失败 · 点击重试 ({attachment.name})</span>
+      </button>
+    );
+  }
+
+  if (compact) {
+    return (
+      <img
+        src={blobUrl}
+        alt={attachment.name}
+        onClick={onClick}
+        className={className}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`${attachment.name} (${formatBytes(attachment.sizeBytes)}) · 点击放大预览`}
+      className="group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-left transition hover:border-[var(--accent-border)]"
+    >
+      <img
+        src={blobUrl}
+        alt={attachment.name}
+        className={className}
+      />
+    </button>
+  );
+}
+
+function AttachmentLightboxModal({
+  api,
+  attachment,
+  onClose,
+}: {
+  api: ApsisApiClient;
+  attachment: AttachmentRef;
+  onClose: () => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+    setLoading(true);
+    setError(null);
+    setZoom(1);
+    setDims(null);
+
+    void api
+      .fetchAttachmentBlob(attachment.id, controller.signal)
+      .then(({ blob, contentType }) => {
+        if (controller.signal.aborted) return;
+        const fallbackMime = inferAttachmentImageMime(attachment) || "image/png";
+        const effectiveType =
+          contentType && !contentType.startsWith("application/octet-stream") ? contentType : fallbackMime;
+        const typed = blob.type === effectiveType ? blob : new Blob([blob], { type: effectiveType });
+        createdUrl = URL.createObjectURL(typed);
+        setBlobUrl(createdUrl);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "加载图片失败");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [api, attachment]);
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  function handleDownload() {
+    if (!blobUrl) return;
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = attachment.name || "attachment";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex flex-col bg-black/85 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 pb-3 text-xs text-white/90"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="min-w-0 truncate font-mono-tabular">
+          <span className="font-semibold">{attachment.name}</span>
+          <span className="ml-2 text-white/60">
+            {formatBytes(attachment.sizeBytes)}
+            {dims ? ` · ${dims.w} × ${dims.h}` : ""}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+            className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+            title="缩小"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 font-mono-tabular text-[11px] text-white hover:bg-white/20"
+            title="重置缩放"
+          >
+            <RotateCcw className="h-3 w-3" />
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+            className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+            title="放大"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+          {blobUrl && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+              title="下载原图"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+            title="关闭 (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="flex min-h-0 flex-1 items-center justify-center overflow-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {loading ? (
+          <Loader2 className="h-6 w-6 animate-spin text-white/80" />
+        ) : error || !blobUrl ? (
+          <div className="text-sm text-rose-300">{error || "图片加载失败"}</div>
+        ) : (
+          <img
+            src={blobUrl}
+            alt={attachment.name}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setDims({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            style={
+              zoom === 1
+                ? undefined
+                : {
+                    width: dims ? `${Math.round(dims.w * zoom)}px` : `${Math.round(zoom * 100)}%`,
+                    maxWidth: "none",
+                    maxHeight: "none",
+                  }
+            }
+            className={
+              zoom === 1
+                ? "max-h-full max-w-full rounded-lg object-contain shadow-2xl"
+                : "h-auto rounded-lg shadow-2xl"
+            }
+          />
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1198,6 +1689,8 @@ function MessageBubble({
   isLast,
   onOpenArtifact,
   onOpenRemotePreview,
+  onOpenSwarmBoard,
+  onPreviewAttachment,
   onOpenSubagent,
   onSelectNextStep,
 }: {
@@ -1210,6 +1703,8 @@ function MessageBubble({
   isLast: boolean;
   onOpenArtifact: (id: string) => void;
   onOpenRemotePreview?: (url: string) => void;
+  onOpenSwarmBoard?: (uri?: string) => void;
+  onPreviewAttachment?: (att: AttachmentRef) => void;
   onOpenSubagent: (childId: string) => void;
   onSelectNextStep: (prompt: string) => void;
 }) {
@@ -1224,37 +1719,53 @@ function MessageBubble({
   }
 
   if (message.role === "user") {
+    const handleDownloadAttachment = async (att: AttachmentRef) => {
+      try {
+        const { blob } = await api.fetchAttachmentBlob(att.id);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = att.name || "attachment";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        // ignore download error
+      }
+    };
+
     return (
       <div className="flex justify-end">
         <div className="max-w-[90%] space-y-2 rounded-2xl rounded-tr-md border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3.5 py-2.5 text-sm text-[var(--fg-primary)] shadow-xs sm:max-w-[82%] sm:px-4">
           {message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {message.attachments.map((att) =>
-                att.mimeType.startsWith("image/") ? (
-                  <a
+                isImageAttachment(att) ? (
+                  <AuthenticatedAttachmentImage
                     key={att.id}
-                    href={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block overflow-hidden rounded-xl border border-[var(--border-subtle)]"
-                  >
-                    <img
-                      src={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
-                      alt={att.name}
-                      className="max-h-40 max-w-[220px] object-cover"
-                    />
-                  </a>
+                    api={api}
+                    attachment={att}
+                    onClick={() => onPreviewAttachment?.(att)}
+                    className="max-h-44 max-w-[240px] cursor-zoom-in object-cover"
+                  />
                 ) : (
-                  <a
+                  <button
                     key={att.id}
-                    href={api.urlFor(`/api/attachments/${encodeURIComponent(att.id)}`, true)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-card)] px-2 py-1 text-xs text-[var(--accent)]"
+                    type="button"
+                    onClick={() => void handleDownloadAttachment(att)}
+                    title="点击下载附件"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs text-[var(--accent)] transition hover:border-[var(--accent-border)]"
                   >
-                    <Paperclip className="h-3 w-3" />
-                    {att.name}
-                  </a>
+                    <Paperclip className="h-3 w-3 shrink-0" />
+                    <span className="max-w-[180px] truncate">{att.name}</span>
+                    {att.sizeBytes > 0 && (
+                      <span className="font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                        {formatBytes(att.sizeBytes)}
+                      </span>
+                    )}
+                    <Download className="h-3 w-3 shrink-0 opacity-75" />
+                  </button>
                 ),
               )}
             </div>
@@ -1305,6 +1816,7 @@ function MessageBubble({
           markdown={message.text}
           onOpenArtifact={onOpenArtifact}
           onOpenRemotePreview={onOpenRemotePreview}
+          onOpenSwarmBoard={onOpenSwarmBoard}
           onSelectNextStep={isLast ? onSelectNextStep : undefined}
         />
       )}
@@ -1331,6 +1843,7 @@ function LiveStreamCard({
   liveSubagents,
   onOpenArtifact,
   onOpenRemotePreview,
+  onOpenSwarmBoard,
   onOpenSubagent,
 }: {
   live: LiveStreamState;
@@ -1338,6 +1851,7 @@ function LiveStreamCard({
   liveSubagents: SubagentSummary[];
   onOpenArtifact: (id: string) => void;
   onOpenRemotePreview?: (url: string) => void;
+  onOpenSwarmBoard?: (uri?: string) => void;
   onOpenSubagent: (childId: string) => void;
 }) {
   const subagentRefs = useMemo(
@@ -1382,6 +1896,7 @@ function LiveStreamCard({
           markdown={live.text}
           onOpenArtifact={onOpenArtifact}
           onOpenRemotePreview={onOpenRemotePreview}
+          onOpenSwarmBoard={onOpenSwarmBoard}
         />
       )}
     </div>
@@ -1445,6 +1960,9 @@ const WEB_TOOL_DISPLAY_NAMES: Record<string, string> = {
   manage_subagents: "管理子代理",
   send_message: "消息通知",
   swarm: "多代理群组",
+  post_message: "发布蜂群公告",
+  read_board: "读取蜂群公告",
+  swarm_wait: "等待蜂群消息",
   run_workflow: "编排工作流",
   manage_task: "管理后台任务",
   update_steps: "更新任务计划",

@@ -230,4 +230,32 @@ class ThreadRowStatusTest {
         )
         assertNull(resolveThreadTimerStartIso(null, ""))
     }
+
+    @Test
+    fun `active swarm workers surface pulsing running badge even when coordinator is idle`() {
+        val swarmRunning = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmActive = true,
+            swarmWorkingCount = 3,
+        )
+        assertNotNull(swarmRunning)
+        assertEquals(ThreadRowStatusKind.RUNNING, swarmRunning!!.kind)
+        assertEquals("蜂群 3", swarmRunning.label)
+        assertTrue(swarmRunning.pulse)
+
+        val swarmIdle = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmActive = false,
+            swarmWorkingCount = 0,
+        )
+        assertNull(swarmIdle)
+    }
 }

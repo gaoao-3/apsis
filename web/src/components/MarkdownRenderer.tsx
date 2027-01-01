@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
-import { Globe, Layers, Sparkles } from "lucide-react";
+import { Globe, Layers, Sparkles, Users } from "lucide-react";
 import { extractArtifactRefs, stripApsisDirectives } from "../lib/format";
 import { extractLocalhostUrlsFromMarkdown, parseLocalhostUrl } from "../lib/previewUrl";
 
@@ -49,32 +49,57 @@ interface MarkdownRendererProps {
   markdown: string;
   onOpenArtifact?: (artifactId: string) => void;
   onOpenRemotePreview?: (url: string) => void;
+  onOpenSwarmBoard?: (uri?: string) => void;
   onSelectNextStep?: (prompt: string) => void;
+}
+
+const SWARM_SIDECAR_URI_RE = /^sidecar:\/\/swarm(?:\/|$|\?)/i;
+const SWARM_SIDECAR_MD_LINK_RE = /\[([^\]]+)\]\((sidecar:\/\/swarm[^\s)]*)\)/gi;
+
+export function isSwarmSidecarUri(href: string): boolean {
+  return SWARM_SIDECAR_URI_RE.test(href.trim());
+}
+
+export function extractSwarmSidecarLinks(markdown: string): Array<{ label: string; uri: string }> {
+  const out: Array<{ label: string; uri: string }> = [];
+  const seen = new Set<string>();
+  let m: RegExpExecArray | null;
+  SWARM_SIDECAR_MD_LINK_RE.lastIndex = 0;
+  while ((m = SWARM_SIDECAR_MD_LINK_RE.exec(markdown)) !== null) {
+    const uri = (m[2] ?? "").trim();
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    out.push({ label: (m[1] ?? "").trim() || "打开蜂群看板", uri });
+  }
+  return out;
 }
 
 export function MarkdownRenderer({
   markdown,
   onOpenArtifact,
   onOpenRemotePreview,
+  onOpenSwarmBoard,
   onSelectNextStep,
 }: MarkdownRendererProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const { html, artifacts, nextSteps, localPreviews } = useMemo(() => {
+  const { html, artifacts, nextSteps, localPreviews, swarmLinks } = useMemo(() => {
     const foundArtifacts = extractArtifactRefs(markdown);
     const { clean, nextSteps: steps } = stripApsisDirectives(markdown);
     const foundLocalPreviews = extractLocalhostUrlsFromMarkdown(clean);
+    const foundSwarmLinks = extractSwarmSidecarLinks(clean);
     const rawHtml = markedInstance.parse(clean, { async: false }) as string;
     const sanitized = DOMPurify.sanitize(rawHtml, {
       USE_PROFILES: { html: true, svg: true, svgFilters: true },
       ADD_ATTR: ["data-copy-code", "target", "rel"],
-      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file|sidecar):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
     return {
       html: sanitized,
       artifacts: foundArtifacts,
       nextSteps: steps,
       localPreviews: foundLocalPreviews,
+      swarmLinks: foundSwarmLinks,
     };
   }, [markdown]);
 
@@ -104,6 +129,11 @@ export function MarkdownRenderer({
           onOpenArtifact(artMatch[1]);
           return;
         }
+        if (isSwarmSidecarUri(href)) {
+          evt.preventDefault();
+          onOpenSwarmBoard?.(href);
+          return;
+        }
         const localTarget = parseLocalhostUrl(href);
         if (localTarget && onOpenRemotePreview) {
           evt.preventDefault();
@@ -118,7 +148,7 @@ export function MarkdownRenderer({
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);
-  }, [onOpenArtifact, onOpenRemotePreview]);
+  }, [onOpenArtifact, onOpenRemotePreview, onOpenSwarmBoard]);
 
   return (
     <div className="space-y-2.5">
@@ -128,8 +158,23 @@ export function MarkdownRenderer({
         dangerouslySetInnerHTML={{ __html: html }}
       />
 
-      {(artifacts.length > 0 || (localPreviews.length > 0 && Boolean(onOpenRemotePreview))) && (
+      {(artifacts.length > 0 ||
+        (localPreviews.length > 0 && Boolean(onOpenRemotePreview)) ||
+        (swarmLinks.length > 0 && Boolean(onOpenSwarmBoard))) && (
         <div className="flex flex-wrap gap-2 pt-1">
+          {onOpenSwarmBoard &&
+            swarmLinks.map((sw) => (
+              <button
+                key={sw.uri}
+                type="button"
+                onClick={() => onOpenSwarmBoard(sw.uri)}
+                className="inline-flex items-center gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:brightness-110"
+              >
+                <Users className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>{sw.label}</span>
+                <span className="font-mono-tabular text-[10px] text-[var(--accent)]">打开蜂群看板</span>
+              </button>
+            ))}
           {artifacts.map((art) => (
             <button
               key={art.id}

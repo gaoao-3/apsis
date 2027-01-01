@@ -91,6 +91,7 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -1248,6 +1249,9 @@ fun ChatScreen(
                     is dev.keycode.app.ui.components.InAppLinkAction.OpenArtifact -> {
                         openArtifactId = action.artifactId
                     }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenSwarmBoard -> {
+                        showSwarmBoardSheet = true
+                    }
                     is dev.keycode.app.ui.components.InAppLinkAction.OpenThread -> {
                         if (onOpenThread != null) {
                             onOpenThread(action.threadId)
@@ -1640,6 +1644,81 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
+            // Live Swarm status pill: keeps Swarm progress visible & one-tap accessible even when coordinator is IDLE
+            var polledSwarmSnapshot by remember(threadId) { mutableStateOf<dev.keycode.app.data.SwarmSnapshot?>(null) }
+            val isSwarmCapableThread = thread?.channelId == "agy-hub" ||
+                thread?.swarmSummary != null ||
+                (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
+            LaunchedEffect(threadId, isSwarmCapableThread, isActiveInShell, isThreadBusy, messages.size) {
+                if (!isActiveInShell || !isSwarmCapableThread) return@LaunchedEffect
+                val creds = store.currentCreds() ?: return@LaunchedEffect
+                while (true) {
+                    val snap = runCatching { store.api.fetchHubSwarmSnapshot(creds, threadId) }.getOrNull()
+                    if (snap != null) {
+                        polledSwarmSnapshot = snap
+                    }
+                    val shouldKeepPolling = (snap?.found == true && (snap.workingCount > 0 || isThreadBusy)) ||
+                        thread?.swarmSummary?.active == true
+                    if (!shouldKeepPolling) break
+                    kotlinx.coroutines.delay(4500L)
+                }
+            }
+            val liveSwarmActive = polledSwarmSnapshot?.takeIf { it.found }?.let { it.workingCount > 0 }
+                ?: (thread?.swarmSummary?.active == true)
+            val liveSwarmWorking = polledSwarmSnapshot?.takeIf { it.found }?.workingCount
+                ?: (thread?.swarmSummary?.workingCount ?: 0)
+            val liveSwarmTotal = polledSwarmSnapshot?.takeIf { it.found }?.let { s ->
+                val primary = s.members.filter { !it.killed && it.role != "monitor" && it.role != "narrator" }
+                if (primary.isNotEmpty()) primary.size else s.members.count { !it.killed }
+            } ?: (thread?.swarmSummary?.totalCount ?: 0)
+            val hasLiveSwarm = polledSwarmSnapshot?.found == true || thread?.swarmSummary != null
+            if (hasLiveSwarm && !showSwarmBoardSheet && !showWorkspaceMenu) {
+                val swarmPillTone = if (liveSwarmActive) palette.success else palette.accent
+                Surface(
+                    onClick = { showSwarmBoardSheet = true },
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.card.copy(alpha = 0.94f),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (liveSwarmActive) swarmPillTone.copy(alpha = 0.45f) else palette.hairline,
+                    ),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(3f)
+                        .padding(top = topBarHeightDp + 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (liveSwarmActive) {
+                            dev.keycode.app.ui.components.RunningPulse(color = swarmPillTone, size = 7.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = if (liveSwarmWorking > 0) {
+                                "蜂群 · $liveSwarmWorking/$liveSwarmTotal 运行中"
+                            } else {
+                                "蜂群 · $liveSwarmTotal 成员"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (liveSwarmActive) palette.foreground else palette.secondaryText,
+                        )
+                    }
+                }
+            }
+
             // agy / Pi 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
             LaunchedEffect(threadId, supportsSubagents, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
                 if (!isActiveInShell) return@LaunchedEffect
@@ -2006,7 +2085,11 @@ fun ChatScreen(
                     showVoiceCallSheet = true
                 }) else null,
                 voiceCallActive = voiceCallUiState.isLive,
-                onOpenSwarmBoard = if (thread?.channelId == "agy-hub") ({
+                onOpenSwarmBoard = if (
+                    thread?.channelId == "agy-hub" ||
+                    thread?.swarmSummary != null ||
+                    (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
+                ) ({
                     showSwarmBoardSheet = true
                 }) else null,
                 onOpenSideQuestions = if (thread?.channelId == "agy-hub") ({
@@ -2280,7 +2363,7 @@ fun ChatScreen(
         )
     }
 
-    if (showSwarmBoardSheet && thread?.channelId == "agy-hub") {
+    if (showSwarmBoardSheet && thread != null) {
         HubSwarmBoardSheet(
             store = store,
             threadId = threadId,

@@ -224,11 +224,13 @@ export function Sidebar({
               ? "bg-[var(--warning)] living-dot"
               : t.status === "running"
                 ? "bg-[var(--accent)] living-dot"
-                : t.status === "error"
-                  ? "bg-[var(--danger)]"
-                  : active
-                    ? "bg-[var(--accent)]"
-                    : "bg-[var(--fg-muted)]/45"
+                : t.swarmSummary?.active
+                  ? "bg-[var(--success)] living-dot"
+                  : t.status === "error"
+                    ? "bg-[var(--danger)]"
+                    : active
+                      ? "bg-[var(--accent)]"
+                      : "bg-[var(--fg-muted)]/45"
           }`}
         />
 
@@ -246,6 +248,17 @@ export function Sidebar({
                 WT
               </span>
             )}
+            {t.swarmSummary && (
+              <span
+                className={`rounded px-1 py-px font-mono-tabular text-[9.5px] ${
+                  t.swarmSummary.active
+                    ? "bg-[var(--success-soft)] text-[var(--success)]"
+                    : "bg-[var(--bg-card)] text-[var(--fg-muted)]"
+                }`}
+              >
+                蜂群
+              </span>
+            )}
             {t.branch && <span className="max-w-[92px] truncate font-mono-tabular">{t.branch}</span>}
           </div>
         </div>
@@ -258,6 +271,10 @@ export function Sidebar({
           ) : t.status === "running" ? (
             <span className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
               {formatElapsed(t.runningStartedAt || t.updatedAt, nowMs)}
+            </span>
+          ) : t.swarmSummary?.active ? (
+            <span className="rounded-md bg-[var(--success-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--success)] group-hover:hidden">
+              蜂群 {t.swarmSummary.workingCount}/{t.swarmSummary.totalCount}
             </span>
           ) : (
             <span className="text-[10.5px] text-[var(--fg-muted)] group-hover:hidden">

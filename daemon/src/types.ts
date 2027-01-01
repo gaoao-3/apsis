@@ -254,6 +254,16 @@ export interface ThreadPrBadge {
   readonly url?: string | null;
 }
 
+export interface ThreadSwarmSummary {
+  readonly title: string;
+  readonly active: boolean;
+  readonly workingCount: number;
+  readonly waitingCount: number;
+  readonly errorCount: number;
+  readonly totalCount: number;
+  readonly updatedAtMs: number | null;
+}
+
 export interface ThreadSummary {
   readonly id: string;
   readonly projectId: string | null;
@@ -297,6 +307,8 @@ export interface ThreadSummary {
   readonly autoResume?: ThreadAutoResumeState | null;
   /** 与当前分支关联的 PR 轻徽标（Wave P2-B，来自内存 PR 缓存懒水合）。 */
   readonly prBadge?: ThreadPrBadge | null;
+  /** 关联 Swarm 蜂群实时摘要（当 coordinator 处于 IDLE 但 worker 仍在运行中时用于保持会话活跃态）。 */
+  readonly swarmSummary?: ThreadSwarmSummary | null;
   /** 最近一次进入 running 状态的时间戳（ISO-8601），非 running 时为 null。 */
   readonly runningStartedAt?: string | null;
   /** 分叉来源会话 ID（非分叉会话为 null）。 */

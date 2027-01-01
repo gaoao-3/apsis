@@ -66,6 +66,14 @@ class AppLinkRouterTest {
             classifyInAppLink("keycode://artifact/art_legacy1?v=2", root),
         )
         assertEquals(
+            InAppLinkAction.OpenSwarmBoard("sidecar://swarm/swarm_board/?auto_open=false"),
+            classifyInAppLink("sidecar://swarm/swarm_board/?auto_open=false", root),
+        )
+        assertEquals(
+            InAppLinkAction.OpenSwarmBoard("sidecar://swarm"),
+            classifyInAppLink("sidecar://swarm", root),
+        )
+        assertEquals(
             InAppLinkAction.OpenThread("thr_42"),
             classifyInAppLink("apsis://threads/thr_42", root),
         )

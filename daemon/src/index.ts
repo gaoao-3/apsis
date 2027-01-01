@@ -13,6 +13,7 @@ import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
+import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
 import { createHubTerminalWsSession, type HubTerminalWsSession } from "./agyHub/HubTerminalBridge.ts";
 import {
   HubVoiceSessionRegistry,
@@ -301,7 +302,7 @@ function main(): void {
           ws.send(
             JSON.stringify({
               type: "shell.snapshot",
-              payload: { threads: db.listThreadSummaries(false) },
+              payload: { threads: hydrateThreadSummariesWithSwarm(db.listThreadSummaries(false)) },
             }),
           );
           const pendingJoinRequests = deviceJoin.listPending();

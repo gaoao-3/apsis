@@ -25,6 +25,7 @@ import java.util.Locale
 
 internal sealed interface InAppLinkAction {
     data class OpenArtifact(val artifactId: String) : InAppLinkAction
+    data class OpenSwarmBoard(val rawUri: String) : InAppLinkAction
     data class OpenThread(val threadId: String) : InAppLinkAction
     data object OpenNewSession : InAppLinkAction
     data class OpenThemeDeepLink(val rawUri: String) : InAppLinkAction
@@ -36,6 +37,7 @@ internal sealed interface InAppLinkAction {
 }
 
 private val SAFE_EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel", "sms", "geo", "apsis", "keycode")
+private val SWARM_SIDECAR_URI_RE = Regex("^sidecar://swarm(?:/|$|\\?)", RegexOption.IGNORE_CASE)
 private val SYSTEM_EXTERNAL_PREFIXES = listOf("mailto:", "tel:", "sms:", "geo:")
 private val GENERIC_SCHEME_RE = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
 private val WINDOWS_ABS_DRIVE_RE = Regex("^[A-Za-z]:[/\\\\]")
@@ -105,6 +107,9 @@ internal fun classifyInAppLink(
     if (trimmed.startsWith("#")) return InAppLinkAction.Blocked("暂不支持页内锚点跳转")
 
     parseArtifactSchemeId(trimmed)?.let { return InAppLinkAction.OpenArtifact(it) }
+    if (SWARM_SIDECAR_URI_RE.containsMatchIn(trimmed)) {
+        return InAppLinkAction.OpenSwarmBoard(trimmed)
+    }
     ApsisDeepLinkParser.parseThreadId(trimmed)?.let { return InAppLinkAction.OpenThread(it) }
     if (ApsisDeepLinkParser.isNewSession(trimmed)) return InAppLinkAction.OpenNewSession
     if (ThemeWorkshopRepository.extractDeepLinkThemeUrl(trimmed) != null) {

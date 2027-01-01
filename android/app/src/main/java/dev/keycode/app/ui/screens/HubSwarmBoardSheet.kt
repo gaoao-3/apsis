@@ -364,10 +364,19 @@ fun HubSwarmBoardSheet(
                                             )
                                         }
                                         Text(
-                                            text = ov.headline.ifBlank { snap.title },
+                                            text = ov.headline.ifBlank { snap.plan?.goalTitle?.ifBlank { snap.title } ?: snap.title },
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = palette.foreground,
                                         )
+                                        val goalSummary = ov.summary?.takeIf { it.isNotBlank() }
+                                            ?: snap.plan?.goalLine?.takeIf { it.isNotBlank() }
+                                        if (!goalSummary.isNullOrBlank()) {
+                                            Text(
+                                                text = goalSummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.secondaryText,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -441,7 +450,46 @@ fun HubSwarmBoardSheet(
                                             Text(ws.note, style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
                                         }
                                         if (ws.owners.isNotEmpty()) {
-                                            Text("负责人：${ws.owners.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                                            val memberMap = remember(snap.members) {
+                                                snap.members.associateBy { it.name.lowercase() }
+                                            }
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                ws.owners.forEach { owner ->
+                                                    val m = memberMap[owner.lowercase()]
+                                                    val dotColor = when (m?.status) {
+                                                        "working" -> palette.success
+                                                        "stuck", "quota" -> palette.warning
+                                                        "error" -> palette.danger
+                                                        else -> palette.mutedText
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(palette.well)
+                                                            .clickable(enabled = m != null && m.conversationId.isNotBlank()) {
+                                                                if (m != null) onOpenMemberTranscript(m)
+                                                            }
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(dotColor),
+                                                        )
+                                                        Text(
+                                                            text = if (m != null) "$owner · ${formatSwarmMemberStatusLabel(m.status)}" else owner,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            color = palette.secondaryText,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -450,7 +498,11 @@ fun HubSwarmBoardSheet(
                             if (snap.overview == null && allAttention.isEmpty()) {
                                 item(key = "ov-plain") {
                                     Text(
-                                        text = "Narrator 总览尚未生成（状态：${snap.narratorState}），可切至「成员」或「公告板」查看实时进度。",
+                                        text = if (snap.narratorState == "absent") {
+                                            "总览计划尚未生成，可切至「成员」或「公告板」查看实时进度。"
+                                        } else {
+                                            "Narrator 总览尚未生成（状态：${snap.narratorState}），可切至「成员」或「公告板」查看实时进度。"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.mutedText,
                                     )
@@ -525,13 +577,41 @@ fun HubSwarmBoardSheet(
                                             )
                                         }
                                     }
+                                    val assignedTask = member.task?.takeIf { it.isNotBlank() }
+                                        ?: snap.plan?.tasks?.get(member.name)?.takeIf { it.isNotBlank() }
+                                    if (!assignedTask.isNullOrBlank()) {
+                                        Text(
+                                            text = assignedTask,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.secondaryText,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     val detail = member.lastError ?: member.activity ?: member.model
-                                    if (!detail.isNullOrBlank()) {
+                                    if (!detail.isNullOrBlank() && detail != assignedTask) {
                                         Text(
                                             text = detail,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (member.lastError != null) palette.danger else palette.secondaryText,
+                                            color = when {
+                                                member.lastError != null -> palette.danger
+                                                member.activity != null -> palette.accent
+                                                else -> palette.mutedText
+                                            },
                                             maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (!member.model.isNullOrBlank() && detail != member.model) {
+                                        Text(
+                                            text = "${member.model} · 已读 #${member.lastReadSeq}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontFamily = LocalCodeFontFamily.current,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = palette.mutedText,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }

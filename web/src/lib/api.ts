@@ -45,6 +45,8 @@ import type {
   ScheduledTaskRunRecord,
   SubagentSummary,
   SubagentTranscript,
+  SwarmSnapshot,
+  SwarmSummaryBrief,
   TerminalSnapshot,
   ThinkingLevel,
   ThreadDetail,
@@ -1103,5 +1105,60 @@ export class ApsisApiClient {
   // --- Hub Live Full-Duplex Voice Call ---
   getHubVoiceHealth(): Promise<HubVoiceHealthResponse> {
     return this.request("/api/antigravity/hub/voice/health");
+  }
+
+  // --- Milestone 6: Native Swarm Board ---
+  getThreadHubSwarm(threadId: string): Promise<SwarmSnapshot> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/swarm`);
+  }
+
+  listHubRecentSwarms(limit = 10): Promise<{ swarms: SwarmSummaryBrief[] }> {
+    return this.request(`/api/antigravity/hub/swarms?limit=${Math.max(1, Math.min(20, Math.trunc(limit)))}`);
+  }
+
+  // --- Authenticated Binary / Media Blob Fetch ---
+  private async requestBlob(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    const headers = new Headers();
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    const res = await fetch(this.urlFor(path), { headers, signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      let msg = text;
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed.error === "string") msg = parsed.error;
+      } catch {
+        // non-json error body
+      }
+      throw new ApiError(msg || `HTTP ${res.status}`, res.status);
+    }
+    const blob = await res.blob();
+    return {
+      blob,
+      contentType: res.headers.get("content-type") || blob.type || "application/octet-stream",
+    };
+  }
+
+  fetchWorkspaceRawBlob(
+    threadId: string,
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    return this.requestBlob(
+      `/api/threads/${encodeURIComponent(threadId)}/files/raw?path=${encodeURIComponent(relPath)}`,
+      signal,
+    );
+  }
+
+  fetchAttachmentBlob(
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    return this.requestBlob(`/api/attachments/${encodeURIComponent(attachmentId)}`, signal);
   }
 }

@@ -68,6 +68,7 @@ import {
   type HubGeneratedCommitMessage,
 } from "./HubControlPlaneSettings.ts";
 import {
+  hydrateThreadSummariesWithSwarm,
   listRecentSwarms,
   readSwarmSnapshotForConversation,
   type SwarmSnapshot,
@@ -3041,7 +3042,7 @@ export class AgyHubSessionManager {
       this.lastShellSnapshotAt = now;
       this.bus.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: this.db.listThreadSummaries(false) },
+        payload: { threads: hydrateThreadSummariesWithSwarm(this.db.listThreadSummaries(false)) },
       });
       return;
     }
@@ -3067,7 +3068,7 @@ export class AgyHubSessionManager {
   private broadcastShellSnapshotImmediate(): void {
     this.bus.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: this.db.listThreadSummaries(false) },
+      payload: { threads: hydrateThreadSummariesWithSwarm(this.db.listThreadSummaries(false)) },
     });
   }
 

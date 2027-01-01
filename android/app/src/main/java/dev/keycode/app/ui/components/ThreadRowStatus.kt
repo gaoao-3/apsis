@@ -275,6 +275,8 @@ fun resolveThreadRowStatus(
     isSelected: Boolean,
     isArchived: Boolean = false,
     autoResumeArmed: Boolean = false,
+    swarmActive: Boolean = false,
+    swarmWorkingCount: Int = 0,
 ): ThreadRowStatusSpec? {
     if (isArchived) return null
     val normalizedStatus = status.trim().lowercase()
@@ -313,7 +315,13 @@ fun resolveThreadRowStatus(
         )
         normalizedStatus == "running" -> ThreadRowStatusSpec(
             kind = ThreadRowStatusKind.RUNNING,
-            label = "运行中",
+            label = if (swarmActive && swarmWorkingCount > 0) "蜂群 $swarmWorkingCount" else "运行中",
+            emphasizeTitle = true,
+            pulse = true,
+        )
+        swarmActive && swarmWorkingCount > 0 -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.RUNNING,
+            label = "蜂群 $swarmWorkingCount",
             emphasizeTitle = true,
             pulse = true,
         )
@@ -344,6 +352,8 @@ fun resolveThreadRowStatus(
     isSelected = isSelected,
     isArchived = isArchived,
     autoResumeArmed = thread.autoResume?.armed == true,
+    swarmActive = thread.swarmSummary?.active == true,
+    swarmWorkingCount = thread.swarmSummary?.workingCount ?: 0,
 )
 
 /** 左侧引擎品牌图标透明度（对齐 T3 Code 克制降权策略）。 */

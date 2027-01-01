@@ -19,6 +19,9 @@ class ToolLabelsTest {
         assertEquals("管理子代理", toolDisplayName("manage_subagents"))
         assertEquals("联系子代理", toolDisplayName("send_message"))
         assertEquals("多代理群组", toolDisplayName("swarm"))
+        assertEquals("发布蜂群公告", toolDisplayName("post_message"))
+        assertEquals("读取蜂群公告", toolDisplayName("read_board"))
+        assertEquals("等待蜂群消息", toolDisplayName("swarm_wait"))
         assertEquals("编排工作流", toolDisplayName("run_workflow"))
         assertEquals("管理后台任务", toolDisplayName("manage_task"))
     }

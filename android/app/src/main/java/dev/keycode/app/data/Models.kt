@@ -283,6 +283,8 @@ data class ThreadSummary(
     val autoResume: ThreadAutoResumeState? = null,
     /** 与当前分支关联的 PR 轻徽标（Wave P2-B）。 */
     val prBadge: ThreadPrBadge? = null,
+    /** 关联 Swarm 蜂群实时摘要（coordinator 空闲但 worker 运行时仍展示蜂群活跃状态）。 */
+    val swarmSummary: ThreadSwarmSummary? = null,
     /** 最近一次进入 running 状态的时间戳（ISO-8601），旧版 Daemon 未下发时为 null。 */
     val runningStartedAt: String? = null,
     /** 分叉来源会话 ID（非分叉会话为 null）。 */
@@ -3035,6 +3037,18 @@ data class HubVoiceHealthResponse(
 
 @Immutable
 @Serializable
+data class ThreadSwarmSummary(
+    val title: String = "",
+    val active: Boolean = false,
+    val workingCount: Int = 0,
+    val waitingCount: Int = 0,
+    val errorCount: Int = 0,
+    val totalCount: Int = 0,
+    val updatedAtMs: Long? = null,
+)
+
+@Immutable
+@Serializable
 data class SwarmMemberInfo(
     val name: String = "",
     val conversationId: String = "",
@@ -3049,6 +3063,10 @@ data class SwarmMemberInfo(
     val lastError: String? = null,
     val killed: Boolean = false,
     val updatedAtMs: Long? = null,
+    val task: String? = null,
+    val phase: String? = null,
+    val waitSince: Int? = null,
+    val workspaceMode: String? = null,
 )
 
 @Immutable
@@ -3059,6 +3077,8 @@ data class SwarmBoardPost(
     val text: String = "",
     val time: String? = null,
     val mentions: List<String> = emptyList(),
+    val kind: String? = null,
+    val channel: String? = null,
 )
 
 @Immutable
@@ -3087,6 +3107,8 @@ data class SwarmWorkstreamItem(
 @Serializable
 data class SwarmOverviewData(
     val headline: String = "",
+    val summary: String? = null,
+    val source: String? = null,
     val phaseLabel: String? = null,
     val phaseIndex: Int? = null,
     val phaseTotal: Int? = null,
@@ -3096,6 +3118,35 @@ data class SwarmOverviewData(
     val workstreams: List<SwarmWorkstreamItem> = emptyList(),
     val milestones: List<String> = emptyList(),
     val risks: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class SwarmPlanThread(
+    val id: String = "",
+    val title: String = "",
+    val goal: String = "",
+    val tasks: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class SwarmPlanData(
+    val goalTitle: String? = null,
+    val goalLine: String? = null,
+    val tasks: Map<String, String> = emptyMap(),
+    val threads: List<SwarmPlanThread> = emptyList(),
+    val updatedAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SwarmMetaData(
+    val version: Int? = null,
+    val backend: String? = null,
+    val swarmId: String? = null,
+    val createdAt: String? = null,
+    val title: String? = null,
 )
 
 @Immutable
@@ -3110,6 +3161,8 @@ data class SwarmSnapshot(
     val killedCount: Int = 0,
     val narratorState: String = "absent",
     val overview: SwarmOverviewData? = null,
+    val plan: SwarmPlanData? = null,
+    val swarmMeta: SwarmMetaData? = null,
     val systemAttention: List<SwarmAttentionItem> = emptyList(),
     val members: List<SwarmMemberInfo> = emptyList(),
     val posts: List<SwarmBoardPost> = emptyList(),

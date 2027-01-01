@@ -1,4 +1,6 @@
+import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
+import type { ThreadSummary } from "./types.ts";
 
 export interface ThreadStreamEvent {
   readonly type: string;
@@ -146,16 +148,29 @@ export class CompositeEventBus implements DaemonEventBus {
   }
 
   broadcastAll(event: { readonly type: string; readonly payload: unknown }): void {
-    this.wsHub.broadcastAll(event);
+    let effectiveEvent = event;
+    if (event.type === "shell.snapshot") {
+      const payload = event.payload as { threads?: ThreadSummary[] } | null;
+      if (payload && Array.isArray(payload.threads)) {
+        effectiveEvent = {
+          ...event,
+          payload: {
+            ...payload,
+            threads: hydrateThreadSummariesWithSwarm(payload.threads),
+          },
+        };
+      }
+    }
+    this.wsHub.broadcastAll(effectiveEvent);
     if (this.onBroadcastAll) {
       try {
-        this.onBroadcastAll(event);
+        this.onBroadcastAll(effectiveEvent);
       } catch {
         // 推送等旁路观察者不得影响主事件总线
       }
     }
-    if (event.type === "shell.snapshot" && this.sseHub.listenerCount() > 0) {
-      const payload = event.payload as { threads?: Array<{ id?: string }> } | null;
+    if (effectiveEvent.type === "shell.snapshot" && this.sseHub.listenerCount() > 0) {
+      const payload = effectiveEvent.payload as { threads?: Array<{ id?: string }> } | null;
       const threads = payload?.threads;
       if (Array.isArray(threads)) {
         for (const thread of threads) {
@@ -167,10 +182,10 @@ export class CompositeEventBus implements DaemonEventBus {
           }
         }
       }
-    } else if (event.type === "thread.settled" && this.sseHub.listenerCount() > 0) {
-      const payload = event.payload as { threadId?: string } | null;
+    } else if (effectiveEvent.type === "thread.settled" && this.sseHub.listenerCount() > 0) {
+      const payload = effectiveEvent.payload as { threadId?: string } | null;
       if (payload && typeof payload.threadId === "string" && this.sseHub.listenerCount(payload.threadId) > 0) {
-        this.sseHub.publish(payload.threadId, event);
+        this.sseHub.publish(payload.threadId, effectiveEvent);
       }
     }
   }

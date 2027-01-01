@@ -45,6 +45,7 @@ import type {
   PendingUiRequest,
   QueuedMessageRecord,
   SavedSessionCreds,
+  SwarmSnapshot,
   ThreadDetail,
   ThreadMessage,
   ThreadSummary,
@@ -53,6 +54,7 @@ import type {
 import { AutomationView, type AutomationTab } from "./components/AutomationView";
 import { ChatStage } from "./components/ChatStage";
 import { HostFleetModal } from "./components/HostFleetModal";
+import { HubSwarmBoardModal } from "./components/HubSwarmBoardModal";
 import { HubVoiceCallMiniPill, HubVoiceCallModal } from "./components/HubVoiceCallModal";
 import { IssuesView } from "./components/IssuesView";
 import { PairingGate } from "./components/PairingGate";
@@ -137,6 +139,13 @@ export function App() {
   } | null>(null);
   const [voiceHealth, setVoiceHealth] = useState<HubVoiceHealthResponse | null>(null);
   const [voiceHealthLoading, setVoiceHealthLoading] = useState(false);
+  const [swarmModalTarget, setSwarmModalTarget] = useState<{
+    envId: string;
+    threadId: string;
+    threadTitle: string;
+    initialSnapshot?: SwarmSnapshot | null;
+  } | null>(null);
+  const [requestedSubagentId, setRequestedSubagentId] = useState<string | null>(null);
 
   const poolRef = useRef<Map<string, EnvPoolEntry>>(new Map());
   const activeEnvIdRef = useRef<string | null>(envStore.activeEnvId);
@@ -1107,6 +1116,16 @@ export function App() {
                     hostLabel: activeHostLabel,
                   })
                 }
+                onOpenSwarmBoard={(t, snap) =>
+                  setSwarmModalTarget({
+                    envId: activeEnvId,
+                    threadId: t.id,
+                    threadTitle: t.title,
+                    initialSnapshot: snap ?? null,
+                  })
+                }
+                requestedSubagentId={requestedSubagentId}
+                onRequestedSubagentConsumed={() => setRequestedSubagentId(null)}
                 onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
                 onReloadThread={async () => {
                   if (activeEnvId && activeThreadId) await loadThreadDetail(activeEnvId, activeThreadId);
@@ -1480,6 +1499,28 @@ export function App() {
           onHangup={() => voiceControllerRef.current?.stopCall(true)}
         />
       )}
+
+      {swarmModalTarget && (() => {
+        const targetApi = apiByEnv[swarmModalTarget.envId] ?? activeApi;
+        if (!targetApi) return null;
+        return (
+          <HubSwarmBoardModal
+            api={targetApi}
+            threadId={swarmModalTarget.threadId}
+            threadTitle={swarmModalTarget.threadTitle}
+            initialSnapshot={swarmModalTarget.initialSnapshot}
+            onOpenMemberTranscript={(member) => {
+              if (!member.conversationId) return;
+              setSwarmModalTarget(null);
+              if (swarmModalTarget.envId !== activeEnvId || swarmModalTarget.threadId !== activeThreadId) {
+                handleSelectEnvThread(swarmModalTarget.envId, swarmModalTarget.threadId);
+              }
+              setRequestedSubagentId(member.conversationId);
+            }}
+            onClose={() => setSwarmModalTarget(null)}
+          />
+        );
+      })()}
 
       {pairDialog && (
         <div

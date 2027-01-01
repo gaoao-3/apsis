@@ -83,8 +83,10 @@ import {
 
 export const AGY_HUB_CHANNEL_ID = "agy-hub";
 
-const STREAM_BACKOFF_MIN_MS = 800;
-const STREAM_BACKOFF_MAX_MS = 15_000;
+const STREAM_BACKOFF_MIN_MS = 1_000;
+const STREAM_BACKOFF_MAX_MS = 60_000;
+const STREAM_HEALTHY_RESET_MS = 30_000;
+const IDLE_SUBSCRIPTION_HIBERNATE_MS = 5 * 60_000;
 const SUMMARY_BACKOFF_MS = 5_000;
 const STREAM_FLUSH_MS = 60;
 const SHELL_SNAPSHOT_DEBOUNCE_MS = 900;
@@ -126,6 +128,8 @@ interface SubscriptionState {
   task: Promise<void> | null;
   disposed: boolean;
   backoffMs: number;
+  lastActivityAt: number;
+  wakeBackoff: (() => void) | null;
   lastStatus: ThreadStatus | null;
   lastLiveIdByThread: Map<string, string | null>;
   initializedByThread: Set<string>;
@@ -153,6 +157,11 @@ function asStr(v: unknown): string | null {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function jitteredBackoff(ms: number): number {
+  const factor = 0.8 + Math.random() * 0.4;
+  return Math.max(250, Math.round(ms * factor));
 }
 
 export interface AgyHubSessionManagerOptions {
@@ -205,6 +214,7 @@ export class AgyHubSessionManager {
   private shellSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
   private lastShellSnapshotAt = 0;
   private lastSyncedHubTitles = new Map<string, string>();
+  private readonly checkedCodeActionUpgradeThreads = new Set<string>();
   private disposed = false;
   private lastStreamErrorLogAt = 0;
 
@@ -350,6 +360,7 @@ export class AgyHubSessionManager {
     this.interactionMeta.clear();
     this.localQueues.clear();
     this.instructionsInjectedCascades.clear();
+    this.checkedCodeActionUpgradeThreads.clear();
   }
 
   disposeSession(threadId: string): void {
@@ -794,12 +805,13 @@ export class AgyHubSessionManager {
       throw err;
     }
 
-    // Ensure subscription reconnects immediately after send in case it was idle/backing off.
+    // Ensure subscription wakes/reconnects immediately after send in case it was idle, hibernated, or backing off.
     if (sub.disposed) {
       sub.disposed = false;
-      sub.backoffMs = STREAM_BACKOFF_MIN_MS;
-      this.ensureSubscribed(sub);
     }
+    sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+    sub.lastActivityAt = Date.now();
+    this.ensureSubscribed(sub);
   }
 
   async abortThread(threadId: string): Promise<void> {
@@ -2097,9 +2109,13 @@ export class AgyHubSessionManager {
         }
       }
       // If conversation is running on hub (e.g. user sent from PC web) and we aren't subscribed, subscribe!
-      const needsCodeActionUpgrade =
-        !this.subscriptions.has(cascadeId) &&
-        this.db.listMessages(thread.id).some((m) => m.toolCalls.some((tc) => tc.argsSummary === "codeAction"));
+      // Only check legacy `codeAction` tool upgrade once per thread per daemon lifetime instead of
+      // deserializing all messages on every summary frame.
+      let needsCodeActionUpgrade = false;
+      if (!this.subscriptions.has(cascadeId) && !this.checkedCodeActionUpgradeThreads.has(thread.id)) {
+        this.checkedCodeActionUpgradeThreads.add(thread.id);
+        needsCodeActionUpgrade = this.db.threadHasCodeActionToolCall(thread.id);
+      }
       if (
         statusStr === "CASCADE_RUN_STATUS_RUNNING" ||
         statusStr === "CASCADE_RUN_STATUS_BUSY" ||
@@ -2107,6 +2123,7 @@ export class AgyHubSessionManager {
       ) {
         const sub = this.getOrCreateSubscription(cascadeId, thread.id);
         sub.threadIds.add(thread.id);
+        sub.lastActivityAt = Date.now();
         this.ensureSubscribed(sub);
       }
       return;
@@ -2229,14 +2246,13 @@ export class AgyHubSessionManager {
   }
 
   private findThreadIdByCascade(cascadeId: string): string | null {
-    // Prefer threads bound to this hub channel; fallback to threads with matching channelId stored.
-    const all = this.db.listThreadSummaries(true);
-    for (const t of all) {
-      if (t.agySessionId === cascadeId && this.isHubChannelId(t.channelId)) return t.id;
+    // Indexed O(log N) lookup by agy_session_id instead of full-table listThreadSummaries scan.
+    const matches = this.db.findThreadsByAgySessionId(cascadeId);
+    for (const t of matches) {
+      if (this.isHubChannelId(t.channelId)) return t.id;
     }
-    // Also check threads created in this session not yet flushed? DB createThread writes immediately.
-    for (const t of all) {
-      if (t.agySessionId === cascadeId && t.channelId === this.channelId) return t.id;
+    for (const t of matches) {
+      if (t.channelId === this.channelId) return t.id;
     }
     return null;
   }
@@ -2257,6 +2273,8 @@ export class AgyHubSessionManager {
         task: null,
         disposed: false,
         backoffMs: STREAM_BACKOFF_MIN_MS,
+        lastActivityAt: Date.now(),
+        wakeBackoff: null,
         lastStatus: null,
         lastLiveIdByThread: new Map(),
         initializedByThread: new Set(),
@@ -2285,6 +2303,8 @@ export class AgyHubSessionManager {
 
   private disposeSubscription(sub: SubscriptionState): void {
     sub.disposed = true;
+    sub.wakeBackoff?.();
+    sub.wakeBackoff = null;
     sub.abortCtrl?.abort();
     sub.abortCtrl = null;
     for (const timer of sub.flushTimerByThread.values()) clearTimeout(timer);
@@ -2298,8 +2318,48 @@ export class AgyHubSessionManager {
     sub.lastLocalTelemetryStepByThread.clear();
   }
 
+  private hasPendingInteractionForCascade(cascadeId: string): boolean {
+    for (const meta of this.interactionMeta.values()) {
+      if (meta.cascadeId === cascadeId) return true;
+    }
+    return false;
+  }
+
+  private canHibernateOnDisconnect(sub: SubscriptionState): boolean {
+    // Only hibernate when global summary sync is active (so PC/Web activity immediately re-subscribes),
+    // initial hydration is persisted, no turn/interaction is active, and the thread has been idle long enough.
+    if (!this.enableSummarySync) return false;
+    if (sub.initializedByThread.size === 0) return false;
+    if (this.isCascadeBusy(sub)) return false;
+    if (sub.awaitingTurnSinceByThread.size > 0) return false;
+    if (this.hasPendingInteractionForCascade(sub.cascadeId)) return false;
+    return Date.now() - sub.lastActivityAt >= IDLE_SUBSCRIPTION_HIBERNATE_MS;
+  }
+
+  private sleepBackoff(sub: SubscriptionState, delayMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (sub.wakeBackoff === wake) sub.wakeBackoff = null;
+        clearTimeout(timer);
+        resolve();
+      };
+      const wake = () => done();
+      const timer = setTimeout(done, delayMs);
+      sub.wakeBackoff = wake;
+    });
+  }
+
   private ensureSubscribed(sub: SubscriptionState): void {
-    if (sub.task || sub.disposed || this.disposed) return;
+    if (sub.disposed || this.disposed) return;
+    sub.lastActivityAt = Date.now();
+    sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+    if (sub.wakeBackoff) {
+      sub.wakeBackoff();
+    }
+    if (sub.task) return;
     sub.task = this.runSubscriptionLoop(sub).finally(() => {
       sub.task = null;
     });
@@ -2309,6 +2369,8 @@ export class AgyHubSessionManager {
     while (!sub.disposed && !this.disposed) {
       const controller = new AbortController();
       sub.abortCtrl = controller;
+      const streamOpenedAt = Date.now();
+      let framesInAttempt = 0;
       try {
         const stream = this.client.streamAgentStateUpdates(
           {
@@ -2322,11 +2384,22 @@ export class AgyHubSessionManager {
 
         for await (const frame of stream) {
           if (sub.disposed || controller.signal.aborted || this.disposed) break;
-          sub.backoffMs = STREAM_BACKOFF_MIN_MS; // reset backoff once frames flow
+          framesInAttempt += 1;
+          // Only reset reconnect backoff once the stream has stayed healthy and delivered live frames;
+          // resetting on the first initial snapshot frame caused tight reconnect loops on idle `terminated` drops.
+          if (framesInAttempt >= 2) {
+            sub.lastActivityAt = Date.now();
+            if (Date.now() - streamOpenedAt >= STREAM_HEALTHY_RESET_MS) {
+              sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+            }
+          }
           const update = asObj((frame as Record<string, unknown>).update);
           if (!update) continue;
           try {
             sub.reducer.applyUpdate(update);
+            if (this.isCascadeBusy(sub)) {
+              sub.lastActivityAt = Date.now();
+            }
             this.reconcileSubscription(sub);
           } catch (frameErr) {
             console.error(
@@ -2340,20 +2413,25 @@ export class AgyHubSessionManager {
       } catch (err) {
         if (sub.disposed || this.disposed || controller.signal.aborted) break;
         if (err instanceof HubRpcError && err.code === "not_found") {
-          // Conversation may have been deleted in hub; back off longer before checking again.
-          sub.backoffMs = Math.min(Math.max(sub.backoffMs, 1_500), 5_000);
+          // Conversation may have been deleted in hub; back off steeply before checking again.
+          sub.backoffMs = Math.min(Math.max(sub.backoffMs * 2, 10_000), STREAM_BACKOFF_MAX_MS);
         }
-        if (Date.now() - this.lastStreamErrorLogAt > 30_000) {
+        if (Date.now() - this.lastStreamErrorLogAt > 60_000) {
           this.lastStreamErrorLogAt = Date.now();
           console.warn(
-            `[AgyHubSessionManager] Hub 状态流断开 cascade=${sub.cascadeId.slice(0, 8)}，稍后重连:`,
+            `[AgyHubSessionManager] Hub 状态流断开 cascade=${sub.cascadeId.slice(0, 8)}，稍后重连 (${Math.round(sub.backoffMs / 1000)}s):`,
             err instanceof Error ? err.message : err,
           );
         }
       }
 
       if (sub.disposed || this.disposed) break;
-      await sleep(sub.backoffMs);
+      if (this.canHibernateOnDisconnect(sub)) {
+        // Idle cascade cleanly hibernates until user interaction or global summary sync sees RUNNING/BUSY.
+        sub.abortCtrl = null;
+        break;
+      }
+      await this.sleepBackoff(sub, jitteredBackoff(sub.backoffMs));
       sub.backoffMs = Math.min(sub.backoffMs * 2, STREAM_BACKOFF_MAX_MS);
     }
   }
@@ -3302,9 +3380,10 @@ export class AgyHubSessionManager {
       this.reconcileSubscription(sub);
       if (sub.disposed) {
         sub.disposed = false;
-        sub.backoffMs = STREAM_BACKOFF_MIN_MS;
-        this.ensureSubscribed(sub);
       }
+      sub.backoffMs = STREAM_BACKOFF_MIN_MS;
+      sub.lastActivityAt = Date.now();
+      this.ensureSubscribed(sub);
     } catch {
       // Best-effort sync; active stream will converge.
     }

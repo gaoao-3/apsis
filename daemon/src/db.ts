@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import zlib from "node:zlib";
 import type {
   ArtifactDetail,
   ArtifactKind,
@@ -125,13 +126,75 @@ export const EMPTY_CONTEXT_STATS: ContextStats = {
   totalCostUsd: 0,
 };
 
+const COMPRESSED_BLOB_MAGIC = Buffer.from([0x41, 0x50, 0x53, 0x31]); // "APS1"
+const CODEC_ZSTD = 0x01;
+const CODEC_GZIP = 0x02;
+const COMPRESS_MIN_BYTES = 1024;
+const COMPRESS_MAX_RATIO = 0.85;
+const HAS_NATIVE_ZSTD =
+  typeof zlib.zstdCompressSync === "function" && typeof zlib.zstdDecompressSync === "function";
+
+type StoredTextColumn = string | Uint8Array;
+
+/**
+ * 透明压缩大于 1KB 且压缩收益 ≥ 15% 的长文本（tool_calls_json / artifact_versions.content）。
+ * 利用 SQLite 动态类型直接存为紧凑二进制 BLOB（零 Base64 膨胀），小文本与不可压缩数据保持明文 TEXT。
+ */
+export function encodeCompressedText(raw: string): StoredTextColumn {
+  const rawBytes = Buffer.byteLength(raw, "utf8");
+  if (rawBytes < COMPRESS_MIN_BYTES) return raw;
+  const input = Buffer.from(raw, "utf8");
+  const codec = HAS_NATIVE_ZSTD ? CODEC_ZSTD : CODEC_GZIP;
+  const body = codec === CODEC_ZSTD ? zlib.zstdCompressSync(input) : zlib.gzipSync(input, { level: 6 });
+  if (body.byteLength + 5 >= rawBytes * COMPRESS_MAX_RATIO) {
+    return raw;
+  }
+  const framed = Buffer.allocUnsafe(5 + body.byteLength);
+  COMPRESSED_BLOB_MAGIC.copy(framed, 0);
+  framed[4] = codec;
+  body.copy(framed, 5);
+  return framed;
+}
+
+/** 透明解压 SQLite 中存为 TEXT 或 APS1 BLOB 的文本列，兼容历史明文数据。 */
+export function decodeCompressedText(raw: StoredTextColumn | null | undefined): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "string") return raw;
+  if (
+    raw.byteLength >= 6 &&
+    raw[0] === 0x41 &&
+    raw[1] === 0x50 &&
+    raw[2] === 0x53 &&
+    raw[3] === 0x31
+  ) {
+    const codec = raw[4];
+    const payload = raw.subarray(5);
+    if (codec === CODEC_ZSTD && HAS_NATIVE_ZSTD) {
+      return zlib.zstdDecompressSync(payload).toString("utf8");
+    }
+    if (codec === CODEC_GZIP) {
+      return zlib.gunzipSync(payload).toString("utf8");
+    }
+  }
+  return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+}
+
+export interface StorageCompactionResult {
+  readonly compressedMessages: number;
+  readonly compressedArtifacts: number;
+  readonly savedBytes: number;
+  readonly pageCountBefore: number;
+  readonly pageCountAfter: number;
+  readonly vacuumed: boolean;
+}
+
 type MessageRow = {
   readonly id: string;
   readonly thread_id: string;
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
   readonly thinking: string | null;
-  readonly tool_calls_json: string;
+  readonly tool_calls_json: StoredTextColumn;
   readonly attachments_json: string;
   readonly usage_json: string | null;
   readonly created_at: string;
@@ -145,7 +208,7 @@ function mapMessageRow(r: MessageRow): ThreadMessage {
     role: r.role,
     text: r.text,
     thinking: r.thinking,
-    toolCalls: JSON.parse(r.tool_calls_json) as ToolCallRecord[],
+    toolCalls: JSON.parse(decodeCompressedText(r.tool_calls_json)) as ToolCallRecord[],
     attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
     usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
     createdAt: r.created_at,
@@ -256,12 +319,41 @@ interface ThreadRow {
 
 export class KeyCodeDatabase {
   readonly sqlite: DatabaseSync;
+  private readonly stmtCache = new Map<string, StatementSync>();
 
   constructor(dbPath: string) {
     this.sqlite = new DatabaseSync(dbPath);
     this.sqlite.exec("PRAGMA journal_mode = WAL;");
+    this.sqlite.exec("PRAGMA synchronous = NORMAL;");
     this.sqlite.exec("PRAGMA foreign_keys = ON;");
+    this.sqlite.exec("PRAGMA busy_timeout = 5000;");
+    this.sqlite.exec("PRAGMA temp_store = MEMORY;");
+    this.sqlite.exec("PRAGMA cache_size = -16384;");
+    this.sqlite.exec("PRAGMA wal_autocheckpoint = 1000;");
+    this.sqlite.exec("PRAGMA auto_vacuum = INCREMENTAL;");
     this.migrate();
+  }
+
+  /** 缓存高频静态 SQL 预编译语句，避免每次读写重复编译与 GC 抖动。 */
+  private stmt(sql: string): StatementSync {
+    let cached = this.stmtCache.get(sql);
+    if (!cached) {
+      if (this.stmtCache.size >= 256) {
+        this.stmtCache.clear();
+      }
+      cached = this.sqlite.prepare(sql);
+      this.stmtCache.set(sql, cached);
+    }
+    return cached;
+  }
+
+  getPreparedStatementCacheSize(): number {
+    return this.stmtCache.size;
+  }
+
+  close(): void {
+    this.stmtCache.clear();
+    this.sqlite.close();
   }
 
   private migrate(): void {
@@ -607,6 +699,7 @@ export class KeyCodeDatabase {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN forked_from_message_id TEXT");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
+    this.sqlite.exec("CREATE INDEX IF NOT EXISTS idx_threads_agy_session ON threads(agy_session_id);");
 
     const pendingColumns = new Set(
       (this.sqlite.prepare("PRAGMA table_info(pending_requests)").all() as Array<{ name: string }>).map(
@@ -721,26 +814,22 @@ export class KeyCodeDatabase {
   }
 
   getMeta(key: string): string | null {
-    const row = this.sqlite
-      .prepare("SELECT value FROM meta WHERE key = ?")
+    const row = this.stmt("SELECT value FROM meta WHERE key = ?")
       .get(key) as { value: string } | undefined;
     return row?.value ?? null;
   }
 
   setMeta(key: string, value: string): void {
-    this.sqlite
-      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
+    this.stmt("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
       .run(key, value);
   }
 
   getOrCreateEnvironmentId(): string {
-    const row = this.sqlite
-      .prepare("SELECT value FROM meta WHERE key = 'environment_id'")
+    const row = this.stmt("SELECT value FROM meta WHERE key = 'environment_id'")
       .get() as { value: string } | undefined;
     if (row) return row.value;
     const id = crypto.randomUUID();
-    this.sqlite
-      .prepare("INSERT INTO meta (key, value) VALUES ('environment_id', ?)")
+    this.stmt("INSERT INTO meta (key, value) VALUES ('environment_id', ?)")
       .run(id);
     return id;
   }
@@ -748,31 +837,27 @@ export class KeyCodeDatabase {
   // --- Pairing & Auth ---
 
   createPairingToken(tokenHash: string, label: string, expiresAt: string): void {
-    this.sqlite
-      .prepare("INSERT INTO pairing_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)")
+    this.stmt("INSERT INTO pairing_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)")
       .run(tokenHash, label, expiresAt);
   }
 
   consumePairingToken(tokenHash: string): { label: string } | null {
     const now = new Date().toISOString();
-    const row = this.sqlite
-      .prepare(
+    const row = this.stmt(
         "SELECT label, expires_at, used_at FROM pairing_tokens WHERE token_hash = ?",
       )
       .get(tokenHash) as { label: string; expires_at: string; used_at: string | null } | undefined;
     if (!row || row.used_at !== null || row.expires_at < now) {
       return null;
     }
-    this.sqlite
-      .prepare("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ?")
+    this.stmt("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ?")
       .run(now, tokenHash);
     return { label: row.label };
   }
 
   registerDevice(id: string, label: string, tokenHash: string): DeviceRecord {
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "INSERT INTO devices (id, label, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
       )
       .run(id, label, tokenHash, now, now);
@@ -782,29 +867,25 @@ export class KeyCodeDatabase {
   updateDevicePushToken(deviceId: string, fcmToken: string | null): boolean {
     const clean = fcmToken?.trim() || null;
     const now = clean ? new Date().toISOString() : null;
-    const res = this.sqlite
-      .prepare("UPDATE devices SET fcm_token = ?, fcm_updated_at = ? WHERE id = ?")
+    const res = this.stmt("UPDATE devices SET fcm_token = ?, fcm_updated_at = ? WHERE id = ?")
       .run(clean, now, deviceId);
     return res.changes > 0;
   }
 
   clearDevicePushTokenByValue(fcmToken: string): number {
-    const res = this.sqlite
-      .prepare("UPDATE devices SET fcm_token = NULL, fcm_updated_at = NULL WHERE fcm_token = ?")
+    const res = this.stmt("UPDATE devices SET fcm_token = NULL, fcm_updated_at = NULL WHERE fcm_token = ?")
       .run(fcmToken);
     return Number(res.changes ?? 0);
   }
 
   hasDevicePushToken(deviceId: string): boolean {
-    const row = this.sqlite
-      .prepare("SELECT fcm_token FROM devices WHERE id = ?")
+    const row = this.stmt("SELECT fcm_token FROM devices WHERE id = ?")
       .get(deviceId) as { fcm_token?: string | null } | undefined;
     return Boolean(row?.fcm_token && row.fcm_token.trim().length > 0);
   }
 
   listPushTargets(): Array<{ readonly deviceId: string; readonly label: string; readonly fcmToken: string }> {
-    const rows = this.sqlite
-      .prepare("SELECT id, label, fcm_token FROM devices WHERE fcm_token IS NOT NULL AND TRIM(fcm_token) != ''")
+    const rows = this.stmt("SELECT id, label, fcm_token FROM devices WHERE fcm_token IS NOT NULL AND TRIM(fcm_token) != ''")
       .all() as Array<{ id: string; label: string; fcm_token: string }>;
     return rows.map((r) => ({
       deviceId: r.id,
@@ -814,14 +895,13 @@ export class KeyCodeDatabase {
   }
 
   findDeviceByTokenHash(tokenHash: string): DeviceRecord | null {
-    const row = this.sqlite
-      .prepare("SELECT id, label, created_at, last_seen_at FROM devices WHERE token_hash = ?")
+    const row = this.stmt("SELECT id, label, created_at, last_seen_at FROM devices WHERE token_hash = ?")
       .get(tokenHash) as
       | { id: string; label: string; created_at: string; last_seen_at: string }
       | undefined;
     if (!row) return null;
     const now = new Date().toISOString();
-    this.sqlite.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(now, row.id);
+    this.stmt("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(now, row.id);
     return {
       id: row.id,
       label: row.label,
@@ -831,8 +911,7 @@ export class KeyCodeDatabase {
   }
 
   listDevices(): DeviceRecord[] {
-    const rows = this.sqlite
-      .prepare("SELECT id, label, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC")
+    const rows = this.stmt("SELECT id, label, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC")
       .all() as Array<{ id: string; label: string; created_at: string; last_seen_at: string }>;
     return rows.map((r) => ({
       id: r.id,
@@ -843,15 +922,14 @@ export class KeyCodeDatabase {
   }
 
   deleteDevice(id: string): boolean {
-    const res = this.sqlite.prepare("DELETE FROM devices WHERE id = ?").run(id);
+    const res = this.stmt("DELETE FROM devices WHERE id = ?").run(id);
     return Number(res.changes ?? 0) > 0;
   }
 
   // --- Projects ---
 
   listProjects(): ProjectRecord[] {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         "SELECT id, name, root_path, default_provider, default_model_id, created_at, updated_at FROM projects ORDER BY updated_at DESC",
       )
       .all() as Array<{
@@ -875,8 +953,7 @@ export class KeyCodeDatabase {
   }
 
   getProject(id: string): ProjectRecord | null {
-    const r = this.sqlite
-      .prepare(
+    const r = this.stmt(
         "SELECT id, name, root_path, default_provider, default_model_id, created_at, updated_at FROM projects WHERE id = ?",
       )
       .get(id) as
@@ -910,12 +987,10 @@ export class KeyCodeDatabase {
     readonly defaultModelId?: string | null;
   }): ProjectRecord {
     const now = new Date().toISOString();
-    const existing = this.sqlite
-      .prepare("SELECT id, created_at FROM projects WHERE root_path = ?")
+    const existing = this.stmt("SELECT id, created_at FROM projects WHERE root_path = ?")
       .get(input.rootPath) as { id: string; created_at: string } | undefined;
     if (existing) {
-      this.sqlite
-        .prepare(
+      this.stmt(
           "UPDATE projects SET name = ?, default_provider = COALESCE(?, default_provider), default_model_id = COALESCE(?, default_model_id), updated_at = ? WHERE id = ?",
         )
         .run(
@@ -928,8 +1003,7 @@ export class KeyCodeDatabase {
       return this.getProject(existing.id)!;
     }
     const id = input.id ?? crypto.randomUUID();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "INSERT INTO projects (id, name, root_path, default_provider, default_model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
@@ -959,8 +1033,7 @@ export class KeyCodeDatabase {
     const nextProvider = patch.defaultProvider !== undefined ? patch.defaultProvider : existing.defaultProvider;
     const nextModel = patch.defaultModelId !== undefined ? patch.defaultModelId : existing.defaultModelId;
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "UPDATE projects SET name = ?, default_provider = ?, default_model_id = ?, updated_at = ? WHERE id = ?",
       )
       .run(nextName, nextProvider ?? null, nextModel ?? null, now, id);
@@ -968,7 +1041,7 @@ export class KeyCodeDatabase {
   }
 
   deleteProject(id: string): void {
-    this.sqlite.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    this.stmt("DELETE FROM projects WHERE id = ?").run(id);
   }
 
   // --- Threads ---
@@ -993,8 +1066,7 @@ export class KeyCodeDatabase {
   }): ThreadSummary {
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO threads (
           id, project_id, title, cwd, worktree_path, branch,
           status, is_compacting, provider, model_id, thinking_level,
@@ -1026,14 +1098,13 @@ export class KeyCodeDatabase {
   }
 
   getThreadRaw(id: string): { piSessionFile: string | null } | null {
-    const row = this.sqlite
-      .prepare("SELECT pi_session_file FROM threads WHERE id = ?")
+    const row = this.stmt("SELECT pi_session_file FROM threads WHERE id = ?")
       .get(id) as { pi_session_file: string | null } | undefined;
     return row ? { piSessionFile: row.pi_session_file } : null;
   }
 
   isThreadTitleLocked(id: string): boolean {
-    const row = this.sqlite.prepare("SELECT title_locked FROM threads WHERE id = ?").get(id) as
+    const row = this.stmt("SELECT title_locked FROM threads WHERE id = ?").get(id) as
       | { title_locked: number | null }
       | undefined;
     return Boolean(row && Number(row.title_locked) === 1);
@@ -1091,8 +1162,7 @@ export class KeyCodeDatabase {
       mapField("running_started_at", patch.runningStartedAt);
     } else if (patch.status !== undefined) {
       if (patch.status === "running") {
-        const cur = this.sqlite
-          .prepare("SELECT status, running_started_at FROM threads WHERE id = ?")
+        const cur = this.stmt("SELECT status, running_started_at FROM threads WHERE id = ?")
           .get(id) as { status: string; running_started_at: string | null } | undefined;
         if (!cur || cur.status !== "running" || !cur.running_started_at) {
           mapField("running_started_at", nowIso);
@@ -1163,19 +1233,17 @@ export class KeyCodeDatabase {
 
     // 同步会话标题到独立用量账本，这样将来删除会话时账本里依然保留完整可读的会话标题
     if (patch.title !== undefined && patch.title.trim().length > 0) {
-      this.sqlite
-        .prepare("UPDATE usage_ledger SET thread_title = ? WHERE thread_id = ? AND source = 'apsis'")
+      this.stmt("UPDATE usage_ledger SET thread_title = ? WHERE thread_id = ? AND source = 'apsis'")
         .run(patch.title, id);
     }
     if (patch.agySessionId !== undefined && patch.agySessionId && patch.agySessionId.trim().length > 0) {
-      this.sqlite
-        .prepare("UPDATE usage_ledger SET agy_session_id = ? WHERE thread_id = ? AND source = 'apsis'")
+      this.stmt("UPDATE usage_ledger SET agy_session_id = ? WHERE thread_id = ? AND source = 'apsis'")
         .run(patch.agySessionId.trim().toLowerCase(), id);
     }
   }
 
   deleteThread(id: string): void {
-    this.sqlite.prepare("DELETE FROM threads WHERE id = ?").run(id);
+    this.stmt("DELETE FROM threads WHERE id = ?").run(id);
   }
 
   /**
@@ -1189,8 +1257,7 @@ export class KeyCodeDatabase {
   ): void {
     const clean = cascadeId.trim().toLowerCase();
     if (!clean) return;
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO hub_ignored_cascades (cascade_id, reason, thread_id, created_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(cascade_id) DO UPDATE SET
@@ -1205,14 +1272,13 @@ export class KeyCodeDatabase {
   unignoreHubCascade(cascadeId: string): void {
     const clean = cascadeId.trim().toLowerCase();
     if (!clean) return;
-    this.sqlite.prepare("DELETE FROM hub_ignored_cascades WHERE cascade_id = ?").run(clean);
+    this.stmt("DELETE FROM hub_ignored_cascades WHERE cascade_id = ?").run(clean);
   }
 
   isHubCascadeIgnored(cascadeId: string): boolean {
     const clean = cascadeId.trim().toLowerCase();
     if (!clean) return false;
-    const row = this.sqlite
-      .prepare("SELECT 1 AS hit FROM hub_ignored_cascades WHERE cascade_id = ? LIMIT 1")
+    const row = this.stmt("SELECT 1 AS hit FROM hub_ignored_cascades WHERE cascade_id = ? LIMIT 1")
       .get(clean) as { hit: number } | undefined;
     return Boolean(row?.hit);
   }
@@ -1223,8 +1289,7 @@ export class KeyCodeDatabase {
     readonly threadId: string | null;
     readonly createdAt: string;
   }> {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         "SELECT cascade_id, reason, thread_id, created_at FROM hub_ignored_cascades ORDER BY created_at DESC",
       )
       .all() as Array<{
@@ -1250,8 +1315,7 @@ export class KeyCodeDatabase {
   }): void {
     const sideId = input.sideId.trim();
     if (!sideId) return;
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO hub_side_questions (side_id, thread_id, parent_cascade_id, title, created_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(side_id) DO UPDATE SET
@@ -1274,8 +1338,7 @@ export class KeyCodeDatabase {
     readonly title: string;
     readonly createdAt: string;
   }> {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         `SELECT side_id, thread_id, parent_cascade_id, title, created_at
          FROM hub_side_questions WHERE thread_id = ? ORDER BY created_at ASC`,
       )
@@ -1296,8 +1359,7 @@ export class KeyCodeDatabase {
   }
 
   deleteHubSideQuestion(threadId: string, sideId: string): void {
-    this.sqlite
-      .prepare("DELETE FROM hub_side_questions WHERE thread_id = ? AND side_id = ?")
+    this.stmt("DELETE FROM hub_side_questions WHERE thread_id = ? AND side_id = ?")
       .run(threadId, sideId.trim());
   }
 
@@ -1320,8 +1382,7 @@ export class KeyCodeDatabase {
 
   getThreadSummary(id: string): ThreadSummary | null {
     // SAFETY: 同上，单行查询的列集合与 ThreadRow 一一对应。
-    const row = this.sqlite
-      .prepare(
+    const row = this.stmt(
         `SELECT t.*, p.name AS project_name, c.context_json
          FROM threads t
          LEFT JOIN projects p ON t.project_id = p.id
@@ -1418,8 +1479,7 @@ export class KeyCodeDatabase {
 
   /** 唤醒所有已到点的 Snooze 会话，返回唤醒后的最新摘要列表。 */
   clearDueSnoozes(nowIso: string): ThreadSummary[] {
-    const dueRows = this.sqlite
-      .prepare(
+    const dueRows = this.stmt(
         `SELECT id FROM threads
          WHERE archived_at IS NULL AND snoozed_until IS NOT NULL AND snoozed_until <= ?`,
       )
@@ -1427,8 +1487,7 @@ export class KeyCodeDatabase {
     if (dueRows.length === 0) return [];
     const woke: ThreadSummary[] = [];
     for (const row of dueRows) {
-      this.sqlite
-        .prepare("UPDATE threads SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
+      this.stmt("UPDATE threads SET snoozed_until = NULL, updated_at = ? WHERE id = ?")
         .run(nowIso, row.id);
       const summary = this.getThreadSummary(row.id);
       if (summary) woke.push(summary);
@@ -1443,8 +1502,7 @@ export class KeyCodeDatabase {
   claimDueAutoResumeThreads(
     nowIso: string,
   ): Array<{ thread: ThreadSummary; autoResume: ThreadAutoResumeState }> {
-    const candidates = this.sqlite
-      .prepare(
+    const candidates = this.stmt(
         `SELECT t.*, p.name AS project_name, c.context_json
          FROM threads t
          LEFT JOIN projects p ON t.project_id = p.id
@@ -1463,8 +1521,7 @@ export class KeyCodeDatabase {
       if (!ar || !ar.armed || !ar.resumeAt) continue;
       const dueMs = Date.parse(ar.resumeAt);
       if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
-      const res = this.sqlite
-        .prepare("UPDATE threads SET auto_resume_json = NULL, updated_at = ? WHERE id = ? AND auto_resume_json IS NOT NULL")
+      const res = this.stmt("UPDATE threads SET auto_resume_json = NULL, updated_at = ? WHERE id = ? AND auto_resume_json IS NOT NULL")
         .run(nowIso, summary.id);
       if (Number(res.changes ?? 0) > 0) {
         claimed.push({ thread: { ...summary, autoResume: null }, autoResume: ar });
@@ -1476,31 +1533,53 @@ export class KeyCodeDatabase {
   // --- Messages ---
 
   getMessageThreadId(messageId: string): string | null {
-    const row = this.sqlite
-      .prepare("SELECT thread_id FROM messages WHERE id = ? LIMIT 1")
+    const row = this.stmt("SELECT thread_id FROM messages WHERE id = ? LIMIT 1")
       .get(messageId) as { thread_id: string } | undefined;
     return row?.thread_id ?? null;
   }
 
+  findThreadsByAgySessionId(agySessionId: string): Array<{ readonly id: string; readonly channelId: string }> {
+    const rows = this.stmt(
+      "SELECT id, COALESCE(channel_id, engine) AS channel_id FROM threads WHERE agy_session_id = ?",
+    ).all(agySessionId) as Array<{ id: string; channel_id: string }>;
+    return rows.map((r) => ({ id: r.id, channelId: r.channel_id }));
+  }
+
+  threadHasCodeActionToolCall(threadId: string): boolean {
+    const rows = this.stmt(
+      "SELECT tool_calls_json FROM messages WHERE thread_id = ? AND tool_calls_json != '[]'",
+    ).all(threadId) as Array<{ tool_calls_json: StoredTextColumn }>;
+    for (const r of rows) {
+      const raw = decodeCompressedText(r.tool_calls_json);
+      if (!raw.includes('"codeAction"')) continue;
+      try {
+        const calls = JSON.parse(raw) as ToolCallRecord[];
+        if (calls.some((tc) => tc.argsSummary === "codeAction")) return true;
+      } catch {
+        // ignore malformed json
+      }
+    }
+    return false;
+  }
+
   appendMessage(msg: ThreadMessage): void {
-    this.sqlite
-      .prepare(
-        `INSERT OR REPLACE INTO messages (
-          id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        msg.id,
-        msg.threadId,
-        msg.role,
-        msg.text,
-        msg.thinking,
-        JSON.stringify(msg.toolCalls),
-        JSON.stringify(msg.attachments),
-        msg.usage ? JSON.stringify(msg.usage) : null,
-        msg.acpMessageId ?? null,
-        msg.createdAt,
-      );
+    const encodedToolCalls = encodeCompressedText(JSON.stringify(msg.toolCalls));
+    this.stmt(
+      `INSERT OR REPLACE INTO messages (
+        id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      msg.id,
+      msg.threadId,
+      msg.role,
+      msg.text,
+      msg.thinking,
+      encodedToolCalls,
+      JSON.stringify(msg.attachments),
+      msg.usage ? JSON.stringify(msg.usage) : null,
+      msg.acpMessageId ?? null,
+      msg.createdAt,
+    );
 
     if (msg.role === "assistant" && msg.usage) {
       this.upsertUsageLedgerEntry({
@@ -1513,8 +1592,7 @@ export class KeyCodeDatabase {
   }
 
   getMessageById(threadId: string, messageId: string): ThreadMessage | null {
-    const row = this.sqlite
-      .prepare(
+    const row = this.stmt(
         "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at FROM messages WHERE thread_id = ? AND id = ?",
       )
       .get(threadId, messageId) as MessageRow | undefined;
@@ -1522,25 +1600,22 @@ export class KeyCodeDatabase {
   }
 
   updateMessageText(threadId: string, messageId: string, text: string, createdAt = new Date().toISOString()): void {
-    this.sqlite
-      .prepare("UPDATE messages SET text = ?, created_at = ? WHERE thread_id = ? AND id = ?")
+    this.stmt("UPDATE messages SET text = ?, created_at = ? WHERE thread_id = ? AND id = ?")
       .run(text, createdAt, threadId, messageId);
   }
 
   deleteMessage(threadId: string, messageId: string): void {
-    this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, messageId);
+    this.stmt("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, messageId);
   }
 
   hasConversationMessages(threadId: string): boolean {
-    const row = this.sqlite
-      .prepare("SELECT 1 AS ok FROM messages WHERE thread_id = ? AND role != 'system' LIMIT 1")
+    const row = this.stmt("SELECT 1 AS ok FROM messages WHERE thread_id = ? AND role != 'system' LIMIT 1")
       .get(threadId) as { ok?: number } | undefined;
     return Boolean(row?.ok);
   }
 
   listMessages(threadId: string): ThreadMessage[] {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
       )
       .all(threadId) as MessageRow[];
@@ -1549,7 +1624,7 @@ export class KeyCodeDatabase {
   }
 
   countMessages(threadId: string): number {
-    const row = this.sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId) as
+    const row = this.stmt("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId) as
       | { n: number }
       | undefined;
     return row?.n ?? 0;
@@ -1561,8 +1636,7 @@ export class KeyCodeDatabase {
    */
   listMessagesTail(threadId: string, limit: number): ThreadMessage[] {
     if (limit <= 0) return [];
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         `SELECT * FROM (
            SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
            FROM messages WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
@@ -1580,8 +1654,7 @@ export class KeyCodeDatabase {
     limit: number,
   ): ThreadMessage[] {
     if (limit <= 0) return [];
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         `SELECT * FROM (
            SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
            FROM messages
@@ -1599,8 +1672,7 @@ export class KeyCodeDatabase {
    * 仅补齐尚未进入账本的 assistant 消息，避免覆盖已冻结的账本快照。
    */
   private backfillUsageLedgerFromMessages(): void {
-    const missing = this.sqlite
-      .prepare(
+    const missing = this.stmt(
         `SELECT m.id, m.thread_id, m.usage_json, m.created_at,
                 t.title, t.project_id, t.provider, t.engine, t.model_id, t.agy_account, t.agy_session_id
          FROM messages m
@@ -1699,8 +1771,7 @@ export class KeyCodeDatabase {
     const meta =
       input.threadMeta ??
       (() => {
-        const row = this.sqlite
-          .prepare(
+        const row = this.stmt(
             "SELECT title, project_id, provider, engine, model_id, agy_account, agy_session_id FROM threads WHERE id = ?",
           )
           .get(input.threadId) as
@@ -1797,8 +1868,7 @@ export class KeyCodeDatabase {
 
   /** 读取增量扫描游标表（用于跳过未修改的本地日志文件）。 */
   listUsageScanCursors(source: string): Map<string, UsageScanCursor> {
-    const rows = this.sqlite
-      .prepare("SELECT file_path, source, size, mtime_ns, synced_at FROM usage_scan_cursors WHERE source = ?")
+    const rows = this.stmt("SELECT file_path, source, size, mtime_ns, synced_at FROM usage_scan_cursors WHERE source = ?")
       .all(source) as Array<{
       file_path: string;
       source: string;
@@ -1825,7 +1895,7 @@ export class KeyCodeDatabase {
     cursor: { readonly filePath: string; readonly source: string; readonly size: number; readonly mtimeNs: string },
   ): void {
     const now = new Date().toISOString();
-    const stmt = this.sqlite.prepare(
+    const stmt = this.stmt(
       `INSERT OR REPLACE INTO usage_ledger (
         message_id, source, agy_session_id, thread_id, thread_title, project_id, provider, engine, model_id, agy_account,
         input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
@@ -1835,7 +1905,7 @@ export class KeyCodeDatabase {
         pricing_known, is_subscription, created_at
       ) VALUES (?, 'agy_log', ?, ?, ?, NULL, 'agy', 'agy', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const cursorStmt = this.sqlite.prepare(
+    const cursorStmt = this.stmt(
       `INSERT OR REPLACE INTO usage_scan_cursors (file_path, source, size, mtime_ns, synced_at)
        VALUES (?, ?, ?, ?, ?)`,
     );
@@ -1894,11 +1964,9 @@ export class KeyCodeDatabase {
   }
 
   getUsageSyncStats(): { readonly syncedLogFiles: number; readonly syncedLogSteps: number; readonly lastLogSyncAt: string | null } {
-    const fileRow = this.sqlite
-      .prepare("SELECT COUNT(*) AS n, MAX(synced_at) AS last_at FROM usage_scan_cursors WHERE source = 'agy_log'")
+    const fileRow = this.stmt("SELECT COUNT(*) AS n, MAX(synced_at) AS last_at FROM usage_scan_cursors WHERE source = 'agy_log'")
       .get() as { n?: number; last_at?: string | null } | undefined;
-    const stepRow = this.sqlite
-      .prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE source = 'agy_log'")
+    const stepRow = this.stmt("SELECT COUNT(*) AS n FROM usage_ledger WHERE source = 'agy_log'")
       .get() as { n?: number } | undefined;
     return {
       syncedLogFiles: Number(fileRow?.n ?? 0),
@@ -2349,37 +2417,34 @@ export class KeyCodeDatabase {
     };
   }
   clearMessages(threadId: string): void {
-    this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
-    this.sqlite.prepare("DELETE FROM thread_todos WHERE thread_id = ?").run(threadId);
-    this.sqlite.prepare("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
+    this.stmt("DELETE FROM messages WHERE thread_id = ?").run(threadId);
+    this.stmt("DELETE FROM thread_todos WHERE thread_id = ?").run(threadId);
+    this.stmt("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
   }
 
   /** 读取切换引擎时需要保留的 pi 侧模型选择。 */
   getPiModelSelection(threadId: string): { provider: string | null; modelId: string | null } {
-    const row = this.sqlite
-      .prepare("SELECT pi_provider, pi_model_id FROM threads WHERE id = ?")
+    const row = this.stmt("SELECT pi_provider, pi_model_id FROM threads WHERE id = ?")
       .get(threadId) as { pi_provider: string | null; pi_model_id: string | null } | undefined;
     return { provider: row?.pi_provider ?? null, modelId: row?.pi_model_id ?? null };
   }
 
   /** 取出待交接的历史摘要（不消费）。 */
   getContextSeed(threadId: string): string | null {
-    const row = this.sqlite
-      .prepare("SELECT context_seed FROM threads WHERE id = ?")
+    const row = this.stmt("SELECT context_seed FROM threads WHERE id = ?")
       .get(threadId) as { context_seed: string | null } | undefined;
     return row?.context_seed ?? null;
   }
 
   /** 会话建立后清掉摘要，避免每次重启都重复注入。 */
   clearContextSeed(threadId: string): void {
-    this.sqlite.prepare("UPDATE threads SET context_seed = NULL WHERE id = ?").run(threadId);
+    this.stmt("UPDATE threads SET context_seed = NULL WHERE id = ?").run(threadId);
   }
 
   // --- Todos ---
 
   getTodos(threadId: string): TodoItem[] {
-    const row = this.sqlite
-      .prepare("SELECT todos_json FROM thread_todos WHERE thread_id = ?")
+    const row = this.stmt("SELECT todos_json FROM thread_todos WHERE thread_id = ?")
       .get(threadId) as { todos_json: string } | undefined;
     if (!row) return [];
     try {
@@ -2391,8 +2456,7 @@ export class KeyCodeDatabase {
 
   setTodos(threadId: string, todos: readonly TodoItem[]): void {
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "INSERT OR REPLACE INTO thread_todos (thread_id, todos_json, updated_at) VALUES (?, ?, ?)",
       )
       .run(threadId, JSON.stringify(todos), now);
@@ -2401,13 +2465,11 @@ export class KeyCodeDatabase {
   // --- Context Stats ---
 
   updateMessageUsage(messageId: string, usage: ThreadMessage["usage"]): void {
-    this.sqlite
-      .prepare("UPDATE messages SET usage_json = ? WHERE id = ?")
+    this.stmt("UPDATE messages SET usage_json = ? WHERE id = ?")
       .run(usage ? JSON.stringify(usage) : null, messageId);
 
     if (usage) {
-      const msgRow = this.sqlite
-        .prepare("SELECT thread_id, role, created_at FROM messages WHERE id = ?")
+      const msgRow = this.stmt("SELECT thread_id, role, created_at FROM messages WHERE id = ?")
         .get(messageId) as { thread_id: string; role: string; created_at: string } | undefined;
       if (msgRow && msgRow.role === "assistant") {
         this.upsertUsageLedgerEntry({
@@ -2421,11 +2483,9 @@ export class KeyCodeDatabase {
   }
 
   getContextStats(threadId: string): ContextStats {
-    const row = this.sqlite
-      .prepare("SELECT context_json FROM thread_context_stats WHERE thread_id = ?")
+    const row = this.stmt("SELECT context_json FROM thread_context_stats WHERE thread_id = ?")
       .get(threadId) as { context_json: string } | undefined;
-    const threadRow = this.sqlite
-      .prepare("SELECT engine, model_id FROM threads WHERE id = ?")
+    const threadRow = this.stmt("SELECT engine, model_id FROM threads WHERE id = ?")
       .get(threadId) as { engine?: string; model_id?: string | null } | undefined;
     if (row) {
       try {
@@ -2465,13 +2525,12 @@ export class KeyCodeDatabase {
   }
 
   clearContextStats(threadId: string): void {
-    this.sqlite.prepare("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
+    this.stmt("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
   }
 
   setContextStats(threadId: string, stats: ContextStats): void {
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "INSERT OR REPLACE INTO thread_context_stats (thread_id, context_json, updated_at) VALUES (?, ?, ?)",
       )
       .run(threadId, JSON.stringify(stats), now);
@@ -2480,8 +2539,7 @@ export class KeyCodeDatabase {
   // --- Pending UI Requests ---
 
   savePendingRequest(req: PendingUiRequest): void {
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT OR REPLACE INTO pending_requests (
           id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2507,8 +2565,7 @@ export class KeyCodeDatabase {
    * Android 聊天卡片同时被 ThreadSummary.pendingRequest 与 WS `ui.request` 更新，二者指向不同卡片会闪烁/跳变。
    */
   getLatestPendingRequest(threadId: string): PendingUiRequest | null {
-    const row = this.sqlite
-      .prepare(
+    const row = this.stmt(
         "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
       )
       .get(threadId) as
@@ -2545,8 +2602,7 @@ export class KeyCodeDatabase {
   }
 
   listPendingRequests(threadId: string): PendingUiRequest[] {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC",
       )
       .all(threadId) as Array<{
@@ -2582,26 +2638,24 @@ export class KeyCodeDatabase {
   }
 
   deletePendingRequest(id: string): void {
-    this.sqlite.prepare("DELETE FROM pending_requests WHERE id = ?").run(id);
+    this.stmt("DELETE FROM pending_requests WHERE id = ?").run(id);
   }
 
   clearPendingRequestsForThread(threadId: string): void {
-    this.sqlite.prepare("DELETE FROM pending_requests WHERE thread_id = ?").run(threadId);
+    this.stmt("DELETE FROM pending_requests WHERE thread_id = ?").run(threadId);
   }
 
   // --- Attachments ---
 
   saveAttachment(att: AttachmentRef): void {
-    this.sqlite
-      .prepare(
+    this.stmt(
         "INSERT INTO attachments (id, name, mime_type, size_bytes, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       )
       .run(att.id, att.name, att.mimeType, att.sizeBytes, att.path, new Date().toISOString());
   }
 
   getAttachment(id: string): AttachmentRef | null {
-    const row = this.sqlite
-      .prepare("SELECT id, name, mime_type, size_bytes, path FROM attachments WHERE id = ?")
+    const row = this.stmt("SELECT id, name, mime_type, size_bytes, path FROM attachments WHERE id = ?")
       .get(id) as
       | { id: string; name: string; mime_type: string; size_bytes: number; path: string }
       | undefined;
@@ -2617,59 +2671,54 @@ export class KeyCodeDatabase {
 
   resetStaleRunningThreads(): void {
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         "UPDATE threads SET status = 'interrupted', is_compacting = 0, running_started_at = NULL, updated_at = ? WHERE status IN ('running', 'waiting') OR is_compacting = 1",
       )
       .run(now);
-    this.sqlite.prepare("DELETE FROM pending_requests").run();
+    this.stmt("DELETE FROM pending_requests").run();
   }
 
   // --- Agent Channels ---
 
   listChannels(): ChannelRecord[] {
     // SAFETY: channels 表字段与 ChannelRow 一一对应。
-    const rows = this.sqlite
-      .prepare("SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC")
+    const rows = this.stmt("SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC")
       .all() as unknown as ChannelRow[];
     return rows.map(mapChannelRow);
   }
 
   getChannel(id: string): ChannelRecord | null {
     // SAFETY: channels 表字段与 ChannelRow 一一对应。
-    const row = this.sqlite
-      .prepare("SELECT * FROM channels WHERE id = ?")
+    const row = this.stmt("SELECT * FROM channels WHERE id = ?")
       .get(id) as unknown as ChannelRow | undefined;
     return row ? mapChannelRow(row) : null;
   }
 
   getDefaultChannel(): ChannelRecord | null {
     // SAFETY: channels 表字段与 ChannelRow 一一对应。
-    const def = this.sqlite
-      .prepare("SELECT * FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
+    const def = this.stmt("SELECT * FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
       .get() as unknown as ChannelRow | undefined;
     if (def) return mapChannelRow(def);
     // SAFETY: channels 表字段与 ChannelRow 一一对应。
-    const fallback = this.sqlite
-      .prepare("SELECT * FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
+    const fallback = this.stmt("SELECT * FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
       .get() as unknown as ChannelRow | undefined;
     return fallback ? mapChannelRow(fallback) : null;
   }
 
   seedBuiltinChannels(defaults: readonly ChannelRecord[]): void {
-    const insertStmt = this.sqlite.prepare(
+    const insertStmt = this.stmt(
       `INSERT INTO channels (
         id, driver, name, description, enabled, is_default, is_builtin, sort_order,
         config_json, capabilities_json, last_probe_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const existsStmt = this.sqlite.prepare(
+    const existsStmt = this.stmt(
       "SELECT id, description, is_builtin FROM channels WHERE id = ?",
     );
-    const syncBuiltinCapsStmt = this.sqlite.prepare(
+    const syncBuiltinCapsStmt = this.stmt(
       "UPDATE channels SET capabilities_json = ? WHERE id = ? AND is_builtin = 1",
     );
-    const syncBuiltinDescStmt = this.sqlite.prepare(
+    const syncBuiltinDescStmt = this.stmt(
       "UPDATE channels SET description = ? WHERE id = ? AND is_builtin = 1",
     );
     const LEGACY_AGY_DESC = "本机 agy ACP 引擎：多账号调度、内置 Gemini / Claude / GPT-OSS";
@@ -2703,16 +2752,14 @@ export class KeyCodeDatabase {
       }
     }
 
-    const activeDefault = this.sqlite
-      .prepare("SELECT id FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
+    const activeDefault = this.stmt("SELECT id FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
       .get() as { id: string } | undefined;
     if (!activeDefault) {
-      const firstEnabled = this.sqlite
-        .prepare("SELECT id FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
+      const firstEnabled = this.stmt("SELECT id FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
         .get() as { id: string } | undefined;
       if (firstEnabled) {
         this.sqlite.exec("UPDATE channels SET is_default = 0");
-        this.sqlite.prepare("UPDATE channels SET is_default = 1 WHERE id = ?").run(firstEnabled.id);
+        this.stmt("UPDATE channels SET is_default = 1 WHERE id = ?").run(firstEnabled.id);
       }
     }
   }
@@ -2724,8 +2771,7 @@ export class KeyCodeDatabase {
       this.sqlite.exec("UPDATE channels SET is_default = 0");
     }
     if (existing) {
-      this.sqlite
-        .prepare(
+      this.stmt(
           `UPDATE channels SET
             driver = ?, name = ?, description = ?, enabled = ?, is_default = ?,
             sort_order = ?, config_json = ?, capabilities_json = ?, updated_at = ?
@@ -2744,8 +2790,7 @@ export class KeyCodeDatabase {
           record.id,
         );
     } else {
-      this.sqlite
-        .prepare(
+      this.stmt(
           `INSERT INTO channels (
             id, driver, name, description, enabled, is_default, is_builtin, sort_order,
             config_json, capabilities_json, last_probe_json, created_at, updated_at
@@ -2775,15 +2820,13 @@ export class KeyCodeDatabase {
     if (!existing) return null;
     const now = new Date().toISOString();
     this.sqlite.exec("UPDATE channels SET is_default = 0");
-    this.sqlite
-      .prepare("UPDATE channels SET is_default = 1, enabled = 1, updated_at = ? WHERE id = ?")
+    this.stmt("UPDATE channels SET is_default = 1, enabled = 1, updated_at = ? WHERE id = ?")
       .run(now, id);
     return this.getChannel(id);
   }
 
   updateChannelProbe(id: string, probe: ChannelProbeResult): void {
-    this.sqlite
-      .prepare("UPDATE channels SET last_probe_json = ? WHERE id = ?")
+    this.stmt("UPDATE channels SET last_probe_json = ? WHERE id = ?")
       .run(JSON.stringify(probe), id);
   }
 
@@ -2791,11 +2834,9 @@ export class KeyCodeDatabase {
     const existing = this.getChannel(id);
     if (!existing || existing.isBuiltin) return false;
     // 若已有会话关联该自定义渠道，回退到其底层驱动对应的内置渠道，避免会话变成孤儿
-    this.sqlite
-      .prepare("UPDATE threads SET channel_id = engine WHERE channel_id = ?")
+    this.stmt("UPDATE threads SET channel_id = engine WHERE channel_id = ?")
       .run(id);
-    const res = this.sqlite
-      .prepare("DELETE FROM channels WHERE id = ? AND is_builtin = 0")
+    const res = this.stmt("DELETE FROM channels WHERE id = ? AND is_builtin = 0")
       .run(id);
     if (existing.isDefault) {
       const next = this.getDefaultChannel();
@@ -2855,20 +2896,17 @@ export class KeyCodeDatabase {
       workspaceCwd = t?.worktreePath || t?.cwd || null;
     }
 
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO artifacts (
           id, title, kind, thread_id, workspace_cwd, current_version, latest_note, size_bytes, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
       )
       .run(id, title, kind, threadId, workspaceCwd, note, sizeBytes, now, now);
 
-    this.sqlite
-      .prepare(
-        `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
-         VALUES (?, 1, ?, ?, ?, ?)`,
-      )
-      .run(id, input.content, note, sizeBytes, now);
+    this.stmt(
+      `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
+       VALUES (?, 1, ?, ?, ?, ?)`,
+    ).run(id, encodeCompressedText(input.content), note, sizeBytes, now);
 
     return this.getArtifact(id)!;
   }
@@ -2924,8 +2962,7 @@ export class KeyCodeDatabase {
   }
 
   getArtifact(id: string, requestedVersion?: number): ArtifactDetail | null {
-    const row = this.sqlite
-      .prepare(
+    const row = this.stmt(
         `SELECT id, title, kind, thread_id, workspace_cwd, current_version, latest_note, size_bytes, created_at, updated_at
          FROM artifacts WHERE id = ? AND deleted_at IS NULL`,
       )
@@ -2945,8 +2982,7 @@ export class KeyCodeDatabase {
       | undefined;
     if (!row) return null;
 
-    const versionsRows = this.sqlite
-      .prepare(
+    const versionsRows = this.stmt(
         `SELECT version, note, size_bytes, created_at
          FROM artifact_versions
          WHERE artifact_id = ?
@@ -2959,14 +2995,12 @@ export class KeyCodeDatabase {
         ? Math.floor(requestedVersion)
         : row.current_version;
 
-    const verRow = this.sqlite
-      .prepare(
-        `SELECT version, content, note, size_bytes, created_at
-         FROM artifact_versions
-         WHERE artifact_id = ? AND version = ?`,
-      )
-      .get(id, targetVersion) as
-      | { version: number; content: string; note: string | null; size_bytes: number; created_at: string }
+    const verRow = this.stmt(
+      `SELECT version, content, note, size_bytes, created_at
+       FROM artifact_versions
+       WHERE artifact_id = ? AND version = ?`,
+    ).get(id, targetVersion) as
+      | { version: number; content: StoredTextColumn; note: string | null; size_bytes: number; created_at: string }
       | undefined;
 
     if (!verRow) return null;
@@ -2981,7 +3015,7 @@ export class KeyCodeDatabase {
     return {
       ...this.mapArtifactSummaryRow(row),
       version: verRow.version,
-      content: verRow.content,
+      content: decodeCompressedText(verRow.content),
       note: verRow.note,
       versions,
     };
@@ -3015,23 +3049,19 @@ export class KeyCodeDatabase {
       const nextVersion = current.currentVersion + 1;
       const nextNote = patch.note?.trim() ? patch.note.trim().slice(0, 200) : null;
       const sizeBytes = Buffer.byteLength(patch.content, "utf8");
-      this.sqlite
-        .prepare(
-          `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(id, nextVersion, patch.content, nextNote, sizeBytes, now);
+      this.stmt(
+        `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(id, nextVersion, encodeCompressedText(patch.content), nextNote, sizeBytes, now);
 
-      this.sqlite
-        .prepare(
+      this.stmt(
           `UPDATE artifacts
            SET title = ?, current_version = ?, latest_note = ?, size_bytes = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(nextTitle, nextVersion, nextNote, sizeBytes, now, id);
     } else if (nextTitle !== current.title) {
-      this.sqlite
-        .prepare("UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ?")
+      this.stmt("UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ?")
         .run(nextTitle, now, id);
     }
 
@@ -3049,8 +3079,7 @@ export class KeyCodeDatabase {
 
   deleteArtifact(id: string): boolean {
     const now = new Date().toISOString();
-    const res = this.sqlite
-      .prepare("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
+    const res = this.stmt("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
       .run(now, now, id);
     return res.changes > 0;
   }
@@ -3062,11 +3091,9 @@ export class KeyCodeDatabase {
     if (!clean) return null;
     const row =
       engine === "agy"
-        ? (this.sqlite
-            .prepare("SELECT id FROM threads WHERE LOWER(agy_session_id) = LOWER(?) LIMIT 1")
+        ? (this.stmt("SELECT id FROM threads WHERE LOWER(agy_session_id) = LOWER(?) LIMIT 1")
             .get(clean) as { id: string } | undefined)
-        : (this.sqlite
-            .prepare("SELECT id FROM threads WHERE engine = ? AND harness_session_id = ? LIMIT 1")
+        : (this.stmt("SELECT id FROM threads WHERE engine = ? AND harness_session_id = ? LIMIT 1")
             .get(engine, clean) as { id: string } | undefined);
     return row ? this.getThreadSummary(row.id) : null;
   }
@@ -3076,7 +3103,7 @@ export class KeyCodeDatabase {
     cursor: { readonly filePath: string; readonly source: string; readonly size: number; readonly mtimeNs: string },
   ): void {
     const now = new Date().toISOString();
-    const stmt = this.sqlite.prepare(
+    const stmt = this.stmt(
       `INSERT OR REPLACE INTO usage_ledger (
         message_id, source, agy_session_id, thread_id, thread_title, project_id, provider, engine, model_id, agy_account,
         input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
@@ -3086,7 +3113,7 @@ export class KeyCodeDatabase {
         pricing_known, is_subscription, created_at
       ) VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const cursorStmt = this.sqlite.prepare(
+    const cursorStmt = this.stmt(
       `INSERT OR REPLACE INTO usage_scan_cursors (file_path, source, size, mtime_ns, synced_at)
        VALUES (?, ?, ?, ?, ?)`,
     );
@@ -3171,15 +3198,13 @@ export class KeyCodeDatabase {
   }
 
   listScheduledTasks(): ScheduledTaskRecord[] {
-    const rows = this.sqlite
-      .prepare("SELECT * FROM scheduled_tasks ORDER BY created_at DESC")
+    const rows = this.stmt("SELECT * FROM scheduled_tasks ORDER BY created_at DESC")
       .all() as Record<string, unknown>[];
     return rows.map((r) => this.mapScheduledTaskRow(r));
   }
 
   getScheduledTask(id: string): ScheduledTaskRecord | null {
-    const row = this.sqlite
-      .prepare("SELECT * FROM scheduled_tasks WHERE id = ?")
+    const row = this.stmt("SELECT * FROM scheduled_tasks WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapScheduledTaskRow(row) : null;
   }
@@ -3197,8 +3222,7 @@ export class KeyCodeDatabase {
   }): ScheduledTaskRecord {
     const id = `task_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO scheduled_tasks (
           id, name, project_id, cwd, cron_expr, action_type, payload, enabled, notify_mode,
           thread_id, last_run_at, last_status, last_summary, next_run_at, created_at, updated_at
@@ -3242,8 +3266,7 @@ export class KeyCodeDatabase {
     const current = this.getScheduledTask(id);
     if (!current) return null;
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         `UPDATE scheduled_tasks
          SET name = ?, project_id = ?, cwd = ?, cron_expr = ?, action_type = ?, payload = ?,
              enabled = ?, notify_mode = ?, thread_id = ?, last_run_at = ?, last_status = ?,
@@ -3271,15 +3294,14 @@ export class KeyCodeDatabase {
   }
 
   deleteScheduledTask(id: string): boolean {
-    const res = this.sqlite.prepare("DELETE FROM scheduled_tasks WHERE id = ?").run(id);
+    const res = this.stmt("DELETE FROM scheduled_tasks WHERE id = ?").run(id);
     return res.changes > 0;
   }
 
   recordScheduledTaskRunStart(taskId: string): ScheduledTaskRunRecord {
     const id = `run_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO scheduled_task_runs (id, task_id, status, exit_code, output, started_at, finished_at, duration_ms)
          VALUES (?, ?, 'running', NULL, '', ?, NULL, NULL)`,
       )
@@ -3308,16 +3330,14 @@ export class KeyCodeDatabase {
     readonly nextRunAt?: string | null;
   }): void {
     const now = new Date().toISOString();
-    this.sqlite
-      .prepare(
+    this.stmt(
         `UPDATE scheduled_task_runs
          SET status = ?, exit_code = ?, output = ?, finished_at = ?, duration_ms = ?
          WHERE id = ?`,
       )
       .run(input.status, input.exitCode, input.output.slice(0, 24_000), now, input.durationMs, input.runId);
     // 仅保留最近 30 条运行记录避免库膨胀
-    this.sqlite
-      .prepare(
+    this.stmt(
         `DELETE FROM scheduled_task_runs
          WHERE task_id = ? AND id NOT IN (
            SELECT id FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 30
@@ -3333,8 +3353,7 @@ export class KeyCodeDatabase {
 
   listScheduledTaskRuns(taskId: string, limit = 15): ScheduledTaskRunRecord[] {
     const clamped = Math.max(1, Math.min(50, Math.trunc(limit) || 15));
-    const rows = this.sqlite
-      .prepare("SELECT * FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT ?")
+    const rows = this.stmt("SELECT * FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT ?")
       .all(taskId, clamped) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
@@ -3382,12 +3401,10 @@ export class KeyCodeDatabase {
   }): TurnCheckpointRecord {
     const id = input.id ?? `chk_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
-    const maxRow = this.sqlite
-      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM turn_checkpoints WHERE thread_id = ?")
+    const maxRow = this.stmt("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM turn_checkpoints WHERE thread_id = ?")
       .get(input.threadId) as { max_seq?: number } | undefined;
     const seq = Number(maxRow?.max_seq ?? 0) + 1;
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO turn_checkpoints (
           id, thread_id, message_id, seq, label, kind, tree_sha, base_head, branch, file_count, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -3409,30 +3426,26 @@ export class KeyCodeDatabase {
   }
 
   linkTurnCheckpointMessage(checkpointId: string, messageId: string): void {
-    this.sqlite
-      .prepare("UPDATE turn_checkpoints SET message_id = ? WHERE id = ?")
+    this.stmt("UPDATE turn_checkpoints SET message_id = ? WHERE id = ?")
       .run(messageId, checkpointId);
   }
 
   getTurnCheckpoint(id: string): TurnCheckpointRecord | null {
-    const row = this.sqlite
-      .prepare("SELECT * FROM turn_checkpoints WHERE id = ?")
+    const row = this.stmt("SELECT * FROM turn_checkpoints WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapCheckpointRow(row) : null;
   }
 
   listTurnCheckpoints(threadId: string, limit = 50): TurnCheckpointRecord[] {
     const clamped = Math.max(1, Math.min(100, Math.trunc(limit) || 50));
-    const rows = this.sqlite
-      .prepare("SELECT * FROM turn_checkpoints WHERE thread_id = ? ORDER BY seq DESC LIMIT ?")
+    const rows = this.stmt("SELECT * FROM turn_checkpoints WHERE thread_id = ? ORDER BY seq DESC LIMIT ?")
       .all(threadId, clamped) as Record<string, unknown>[];
     return rows.map((r) => this.mapCheckpointRow(r));
   }
 
   pruneTurnCheckpoints(threadId: string, maxKeep = 60): TurnCheckpointRecord[] {
     const keep = Math.max(5, Math.min(200, Math.trunc(maxKeep) || 60));
-    const stale = this.sqlite
-      .prepare(
+    const stale = this.stmt(
         `SELECT * FROM turn_checkpoints
          WHERE thread_id = ? AND id NOT IN (
            SELECT id FROM turn_checkpoints WHERE thread_id = ? ORDER BY seq DESC LIMIT ?
@@ -3441,7 +3454,7 @@ export class KeyCodeDatabase {
       .all(threadId, threadId, keep) as Record<string, unknown>[];
     if (stale.length === 0) return [];
     const mapped = stale.map((r) => this.mapCheckpointRow(r));
-    const del = this.sqlite.prepare("DELETE FROM turn_checkpoints WHERE id = ?");
+    const del = this.stmt("DELETE FROM turn_checkpoints WHERE id = ?");
     for (const item of mapped) {
       del.run(item.id);
     }
@@ -3449,7 +3462,7 @@ export class KeyCodeDatabase {
   }
 
   deleteTurnCheckpoint(id: string): boolean {
-    const res = this.sqlite.prepare("DELETE FROM turn_checkpoints WHERE id = ?").run(id);
+    const res = this.stmt("DELETE FROM turn_checkpoints WHERE id = ?").run(id);
     return res.changes > 0;
   }
 
@@ -3475,15 +3488,13 @@ export class KeyCodeDatabase {
   }
 
   listQueuedMessages(threadId: string): QueuedMessageRecord[] {
-    const rows = this.sqlite
-      .prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC")
+    const rows = this.stmt("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC")
       .all(threadId) as Record<string, unknown>[];
     return rows.map((r) => this.mapQueuedMessageRow(r));
   }
 
   getQueuedMessage(id: string): QueuedMessageRecord | null {
-    const row = this.sqlite
-      .prepare("SELECT * FROM queued_messages WHERE id = ?")
+    const row = this.stmt("SELECT * FROM queued_messages WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapQueuedMessageRow(row) : null;
   }
@@ -3496,13 +3507,11 @@ export class KeyCodeDatabase {
   }): QueuedMessageRecord {
     const id = `qmsg_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
-    const maxRow = this.sqlite
-      .prepare("SELECT COALESCE(MAX(position), 0) AS max_pos FROM queued_messages WHERE thread_id = ?")
+    const maxRow = this.stmt("SELECT COALESCE(MAX(position), 0) AS max_pos FROM queued_messages WHERE thread_id = ?")
       .get(input.threadId) as { max_pos?: number } | undefined;
     const position = Number(maxRow?.max_pos ?? 0) + 1;
     const attachments = (input.attachmentIds ?? []).filter((s) => typeof s === "string" && s.trim().length > 0);
-    this.sqlite
-      .prepare(
+    this.stmt(
         `INSERT INTO queued_messages (id, thread_id, text, mode, attachment_ids_json, position, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -3519,18 +3528,16 @@ export class KeyCodeDatabase {
   }
 
   dequeueNextMessage(threadId: string): QueuedMessageRecord | null {
-    const row = this.sqlite
-      .prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC LIMIT 1")
+    const row = this.stmt("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC LIMIT 1")
       .get(threadId) as Record<string, unknown> | undefined;
     if (!row) return null;
     const item = this.mapQueuedMessageRow(row);
-    const res = this.sqlite.prepare("DELETE FROM queued_messages WHERE id = ?").run(item.id);
+    const res = this.stmt("DELETE FROM queued_messages WHERE id = ?").run(item.id);
     return res.changes > 0 ? item : null;
   }
 
   deleteQueuedMessage(threadId: string, itemId: string): boolean {
-    const res = this.sqlite
-      .prepare("DELETE FROM queued_messages WHERE thread_id = ? AND id = ?")
+    const res = this.stmt("DELETE FROM queued_messages WHERE thread_id = ? AND id = ?")
       .run(threadId, itemId);
     return res.changes > 0;
   }
@@ -3550,15 +3557,13 @@ export class KeyCodeDatabase {
       patch.mode === "auto" || patch.mode === "steer" || patch.mode === "follow_up"
         ? patch.mode
         : existing.mode;
-    this.sqlite
-      .prepare("UPDATE queued_messages SET text = ?, mode = ? WHERE thread_id = ? AND id = ?")
+    this.stmt("UPDATE queued_messages SET text = ?, mode = ? WHERE thread_id = ? AND id = ?")
       .run(nextText, nextMode, threadId, itemId);
     return this.getQueuedMessage(itemId);
   }
 
   clearQueuedMessages(threadId: string): number {
-    const res = this.sqlite
-      .prepare("DELETE FROM queued_messages WHERE thread_id = ?")
+    const res = this.stmt("DELETE FROM queued_messages WHERE thread_id = ?")
       .run(threadId);
     return Number(res.changes ?? 0);
   }
@@ -3574,8 +3579,7 @@ export class KeyCodeDatabase {
     targetThreadId: string,
     upToMessageId?: string | null,
   ): ThreadMessage[] {
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         `SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at, acp_message_id
          FROM messages WHERE thread_id = ? ORDER BY rowid ASC`,
       )
@@ -3590,7 +3594,7 @@ export class KeyCodeDatabase {
       slice = rows.slice(0, idx + 1);
     }
 
-    const insert = this.sqlite.prepare(
+    const insert = this.stmt(
       `INSERT INTO messages (
         id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at, acp_message_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -3689,8 +3693,7 @@ export class KeyCodeDatabase {
 
     // 1. Thread titles & branch matches
     const threadLimit = Math.min(8, maxTotal);
-    const threadRows = this.sqlite
-      .prepare(
+    const threadRows = this.stmt(
         `SELECT t.id, t.title, t.branch, t.latest_assistant_preview, t.updated_at, p.name AS project_name
          FROM threads t
          LEFT JOIN projects p ON p.id = t.project_id
@@ -3726,27 +3729,9 @@ export class KeyCodeDatabase {
       });
     }
 
-    // 2. Artifact title / note / latest version content matches
+    // 2. Artifact title / note / latest version content matches (handles both plain TEXT and compressed BLOB rows)
     const artifactLimit = Math.min(10, Math.max(4, maxTotal - hits.length));
-    const artifactRows = this.sqlite
-      .prepare(
-        `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
-                t.title AS thread_title, p.name AS project_name,
-                v.content AS version_content
-         FROM artifacts a
-         LEFT JOIN threads t ON t.id = a.thread_id
-         LEFT JOIN projects p ON p.id = t.project_id
-         LEFT JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version
-         WHERE a.deleted_at IS NULL
-           AND (
-             a.title LIKE ? ESCAPE '\\'
-             OR COALESCE(a.latest_note, '') LIKE ? ESCAPE '\\'
-             OR COALESCE(v.content, '') LIKE ? ESCAPE '\\'
-           )
-         ORDER BY a.updated_at DESC
-         LIMIT ?`,
-      )
-      .all(escapedLike, escapedLike, escapedLike, artifactLimit) as Array<{
+    type ArtifactSearchRow = {
       id: string;
       title: string;
       kind: string;
@@ -3755,14 +3740,57 @@ export class KeyCodeDatabase {
       updated_at: string;
       thread_title: string | null;
       project_name: string | null;
-      version_content: string | null;
-    }>;
+      version_content: StoredTextColumn | null;
+    };
+    const artifactRows = this.stmt(
+      `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
+              t.title AS thread_title, p.name AS project_name,
+              v.content AS version_content
+       FROM artifacts a
+       LEFT JOIN threads t ON t.id = a.thread_id
+       LEFT JOIN projects p ON p.id = t.project_id
+       LEFT JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version
+       WHERE a.deleted_at IS NULL
+         AND (
+           a.title LIKE ? ESCAPE '\\'
+           OR COALESCE(a.latest_note, '') LIKE ? ESCAPE '\\'
+           OR (typeof(v.content) = 'text' AND v.content LIKE ? ESCAPE '\\')
+         )
+       ORDER BY a.updated_at DESC
+       LIMIT ?`,
+    ).all(escapedLike, escapedLike, escapedLike, artifactLimit) as ArtifactSearchRow[];
+
+    const seenArtifactIds = new Set<string>(artifactRows.map((a) => a.id));
+    if (artifactRows.length < artifactLimit) {
+      const needleLower = query.toLowerCase();
+      const blobRows = this.stmt(
+        `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
+                t.title AS thread_title, p.name AS project_name,
+                v.content AS version_content
+         FROM artifacts a
+         LEFT JOIN threads t ON t.id = a.thread_id
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version
+         WHERE a.deleted_at IS NULL AND typeof(v.content) = 'blob'
+         ORDER BY a.updated_at DESC`,
+      ).all() as ArtifactSearchRow[];
+      for (const b of blobRows) {
+        if (artifactRows.length >= artifactLimit) break;
+        if (seenArtifactIds.has(b.id)) continue;
+        const decoded = decodeCompressedText(b.version_content);
+        if (decoded.toLowerCase().includes(needleLower)) {
+          seenArtifactIds.add(b.id);
+          artifactRows.push({ ...b, version_content: decoded });
+        }
+      }
+    }
 
     for (const a of artifactRows) {
+      const decodedContent = a.version_content ? decodeCompressedText(a.version_content) : null;
       const snippetSource =
         (a.latest_note && a.latest_note.toLowerCase().includes(query.toLowerCase()) ? a.latest_note : null) ||
-        (a.version_content && a.version_content.toLowerCase().includes(query.toLowerCase())
-          ? a.version_content.replace(/<[^>]+>/g, " ")
+        (decodedContent && decodedContent.toLowerCase().includes(query.toLowerCase())
+          ? decodedContent.replace(/<[^>]+>/g, " ")
           : null) ||
         a.latest_note ||
         a.title;
@@ -3822,8 +3850,7 @@ export class KeyCodeDatabase {
       if (!hasCjk && asciiTokens.length > 0 && asciiTokens.join(" ").length >= 2) {
         const ftsExpr = asciiTokens.map((t) => `"${t}"*`).join(" AND ");
         try {
-          const ftsRows = this.sqlite
-            .prepare(
+          const ftsRows = this.stmt(
               `SELECT m.id, m.thread_id, m.role, m.text, m.created_at,
                       t.title AS thread_title, p.name AS project_name
                FROM messages_fts f
@@ -3851,8 +3878,7 @@ export class KeyCodeDatabase {
 
       if (hits.length < maxTotal) {
         const likeLimit = maxTotal - hits.length;
-        const likeRows = this.sqlite
-          .prepare(
+        const likeRows = this.stmt(
             `SELECT m.id, m.thread_id, m.role, m.text, m.created_at,
                     t.title AS thread_title, p.name AS project_name
              FROM messages m
@@ -3886,8 +3912,7 @@ export class KeyCodeDatabase {
   ): Array<{ readonly filePath: string; readonly headSha: string; readonly viewedAt: string }> {
     const cleanRepo = repo.trim().toLowerCase();
     if (!cleanRepo || !Number.isInteger(prNumber) || prNumber <= 0) return [];
-    const rows = this.sqlite
-      .prepare(
+    const rows = this.stmt(
         `SELECT file_path, head_sha, viewed_at
          FROM pr_viewed_files
          WHERE repo = ? AND pr_number = ?
@@ -3929,14 +3954,14 @@ export class KeyCodeDatabase {
     const cleanRepo = repo.trim().toLowerCase();
     if (!cleanRepo || !Number.isInteger(prNumber) || prNumber <= 0 || files.length === 0) return;
     const now = new Date().toISOString();
-    const upsertStmt = this.sqlite.prepare(
+    const upsertStmt = this.stmt(
       `INSERT INTO pr_viewed_files (repo, pr_number, file_path, head_sha, viewed_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(repo, pr_number, file_path) DO UPDATE SET
          head_sha = excluded.head_sha,
          viewed_at = excluded.viewed_at`,
     );
-    const deleteStmt = this.sqlite.prepare(
+    const deleteStmt = this.stmt(
       `DELETE FROM pr_viewed_files WHERE repo = ? AND pr_number = ? AND file_path = ?`,
     );
     for (const f of files) {
@@ -3948,5 +3973,84 @@ export class KeyCodeDatabase {
         deleteStmt.run(cleanRepo, prNumber, fp);
       }
     }
+  }
+
+  /**
+   * 压缩存量未压缩的 messages.tool_calls_json 与 artifact_versions.content，
+   * 并执行 WAL 截断检查点与可选 VACUUM / 增量回收。
+   */
+  compactStorage(options?: { readonly vacuum?: boolean }): StorageCompactionResult {
+    const readPageCount = () =>
+      Number(
+        (this.sqlite.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0,
+      );
+    const pageCountBefore = readPageCount();
+    let compressedMessages = 0;
+    let compressedArtifacts = 0;
+    let savedBytes = 0;
+
+    const msgRows = this.stmt(
+        `SELECT id, tool_calls_json FROM messages
+         WHERE typeof(tool_calls_json) = 'text' AND LENGTH(tool_calls_json) >= ?`,
+      )
+      .all(COMPRESS_MIN_BYTES) as Array<{ id: string; tool_calls_json: string }>;
+
+    const artRows = this.stmt(
+        `SELECT artifact_id, version, content FROM artifact_versions
+         WHERE typeof(content) = 'text' AND LENGTH(content) >= ?`,
+      )
+      .all(COMPRESS_MIN_BYTES) as Array<{ artifact_id: string; version: number; content: string }>;
+
+    const updateMsg = this.stmt("UPDATE messages SET tool_calls_json = ? WHERE id = ?");
+    const updateArt = this.stmt(
+      "UPDATE artifact_versions SET content = ? WHERE artifact_id = ? AND version = ?",
+    );
+
+    if (msgRows.length > 0 || artRows.length > 0) {
+      this.sqlite.exec("BEGIN IMMEDIATE;");
+      try {
+        for (const r of msgRows) {
+          const encoded = encodeCompressedText(r.tool_calls_json);
+          if (encoded instanceof Uint8Array) {
+            const rawLen = Buffer.byteLength(r.tool_calls_json, "utf8");
+            updateMsg.run(encoded, r.id);
+            compressedMessages += 1;
+            savedBytes += Math.max(0, rawLen - encoded.byteLength);
+          }
+        }
+        for (const r of artRows) {
+          const encoded = encodeCompressedText(r.content);
+          if (encoded instanceof Uint8Array) {
+            const rawLen = Buffer.byteLength(r.content, "utf8");
+            updateArt.run(encoded, r.artifact_id, r.version);
+            compressedArtifacts += 1;
+            savedBytes += Math.max(0, rawLen - encoded.byteLength);
+          }
+        }
+        this.sqlite.exec("COMMIT;");
+      } catch (err) {
+        this.sqlite.exec("ROLLBACK;");
+        throw err;
+      }
+    }
+
+    let vacuumed = false;
+    if (options?.vacuum) {
+      this.stmtCache.clear();
+      this.sqlite.exec("VACUUM;");
+      vacuumed = true;
+    } else if (savedBytes > 0) {
+      this.sqlite.exec("PRAGMA incremental_vacuum;");
+    }
+    this.sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+
+    return {
+      compressedMessages,
+      compressedArtifacts,
+      savedBytes,
+      pageCountBefore,
+      pageCountAfter: readPageCount(),
+      vacuumed,
+    };
   }
 }

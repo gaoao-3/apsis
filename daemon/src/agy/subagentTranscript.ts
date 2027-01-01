@@ -432,6 +432,22 @@ function parseTimestampMs(value: unknown): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function unquoteTranscriptArg(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string" && parsed.trim()) return parsed.trim();
+    } catch {
+      const inner = trimmed.slice(1, -1).trim();
+      return inner || null;
+    }
+  }
+  return trimmed;
+}
+
 function extractToolCallInfo(call: unknown): { readonly name: string; readonly argsSummary?: string } {
   if (!call || typeof call !== "object") return { name: "tool" };
   const rec = call as { name?: unknown; args?: unknown; arguments?: unknown };
@@ -443,6 +459,42 @@ function extractToolCallInfo(call: unknown): { readonly name: string; readonly a
         ? (rec.arguments as Record<string, unknown>)
         : null;
   if (!argsObj) return { name };
+
+  if (name === "swarm") {
+    const action = unquoteTranscriptArg(argsObj.action) ?? "status";
+    const target = unquoteTranscriptArg(argsObj.name) ?? unquoteTranscriptArg(argsObj.title) ?? unquoteTranscriptArg(argsObj.channel);
+    const op = unquoteTranscriptArg(argsObj.op);
+    const summary = [action, op, target].filter(Boolean).join(" ");
+    return { name, argsSummary: summary.slice(0, 110) };
+  }
+  if (name === "post_message") {
+    const ch = unquoteTranscriptArg(argsObj.channel);
+    const txt = (unquoteTranscriptArg(argsObj.text) ?? "").replace(/\s+/g, " ");
+    const prefix = ch && ch !== "main" ? `#${ch} ` : "";
+    const combined = `${prefix}${txt}`.trim();
+    return combined
+      ? { name, argsSummary: combined.length > 110 ? `${combined.slice(0, 110)}…` : combined }
+      : { name };
+  }
+  if (name === "read_board") {
+    const ch = unquoteTranscriptArg(argsObj.channel);
+    const since = argsObj.since !== undefined ? String(argsObj.since) : null;
+    const isStatus = argsObj.status === true || argsObj.status === "true";
+    const summary = isStatus
+      ? "status"
+      : since
+        ? `${ch && ch !== "main" ? `#${ch} ` : ""}since #${since}`
+        : ch && ch !== "main"
+          ? `#${ch}`
+          : "board";
+    return { name, argsSummary: summary };
+  }
+  if (name === "swarm_wait") {
+    const since = argsObj.since !== undefined ? String(argsObj.since) : null;
+    const mentionsOnly = argsObj.mentions_only !== false && argsObj.mentions_only !== "false";
+    const summary = since ? `since #${since} (${mentionsOnly ? "mentions" : "all"})` : mentionsOnly ? "mentions" : "all";
+    return { name, argsSummary: summary };
+  }
 
   // send_message 优先展示消息正文；generate_image 优先展示图片名或绘制提示词
   const preferredKeys =
@@ -465,15 +517,16 @@ function extractToolCallInfo(call: unknown): { readonly name: string; readonly a
             "Pattern",
             "Description",
             "Message",
+            "text",
             "name",
             "action",
             "Recipient",
           ];
 
   for (const key of preferredKeys) {
-    const val = argsObj[key];
-    if (typeof val === "string" && val.trim()) {
-      const compact = val.trim().replace(/\s+/g, " ");
+    const val = unquoteTranscriptArg(argsObj[key]);
+    if (val) {
+      const compact = val.replace(/\s+/g, " ");
       return { name, argsSummary: compact.length > 110 ? `${compact.slice(0, 110)}…` : compact };
     }
   }

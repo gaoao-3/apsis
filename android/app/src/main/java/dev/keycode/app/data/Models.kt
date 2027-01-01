@@ -1,8 +1,74 @@
 package dev.keycode.app.data
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * Accepts both integer and fractional JSON timestamps (e.g. Node `fs.statSync().mtimeMs`
+ * floats like `1798807351774.7695` on Linux ns filesystems) without throwing `JsonDecodingException`.
+ */
+object LenientEpochMsSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientEpochMs", PrimitiveKind.LONG)
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Long {
+        if (decoder is JsonDecoder) {
+            val el = decoder.decodeJsonElement()
+            if (el is JsonPrimitive) {
+                el.longOrNull?.let { return it }
+                el.doubleOrNull?.takeIf { it.isFinite() }?.let { return it.toLong() }
+                el.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { return it.toLong() }
+            }
+            return 0L
+        }
+        return runCatching { decoder.decodeLong() }.getOrElse { decoder.decodeDouble().toLong() }
+    }
+}
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+object LenientNullableEpochMsSerializer : KSerializer<Long?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientNullableEpochMs", PrimitiveKind.LONG)
+
+    override fun serialize(encoder: Encoder, value: Long?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeLong(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Long? {
+        if (decoder is JsonDecoder) {
+            val el = decoder.decodeJsonElement()
+            if (el is JsonNull) return null
+            if (el is JsonPrimitive) {
+                el.longOrNull?.let { return it }
+                el.doubleOrNull?.takeIf { it.isFinite() }?.let { return it.toLong() }
+                el.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { return it.toLong() }
+            }
+            return null
+        }
+        return if (!decoder.decodeNotNullMark()) {
+            decoder.decodeNull()
+        } else {
+            runCatching { decoder.decodeLong() }.getOrElse { decoder.decodeDouble().toLong() }
+        }
+    }
+}
 
 @Serializable
 data class HealthResponse(
@@ -575,6 +641,7 @@ data class AgySubagentTranscript(
     val hasTruncatedSteps: Boolean = false,
     val fullLoaded: Boolean = false,
     val steps: List<AgySubagentStep> = emptyList(),
+    val member: SwarmMemberInfo? = null,
 )
 
 @Serializable
@@ -3035,50 +3102,133 @@ data class HubVoiceHealthResponse(
 
 // --- Milestone 6: Engineering Workbench (Swarm, Side Question, PTY Terminal, MCP Apps, Native Memory, Chapters, Snapshots) ---
 
-@Immutable
 @Serializable
 data class ThreadSwarmSummary(
     val title: String = "",
     val active: Boolean = false,
     val workingCount: Int = 0,
     val waitingCount: Int = 0,
+    val stoppedCount: Int = 0,
+    val stuckCount: Int = 0,
+    val quotaCount: Int = 0,
     val errorCount: Int = 0,
     val totalCount: Int = 0,
+    val totalWorkers: Int? = null,
+    val coordinatorConvId: String? = null,
+    val stallAlert: Boolean = false,
+    val quotaAlert: Boolean = false,
+    val needsYou: Boolean = false,
+    val closed: Boolean = false,
+    val attentionCount: Int = 0,
+    val headSeq: Int = 0,
+    val activeWorkers: List<String> = emptyList(),
+    val headline: String? = null,
+    @Serializable(with = LenientNullableEpochMsSerializer::class)
     val updatedAtMs: Long? = null,
+) {
+    val effectiveTotalWorkers: Int
+        get() = (totalWorkers ?: totalCount).coerceAtLeast(workingCount + waitingCount + stoppedCount + stuckCount + errorCount)
+
+    val hasAlert: Boolean
+        get() = errorCount > 0 || stuckCount > 0 || quotaCount > 0 || stallAlert || quotaAlert || attentionCount > 0
+}
+
+@Serializable
+data class SwarmChannelInfo(
+    val name: String = "main",
+    val topic: String? = null,
+    val createdBy: String? = null,
+    val archived: Boolean = false,
+    val postCount: Int = 0,
+    val headSeq: Int = 0,
+    val subscriberCount: Int = 0,
+    val updatedAt: String? = null,
 )
 
-@Immutable
+@Serializable
+data class SwarmScreenshotItem(
+    val id: String = "",
+    val seq: Int = 0,
+    val agent: String = "",
+    val channel: String = "main",
+    val caption: String = "",
+    val time: String? = null,
+    val fileName: String = "",
+    val mimeType: String = "image/png",
+    val assetUrl: String = "",
+    val source: String = "post", // "reel" | "post"
+)
+
+@Serializable
+data class SwarmBoardControl(
+    val op: String = "", // "create" | "archive" | "subscribe" | "unsubscribe"
+    val channel: String = "",
+    val topic: String? = null,
+    val members: List<String> = emptyList(),
+)
+
+@Serializable
+data class SwarmStallInfo(
+    val seq: Int = 0,
+    val agent: String = "",
+    val text: String = "",
+    val time: String? = null,
+)
+
+@Serializable
+data class SwarmWorkstreamProgress(
+    val done: Int = 0,
+    val total: Int = 0,
+    val label: String? = null,
+)
+
 @Serializable
 data class SwarmMemberInfo(
     val name: String = "",
     val conversationId: String = "",
     val model: String? = null,
+    val desiredModel: String? = null,
     val role: String = "worker",
-    val status: String = "waiting", // working | waiting | killed | stuck | error | quota
+    val isRoleWorker: Boolean = false,
+    val status: String = "waiting", // working | waiting | stopped | killed | stuck | error | quota
     val wakeMode: String? = null,
     val unreadCount: Int = 0,
     val lastReadSeq: Int = 0,
+    val lastPostSeq: Int? = null,
     val stepCount: Int = 0,
     val activity: String? = null,
+    val activityKind: String? = null, // "tool" | "thinking" | null
+    val background: Boolean = false,
     val lastError: String? = null,
+    val quotaWarning: String? = null,
     val killed: Boolean = false,
+    @Serializable(with = LenientNullableEpochMsSerializer::class)
     val updatedAtMs: Long? = null,
     val task: String? = null,
     val phase: String? = null,
     val waitSince: Int? = null,
     val workspaceMode: String? = null,
+    val workspacePath: String? = null,
+    val mentionsOnly: Boolean? = null,
+    val channels: List<String> = emptyList(),
 )
 
-@Immutable
 @Serializable
 data class SwarmBoardPost(
     val seq: Int = 0,
     val agent: String = "",
     val text: String = "",
     val time: String? = null,
+    @Serializable(with = LenientNullableEpochMsSerializer::class)
+    val timeMs: Long? = null,
     val mentions: List<String> = emptyList(),
+    val channelMentions: List<String> = emptyList(),
+    val seqRefs: List<Int> = emptyList(),
+    val tags: List<String> = emptyList(),
     val kind: String? = null,
-    val channel: String? = null,
+    val channel: String = "main",
+    val control: SwarmBoardControl? = null,
+    val screenshots: List<SwarmScreenshotItem> = emptyList(),
 )
 
 @Immutable
@@ -3093,7 +3243,6 @@ data class SwarmAttentionItem(
     val targetSeq: Int? = null,
 )
 
-@Immutable
 @Serializable
 data class SwarmWorkstreamItem(
     val id: String = "",
@@ -3101,35 +3250,37 @@ data class SwarmWorkstreamItem(
     val owners: List<String> = emptyList(),
     val state: String = "active",
     val note: String = "",
+    val progress: SwarmWorkstreamProgress? = null,
 )
 
-@Immutable
 @Serializable
 data class SwarmOverviewData(
     val headline: String = "",
     val summary: String? = null,
+    val runningSummary: String? = null,
     val source: String? = null,
     val phaseLabel: String? = null,
     val phaseIndex: Int? = null,
     val phaseTotal: Int? = null,
     val asOfSeq: Int = 0,
     val updatedAt: String? = null,
+    val now: Map<String, String> = emptyMap(),
     val attention: List<SwarmAttentionItem> = emptyList(),
     val workstreams: List<SwarmWorkstreamItem> = emptyList(),
     val milestones: List<String> = emptyList(),
     val risks: List<String> = emptyList(),
 )
 
-@Immutable
 @Serializable
 data class SwarmPlanThread(
     val id: String = "",
     val title: String = "",
     val goal: String = "",
+    val status: String? = null,
+    val summary: String? = null,
     val tasks: List<String> = emptyList(),
 )
 
-@Immutable
 @Serializable
 data class SwarmPlanData(
     val goalTitle: String? = null,
@@ -3149,7 +3300,6 @@ data class SwarmMetaData(
     val title: String? = null,
 )
 
-@Immutable
 @Serializable
 data class SwarmSnapshot(
     val found: Boolean = false,
@@ -3158,15 +3308,57 @@ data class SwarmSnapshot(
     val headSeq: Int = 0,
     val workingCount: Int = 0,
     val waitingCount: Int = 0,
+    val stoppedCount: Int = 0,
+    val stuckCount: Int = 0,
+    val quotaCount: Int = 0,
+    val errorCount: Int = 0,
     val killedCount: Int = 0,
+    val totalWorkers: Int? = null,
+    val closed: Boolean = false,
+    val needsYou: Boolean = false,
+    val stall: SwarmStallInfo? = null,
+    val openBoardUri: String? = null,
     val narratorState: String = "absent",
     val overview: SwarmOverviewData? = null,
     val plan: SwarmPlanData? = null,
     val swarmMeta: SwarmMetaData? = null,
     val systemAttention: List<SwarmAttentionItem> = emptyList(),
+    val channels: List<SwarmChannelInfo> = emptyList(),
+    val screenshots: List<SwarmScreenshotItem> = emptyList(),
+    val hasMorePosts: Boolean = false,
     val members: List<SwarmMemberInfo> = emptyList(),
     val posts: List<SwarmBoardPost> = emptyList(),
     val fetchedAt: String = "",
+)
+
+@Serializable
+data class SwarmUpdatedEvent(
+    val threadId: String = "",
+    val coordinatorConvId: String? = null,
+    val headSeq: Int = 0,
+    val summary: ThreadSwarmSummary? = null,
+    @Serializable(with = LenientEpochMsSerializer::class)
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class SwarmResolveResponse(
+    val found: Boolean = false,
+    val action: String? = null,
+    val coordinatorConvId: String? = null,
+    val threadId: String? = null,
+    val tab: String? = null,
+    val channel: String? = null,
+    val seq: Int? = null,
+    val member: String? = null,
+)
+
+@Serializable
+data class SwarmMessageResponse(
+    val ok: Boolean = true,
+    val target: String? = null,
+    val mode: String? = null,
+    val error: String? = null,
 )
 
 @Immutable
@@ -3177,6 +3369,7 @@ data class SwarmSummaryBrief(
     val headSeq: Int = 0,
     val memberCount: Int = 0,
     val workingCount: Int = 0,
+    @Serializable(with = LenientEpochMsSerializer::class)
     val updatedAtMs: Long = 0L,
 )
 

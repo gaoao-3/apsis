@@ -1,6 +1,7 @@
 import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
 import type { ThreadSummary } from "./types.ts";
+import { markShellSnapshotHydrated } from "./ws.ts";
 
 export interface ThreadStreamEvent {
   readonly type: string;
@@ -152,12 +153,14 @@ export class CompositeEventBus implements DaemonEventBus {
     if (event.type === "shell.snapshot") {
       const payload = event.payload as { threads?: ThreadSummary[] } | null;
       if (payload && Array.isArray(payload.threads)) {
+        const nextPayload = {
+          ...payload,
+          threads: hydrateThreadSummariesWithSwarm(payload.threads),
+        };
+        markShellSnapshotHydrated(nextPayload);
         effectiveEvent = {
           ...event,
-          payload: {
-            ...payload,
-            threads: hydrateThreadSummariesWithSwarm(payload.threads),
-          },
+          payload: nextPayload,
         };
       }
     }

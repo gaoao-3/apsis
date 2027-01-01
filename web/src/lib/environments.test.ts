@@ -265,4 +265,86 @@ describe("environments multi-host storage & aggregation", () => {
     expect(byHostQuery).toHaveLength(1);
     expect(byHostQuery[0].thread.id).toBe("t-run");
   });
+
+  it("treats idle coordinator threads with active or alerted Swarms as running/attention and searchable", () => {
+    const s1 = upsertEnvironmentHost([], {
+      baseUrl: "http://a:3888",
+      token: "t1",
+      environmentId: "env-a",
+      hostname: "workstation",
+    });
+
+    const tSwarmRunning = makeThread({
+      id: "t-swarm-run",
+      title: "Upgrade Swarm",
+      status: "idle",
+      swarmSummary: {
+        title: "Swarm v2 Compatibility",
+        active: true,
+        workingCount: 2,
+        waitingCount: 1,
+        errorCount: 0,
+        totalCount: 3,
+        totalWorkers: 3,
+        updatedAtMs: Date.now(),
+      },
+      updatedAt: "2027-01-01T10:10:00.000Z",
+    });
+
+    const tSwarmAlert = makeThread({
+      id: "t-swarm-alert",
+      title: "Blocked Swarm",
+      status: "idle",
+      swarmSummary: {
+        title: "Quota Alert Swarm",
+        active: false,
+        workingCount: 0,
+        waitingCount: 1,
+        errorCount: 1,
+        quotaCount: 1,
+        quotaAlert: true,
+        totalCount: 2,
+        totalWorkers: 2,
+        updatedAtMs: Date.now(),
+      },
+      updatedAt: "2027-01-01T10:05:00.000Z",
+    });
+
+    const tPlainIdle = makeThread({
+      id: "t-idle",
+      title: "Idle Chat",
+      status: "idle",
+      updatedAt: "2027-01-01T11:00:00.000Z",
+    });
+
+    const runtimeByEnv: Record<string, EnvironmentRuntimeState> = {
+      "env-a": {
+        envId: "env-a",
+        wsStatus: "connected",
+        bootstrap: makeBootstrap("env-a", "workstation", [tPlainIdle, tSwarmRunning, tSwarmAlert]),
+        archivedThreads: [],
+        latencyMs: 12,
+        lastError: null,
+      },
+    };
+
+    const fleet = computeFleetSummary(s1.hosts, runtimeByEnv);
+    expect(fleet.runningCount).toBe(1);
+    expect(fleet.attentionCount).toBe(1);
+
+    const runningOnly = aggregateThreadsAcrossEnvs(s1.hosts, runtimeByEnv, { filter: "running" });
+    expect(runningOnly.map((x) => x.thread.id)).toEqual(["t-swarm-run"]);
+
+    const attentionOnly = aggregateThreadsAcrossEnvs(s1.hosts, runtimeByEnv, { filter: "attention" });
+    expect(attentionOnly.map((x) => x.thread.id)).toEqual(["t-swarm-alert"]);
+
+    const searchBySwarmTitle = aggregateThreadsAcrossEnvs(s1.hosts, runtimeByEnv, {
+      search: "compatibility",
+    });
+    expect(searchBySwarmTitle.map((x) => x.thread.id)).toEqual(["t-swarm-run"]);
+
+    const all = aggregateThreadsAcrossEnvs(s1.hosts, runtimeByEnv);
+    const prioritized = prioritizeRecentThreads(all, 3);
+    expect(prioritized.map((x) => x.thread.id)).toEqual(["t-swarm-alert", "t-swarm-run", "t-idle"]);
+  });
 });

@@ -263,7 +263,7 @@ private const val BLOCK_MATH_OPEN = '\uE002'
 private const val BLOCK_MATH_CLOSE = '\uE003'
 private val MATH_PLACEHOLDER = Regex("\uE000(\\d+)\uE001")
 private val BLOCK_MATH_PLACEHOLDER = Regex("^\uE002(\\d+)\uE003$")
-private val BARE_URL = Regex("""(?:https?|apsis|keycode|file)://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+private val BARE_URL = Regex("""(?:https?|apsis|keycode|file|sidecar)://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
 private val MATH_HINT_CHARS = charArrayOf('\\', '^', '_', '{', '}', '=', '+', '*', '/', '<', '>')
 
 internal data class ExtractedMath(
@@ -1204,10 +1204,19 @@ private fun AnnotatedString.Builder.appendInlines(
                 } else if (url.isBlank()) {
                     appendInlines(node.children, colors, onOpenArtifact)
                 } else {
+                    val isSwarmLink = parseSwarmSidecarUri(url) != null
                     withLink(
                         LinkAnnotation.Url(
                             url,
-                            TextLinkStyles(SpanStyle(color = colors.link, fontWeight = shiftFontWeight(FontWeight.Medium, colors.weightOffset))),
+                            TextLinkStyles(
+                                SpanStyle(
+                                    color = colors.link,
+                                    fontWeight = shiftFontWeight(
+                                        if (isSwarmLink) FontWeight.SemiBold else FontWeight.Medium,
+                                        colors.weightOffset,
+                                    ),
+                                ),
+                            ),
                         ),
                     ) {
                         appendInlines(node.children, colors, onOpenArtifact)
@@ -1278,7 +1287,18 @@ private fun AnnotatedString.Builder.appendWithBareLinks(
                 append(url)
             }
         } else {
-            withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = colors.link)))) {
+            val isSwarmLink = parseSwarmSidecarUri(url) != null
+            withLink(
+                LinkAnnotation.Url(
+                    url,
+                    TextLinkStyles(
+                        SpanStyle(
+                            color = colors.link,
+                            fontWeight = if (isSwarmLink) shiftFontWeight(FontWeight.SemiBold, colors.weightOffset) else null,
+                        ),
+                    ),
+                ),
+            ) {
                 append(url)
             }
         }

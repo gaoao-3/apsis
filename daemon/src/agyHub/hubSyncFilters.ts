@@ -78,9 +78,9 @@ export function isEphemeralHubSyncPath(
 }
 
 /**
- * Returns true if `rawPath` is an Antigravity ephemeral `run_workflow` worktree path
- * (e.g. `~/.gemini/antigravity-cli/worktrees/<convId>/workflow-self-<hash>`).
- * Unlike user worktrees, these are destroyed when the workflow agent exits and must
+ * Returns true if `rawPath` is an Antigravity ephemeral `run_workflow` or `swarm` worktree path
+ * (e.g. `~/.gemini/antigravity-cli/worktrees/<convId>/workflow-self-<hash>` or `.../swarm-<name>`).
+ * Unlike user worktrees, these are destroyed when the workflow/swarm agent exits and must
  * never be promoted to standalone sidebar threads even if their linked `.git` points
  * to a registered project.
  */
@@ -88,7 +88,7 @@ export function isEphemeralWorkflowWorktreePath(rawPath: string | null | undefin
   const decoded = decodeWorkspaceUri(rawPath);
   if (!decoded) return false;
   const posix = decoded.replace(/\\/g, "/");
-  return /\/\.gemini\/antigravity(?:-cli|-ide)?\/worktrees\/[^/]+\/workflow-[^/]+(?:\/|$)/i.test(posix);
+  return /\/\.gemini\/antigravity(?:-cli|-ide)?\/worktrees\/[^/]+\/(?:workflow|swarm)-[^/]+(?:\/|$)/i.test(posix);
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -124,7 +124,10 @@ export function isHiddenHubChildConversation(
     if (src.hideFromConversationList === true) return true;
 
     const sourceStr = asNonEmptyStr(src.source)?.toUpperCase();
-    if (sourceStr && (sourceStr.includes("SUBAGENT") || sourceStr.includes("WORKFLOW"))) {
+    if (
+      sourceStr &&
+      (sourceStr.includes("SUBAGENT") || sourceStr.includes("WORKFLOW") || sourceStr.includes("SWARM"))
+    ) {
       return true;
     }
 

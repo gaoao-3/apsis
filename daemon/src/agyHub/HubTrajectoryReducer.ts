@@ -7,6 +7,7 @@ import type {
 import type { TodoItem } from "../types.ts";
 
 import { hasApsisContextBlock, stripApsisContextBlock } from "../artifacts.ts";
+import { findNativeSubagentId } from "../agy/subagentTranscript.ts";
 import { mapUpdateStepsToolCard, projectHubTodosFromSteps } from "./HubTodoProjector.ts";
 /**
  * Pure state container + mappers for Antigravity Hub `StreamAgentStateUpdates`.
@@ -1168,6 +1169,14 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
     if (toolName === "update_focus") {
       return null;
     }
+    if (
+      toolName === "swarm" ||
+      toolName === "post_message" ||
+      toolName === "read_board" ||
+      toolName === "swarm_wait"
+    ) {
+      return mapSwarmToolStep(toolName, toolCallId, status, durationMs, step, tcMetaObj);
+    }
   }
   if (type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const aq = asObj(step.askQuestion) ?? {};
@@ -1406,6 +1415,16 @@ export function mapStepToToolCall(stepIndex: number, step: HubStep): ToolCallRec
   const mappedName = friendlyToolName(type, body, metaToolName);
   if (!mappedName) return null;
 
+  const mappedLower = mappedName.trim().toLowerCase();
+  if (
+    mappedLower === "swarm" ||
+    mappedLower === "post_message" ||
+    mappedLower === "read_board" ||
+    mappedLower === "swarm_wait"
+  ) {
+    return mapSwarmToolStep(mappedLower, toolCallId, status, durationMs, step, tcObj);
+  }
+
   const genericArgs = asObj(body.args);
   const summary =
     asStr(body.commandLine) ??
@@ -1466,6 +1485,246 @@ function parsePromptFromArgs(raw: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function parseToolArgumentsObj(
+  tcObj: Record<string, unknown> | null,
+  step: HubStep,
+): Record<string, unknown> {
+  const rawArgs = tcObj ? asStr(tcObj.argumentsJson) : null;
+  if (rawArgs) {
+    try {
+      const parsed = JSON.parse(rawArgs) as unknown;
+      const obj = asObj(parsed);
+      if (obj) return obj;
+    } catch {
+      // fall through
+    }
+  }
+  const generic = asObj(step.generic);
+  const genericArgs = generic ? asObj(generic.args) ?? asObj(generic.input) : null;
+  if (genericArgs) return genericArgs;
+  const mcp = asObj(step.mcpTool) ?? asObj(step.callMcpTool);
+  const mcpArgs = mcp ? asObj(mcp.args) ?? asObj(mcp.arguments) : null;
+  if (mcpArgs) return mcpArgs;
+  return {};
+}
+
+function extractSwarmStepResultText(step: HubStep, status: ToolCallRecord["status"]): string | null {
+  const generic = asObj(step.generic);
+  const result = generic ? asObj(generic.result) : null;
+  const parts: string[] = [];
+
+  if (result) {
+    const payload = asObj(result.payload);
+    if (payload) {
+      const direct =
+        asStr(payload.output) ??
+        asStr(payload.message) ??
+        asStr(payload.content) ??
+        asStr(payload.text) ??
+        asStr(payload.summary);
+      if (direct) parts.push(direct);
+      const boardUri =
+        asStr(payload.openBoardUri) ??
+        asStr(payload.open_board_uri) ??
+        asStr(payload.uri) ??
+        asStr(payload.url);
+      if (boardUri && !parts.some((p) => p.includes(boardUri))) {
+        parts.push(boardUri);
+      }
+    }
+    const sri = asObj(result.stepRenderInfo);
+    if (sri && Array.isArray(sri.contentBlocks)) {
+      const md = sri.contentBlocks
+        .map((b) => {
+          const bo = asObj(b);
+          return asStr(bo?.markdown) ?? asStr(bo?.text) ?? "";
+        })
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+      if (md && !parts.some((p) => p.includes(md))) {
+        parts.push(md);
+      }
+    }
+    if (parts.length === 0 && payload) {
+      parts.push(JSON.stringify(payload).slice(0, 2000));
+    }
+  }
+
+  if (parts.length === 0 && generic) {
+    const direct =
+      asStr(generic.output) ??
+      asStr(generic.result) ??
+      asStr(generic.content) ??
+      asStr(generic.text);
+    if (direct) parts.push(direct);
+  }
+
+  if (parts.length === 0) {
+    const reserved = new Set(["type", "status", "metadata"]);
+    for (const [k, v] of Object.entries(step)) {
+      if (reserved.has(k)) continue;
+      const obj = asObj(v);
+      if (!obj) continue;
+      const direct = asStr(obj.output) ?? asStr(obj.result) ?? asStr(obj.content) ?? asStr(obj.text);
+      if (direct) {
+        parts.push(direct);
+        break;
+      }
+    }
+  }
+
+  if (parts.length === 0 && status === "completed" && generic) {
+    const serialized = JSON.stringify(generic).slice(0, 1200);
+    if (serialized && serialized !== "{}") parts.push(serialized);
+  }
+
+  return parts.length > 0 ? parts.join("\n").slice(0, 6000) : null;
+}
+
+function mapSwarmToolStep(
+  toolName: "swarm" | "post_message" | "read_board" | "swarm_wait",
+  toolCallId: string,
+  status: ToolCallRecord["status"],
+  durationMs: number | null,
+  step: HubStep,
+  tcObj: Record<string, unknown> | null,
+): ToolCallRecord {
+  const args = parseToolArgumentsObj(tcObj, step);
+  const resultText = extractSwarmStepResultText(step, status);
+  const argsJson = JSON.stringify(args).slice(0, 8000);
+
+  if (toolName === "swarm") {
+    const action = (asStr(args.action) ?? "status").toLowerCase();
+    const name = asStr(args.name);
+    const title = asStr(args.title);
+    const op = asStr(args.op)?.toLowerCase();
+    const channel = asStr(args.channel);
+    const workspace = asStr(args.workspace);
+    const model = asStr(args.model);
+    const count =
+      Array.isArray(args.tasks) && args.tasks.length > 0
+        ? args.tasks.length
+        : typeof args.n === "number" && args.n > 1
+          ? Math.trunc(args.n)
+          : null;
+
+    const qualifiers: string[] = [];
+    if (count) qualifiers.push(`×${count}`);
+    if (workspace && workspace !== "inherit") qualifiers.push(workspace);
+    if (model) qualifiers.push(model);
+    const qualSuffix = qualifiers.length > 0 ? ` [${qualifiers.join("/")}]` : "";
+
+    let summaryParts: string[];
+    let taskLabel: string;
+    if (action === "channel") {
+      const chTarget = channel ? `#${channel}` : "";
+      summaryParts = ["channel", op ?? "list", chTarget].filter(Boolean);
+      taskLabel = `蜂群频道 · ${op ?? "list"}${chTarget ? ` ${chTarget}` : ""}`;
+    } else if (action === "title") {
+      summaryParts = ["title", title ?? ""].filter(Boolean);
+      taskLabel = title ? `蜂群标题 · ${title.slice(0, 60)}` : "设置蜂群标题";
+    } else if (action === "add") {
+      summaryParts = ["add", `${name ?? "worker"}${qualSuffix}`];
+      taskLabel = `蜂群 · 新增 ${name ?? "成员"}${qualSuffix}`;
+    } else if (action === "kill") {
+      summaryParts = ["kill", name ?? ""].filter(Boolean);
+      taskLabel = name ? `蜂群 · 终止 ${name}` : "蜂群 · 终止成员";
+    } else if (action === "model") {
+      summaryParts = ["model", name ?? "self", model ? `→ ${model}` : ""].filter(Boolean);
+      taskLabel = `蜂群 · 切换模型 ${name ?? ""}${model ? ` → ${model}` : ""}`.trim();
+    } else {
+      summaryParts = [action, name ?? title ?? ""].filter(Boolean);
+      taskLabel = name ? `蜂群 · ${action} ${name}` : `蜂群 · ${action}`;
+    }
+
+    const spawnedId = findNativeSubagentId(resultText) ?? findNativeSubagentId(step.generic);
+    return {
+      toolCallId,
+      toolName: "swarm",
+      argsSummary: summaryParts.join(" ").slice(0, 200),
+      argsJson,
+      status,
+      resultText,
+      durationMs,
+      taskKind: "swarm",
+      taskId: spawnedId,
+      taskAction: action,
+      taskLabel: taskLabel.slice(0, 120),
+    };
+  }
+
+  if (toolName === "post_message") {
+    const channel = asStr(args.channel);
+    const text = (asStr(args.text) ?? "").replace(/\s+/g, " ").trim();
+    const prefix = channel && channel !== "main" ? `#${channel} ` : "";
+    const argsSummary = `${prefix}${text || "发布看板消息"}`.slice(0, 200);
+    const taskLabel = channel && channel !== "main" ? `蜂群发帖 · #${channel}` : "蜂群发帖";
+    return {
+      toolCallId,
+      toolName: "post_message",
+      argsSummary,
+      argsJson,
+      status,
+      resultText,
+      durationMs,
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "post",
+      taskLabel,
+    };
+  }
+
+  if (toolName === "read_board") {
+    const isRoster = args.status === true;
+    const channel = asStr(args.channel);
+    const since = asNum(args.since);
+    const seqs = Array.isArray(args.seqs) ? args.seqs.filter((x) => typeof x === "number") : [];
+    let summary = "读取看板";
+    if (isRoster) {
+      summary = "读取成员名册";
+    } else if (seqs.length > 0) {
+      summary = `读取消息 ${seqs.slice(0, 5).map((s) => `#${s}`).join(", ")}`;
+    } else if (since !== null) {
+      summary = `${channel && channel !== "main" ? `#${channel} ` : ""}since #${since}`;
+    } else if (channel && channel !== "main") {
+      summary = `#${channel}`;
+    }
+    return {
+      toolCallId,
+      toolName: "read_board",
+      argsSummary: summary.slice(0, 200),
+      argsJson,
+      status,
+      resultText,
+      durationMs,
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: isRoster ? "status" : "read",
+      taskLabel: isRoster ? "蜂群 · 查看名册" : `蜂群 · ${summary}`.slice(0, 120),
+    };
+  }
+
+  // swarm_wait
+  const since = asNum(args.since);
+  const mentionsOnly = args.mentions_only !== false && args.mentions_only !== "false";
+  const modeLabel = mentionsOnly ? "等待提及" : "等待任意消息";
+  const summary = since !== null ? `since #${since} (${mentionsOnly ? "mentions" : "all"})` : modeLabel;
+  return {
+    toolCallId,
+    toolName: "swarm_wait",
+    argsSummary: summary.slice(0, 200),
+    argsJson,
+    status,
+    resultText,
+    durationMs,
+    taskKind: "swarm",
+    taskId: null,
+    taskAction: "wait",
+    taskLabel: since !== null ? `蜂群 · ${modeLabel} (#${since})` : `蜂群 · ${modeLabel}`,
+  };
 }
 
 export interface AgentReplyInfo {

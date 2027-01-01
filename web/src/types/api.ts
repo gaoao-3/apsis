@@ -121,7 +121,7 @@ export interface ToolCallRecord {
   status: "running" | "completed" | "error";
   resultText: string | null;
   durationMs: number | null;
-  taskKind?: "subagent" | "background" | null;
+  taskKind?: "subagent" | "background" | "swarm" | null;
   taskId?: string | null;
   taskAction?: string | null;
   taskLabel?: string | null;
@@ -217,7 +217,20 @@ export interface ThreadSwarmSummary {
   waitingCount: number;
   errorCount: number;
   totalCount: number;
+  totalWorkers?: number;
   updatedAtMs: number | null;
+  coordinatorConvId?: string | null;
+  stoppedCount?: number;
+  stuckCount?: number;
+  quotaCount?: number;
+  stallAlert?: boolean;
+  quotaAlert?: boolean;
+  needsYou?: boolean;
+  closed?: boolean;
+  attentionCount?: number;
+  headSeq?: number;
+  activeWorkers?: string[];
+  headline?: string | null;
 }
 
 export interface ThreadSummary {
@@ -1172,9 +1185,16 @@ export interface HubVoiceHealthResponse {
   supportedCodecs?: ("pcm" | "opus")[];
 }
 
-// --- Milestone 6: Swarm Board Types ---
+// --- Milestone 6: Swarm Board Types (Contract v2) ---
 
-export type SwarmMemberStatus = "working" | "waiting" | "killed" | "stuck" | "error" | "quota";
+export type SwarmMemberStatus =
+  | "working"
+  | "waiting"
+  | "stopped"
+  | "killed"
+  | "stuck"
+  | "error"
+  | "quota";
 
 export interface SwarmMemberInfo {
   name: string;
@@ -1194,6 +1214,46 @@ export interface SwarmMemberInfo {
   phase?: string | null;
   waitSince?: number | null;
   workspaceMode?: string | null;
+  isRoleWorker?: boolean;
+  activityKind?: "tool" | "thinking" | null;
+  background?: boolean;
+  channels?: string[];
+  desiredModel?: string | null;
+  workspacePath?: string | null;
+  mentionsOnly?: boolean | null;
+  lastPostSeq?: number | null;
+  quotaWarning?: string | null;
+}
+
+export interface SwarmChannelInfo {
+  name: string;
+  topic: string | null;
+  createdBy: string | null;
+  archived: boolean;
+  postCount: number;
+  headSeq: number;
+  subscriberCount: number;
+  updatedAt: string | null;
+}
+
+export interface SwarmScreenshotItem {
+  id: string;
+  seq: number | null;
+  agent: string;
+  channel?: string | null;
+  caption: string;
+  time: string | null;
+  fileName: string;
+  mimeType?: string | null;
+  assetUrl: string;
+  source?: "reel" | "post" | string;
+}
+
+export interface SwarmBoardControl {
+  op: "create" | "archive" | "subscribe" | "unsubscribe" | string;
+  channel: string;
+  topic?: string | null;
+  members?: string[];
 }
 
 export interface SwarmBoardPost {
@@ -1201,9 +1261,15 @@ export interface SwarmBoardPost {
   agent: string;
   text: string;
   time: string | null;
+  timeMs?: number | null;
   mentions: string[];
+  channelMentions?: string[];
+  seqRefs?: number[];
+  tags?: string[];
   kind?: string | null;
   channel?: string | null;
+  control?: SwarmBoardControl | null;
+  screenshots?: SwarmScreenshotItem[];
 }
 
 export interface SwarmAttentionItem {
@@ -1216,23 +1282,32 @@ export interface SwarmAttentionItem {
   targetSeq: number | null;
 }
 
+export interface SwarmWorkstreamProgress {
+  done: number;
+  total: number;
+  label?: string | null;
+}
+
 export interface SwarmWorkstreamItem {
   id: string;
   title: string;
   owners: string[];
   state: "queued" | "active" | "blocked" | "review" | "done" | "failed";
   note: string;
+  progress?: SwarmWorkstreamProgress | null;
 }
 
 export interface SwarmOverviewData {
   headline: string;
   summary?: string | null;
+  runningSummary?: string | null;
   source?: "view" | "plan";
   phaseLabel: string | null;
   phaseIndex: number | null;
   phaseTotal: number | null;
   asOfSeq: number;
   updatedAt: string | null;
+  now?: Record<string, string>;
   attention: SwarmAttentionItem[];
   workstreams: SwarmWorkstreamItem[];
   milestones: string[];
@@ -1244,6 +1319,8 @@ export interface SwarmPlanThread {
   title: string;
   goal: string;
   tasks: string[];
+  status?: string | null;
+  summary?: string | null;
 }
 
 export interface SwarmPlanData {
@@ -1262,6 +1339,13 @@ export interface SwarmMetaData {
   title?: string | null;
 }
 
+export interface SwarmStallInfo {
+  seq: number;
+  agent: string;
+  text: string;
+  time: string | null;
+}
+
 export interface SwarmSnapshot {
   found: boolean;
   coordinatorConvId: string | null;
@@ -1270,6 +1354,18 @@ export interface SwarmSnapshot {
   workingCount: number;
   waitingCount: number;
   killedCount: number;
+  stoppedCount?: number;
+  stuckCount?: number;
+  quotaCount?: number;
+  errorCount?: number;
+  totalWorkers?: number;
+  closed?: boolean;
+  needsYou?: boolean;
+  stall?: SwarmStallInfo | null;
+  openBoardUri?: string | null;
+  channels?: SwarmChannelInfo[];
+  screenshots?: SwarmScreenshotItem[];
+  hasMorePosts?: boolean;
   narratorState: "absent" | "working" | "waiting" | "killed" | "paused";
   overview: SwarmOverviewData | null;
   plan?: SwarmPlanData | null;
@@ -1278,6 +1374,29 @@ export interface SwarmSnapshot {
   members: SwarmMemberInfo[];
   posts: SwarmBoardPost[];
   fetchedAt: string;
+}
+
+export interface SwarmMemberTranscript extends SubagentTranscript {
+  member?: SwarmMemberInfo | null;
+}
+
+export interface SwarmUriResolveResult {
+  found: boolean;
+  action?: string | null;
+  coordinatorConvId?: string | null;
+  threadId?: string | null;
+  tab?: string | null;
+  channel?: string | null;
+  seq?: number | null;
+  member?: string | null;
+}
+
+export interface SwarmUpdatedWsEvent {
+  threadId: string;
+  coordinatorConvId?: string | null;
+  headSeq?: number;
+  summary?: ThreadSwarmSummary | null;
+  updatedAtMs?: number | null;
 }
 
 export interface SwarmSummaryBrief {

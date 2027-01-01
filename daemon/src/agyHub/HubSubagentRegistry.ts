@@ -374,16 +374,61 @@ export class HubSubagentRegistry {
     this.trackers.set(tracker.childId, tracker);
   }
 
-  async readTranscript(childId: string, full = false): Promise<AgySubagentTranscript> {
+  async readTranscript(
+    childId: string,
+    full = false,
+    opts?: { readonly allowedConversationIds?: ReadonlySet<string> },
+  ): Promise<AgySubagentTranscript> {
+    const normChild = childId.trim().toLowerCase();
+    const normRoot = this.rootConversationId.trim().toLowerCase();
+    const isExplicitlyAllowed = Boolean(opts?.allowedConversationIds?.has(normChild));
+
     let tracker = this.trackers.get(childId);
     if (!tracker) {
-      // Lazy discovery for threads not yet subscribed in memory (e.g. cold open).
+      // Lazy discovery for threads not yet subscribed in memory (e.g. cold open),
+      // with strict parent-chain or Swarm roster ownership verification.
       try {
         const metaRes = await this.client.getConversationMetadata(childId);
         const meta = asObj(metaRes.metadata) ?? {};
         const spec = asObj(meta.subagentSpec) ?? {};
-        const parentConv = asStr(meta.parentConversationId) ?? this.rootConversationId;
-        const depth = parentConv === this.rootConversationId ? 1 : 2;
+        const directParent = asStr(meta.parentConversationId);
+        const metaRoot = asStr(meta.rootConversationId);
+
+        let ownsChild =
+          isExplicitlyAllowed ||
+          normChild === normRoot ||
+          (directParent?.toLowerCase() === normRoot) ||
+          (metaRoot?.toLowerCase() === normRoot);
+
+        // Walk up ancestor chain (up to MAX_SUBAGENT_DEPTH) if direct parent is another child
+        if (!ownsChild && directParent) {
+          let cursor: string | null = directParent;
+          const visited = new Set<string>([normChild]);
+          for (let hop = 0; hop < MAX_SUBAGENT_DEPTH && cursor; hop += 1) {
+            const curLower = cursor.toLowerCase();
+            if (curLower === normRoot || opts?.allowedConversationIds?.has(curLower)) {
+              ownsChild = true;
+              break;
+            }
+            if (visited.has(curLower)) break;
+            visited.add(curLower);
+            try {
+              const ancRes = await this.client.getConversationMetadata(cursor);
+              const ancMeta = asObj(ancRes.metadata) ?? {};
+              cursor = asStr(ancMeta.parentConversationId);
+            } catch {
+              break;
+            }
+          }
+        }
+
+        if (!ownsChild) {
+          throw new AgySubagentError("FORBIDDEN", "目标会话不属于当前会话的子代理或蜂群成员");
+        }
+
+        const parentConv = directParent ?? this.rootConversationId;
+        const depth =
+          normChild === normRoot ? 0 : parentConv.toLowerCase() === normRoot ? 1 : 2;
         const now = new Date().toISOString();
         tracker = {
           childId,
@@ -404,6 +449,7 @@ export class HubSubagentRegistry {
         };
         this.trackers.set(childId, tracker);
       } catch (err) {
+        if (err instanceof AgySubagentError) throw err;
         throw new AgySubagentError(
           "NOT_FOUND",
           `未找到子代理会话 ${childId.slice(0, 8)}：${err instanceof Error ? err.message : String(err)}`,

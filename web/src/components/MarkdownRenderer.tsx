@@ -5,6 +5,13 @@ import { Marked } from "marked";
 import { Globe, Layers, Sparkles, Users } from "lucide-react";
 import { copyTextToClipboard, extractArtifactRefs, stripApsisDirectives } from "../lib/format";
 import { extractLocalhostUrlsFromMarkdown, parseLocalhostUrl } from "../lib/previewUrl";
+import {
+  extractSwarmSidecarLinks,
+  isSwarmSidecarUri,
+  linkifyBareSwarmSidecarUris,
+} from "../lib/swarm";
+
+export { extractSwarmSidecarLinks, isSwarmSidecarUri };
 
 const markedInstance = new Marked({
   gfm: true,
@@ -47,39 +54,26 @@ const markedInstance = new Marked({
 
 interface MarkdownRendererProps {
   markdown: string;
+  compact?: boolean;
   onOpenArtifact?: (artifactId: string) => void;
   onOpenRemotePreview?: (url: string) => void;
   onOpenSwarmBoard?: (uri?: string) => void;
   onSelectNextStep?: (prompt: string) => void;
-}
-
-const SWARM_SIDECAR_URI_RE = /^sidecar:\/\/swarm(?:\/|$|\?)/i;
-const SWARM_SIDECAR_MD_LINK_RE = /\[([^\]]+)\]\((sidecar:\/\/swarm[^\s)]*)\)/gi;
-
-export function isSwarmSidecarUri(href: string): boolean {
-  return SWARM_SIDECAR_URI_RE.test(href.trim());
-}
-
-export function extractSwarmSidecarLinks(markdown: string): Array<{ label: string; uri: string }> {
-  const out: Array<{ label: string; uri: string }> = [];
-  const seen = new Set<string>();
-  let m: RegExpExecArray | null;
-  SWARM_SIDECAR_MD_LINK_RE.lastIndex = 0;
-  while ((m = SWARM_SIDECAR_MD_LINK_RE.exec(markdown)) !== null) {
-    const uri = (m[2] ?? "").trim();
-    if (!uri || seen.has(uri)) continue;
-    seen.add(uri);
-    out.push({ label: (m[1] ?? "").trim() || "打开蜂群看板", uri });
-  }
-  return out;
+  onClickSwarmMention?: (member: string) => void;
+  onClickSwarmChannel?: (channel: string) => void;
+  onClickSwarmSeq?: (seq: number) => void;
 }
 
 export function MarkdownRenderer({
   markdown,
+  compact = false,
   onOpenArtifact,
   onOpenRemotePreview,
   onOpenSwarmBoard,
   onSelectNextStep,
+  onClickSwarmMention,
+  onClickSwarmChannel,
+  onClickSwarmSeq,
 }: MarkdownRendererProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -88,11 +82,13 @@ export function MarkdownRenderer({
     const { clean, nextSteps: steps } = stripApsisDirectives(markdown);
     const foundLocalPreviews = extractLocalhostUrlsFromMarkdown(clean);
     const foundSwarmLinks = extractSwarmSidecarLinks(clean);
-    const rawHtml = markedInstance.parse(clean, { async: false }) as string;
+    const prepared = linkifyBareSwarmSidecarUris(clean);
+    const rawHtml = markedInstance.parse(prepared, { async: false }) as string;
     const sanitized = DOMPurify.sanitize(rawHtml, {
       USE_PROFILES: { html: true, svg: true, svgFilters: true },
       ADD_ATTR: ["data-copy-code", "target", "rel"],
-      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|apsis|file|sidecar):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+      ALLOWED_URI_REGEXP:
+        /^(?:(?:https?|mailto|apsis|apsis-swarm|file|sidecar):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
     return {
       html: sanitized,
@@ -135,6 +131,19 @@ export function MarkdownRenderer({
           onOpenSwarmBoard?.(href);
           return;
         }
+        const swarmPillMatch = /^apsis-swarm:\/\/(mention|channel|seq)\/(.+)$/i.exec(href);
+        if (swarmPillMatch) {
+          evt.preventDefault();
+          const kind = swarmPillMatch[1].toLowerCase();
+          const val = decodeURIComponent(swarmPillMatch[2]);
+          if (kind === "mention") onClickSwarmMention?.(val);
+          else if (kind === "channel") onClickSwarmChannel?.(val);
+          else if (kind === "seq") {
+            const num = Number.parseInt(val, 10);
+            if (Number.isFinite(num) && num > 0) onClickSwarmSeq?.(num);
+          }
+          return;
+        }
         const localTarget = parseLocalhostUrl(href);
         if (localTarget && onOpenRemotePreview) {
           evt.preventDefault();
@@ -149,13 +158,20 @@ export function MarkdownRenderer({
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);
-  }, [onOpenArtifact, onOpenRemotePreview, onOpenSwarmBoard]);
+  }, [
+    onOpenArtifact,
+    onOpenRemotePreview,
+    onOpenSwarmBoard,
+    onClickSwarmMention,
+    onClickSwarmChannel,
+    onClickSwarmSeq,
+  ]);
 
   return (
-    <div className="space-y-2.5">
+    <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
       <div
         ref={containerRef}
-        className="apsis-markdown"
+        className={compact ? "apsis-markdown apsis-markdown-compact" : "apsis-markdown"}
         dangerouslySetInnerHTML={{ __html: html }}
       />
 

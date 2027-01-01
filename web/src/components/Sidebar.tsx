@@ -22,10 +22,13 @@ import {
   computeFleetSummary,
   displayHostName,
   isThreadAttention,
+  isThreadRunning,
+  isThreadSwarmAlert,
   type EnvironmentRuntimeState,
   type SavedEnvironmentHost,
 } from "../lib/environments";
 import { formatElapsed, formatRelativeTime } from "../lib/format";
+import { getSummaryTotalWorkers } from "../lib/swarm";
 import type { ChannelRecord, ModelDescriptor, ProjectRecord, ThreadSummary } from "../types/api";
 
 type InboxFilter = "all" | "running" | "attention" | "archived";
@@ -108,7 +111,7 @@ export function Sidebar({
   const showHostHeaders = scopedEnvs.length > 1;
 
   const hasRunning = useMemo(
-    () => scopedEnvs.some((e) => (runtimeByEnv[e.id]?.bootstrap?.threads ?? []).some((t) => t.status === "running")),
+    () => scopedEnvs.some((e) => (runtimeByEnv[e.id]?.bootstrap?.threads ?? []).some((t) => isThreadRunning(t))),
     [scopedEnvs, runtimeByEnv],
   );
 
@@ -153,7 +156,7 @@ export function Sidebar({
       const hostNameLower = displayHostName(host, rt?.bootstrap?.hostname).toLowerCase();
       const base = filter === "archived" ? (rt?.archivedThreads ?? []) : (rt?.bootstrap?.threads ?? []);
       const filtered = base.filter((t) => {
-        if (filter === "running" && t.status !== "running") return false;
+        if (filter === "running" && !isThreadRunning(t)) return false;
         if (filter === "attention" && !isThreadAttention(t)) return false;
         if (!q) return true;
         return (
@@ -161,6 +164,7 @@ export function Sidebar({
           (t.projectName || "").toLowerCase().includes(q) ||
           (t.branch || "").toLowerCase().includes(q) ||
           (t.modelId || "").toLowerCase().includes(q) ||
+          (t.swarmSummary?.title || "").toLowerCase().includes(q) ||
           hostNameLower.includes(q)
         );
       });
@@ -205,6 +209,18 @@ export function Sidebar({
   const renderThreadRow = (envId: string, t: ThreadSummary) => {
     const active = t.id === activeThreadId && envId === activeThreadEnvId;
     const isArchived = Boolean(t.archivedAt);
+    const sw = t.swarmSummary;
+    const swAlert = isThreadSwarmAlert(t);
+    const swTotal = sw ? getSummaryTotalWorkers(sw) : 0;
+    const swAlertLabel = sw
+      ? (sw.quotaCount ?? 0) > 0 || sw.quotaAlert
+        ? "额度"
+        : sw.needsYou
+          ? "待确认"
+          : (sw.stuckCount ?? 0) > 0 || sw.stallAlert
+            ? "卡住"
+            : "告警"
+      : "";
     return (
       <div
         key={`${envId}:${t.id}`}
@@ -222,15 +238,19 @@ export function Sidebar({
           className={`h-2 w-2 shrink-0 rounded-full ${
             t.pendingRequest
               ? "bg-[var(--warning)] living-dot"
-              : t.status === "running"
-                ? "bg-[var(--accent)] living-dot"
-                : t.swarmSummary?.active
-                  ? "bg-[var(--success)] living-dot"
-                  : t.status === "error"
-                    ? "bg-[var(--danger)]"
-                    : active
-                      ? "bg-[var(--accent)]"
-                      : "bg-[var(--fg-muted)]/45"
+              : swAlert
+                ? (sw?.errorCount ?? 0) > 0
+                  ? "bg-[var(--danger)] living-dot"
+                  : "bg-[var(--warning)] living-dot"
+                : t.status === "running"
+                  ? "bg-[var(--accent)] living-dot"
+                  : sw?.active
+                    ? "bg-[var(--success)] living-dot"
+                    : t.status === "error"
+                      ? "bg-[var(--danger)]"
+                      : active
+                        ? "bg-[var(--accent)]"
+                        : "bg-[var(--fg-muted)]/45"
           }`}
         />
 
@@ -248,15 +268,18 @@ export function Sidebar({
                 WT
               </span>
             )}
-            {t.swarmSummary && (
+            {sw && (
               <span
+                title={sw.title}
                 className={`rounded px-1 py-px font-mono-tabular text-[9.5px] ${
-                  t.swarmSummary.active
-                    ? "bg-[var(--success-soft)] text-[var(--success)]"
-                    : "bg-[var(--bg-card)] text-[var(--fg-muted)]"
+                  swAlert
+                    ? "bg-[var(--warning-soft)] text-[var(--warning)]"
+                    : sw.active
+                      ? "bg-[var(--success-soft)] text-[var(--success)]"
+                      : "bg-[var(--bg-card)] text-[var(--fg-muted)]"
                 }`}
               >
-                蜂群
+                {sw.active ? `蜂群 ${sw.workingCount}/${swTotal}` : sw.closed ? "蜂群·完" : "蜂群"}
               </span>
             )}
             {t.branch && <span className="max-w-[92px] truncate font-mono-tabular">{t.branch}</span>}
@@ -268,13 +291,17 @@ export function Sidebar({
             <span className="rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warning)]">
               审批
             </span>
+          ) : swAlert ? (
+            <span className="rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--warning)] group-hover:hidden">
+              蜂群·{swAlertLabel}
+            </span>
           ) : t.status === "running" ? (
             <span className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
               {formatElapsed(t.runningStartedAt || t.updatedAt, nowMs)}
             </span>
-          ) : t.swarmSummary?.active ? (
+          ) : sw?.active ? (
             <span className="rounded-md bg-[var(--success-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--success)] group-hover:hidden">
-              蜂群 {t.swarmSummary.workingCount}/{t.swarmSummary.totalCount}
+              蜂群 {sw.workingCount}/{swTotal}
             </span>
           ) : (
             <span className="text-[10.5px] text-[var(--fg-muted)] group-hover:hidden">

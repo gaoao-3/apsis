@@ -14,6 +14,21 @@ import {
 } from "./handoffNotice.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
+import {
+  buildEmptySwarmSnapshot,
+  listRecentSwarms,
+  parseSidecarSwarmUri,
+  readSwarmMemberTranscriptFromDisk,
+  readSwarmScreenshotAsset,
+  readSwarmSnapshotForConversation,
+  resolveSwarmMember,
+  type ParsedSidecarSwarmUri,
+  type SwarmMemberTranscriptResult,
+  type SwarmScreenshotAsset,
+  type SwarmSnapshot,
+  type SwarmSnapshotQueryOptions,
+} from "./agyHub/HubSwarmReader.ts";
+import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import type { HubConnectClient } from "./agyHub/HubConnectClient.ts";
 import type { HubAccountManager } from "./agyHub/HubAccountManager.ts";
 import {
@@ -941,7 +956,15 @@ export class EngineRouter {
     if (this.isHubThread(threadId) && this.agyHub) {
       return this.agyHub.readHubSubagentTranscript(threadId, childId, full);
     }
-    return this.agy.readSubagentTranscript(threadId, childId, full);
+    try {
+      return this.agy.readSubagentTranscript(threadId, childId, full);
+    } catch (err) {
+      const summary = this.db.getThreadSummary(threadId);
+      if (summary?.agySessionId && resolveSwarmMember(summary.agySessionId, childId)) {
+        return readSwarmMemberTranscriptFromDisk(summary.agySessionId, childId, { full });
+      }
+      throw err;
+    }
   }
   /** 直接向 Hub 子代理会话发送追问消息（对应 Web 子代理面板底部的输入框）。 */
   async sendAgySubagentMessage(threadId: string, childId: string, text: string): Promise<{ ok: true }> {
@@ -1136,31 +1159,146 @@ export class EngineRouter {
     return this.agyHub.ensureHubCascadeForVoice(threadId);
   }
 
-  /** Milestone 6.1: 零 Sidecar 读取当前会话所属 Swarm 蜂群看板快照。 */
-  getHubSwarmSnapshot(threadId: string) {
-    if (!this.agyHub) {
-      return {
-        found: false,
-        coordinatorConvId: null,
-        title: "",
-        headSeq: 0,
-        workingCount: 0,
-        waitingCount: 0,
-        killedCount: 0,
-        narratorState: "absent" as const,
-        overview: null,
-        systemAttention: [],
-        members: [],
-        posts: [],
-        fetchedAt: new Date().toISOString(),
-      };
+  /** Milestone 6.1 / Swarm v2: 零 Sidecar 读取当前会话所属 Swarm 蜂群看板快照（兼容 Hub 与 ACP）。 */
+  getHubSwarmSnapshot(threadId: string, opts: Omit<SwarmSnapshotQueryOptions, "threadId"> = {}): SwarmSnapshot {
+    if (this.agyHub) {
+      return this.agyHub.getHubSwarmSnapshot(threadId, opts);
     }
-    return this.agyHub.getHubSwarmSnapshot(threadId);
+    const summary = this.db.getThreadSummary(threadId);
+    const convId = summary?.agySessionId ?? "";
+    if (!convId) return buildEmptySwarmSnapshot();
+    return readSwarmSnapshotForConversation(convId, { ...opts, threadId });
   }
 
   listHubRecentSwarms(limit = 10) {
-    if (!this.agyHub) return [];
-    return this.agyHub.listHubRecentSwarms(limit);
+    if (this.agyHub) return this.agyHub.listHubRecentSwarms(limit);
+    return listRecentSwarms({ limit });
+  }
+
+  /** 安全读取当前会话 Swarm 时间轴中的允许清单截图。 */
+  readSwarmScreenshot(
+    threadId: string,
+    screenshotId: string,
+    fallbackPath?: string | null,
+  ): SwarmScreenshotAsset {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) {
+      throw new AgySubagentError("NOT_FOUND", "当前会话尚未绑定 Antigravity 会话");
+    }
+    return readSwarmScreenshotAsset(summary.agySessionId, screenshotId, {
+      threadId,
+      fallbackPath,
+    });
+  }
+
+  /** 读取当前会话 Swarm 成员的实时对话轨迹（Hub 实时轨迹 + 磁盘 transcript.jsonl 回退，兼容 ACP）。 */
+  async readSwarmMemberTranscript(
+    threadId: string,
+    memberKey: string,
+    opts: { readonly full?: boolean; readonly stepLimit?: number } = {},
+  ): Promise<SwarmMemberTranscriptResult> {
+    if (this.isHubThread(threadId) && this.agyHub) {
+      return this.agyHub.readHubSwarmMemberTranscript(threadId, memberKey, opts);
+    }
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) {
+      throw new AgySubagentError("NOT_FOUND", "当前会话尚未绑定 Antigravity 会话");
+    }
+    return readSwarmMemberTranscriptFromDisk(summary.agySessionId, memberKey, opts);
+  }
+
+  /** 安全向 Swarm 协调者或 Hub 活跃 worker 发送消息/纠偏（绝不直接写 board.jsonl）。 */
+  async sendSwarmMessage(
+    threadId: string,
+    input: { readonly text: string; readonly target?: string | null; readonly mode?: "auto" | "steer" | "follow_up" },
+  ): Promise<{ readonly ok: true; readonly target: string; readonly disposition: string }> {
+    const cleanText = input.text.trim();
+    if (!cleanText) throw new AgySubagentError("INVALID_ID", "消息不能为空");
+    const rawTarget = input.target?.trim() ?? "";
+
+    if (this.isHubThread(threadId) && this.agyHub) {
+      return this.agyHub.sendHubSwarmMessage(threadId, input);
+    }
+
+    if (!rawTarget || rawTarget.toLowerCase() === "coordinator") {
+      const res = await this.sendMessage({
+        threadId,
+        text: cleanText,
+        mode: input.mode ?? "auto",
+      });
+      return { ok: true, target: "coordinator", disposition: res.disposition };
+    }
+
+    const summary = this.db.getThreadSummary(threadId);
+    const resolved = summary?.agySessionId ? resolveSwarmMember(summary.agySessionId, rawTarget) : null;
+    if (!resolved) {
+      throw new AgySubagentError("FORBIDDEN", `目标成员「${rawTarget}」不属于当前蜂群`);
+    }
+    if (resolved.member.role === "coordinator") {
+      const res = await this.sendMessage({
+        threadId,
+        text: cleanText,
+        mode: input.mode ?? "auto",
+      });
+      return { ok: true, target: "coordinator", disposition: res.disposition };
+    }
+    throw new AgySubagentError(
+      "FORBIDDEN",
+      "ACP 模式下仅支持向协调者发消息，如需转达成员请直接给协调者留言",
+    );
+  }
+
+  /** 解析 `sidecar://swarm/...` 深链并关联到本地 Apsis 会话。 */
+  resolveSidecarSwarmUri(rawUri: string): {
+    readonly found: boolean;
+    readonly action: string;
+    readonly coordinatorConvId: string | null;
+    readonly threadId: string | null;
+    readonly tab: ParsedSidecarSwarmUri["tab"];
+    readonly channel: string | null;
+    readonly seq: number | null;
+    readonly member: string | null;
+  } {
+    const parsed = parseSidecarSwarmUri(rawUri);
+    if (!parsed.valid) {
+      return {
+        found: false,
+        action: "open_board",
+        coordinatorConvId: null,
+        threadId: null,
+        tab: null,
+        channel: null,
+        seq: null,
+        member: null,
+      };
+    }
+
+    let coordinatorConvId = parsed.coordinatorConvId;
+    if (coordinatorConvId) {
+      const snap = readSwarmSnapshotForConversation(coordinatorConvId);
+      if (snap.found && snap.coordinatorConvId) {
+        coordinatorConvId = snap.coordinatorConvId;
+      }
+    }
+
+    let threadId: string | null = null;
+    if (coordinatorConvId) {
+      const normCoord = coordinatorConvId.toLowerCase();
+      const threads = this.db.listThreadSummaries(true);
+      const matched = threads.find((t) => t.agySessionId?.toLowerCase() === normCoord);
+      if (matched) threadId = matched.id;
+    }
+
+    return {
+      found: true,
+      action: parsed.action,
+      coordinatorConvId,
+      threadId,
+      tab: parsed.tab,
+      channel: parsed.channel,
+      seq: parsed.seq,
+      member: parsed.member,
+    };
   }
 
   /** Milestone 6.2: Side Question 侧边追问（零缓存污染旁支对话）。 */

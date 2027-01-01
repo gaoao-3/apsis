@@ -56,4 +56,46 @@ class ToolLabelsTest {
         )
         assertEquals("Before submitting I searched existing issues and saw link bold", cleanedIssue)
     }
+
+    @Test
+    fun `swarm tool detection, semantic titles, compact args, open_board URI and slash fallback work cleanly`() {
+        val addCall = dev.keycode.app.data.ToolCallRecord(
+            toolCallId = "tc-swarm-add",
+            toolName = "swarm",
+            taskKind = "swarm",
+            taskAction = "add",
+            argsJson = """{"action":"add","name":"android-swarm","workspace":"share","model":"gemini-3-pro"}""",
+            resultText = "[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)",
+            status = "completed",
+        )
+        org.junit.Assert.assertTrue(isSwarmToolCall(addCall))
+        assertEquals("新增蜂群成员", dev.keycode.app.ui.screens.resolveToolTitle(addCall))
+        assertEquals("@android-swarm [share] gemini-3-pro", dev.keycode.app.ui.screens.formatCompactArgsSummary(addCall))
+        assertEquals("sidecar://swarm/swarm_board/?auto_open=false", extractSwarmBoardUri(addCall.resultText))
+
+        val postCall = dev.keycode.app.data.ToolCallRecord(
+            toolCallId = "tc-post",
+            toolName = "post_message",
+            argsJson = """{"channel":"ui","text":"@coordinator [done] Finished"}""",
+            status = "running",
+        )
+        org.junit.Assert.assertTrue(isSwarmToolCall(postCall))
+        assertEquals("#ui @coordinator [done] Finished", dev.keycode.app.ui.screens.formatCompactArgsSummary(postCall))
+        val activeSummary = dev.keycode.app.ui.screens.buildSemanticActivitySummary(
+            steps = emptyList(),
+            thinkingCount = 0,
+            failedCount = 0,
+            isActive = true,
+            activeTool = postCall,
+        )
+        assertEquals("正在发布蜂群公告 #ui @coordinator [done] Finished", activeSummary)
+
+        val agySlash = mergeComposerSlashCommands(
+            commands = emptyList(),
+            canCompact = true,
+            query = "sw",
+            isAgyThread = true,
+        )
+        assertEquals(listOf("swarm"), agySlash.map { it.name })
+    }
 }

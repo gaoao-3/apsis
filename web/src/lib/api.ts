@@ -45,8 +45,10 @@ import type {
   ScheduledTaskRunRecord,
   SubagentSummary,
   SubagentTranscript,
+  SwarmMemberTranscript,
   SwarmSnapshot,
   SwarmSummaryBrief,
+  SwarmUriResolveResult,
   TerminalSnapshot,
   ThinkingLevel,
   ThreadDetail,
@@ -1107,9 +1109,71 @@ export class ApsisApiClient {
     return this.request("/api/antigravity/hub/voice/health");
   }
 
-  // --- Milestone 6: Native Swarm Board ---
-  getThreadHubSwarm(threadId: string): Promise<SwarmSnapshot> {
-    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/swarm`);
+  // --- Milestone 6: Native Swarm Board (Contract v2) ---
+  getThreadHubSwarm(
+    threadId: string,
+    opts?: { channel?: string; since?: number; before?: number; limit?: number },
+  ): Promise<SwarmSnapshot> {
+    const qs = new URLSearchParams();
+    if (opts?.channel && opts.channel !== "all") qs.set("channel", opts.channel);
+    if (typeof opts?.since === "number" && Number.isFinite(opts.since)) qs.set("since", String(Math.trunc(opts.since)));
+    if (typeof opts?.before === "number" && Number.isFinite(opts.before)) qs.set("before", String(Math.trunc(opts.before)));
+    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit)) qs.set("limit", String(Math.trunc(opts.limit)));
+    const q = qs.toString();
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/swarm${q ? `?${q}` : ""}`);
+  }
+
+  async getSwarmMemberTranscript(
+    threadId: string,
+    memberKey: string,
+    opts?: { full?: boolean; limit?: number; fallbackConversationId?: string | null },
+  ): Promise<SwarmMemberTranscript> {
+    const qs = new URLSearchParams();
+    if (opts?.full) qs.set("full", "1");
+    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit)) {
+      qs.set("limit", String(Math.trunc(opts.limit)));
+    }
+    const q = qs.toString();
+    try {
+      return await this.request<SwarmMemberTranscript>(
+        `/api/threads/${encodeURIComponent(threadId)}/hub/swarm/members/${encodeURIComponent(memberKey)}/transcript${q ? `?${q}` : ""}`,
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404 && opts?.fallbackConversationId) {
+        return this.getSubagentTranscript(threadId, opts.fallbackConversationId, Boolean(opts.full));
+      }
+      throw err;
+    }
+  }
+
+  sendSwarmMessage(
+    threadId: string,
+    input: { text: string; target?: string; mode?: "steer" | "follow_up" | "auto" },
+  ): Promise<{ ok?: boolean; disposition?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/swarm/message`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  resolveSwarmUri(uri: string): Promise<SwarmUriResolveResult> {
+    return this.request(`/api/antigravity/hub/swarms/resolve?uri=${encodeURIComponent(uri)}`);
+  }
+
+  fetchSwarmScreenshotBlob(
+    assetUrl: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    let relativePath = assetUrl.trim();
+    if (/^https?:\/\//i.test(relativePath)) {
+      try {
+        const u = new URL(relativePath);
+        relativePath = `${u.pathname}${u.search}`;
+      } catch {
+        // keep as-is
+      }
+    }
+    return this.requestBlob(relativePath, signal);
   }
 
   listHubRecentSwarms(limit = 10): Promise<{ swarms: SwarmSummaryBrief[] }> {

@@ -23,9 +23,22 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 
+data class SwarmBoardDeepLink(
+    val rawUri: String,
+    val action: String? = null,
+    val tab: String? = null, // overview | members | board | timeline
+    val channel: String? = null,
+    val seq: Int? = null,
+    val member: String? = null,
+    val autoOpen: Boolean? = null,
+)
+
 internal sealed interface InAppLinkAction {
     data class OpenArtifact(val artifactId: String) : InAppLinkAction
-    data class OpenSwarmBoard(val rawUri: String) : InAppLinkAction
+    data class OpenSwarmBoard(val rawUri: String) : InAppLinkAction {
+        val target: SwarmBoardDeepLink
+            get() = parseSwarmSidecarUri(rawUri) ?: SwarmBoardDeepLink(rawUri = rawUri)
+    }
     data class OpenThread(val threadId: String) : InAppLinkAction
     data object OpenNewSession : InAppLinkAction
     data class OpenThemeDeepLink(val rawUri: String) : InAppLinkAction
@@ -37,12 +50,95 @@ internal sealed interface InAppLinkAction {
 }
 
 private val SAFE_EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel", "sms", "geo", "apsis", "keycode")
-private val SWARM_SIDECAR_URI_RE = Regex("^sidecar://swarm(?:/|$|\\?)", RegexOption.IGNORE_CASE)
+private val SWARM_SIDECAR_URI_RE = Regex("^sidecar://swarm(?:/|$|\\?|#)", RegexOption.IGNORE_CASE)
 private val SYSTEM_EXTERNAL_PREFIXES = listOf("mailto:", "tel:", "sms:", "geo:")
 private val GENERIC_SCHEME_RE = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
 private val WINDOWS_ABS_DRIVE_RE = Regex("^[A-Za-z]:[/\\\\]")
 private val TRAILING_SENTENCE_PUNCT = setOf('.', ',', ';', ':', '!', '?', '。', '，', '；', '！', '？', '\'', '"', '、', '”', '’', '>')
-private val USER_BUBBLE_URL_RE = Regex("""(?:https?|apsis|keycode|file)://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+private val USER_BUBBLE_URL_RE = Regex("""(?:https?|apsis|keycode|file|sidecar)://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+
+internal fun parseSwarmSidecarUri(rawUri: String): SwarmBoardDeepLink? {
+    val trimmed = rawUri.trim()
+    if (!SWARM_SIDECAR_URI_RE.containsMatchIn(trimmed)) return null
+
+    val withoutScheme = trimmed.substringAfter("://")
+    val fragment = withoutScheme.substringAfter('#', missingDelimiterValue = "").trim().ifEmpty { null }
+    val beforeFragment = withoutScheme.substringBefore('#')
+    val queryStr = beforeFragment.substringAfter('?', missingDelimiterValue = "")
+    val pathPart = beforeFragment.substringBefore('?').substringAfter('/', missingDelimiterValue = "")
+    val pathSegments = pathPart.split('/').map { it.trim() }.filter { it.isNotEmpty() }
+
+    val params = LinkedHashMap<String, String>()
+    if (queryStr.isNotEmpty()) {
+        for (pair in queryStr.split('&')) {
+            if (pair.isBlank()) continue
+            val k = pair.substringBefore('=').trim().lowercase(Locale.ROOT)
+            val rawV = pair.substringAfter('=', missingDelimiterValue = "")
+            val v = runCatching { URLDecoder.decode(rawV.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawV).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                params[k] = v
+            }
+        }
+    }
+
+    fun normalizeTab(raw: String?): String? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "overview", "plan", "summary" -> "overview"
+        "members", "roster", "workers" -> "members"
+        "board", "feed", "posts", "messages" -> "board"
+        "timeline", "screenshots", "reel", "gallery" -> "timeline"
+        else -> null
+    }
+
+    var tab = normalizeTab(params["tab"] ?: params["view"])
+    var member = params["member"] ?: params["worker"]
+    val channel = (params["channel"] ?: params["ch"])?.trimStart('#')?.ifBlank { null }
+    val seqFromQuery = (params["seq"] ?: params["post"])?.trimStart('#')?.toIntOrNull()
+    val seqFromFragment = fragment?.trimStart('#')?.toIntOrNull()
+    val seq = seqFromQuery ?: seqFromFragment
+    val autoOpen = params["auto_open"]?.lowercase(Locale.ROOT)?.let {
+        when (it) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> null
+        }
+    }
+    var action = params["action"]
+
+    // Path-based hints: e.g. sidecar://swarm/swarm_board/board, sidecar://swarm/members/parser
+    val filteredSegs = pathSegments.filterNot { it.equals("swarm_board", ignoreCase = true) }
+    if (filteredSegs.isNotEmpty()) {
+        val seg0Tab = normalizeTab(filteredSegs[0])
+        if (tab == null && seg0Tab != null) {
+            tab = seg0Tab
+        }
+        if (filteredSegs.size >= 2 && seg0Tab == "members" && member.isNullOrBlank()) {
+            member = filteredSegs[1]
+        }
+        if (action == null && pathSegments.any { it.equals("swarm_board", ignoreCase = true) }) {
+            action = "open_board"
+        }
+    } else if (action == null) {
+        action = "open_board"
+    }
+
+    if (tab == null) {
+        tab = when {
+            seq != null || channel != null -> "board"
+            !member.isNullOrBlank() -> "members"
+            else -> null
+        }
+    }
+
+    return SwarmBoardDeepLink(
+        rawUri = trimmed,
+        action = action,
+        tab = tab,
+        channel = channel,
+        seq = seq,
+        member = member,
+        autoOpen = autoOpen,
+    )
+}
 
 internal fun isSafeExternalScheme(scheme: String?): Boolean {
     val clean = scheme?.trim()?.lowercase(Locale.ROOT) ?: return false

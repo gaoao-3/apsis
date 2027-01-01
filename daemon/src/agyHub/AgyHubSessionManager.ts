@@ -68,10 +68,17 @@ import {
   type HubGeneratedCommitMessage,
 } from "./HubControlPlaneSettings.ts";
 import {
+  buildEmptySwarmSnapshot,
   hydrateThreadSummariesWithSwarm,
   listRecentSwarms,
+  listSwarmMemberConversationIds,
+  readSwarmMemberTranscriptFromDisk,
   readSwarmSnapshotForConversation,
+  readThreadSwarmSummary,
+  resolveSwarmMember,
+  type SwarmMemberTranscriptResult,
   type SwarmSnapshot,
+  type SwarmSnapshotQueryOptions,
   type SwarmSummaryBrief,
 } from "./HubSwarmReader.ts";
 import { planRevertByMessage } from "./HubRevertPlanner.ts";
@@ -717,10 +724,17 @@ export class AgyHubSessionManager {
       promptText = `${promptText}\n\n${nonImageNotes.join("\n")}`;
     }
 
-    // If user invoked a Hub native slash command (e.g. `/goal ...` or `/workers-development ...`),
+    // If user invoked a Hub native slash command (e.g. `/swarm ...`, `/goal ...`, `/workers-development ...`),
     // pack it as a Hub TextOrScopeItem `slashCommand` scope item matching Hub Web's native encoding.
     const leadingSlash = !contextSeed ? /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(promptText.trim()) : null;
     const matchedCmdName = leadingSlash?.[1]?.toLowerCase() ?? null;
+    if (matchedCmdName && !this.slashCommandInfoByName.has(matchedCmdName) && this.slashCommandInfoByName.size === 0) {
+      // Cold-start guard: wait briefly for Hub slash command catalog before falling back to raw text.
+      await Promise.race([
+        this.refreshSlashCommands(false).catch(() => undefined),
+        sleep(1500),
+      ]);
+    }
     const matchedCmdInfo = matchedCmdName ? this.slashCommandInfoByName.get(matchedCmdName) : null;
     let injectedApsisContext = false;
     if (matchedCmdInfo) {
@@ -738,7 +752,9 @@ export class AgyHubSessionManager {
       }
     } else {
       const workspaceCwd = summary.worktreePath || summary.cwd || null;
-      if (!this.instructionsInjectedCascades.has(cascadeId) && !sub.reducer.hasApsisContextInjected()) {
+      // Never prepend `<apsis-context>` ahead of a leading `/command` (e.g. `/swarm`), which would
+      // prevent Hub/model slash-command detection when the catalog hasn't exposed the command yet.
+      if (!leadingSlash && !this.instructionsInjectedCascades.has(cascadeId) && !sub.reducer.hasApsisContextInjected()) {
         promptText = `${buildApsisHubContextBlock(threadId, workspaceCwd)}\n\n${promptText}`;
         injectedApsisContext = true;
       }
@@ -2334,6 +2350,7 @@ export class AgyHubSessionManager {
     if (this.isCascadeBusy(sub)) return false;
     if (sub.awaitingTurnSinceByThread.size > 0) return false;
     if (this.hasPendingInteractionForCascade(sub.cascadeId)) return false;
+    if (readThreadSwarmSummary(sub.cascadeId)?.active) return false;
     return Date.now() - sub.lastActivityAt >= IDLE_SUBSCRIPTION_HIBERNATE_MS;
   }
 
@@ -2797,7 +2814,9 @@ export class AgyHubSessionManager {
     if (prevStatus === "running" && desiredStatus !== "running" && desiredStatus !== "waiting") {
       this.flushStreamNow(sub, threadId);
       void this.enrichHubTelemetryFromLocalDb(sub, threadId, true);
-      if (!suppressSettleNotification || hadAwaitingTurn) {
+      const swarmStillActive =
+        desiredStatus === "idle" && Boolean(readThreadSwarmSummary(sub.cascadeId, { bypassCache: true })?.active);
+      if ((!suppressSettleNotification || hadAwaitingTurn) && !swarmStillActive) {
         this.emitSettled(
           threadId,
           desiredStatus === "error" ? "failed" : "completed",
@@ -3101,25 +3120,38 @@ export class AgyHubSessionManager {
     if (!childId || !/^[0-9a-f-]{32,36}$/i.test(childId.trim())) {
       throw new AgySubagentError("INVALID_ID", "无效的子代理会话 ID");
     }
+    const cleanChild = childId.trim();
     const summary = this.db.getThreadSummary(threadId);
     if (!summary?.agySessionId) throw new Error("当前会话尚未绑定 Hub 会话");
     const cascadeId = summary.agySessionId;
+    const allowedSwarmIds = listSwarmMemberConversationIds(cascadeId);
+    const isSwarmMember = allowedSwarmIds.has(cleanChild.toLowerCase());
+
     let sub = this.subscriptions.get(cascadeId);
     if (!sub || sub.disposed) {
       sub = this.getOrCreateSubscription(cascadeId, threadId);
       this.ensureSubscribed(sub);
-      await this.ensureHubReducerLoaded(sub, cascadeId);
+      await this.ensureHubReducerLoaded(sub, cascadeId).catch(() => undefined);
     }
     sub.subagentRegistry.observeRoot(sub.reducer);
     try {
-      return await sub.subagentRegistry.readTranscript(childId.trim(), full);
+      return await sub.subagentRegistry.readTranscript(cleanChild, full, {
+        allowedConversationIds: allowedSwarmIds,
+      });
     } catch (err) {
+      if (isSwarmMember) {
+        try {
+          return readSwarmMemberTranscriptFromDisk(cascadeId, cleanChild, { full });
+        } catch {
+          // fall through to original error
+        }
+      }
       const code = (err as { code?: string }).code;
       if (code === "NOT_FOUND" || code === "INVALID_ID" || code === "FORBIDDEN") throw err;
       throw new AgySubagentError("NOT_FOUND", err instanceof Error ? err.message : "读取子代理对话失败");
     }
   }
-  /** Send a follow-up user message directly to a Hub subagent cascade (matches Web's Subagent Tab composer). */
+  /** Send a follow-up user message directly to a Hub subagent or verified live Swarm worker cascade. */
   async sendSubagentMessage(threadId: string, childId: string, text: string): Promise<{ ok: true }> {
     const clean = text.trim();
     if (!clean) throw new AgySubagentError("INVALID_ID", "消息不能为空");
@@ -3137,9 +3169,12 @@ export class AgyHubSessionManager {
     await this.ensureHubReducerLoaded(sub, cascadeId).catch(() => undefined);
     sub.subagentRegistry.observeRoot(sub.reducer);
 
-    const known = sub.subagentRegistry.listSummaries(cascadeId).subagents.some((s) => s.childId.toLowerCase() === cleanChild.toLowerCase());
-    if (!known) {
-      throw new AgySubagentError("FORBIDDEN", "目标会话不属于当前会话的子代理");
+    const knownSubagent = sub.subagentRegistry
+      .listSummaries(cascadeId)
+      .subagents.some((s) => s.childId.toLowerCase() === cleanChild.toLowerCase());
+    const swarmMember = !knownSubagent ? resolveSwarmMember(cascadeId, cleanChild)?.member ?? null : null;
+    if (!knownSubagent && (!swarmMember || swarmMember.killed)) {
+      throw new AgySubagentError("FORBIDDEN", "目标会话不属于当前会话的子代理或活跃蜂群成员");
     }
 
     await sub.subagentRegistry.ensureActiveChildStream(cleanChild);
@@ -3802,14 +3837,118 @@ export class AgyHubSessionManager {
 
   // ---- Milestone 6: Swarm Board, Side Questions, Chapters, Artifact Snapshots & Discard ----
 
-  getHubSwarmSnapshot(threadId: string): SwarmSnapshot {
+  getHubSwarmSnapshot(threadId: string, opts: Omit<SwarmSnapshotQueryOptions, "threadId"> = {}): SwarmSnapshot {
     const summary = this.db.getThreadSummary(threadId);
     const cascadeId = summary?.agySessionId ?? "";
-    return readSwarmSnapshotForConversation(cascadeId);
+    if (!cascadeId) return buildEmptySwarmSnapshot();
+    return readSwarmSnapshotForConversation(cascadeId, { ...opts, threadId });
   }
 
   listHubRecentSwarms(limit = 10): SwarmSummaryBrief[] {
     return listRecentSwarms({ limit });
+  }
+
+  async readHubSwarmMemberTranscript(
+    threadId: string,
+    memberKey: string,
+    opts: { readonly full?: boolean; readonly stepLimit?: number } = {},
+  ): Promise<SwarmMemberTranscriptResult> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) {
+      throw new AgySubagentError("NOT_FOUND", "当前会话尚未绑定 Antigravity 会话");
+    }
+    const cascadeId = summary.agySessionId;
+    const resolved = resolveSwarmMember(cascadeId, memberKey);
+    if (!resolved) {
+      throw new AgySubagentError("FORBIDDEN", `目标成员「${memberKey}」不属于当前蜂群`);
+    }
+    const { member } = resolved;
+    const full = opts.full === true;
+    const stepLimit = opts.stepLimit ?? 200;
+
+    // Prefer live Hub trajectory for active Hub threads, falling back seamlessly to disk transcript.jsonl.
+    if (member.conversationId && this.isHubChannelId(summary.channelId)) {
+      const hubAlive = await this.client.checkHealth().catch(() => false);
+      if (hubAlive) {
+        try {
+          let sub = this.subscriptions.get(cascadeId);
+          if (!sub || sub.disposed) {
+            sub = this.getOrCreateSubscription(cascadeId, threadId);
+            this.ensureSubscribed(sub);
+          }
+          const allowedSwarmIds = listSwarmMemberConversationIds(cascadeId);
+          const hubTx = await sub.subagentRegistry.readTranscript(member.conversationId, full, {
+            allowedConversationIds: allowedSwarmIds,
+          });
+          if (hubTx.steps.length > 0) {
+            const boundedSteps =
+              hubTx.steps.length > stepLimit
+                ? [
+                    ...hubTx.steps.slice(0, 1),
+                    { kind: "agent" as const, text: `（省略 ${hubTx.steps.length - 1 - Math.max(1, stepLimit - 2)} 步）` },
+                    ...hubTx.steps.slice(-Math.max(1, stepLimit - 2)),
+                  ]
+                : hubTx.steps;
+            return {
+              ...hubTx,
+              title: member.name,
+              agentName: member.name,
+              killed: member.killed,
+              stepCount: Math.max(hubTx.stepCount ?? 0, member.stepCount),
+              steps: boundedSteps,
+              member,
+            };
+          }
+        } catch {
+          // Fall through to authoritative disk transcript.jsonl
+        }
+      }
+    }
+
+    return readSwarmMemberTranscriptFromDisk(cascadeId, member.name, { full, stepLimit });
+  }
+
+  async sendHubSwarmMessage(
+    threadId: string,
+    input: { readonly text: string; readonly target?: string | null; readonly mode?: "auto" | "steer" | "follow_up" },
+  ): Promise<{ readonly ok: true; readonly target: string; readonly disposition: string }> {
+    const cleanText = input.text.trim();
+    if (!cleanText) throw new AgySubagentError("INVALID_ID", "消息不能为空");
+
+    const rawTarget = input.target?.trim() ?? "";
+    if (!rawTarget || rawTarget.toLowerCase() === "coordinator") {
+      const res = await this.sendMessage({
+        threadId,
+        text: cleanText,
+        mode: input.mode ?? "auto",
+      });
+      return { ok: true, target: "coordinator", disposition: res.disposition };
+    }
+
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary?.agySessionId) {
+      throw new AgySubagentError("NOT_FOUND", "当前会话尚未绑定 Hub 会话");
+    }
+    const resolved = resolveSwarmMember(summary.agySessionId, rawTarget);
+    if (!resolved) {
+      throw new AgySubagentError("FORBIDDEN", `目标成员「${rawTarget}」不属于当前蜂群`);
+    }
+    if (resolved.member.killed) {
+      throw new AgySubagentError("FORBIDDEN", `成员「${resolved.member.name}」已终止，无法接收消息`);
+    }
+    if (resolved.member.role === "coordinator") {
+      const res = await this.sendMessage({
+        threadId,
+        text: cleanText,
+        mode: input.mode ?? "auto",
+      });
+      return { ok: true, target: "coordinator", disposition: res.disposition };
+    }
+    if (!resolved.member.conversationId) {
+      throw new AgySubagentError("NOT_FOUND", `成员「${resolved.member.name}」尚无对话 ID`);
+    }
+    await this.sendSubagentMessage(threadId, resolved.member.conversationId, cleanText);
+    return { ok: true, target: resolved.member.name, disposition: "sent" };
   }
 
   private extractSideQuestionTurns(rawTrajectory: Record<string, unknown>): {

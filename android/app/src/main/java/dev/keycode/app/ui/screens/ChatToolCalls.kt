@@ -19,6 +19,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
+import dev.keycode.app.ui.components.extractSwarmBoardUri
+import dev.keycode.app.ui.components.isSwarmToolCall
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
@@ -309,17 +312,22 @@ internal fun SingleToolItem(
 ) {
     // 反向工具通道（keycode_create_artifact / keycode_update_artifact）会在输出里返回深链
     val artifactId = remember(tc.resultText) { extractArtifactId(tc.resultText) }
+    val swarmBoardUri = remember(tc.resultText) { extractSwarmBoardUri(tc.resultText) }
+    val isSwarmCall = remember(tc.toolName, tc.taskKind) { isSwarmToolCall(tc) }
     var expanded by remember(tc.toolCallId) { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
 
     val toolIconRes = resolveToolIconRes(tc)
     val toolIconSpec = resolveToolIconSpec(tc)
     val toolTitle = resolveToolTitle(tc)
-    val compactArgs = remember(tc.toolName, tc.argsSummary) { shortenToolTargetPath(formatCompactArgsSummary(tc)) }
+    val compactArgs = remember(tc.toolName, tc.taskKind, tc.taskAction, tc.argsJson, tc.argsSummary) {
+        shortenToolTargetPath(formatCompactArgsSummary(tc))
+    }
     val actionLabel = resolveTaskActionLabel(tc.taskAction)
     val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -428,6 +436,24 @@ internal fun SingleToolItem(
                         },
                     )
                 }
+            }
+        }
+
+        if (swarmBoardUri != null || (isSwarmCall && tc.toolName.equals("swarm", ignoreCase = true))) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "打开蜂群看板 ›",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.accent.copy(alpha = 0.12f))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            runCatching { uriHandler.openUri(swarmBoardUri ?: "sidecar://swarm") }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
         }
 

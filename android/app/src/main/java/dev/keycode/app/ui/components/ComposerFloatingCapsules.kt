@@ -58,12 +58,14 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Refresh
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyQuotaGroup
 import dev.keycode.app.data.ProcessReportResponse
+import dev.keycode.app.data.ThreadSwarmSummary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -243,6 +245,8 @@ fun ComposerExpandedDrawerHost(
     recyclingProcesses: Boolean = false,
     onRefreshProcesses: (() -> Unit)? = null,
     onRecycleIdleProcesses: (() -> Unit)? = null,
+    swarmSummary: ThreadSwarmSummary? = null,
+    onOpenSwarmBoard: (() -> Unit)? = null,
     showBottomTodoDrawer: Boolean = false,
     showBottomSubagentDrawer: Boolean = false,
     modifier: Modifier = Modifier,
@@ -436,6 +440,15 @@ fun ComposerExpandedDrawerHost(
                                     recyclingProcesses = recyclingProcesses,
                                     onRefreshProcesses = onRefreshProcesses,
                                     onRecycleIdleProcesses = onRecycleIdleProcesses,
+                                    swarmSummary = swarmSummary,
+                                    onOpenSwarmBoard = if (onOpenSwarmBoard != null) {
+                                        {
+                                            onCollapse()
+                                            onOpenSwarmBoard()
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onSelect = { entry ->
                                         onCollapse()
                                         onOpenSubagent(entry.childId)
@@ -750,6 +763,8 @@ internal fun SubagentCapsuleDrawer(
     onRefreshProcesses: (() -> Unit)?,
     onRecycleIdleProcesses: (() -> Unit)?,
     onSelect: (SubagentCapsuleEntry) -> Unit,
+    swarmSummary: ThreadSwarmSummary? = null,
+    onOpenSwarmBoard: (() -> Unit)? = null,
     embedded: Boolean = false,
     footer: (@Composable () -> Unit)? = null,
 ) {
@@ -804,6 +819,60 @@ internal fun SubagentCapsuleDrawer(
                         .size(16.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onRefreshProcesses),
+                )
+            }
+        }
+
+        if (swarmSummary != null && onOpenSwarmBoard != null) {
+            val swarmAccent = when {
+                swarmSummary.hasAlert -> palette.warning
+                swarmSummary.active -> palette.success
+                else -> palette.accent
+            }
+            val swarmLine = buildString {
+                append(swarmSummary.title.ifBlank { "Swarm 蜂群" })
+                append(" · ")
+                if (swarmSummary.workingCount > 0) {
+                    append("${swarmSummary.workingCount}/${swarmSummary.effectiveTotalWorkers} 运行中")
+                } else if (swarmSummary.hasAlert) {
+                    append("需关注")
+                } else {
+                    append("${swarmSummary.effectiveTotalWorkers} 成员")
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(swarmAccent.copy(alpha = 0.12f))
+                    .border(0.6.dp, swarmAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenSwarmBoard)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = swarmAccent,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = swarmLine,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "打开看板 ›",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = swarmAccent,
                 )
             }
         }

@@ -200,8 +200,8 @@ export interface ToolCallRecord {
   readonly status: "running" | "completed" | "error";
   readonly resultText: string | null;
   readonly durationMs: number | null;
-  /** agy 子代理 / 后台任务的可选元数据；普通工具调用为 null。 */
-  readonly taskKind?: "subagent" | "background" | null;
+  /** agy 子代理 / 蜂群 / 后台任务的可选元数据；普通工具调用为 null。 */
+  readonly taskKind?: "subagent" | "background" | "swarm" | null;
   readonly taskId?: string | null;
   readonly taskAction?: string | null;
   readonly taskLabel?: string | null;
@@ -261,7 +261,20 @@ export interface ThreadSwarmSummary {
   readonly waitingCount: number;
   readonly errorCount: number;
   readonly totalCount: number;
+  readonly totalWorkers: number;
   readonly updatedAtMs: number | null;
+  readonly coordinatorConvId?: string | null;
+  readonly stoppedCount?: number;
+  readonly stuckCount?: number;
+  readonly quotaCount?: number;
+  readonly stallAlert?: boolean;
+  readonly quotaAlert?: boolean;
+  readonly needsYou?: boolean;
+  readonly closed?: boolean;
+  readonly attentionCount?: number;
+  readonly headSeq?: number;
+  readonly activeWorkers?: readonly string[];
+  readonly headline?: string | null;
 }
 
 export interface ThreadSummary {

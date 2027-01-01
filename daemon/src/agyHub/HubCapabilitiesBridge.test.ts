@@ -233,6 +233,22 @@ test("mergeHubCapabilitiesData enriches MCP runtime health, plugin metadata and 
   assert.equal(swarm?.sidecarsCount, 1);
 });
 
+test("readMcpResourcePreview resolves sidecar://swarm/... URIs to parsed metadata", async () => {
+  const bridge = new HubCapabilitiesBridge();
+  const preview = await bridge.readMcpResourcePreview(null, {
+    serverName: "swarm",
+    uri: "sidecar://swarm/open_board?tab=board&channel=ui&seq=9",
+  });
+  assert.equal(preview.source, "metadata");
+  assert.equal(preview.name, "Swarm Board");
+  assert.equal(preview.mimeType, "application/json");
+  const parsed = JSON.parse(preview.content ?? "{}") as { valid?: boolean; tab?: string; channel?: string; seq?: number };
+  assert.equal(parsed.valid, true);
+  assert.equal(parsed.tab, "board");
+  assert.equal(parsed.channel, "ui");
+  assert.equal(parsed.seq, 9);
+});
+
 test("buildMarketplaceCatalogPayload sorts updateable/featured/installed and marks OAuth hints", () => {
   const catalog = buildMarketplaceCatalogPayload({
     searchRes: {

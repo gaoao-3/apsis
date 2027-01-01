@@ -277,6 +277,12 @@ fun resolveThreadRowStatus(
     autoResumeArmed: Boolean = false,
     swarmActive: Boolean = false,
     swarmWorkingCount: Int = 0,
+    swarmErrorCount: Int = 0,
+    swarmStuckCount: Int = 0,
+    swarmQuotaCount: Int = 0,
+    swarmStallAlert: Boolean = false,
+    swarmNeedsYou: Boolean = false,
+    swarmAttentionCount: Int = 0,
 ): ThreadRowStatusSpec? {
     if (isArchived) return null
     val normalizedStatus = status.trim().lowercase()
@@ -325,6 +331,26 @@ fun resolveThreadRowStatus(
             emphasizeTitle = true,
             pulse = true,
         )
+        swarmQuotaCount > 0 -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.AUTO_RESUME,
+            label = "蜂群限流",
+            emphasizeTitle = true,
+        )
+        swarmErrorCount > 0 -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.FAILED,
+            label = "蜂群异常",
+            emphasizeTitle = true,
+        )
+        swarmStallAlert || swarmStuckCount > 0 -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.APPROVAL,
+            label = "蜂群停滞",
+            emphasizeTitle = true,
+        )
+        swarmNeedsYou || swarmAttentionCount > 0 -> ThreadRowStatusSpec(
+            kind = ThreadRowStatusKind.INPUT,
+            label = "蜂群待处理",
+            emphasizeTitle = true,
+        )
         normalizedStatus == "interrupted" -> ThreadRowStatusSpec(
             kind = ThreadRowStatusKind.INTERRUPTED,
             label = "已中断",
@@ -354,6 +380,12 @@ fun resolveThreadRowStatus(
     autoResumeArmed = thread.autoResume?.armed == true,
     swarmActive = thread.swarmSummary?.active == true,
     swarmWorkingCount = thread.swarmSummary?.workingCount ?: 0,
+    swarmErrorCount = thread.swarmSummary?.errorCount ?: 0,
+    swarmStuckCount = thread.swarmSummary?.stuckCount ?: 0,
+    swarmQuotaCount = (thread.swarmSummary?.quotaCount ?: 0) + if (thread.swarmSummary?.quotaAlert == true && (thread.swarmSummary?.quotaCount ?: 0) == 0) 1 else 0,
+    swarmStallAlert = thread.swarmSummary?.stallAlert == true,
+    swarmNeedsYou = thread.swarmSummary?.needsYou == true,
+    swarmAttentionCount = thread.swarmSummary?.attentionCount ?: 0,
 )
 
 /** 左侧引擎品牌图标透明度（对齐 T3 Code 克制降权策略）。 */

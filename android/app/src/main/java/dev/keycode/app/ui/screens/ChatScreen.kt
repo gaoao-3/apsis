@@ -783,6 +783,7 @@ fun ChatScreen(
 
     // Milestone 6: Engineering Workbench sheets (Swarm / Side Questions / Hub PTY / Chapters / Artifact Snapshots)
     var showSwarmBoardSheet by remember(threadId) { mutableStateOf(false) }
+    var swarmSheetTarget by remember(threadId) { mutableStateOf<dev.keycode.app.ui.components.SwarmBoardDeepLink?>(null) }
     var showSideQuestionSheet by remember(threadId) { mutableStateOf(false) }
     var sideQuestionDraft by remember(threadId) { mutableStateOf("") }
     var sideQuestionInitialId by remember(threadId) { mutableStateOf<String?>(null) }
@@ -1250,6 +1251,7 @@ fun ChatScreen(
                         openArtifactId = action.artifactId
                     }
                     is dev.keycode.app.ui.components.InAppLinkAction.OpenSwarmBoard -> {
+                        swarmSheetTarget = action.target
                         showSwarmBoardSheet = true
                     }
                     is dev.keycode.app.ui.components.InAppLinkAction.OpenThread -> {
@@ -1644,12 +1646,21 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
-            // Live Swarm status pill: keeps Swarm progress visible & one-tap accessible even when coordinator is IDLE
+            // Live Swarm status snapshot: WS-triggered + gentle fallback polling so Swarm stays live even while coordinator sleeps
             var polledSwarmSnapshot by remember(threadId) { mutableStateOf<dev.keycode.app.data.SwarmSnapshot?>(null) }
+            var swarmRefreshNonce by remember(threadId) { mutableIntStateOf(0) }
             val isSwarmCapableThread = thread?.channelId == "agy-hub" ||
                 thread?.swarmSummary != null ||
                 (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
-            LaunchedEffect(threadId, isSwarmCapableThread, isActiveInShell, isThreadBusy, messages.size) {
+            LaunchedEffect(threadId, isActiveInShell) {
+                if (!isActiveInShell) return@LaunchedEffect
+                store.swarmUpdates.collect { ev ->
+                    if (ev.threadId == threadId) {
+                        swarmRefreshNonce++
+                    }
+                }
+            }
+            LaunchedEffect(threadId, isSwarmCapableThread, isActiveInShell, swarmRefreshNonce) {
                 if (!isActiveInShell || !isSwarmCapableThread) return@LaunchedEffect
                 val creds = store.currentCreds() ?: return@LaunchedEffect
                 while (true) {
@@ -1657,67 +1668,38 @@ fun ChatScreen(
                     if (snap != null) {
                         polledSwarmSnapshot = snap
                     }
-                    val shouldKeepPolling = (snap?.found == true && (snap.workingCount > 0 || isThreadBusy)) ||
-                        thread?.swarmSummary?.active == true
-                    if (!shouldKeepPolling) break
-                    kotlinx.coroutines.delay(4500L)
+                    val activeNow = (snap?.found == true && snap.workingCount > 0) ||
+                        thread?.swarmSummary?.active == true ||
+                        isThreadBusy
+                    val openSwarm = snap?.found == true && !snap.closed
+                    if (!activeNow && !openSwarm) break
+                    kotlinx.coroutines.delay(if (activeNow) 4_500L else 10_000L)
                 }
             }
-            val liveSwarmActive = polledSwarmSnapshot?.takeIf { it.found }?.let { it.workingCount > 0 }
-                ?: (thread?.swarmSummary?.active == true)
-            val liveSwarmWorking = polledSwarmSnapshot?.takeIf { it.found }?.workingCount
-                ?: (thread?.swarmSummary?.workingCount ?: 0)
-            val liveSwarmTotal = polledSwarmSnapshot?.takeIf { it.found }?.let { s ->
-                val primary = s.members.filter { !it.killed && it.role != "monitor" && it.role != "narrator" }
-                if (primary.isNotEmpty()) primary.size else s.members.count { !it.killed }
-            } ?: (thread?.swarmSummary?.totalCount ?: 0)
-            val hasLiveSwarm = polledSwarmSnapshot?.found == true || thread?.swarmSummary != null
-            if (hasLiveSwarm && !showSwarmBoardSheet && !showWorkspaceMenu) {
-                val swarmPillTone = if (liveSwarmActive) palette.success else palette.accent
-                Surface(
-                    onClick = { showSwarmBoardSheet = true },
-                    shape = RoundedCornerShape(999.dp),
-                    color = palette.card.copy(alpha = 0.94f),
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (liveSwarmActive) swarmPillTone.copy(alpha = 0.45f) else palette.hairline,
-                    ),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .zIndex(3f)
-                        .padding(top = topBarHeightDp + 6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (liveSwarmActive) {
-                            dev.keycode.app.ui.components.RunningPulse(color = swarmPillTone, size = 7.dp)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Groups,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                        Text(
-                            text = if (liveSwarmWorking > 0) {
-                                "蜂群 · $liveSwarmWorking/$liveSwarmTotal 运行中"
-                            } else {
-                                "蜂群 · $liveSwarmTotal 成员"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = if (liveSwarmActive) palette.foreground else palette.secondaryText,
-                        )
-                    }
-                }
-            }
+            val liveSwarmSnap = polledSwarmSnapshot?.takeIf { it.found }
+            val liveSwarmSummary = thread?.swarmSummary
+            val liveSwarmActive = liveSwarmSnap?.let { it.workingCount > 0 }
+                ?: (liveSwarmSummary?.active == true)
+            val liveSwarmWorking = liveSwarmSnap?.workingCount
+                ?: (liveSwarmSummary?.workingCount ?: 0)
+            val liveSwarmTotal = liveSwarmSnap?.let { resolveSwarmLiveWorkerTotal(it) }
+                ?: (liveSwarmSummary?.effectiveTotalWorkers ?: 0)
+            val liveSwarmQuotaAlert = (liveSwarmSnap?.quotaCount ?: 0) > 0 ||
+                (liveSwarmSummary?.quotaCount ?: 0) > 0 ||
+                liveSwarmSummary?.quotaAlert == true
+            val liveSwarmErrorAlert = (liveSwarmSnap?.errorCount ?: 0) > 0 ||
+                (liveSwarmSummary?.errorCount ?: 0) > 0
+            val liveSwarmStallAlert = liveSwarmSnap?.stall != null ||
+                (liveSwarmSnap?.stuckCount ?: 0) > 0 ||
+                (liveSwarmSummary?.stuckCount ?: 0) > 0 ||
+                liveSwarmSummary?.stallAlert == true
+            val liveSwarmNeedsYou = liveSwarmSnap?.needsYou == true ||
+                liveSwarmSummary?.needsYou == true ||
+                (liveSwarmSnap?.systemAttention?.isNotEmpty() == true) ||
+                (liveSwarmSummary?.attentionCount ?: 0) > 0
+            val liveSwarmHasAlert = liveSwarmQuotaAlert || liveSwarmErrorAlert || liveSwarmStallAlert || liveSwarmNeedsYou
+            val liveSwarmHeadSeq = liveSwarmSnap?.headSeq ?: (liveSwarmSummary?.headSeq ?: 0)
+            val hasLiveSwarm = liveSwarmSnap != null || liveSwarmSummary != null
 
             // agy / Pi 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
             LaunchedEffect(threadId, supportsSubagents, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
@@ -2017,6 +1999,10 @@ fun ChatScreen(
                     reloadNonce++
                 },
                 onOpenSubagent = openSubagentSheet,
+                onOpenSwarmBoard = if (hasLiveSwarm || isSwarmCapableThread) ({
+                    swarmSheetTarget = null
+                    showSwarmBoardSheet = true
+                }) else null,
                 onShowAgyQuotaSheet = { showAgyQuotaSheet = true },
                 onShowModelPicker = { showModelPicker = true },
                 onShowContextSheet = { showContextSheet = true },
@@ -2090,8 +2076,17 @@ fun ChatScreen(
                     thread?.swarmSummary != null ||
                     (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
                 ) ({
+                    swarmSheetTarget = null
                     showSwarmBoardSheet = true
                 }) else null,
+                swarmBadge = when {
+                    liveSwarmHasAlert -> "!"
+                    liveSwarmWorking > 0 -> "$liveSwarmWorking"
+                    hasLiveSwarm && liveSwarmTotal > 0 -> "$liveSwarmTotal"
+                    else -> null
+                },
+                swarmActive = liveSwarmActive,
+                swarmHasAlert = liveSwarmHasAlert,
                 onOpenSideQuestions = if (thread?.channelId == "agy-hub") ({
                     sideQuestionInitialId = null
                     sideQuestionDraft = ""
@@ -2289,7 +2284,7 @@ fun ChatScreen(
                 }
             }
 
-            // Milestone 5 + P2-3: 最小化语音通话胶囊 & 子代理/旁路问答实时伴随横条
+            // Milestone 5 + P2-3 + Swarm: unified TopCenter overlay column (Voice mini pill + Live Swarm pill + Companion strip) — zero Z-overlap
             val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy) {
                 dev.keycode.app.ui.components.buildChatCompanionItems(
                     subagents = subagentEntries,
@@ -2297,7 +2292,10 @@ fun ChatScreen(
                     isThreadBusy = isThreadBusy,
                 )
             }
-            if ((voiceCallUiState.isLive && !showVoiceCallSheet) || (companionChips.isNotEmpty() && !(hasPendingUiRequest && imeVisible))) {
+            val showSwarmTopPill = hasLiveSwarm && !showSwarmBoardSheet && !showWorkspaceMenu
+            val showVoiceTopPill = voiceCallUiState.isLive && !showVoiceCallSheet
+            val showCompanionTopStrip = companionChips.isNotEmpty() && !(hasPendingUiRequest && imeVisible)
+            if (showVoiceTopPill || showSwarmTopPill || showCompanionTopStrip) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -2306,7 +2304,7 @@ fun ChatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (voiceCallUiState.isLive && !showVoiceCallSheet) {
+                    if (showVoiceTopPill) {
                         dev.keycode.app.ui.components.HubVoiceCallMiniPill(
                             uiState = voiceCallUiState,
                             onExpand = { showVoiceCallSheet = true },
@@ -2315,7 +2313,63 @@ fun ChatScreen(
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
-                    if (companionChips.isNotEmpty()) {
+                    if (showSwarmTopPill) {
+                        val swarmPillTone = when {
+                            liveSwarmErrorAlert -> palette.danger
+                            liveSwarmQuotaAlert || liveSwarmStallAlert -> palette.warning
+                            liveSwarmActive -> palette.success
+                            else -> palette.accent
+                        }
+                        val swarmPillLabel = when {
+                            liveSwarmWorking > 0 && liveSwarmHasAlert -> "蜂群 · $liveSwarmWorking/$liveSwarmTotal 运行中 · 有告警"
+                            liveSwarmWorking > 0 -> "蜂群 · $liveSwarmWorking/$liveSwarmTotal 运行中"
+                            liveSwarmQuotaAlert -> "蜂群 · 额度受限"
+                            liveSwarmErrorAlert -> "蜂群 · 成员报错"
+                            liveSwarmStallAlert -> "蜂群 · 检测到停滞"
+                            liveSwarmNeedsYou -> "蜂群 · 待处理"
+                            liveSwarmHeadSeq > 0 -> "蜂群 · $liveSwarmTotal 成员 · #$liveSwarmHeadSeq"
+                            else -> "蜂群 · $liveSwarmTotal 成员"
+                        }
+                        Surface(
+                            onClick = {
+                                swarmSheetTarget = null
+                                showSwarmBoardSheet = true
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.card.copy(alpha = 0.94f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (liveSwarmActive || liveSwarmHasAlert) swarmPillTone.copy(alpha = 0.48f) else palette.hairline,
+                            ),
+                            shadowElevation = 2.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (liveSwarmActive) {
+                                    dev.keycode.app.ui.components.RunningPulse(color = swarmPillTone, size = 7.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Groups,
+                                        contentDescription = null,
+                                        tint = swarmPillTone,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = swarmPillLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = if (liveSwarmActive || liveSwarmHasAlert) palette.foreground else palette.secondaryText,
+                                )
+                            }
+                        }
+                    }
+                    if (showCompanionTopStrip) {
                         dev.keycode.app.ui.components.ChatCompanionStrip(
                             items = companionChips,
                             onTapSubagent = { childId -> openSubagentSheet(childId) },
@@ -2367,13 +2421,40 @@ fun ChatScreen(
         HubSwarmBoardSheet(
             store = store,
             threadId = threadId,
+            initialTarget = swarmSheetTarget,
             onOpenMemberTranscript = { member ->
                 showSwarmBoardSheet = false
                 if (member.conversationId.isNotBlank()) {
                     openSubagentSheet(member.conversationId)
                 }
             },
-            onDismiss = { showSwarmBoardSheet = false },
+            onInsertSwarmPrompt = { cmd ->
+                inputText.value = if (inputText.value.isBlank()) cmd else "$cmd${inputText.value}"
+                showSwarmBoardSheet = false
+                swarmSheetTarget = null
+            },
+            onSelectRecentSwarm = { sw ->
+                val matched = state.threads.firstOrNull {
+                    it.agySessionId.equals(sw.coordinatorConvId, ignoreCase = true) ||
+                        it.id.equals(sw.coordinatorConvId, ignoreCase = true)
+                }
+                if (matched != null) {
+                    showSwarmBoardSheet = false
+                    swarmSheetTarget = null
+                    if (onOpenThread != null) {
+                        onOpenThread(matched.id)
+                    } else {
+                        store.requestOpenThreadInShell(matched.id)
+                        onBack()
+                    }
+                } else {
+                    Toast.makeText(context, "未在当前会话列表中找到「${sw.title}」", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = {
+                showSwarmBoardSheet = false
+                swarmSheetTarget = null
+            },
         )
     }
 

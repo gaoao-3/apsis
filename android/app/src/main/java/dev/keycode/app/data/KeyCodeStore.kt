@@ -32,8 +32,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -130,17 +133,23 @@ internal fun computeUnseenCompletedThreads(
     activeThreadId: String?,
     currentUnseen: Set<String>,
 ): Set<String> {
-    val prevStatusById = prevThreads.associate { it.id to it.status }
+    val prevById = prevThreads.associateBy { it.id }
     val aliveIds = nextThreads.map { it.id }.toSet()
     val updated = currentUnseen.filterTo(LinkedHashSet()) { it in aliveIds && it != activeThreadId }
     for (t in nextThreads) {
         if (t.id == activeThreadId) continue
-        if (t.status == "running" || t.isCompacting) {
+        val nextSwarmActive = t.swarmSummary?.active == true
+        if (t.status == "running" || t.isCompacting || nextSwarmActive) {
             updated.remove(t.id)
             continue
         }
-        val prev = prevStatusById[t.id]
-        if ((prev == "running" || prev == "waiting") && t.status == "idle") {
+        val prev = prevById[t.id]
+        val prevWasActive = prev != null && (
+            prev.status == "running" ||
+                prev.status == "waiting" ||
+                prev.swarmSummary?.active == true
+            )
+        if (prevWasActive && t.status == "idle") {
             updated.add(t.id)
         }
     }
@@ -194,6 +203,10 @@ class KeyCodeStore(private val appContext: Context) {
 
     private val _state = MutableStateFlow(KeyCodeUiState())
     val state: StateFlow<KeyCodeUiState> = _state.asStateFlow()
+
+    /** Real-time Swarm file/transcript update notifications pushed over WS/SSE (`swarm.updated`). */
+    private val _swarmUpdates = MutableSharedFlow<SwarmUpdatedEvent>(extraBufferCapacity = 32)
+    val swarmUpdates: SharedFlow<SwarmUpdatedEvent> = _swarmUpdates.asSharedFlow()
 
     /** 高频流式增量按调度器帧预算自适应合帧（首包/结束帧 0ms 直通，动画与拥塞期间自动拉宽合帧）。 */
     private val streamDeltaCoalescer = KeyedAdaptiveCoalescer<String, LiveStreamState?>(
@@ -706,7 +719,11 @@ class KeyCodeStore(private val appContext: Context) {
         val st = _state.value
         val pref = st.preferences
         val activeRuns = st.threads.count {
-            it.archivedAt == null && (it.status == "running" || it.status == "waiting")
+            it.archivedAt == null && (
+                it.status == "running" ||
+                    it.status == "waiting" ||
+                    it.swarmSummary?.active == true
+                )
         }
         val nowMs = SystemClock.elapsedRealtime()
         if (activeRuns > 0) {
@@ -2122,6 +2139,8 @@ class KeyCodeStore(private val appContext: Context) {
 
             "thread.settled" -> applyThreadEvent(type, payload)
 
+            "swarm.updated" -> applySwarmUpdatedPayload(payload)
+
             "channels.updated" -> {
                 val arr = payload["channels"]?.jsonArray ?: return
                 val list = arr.mapNotNull {
@@ -2582,6 +2601,42 @@ class KeyCodeStore(private val appContext: Context) {
                     )
                 }
             }
+
+            "swarm.updated" -> applySwarmUpdatedPayload(payload)
+        }
+    }
+
+    private fun applySwarmUpdatedPayload(payload: JsonObject) {
+        val event = runCatching {
+            KeyCodeJson.instance.decodeFromJsonElement(SwarmUpdatedEvent.serializer(), payload)
+        }.getOrNull() ?: return
+        val tid = event.threadId.trim()
+        if (tid.isEmpty()) return
+        _swarmUpdates.tryEmit(event)
+        val summary = event.summary ?: return
+        scope.launch {
+            _state.update { st ->
+                val nextThreads = st.threads.map { t ->
+                    if (t.id == tid) t.copy(swarmSummary = summary) else t
+                }
+                val cur = st.activeThreadDetail
+                val nextDetail = if (cur?.thread?.id == tid) {
+                    cur.copy(thread = cur.thread.copy(swarmSummary = summary))
+                } else {
+                    cur
+                }
+                st.copy(
+                    threads = nextThreads,
+                    activeThreadDetail = nextDetail,
+                    unseenCompletedThreadIds = computeUnseenCompletedThreads(
+                        prevThreads = st.threads,
+                        nextThreads = nextThreads,
+                        activeThreadId = nextDetail?.thread?.id,
+                        currentUnseen = st.unseenCompletedThreadIds,
+                    ),
+                )
+            }
+            syncKeepAliveService()
         }
     }
 

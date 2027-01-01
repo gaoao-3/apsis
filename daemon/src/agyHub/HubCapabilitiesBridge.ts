@@ -24,6 +24,7 @@ import {
   type HubDiagnosticsSnapshot,
   type HubTokenBaseAudit,
 } from "./HubControlPlaneSettings.ts";
+import { parseSidecarSwarmUri } from "./HubSwarmReader.ts";
 
 export interface HubMarketplaceGroup {
   readonly id: string;
@@ -1561,6 +1562,19 @@ export class HubCapabilitiesBridge {
           // Fall through to metadata preview.
         }
       }
+    }
+
+    if (uri.startsWith("sidecar://swarm")) {
+      const parsed = parseSidecarSwarmUri(uri);
+      return {
+        uri,
+        serverName,
+        name: parsed.action === "open_board" ? "Swarm Board" : name,
+        mimeType: "application/json",
+        source: "metadata",
+        content: JSON.stringify(parsed),
+        promptToken,
+      };
     }
 
     return {

@@ -46,11 +46,14 @@ import type {
   QueuedMessageRecord,
   SavedSessionCreds,
   SwarmSnapshot,
+  SwarmUpdatedWsEvent,
   ThreadDetail,
   ThreadMessage,
   ThreadSummary,
+  ThreadSwarmSummary,
   TodoItem,
 } from "./types/api";
+import type { SwarmBoardOpenIntent } from "./lib/swarm";
 import { AutomationView, type AutomationTab } from "./components/AutomationView";
 import { ChatStage } from "./components/ChatStage";
 import { HostFleetModal } from "./components/HostFleetModal";
@@ -144,6 +147,7 @@ export function App() {
     threadId: string;
     threadTitle: string;
     initialSnapshot?: SwarmSnapshot | null;
+    initialIntent?: SwarmBoardOpenIntent | null;
   } | null>(null);
   const [requestedSubagentId, setRequestedSubagentId] = useState<string | null>(null);
 
@@ -157,6 +161,7 @@ export function App() {
   const termOutputListeners = useRef(new Set<(ev: TerminalChunkEvent) => void>());
   const termStateListeners = useRef(new Set<(ev: TerminalStateEvent) => void>());
   const workspaceChangedListeners = useRef(new Set<(ev: WorkspaceChangedEvent) => void>());
+  const swarmUpdatedListeners = useRef(new Set<(ev: SwarmUpdatedWsEvent) => void>());
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -233,6 +238,13 @@ export function App() {
     workspaceChangedListeners.current.add(cb);
     return () => {
       workspaceChangedListeners.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeSwarmUpdated = useCallback((cb: (ev: SwarmUpdatedWsEvent) => void) => {
+    swarmUpdatedListeners.current.add(cb);
+    return () => {
+      swarmUpdatedListeners.current.delete(cb);
     };
   }, []);
 
@@ -522,6 +534,45 @@ export function App() {
           };
           if (!evPayload.threadId) break;
           for (const cb of workspaceChangedListeners.current) cb(evPayload);
+          break;
+        }
+        case "swarm.updated": {
+          const tid = typeof p.threadId === "string" ? p.threadId : null;
+          if (!tid) break;
+          const summary = (p.summary ?? null) as ThreadSwarmSummary | null;
+          if (summary) {
+            setRuntimeByEnv((prev) => {
+              const cur = prev[envId];
+              if (!cur?.bootstrap) return prev;
+              return {
+                ...prev,
+                [envId]: {
+                  ...cur,
+                  bootstrap: {
+                    ...cur.bootstrap,
+                    threads: cur.bootstrap.threads.map((t) =>
+                      t.id === tid ? { ...t, swarmSummary: summary } : t,
+                    ),
+                  },
+                },
+              };
+            });
+            if (isActiveEnv && curTid === tid) {
+              setThreadDetail((prev) =>
+                prev && prev.thread.id === tid
+                  ? { ...prev, thread: { ...prev.thread, swarmSummary: summary } }
+                  : prev,
+              );
+            }
+          }
+          const evPayload: SwarmUpdatedWsEvent = {
+            threadId: tid,
+            coordinatorConvId: typeof p.coordinatorConvId === "string" ? p.coordinatorConvId : null,
+            headSeq: typeof p.headSeq === "number" ? p.headSeq : undefined,
+            summary,
+            updatedAtMs: typeof p.updatedAtMs === "number" ? p.updatedAtMs : null,
+          };
+          for (const cb of swarmUpdatedListeners.current) cb(evPayload);
           break;
         }
       }
@@ -1116,14 +1167,16 @@ export function App() {
                     hostLabel: activeHostLabel,
                   })
                 }
-                onOpenSwarmBoard={(t, snap) =>
+                onOpenSwarmBoard={(t, snap, intent) =>
                   setSwarmModalTarget({
                     envId: activeEnvId,
                     threadId: t.id,
                     threadTitle: t.title,
                     initialSnapshot: snap ?? null,
+                    initialIntent: intent ?? null,
                   })
                 }
+                subscribeSwarmUpdated={subscribeSwarmUpdated}
                 requestedSubagentId={requestedSubagentId}
                 onRequestedSubagentConsumed={() => setRequestedSubagentId(null)}
                 onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
@@ -1509,13 +1562,32 @@ export function App() {
             threadId={swarmModalTarget.threadId}
             threadTitle={swarmModalTarget.threadTitle}
             initialSnapshot={swarmModalTarget.initialSnapshot}
-            onOpenMemberTranscript={(member) => {
-              if (!member.conversationId) return;
+            initialIntent={swarmModalTarget.initialIntent}
+            subscribeSwarmUpdated={subscribeSwarmUpdated}
+            onInsertDraft={(text) => {
               setSwarmModalTarget(null);
               if (swarmModalTarget.envId !== activeEnvId || swarmModalTarget.threadId !== activeThreadId) {
                 handleSelectEnvThread(swarmModalTarget.envId, swarmModalTarget.threadId);
               }
-              setRequestedSubagentId(member.conversationId);
+              setDraftInsertText(text);
+            }}
+            onSelectRecentSwarm={(coordinatorConvId) => {
+              const targetRuntime = runtimeByEnv[swarmModalTarget.envId];
+              const matched = targetRuntime?.bootstrap?.threads.find(
+                (t) =>
+                  t.agySessionId === coordinatorConvId ||
+                  t.swarmSummary?.coordinatorConvId === coordinatorConvId,
+              );
+              if (!matched) return false;
+              handleSelectEnvThread(swarmModalTarget.envId, matched.id);
+              setSwarmModalTarget({
+                envId: swarmModalTarget.envId,
+                threadId: matched.id,
+                threadTitle: matched.title,
+                initialSnapshot: null,
+                initialIntent: { tab: "overview" },
+              });
+              return true;
             }}
             onClose={() => setSwarmModalTarget(null)}
           />

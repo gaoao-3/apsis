@@ -860,10 +860,70 @@ test("提取新版 agy 多代理工具族元数据（Role/Workspace/conversation
       status: "completed",
     }),
     {
-      taskKind: "subagent",
+      taskKind: "swarm",
       taskId: cid,
       taskAction: "add",
-      taskLabel: "多代理群组 · add worker-ui",
+      taskLabel: "蜂群 · add worker-ui",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "swm-ch",
+      name: "swarm",
+      rawInput: { action: "channel", op: "create", channel: "ui" },
+      status: "completed",
+    }),
+    {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "channel",
+      taskLabel: "蜂群频道 · create #ui",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "swm-post",
+      name: "post_message",
+      rawInput: { channel: "ui", text: "@coordinator [done]" },
+      status: "completed",
+    }),
+    {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "post",
+      taskLabel: "蜂群发帖 · #ui",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "swm-read",
+      name: "read_board",
+      rawInput: { since: 5, channel: "ui" },
+      status: "completed",
+    }),
+    {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "read",
+      taskLabel: "蜂群 · 读板 #ui since #5",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "swm-wait",
+      name: "swarm_wait",
+      rawInput: { since: 5, mentions_only: false },
+      status: "completed",
+    }),
+    {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "wait",
+      taskLabel: "蜂群 · 等待任意消息 (#5)",
     },
   );
 

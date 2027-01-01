@@ -76,6 +76,7 @@ import {
   readAgySubagentAsset,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
+import { readThreadSwarmSummary } from "../agyHub/HubSwarmReader.ts";
 import {
   estimateContextBreakdownFromMessages,
   readAgySessionWorkspacePaths,
@@ -4454,6 +4455,13 @@ export class AgySessionManager {
   private hasLiveSubagents(managed: ManagedAgySession): boolean {
     if (!managed.sessionId) return false;
     try {
+      if (readThreadSwarmSummary(managed.sessionId)?.active) {
+        return true;
+      }
+    } catch {
+      // ignore swarm probe errors
+    }
+    try {
       const homePath = this.resolveSubagentHomePath(managed.accountId);
       const profileDir = this.resolveProfileDirForThread(managed);
       const subs = listAgySubagents({ homePath, parentId: managed.sessionId, profileDir });
@@ -5697,7 +5705,7 @@ export class AgySessionManager {
       : describeToolContent(enrichedContent);
     const outputText = extractAgyToolOutputText(sanitizedOutput);
     const task = extractAgyTaskMetadata(call);
-    if (task?.taskKind === "subagent") {
+    if (task?.taskKind === "subagent" || task?.taskKind === "swarm") {
       managed.hasSubagentActivity = true;
     }
     if (!turn.toolStartedAt.has(toolCallId)) {
@@ -5872,7 +5880,7 @@ export class AgySessionManager {
 }
 
 export interface AgyTaskMetadata {
-  readonly taskKind: "subagent" | "background";
+  readonly taskKind: "subagent" | "background" | "swarm";
   readonly taskId: string | null;
   readonly taskAction: string | null;
   readonly taskLabel: string | null;
@@ -6002,13 +6010,77 @@ export function extractAgyTaskMetadata(call: AcpToolCall): AgyTaskMetadata | nul
   }
 
   if (name === "swarm") {
-    const action = firstString(input, ["action", "Action"]) ?? "status";
+    const action = (firstString(input, ["action", "Action"]) ?? "status").toLowerCase();
     const workerName = firstString(input, ["name", "title"]);
+    const op = firstString(input, ["op", "Op"])?.toLowerCase();
+    const channel = firstString(input, ["channel", "Channel"]);
+    const workspace = firstString(input, ["workspace", "Workspace"]);
+    const model = firstString(input, ["model", "Model"]);
+    const count =
+      Array.isArray(input?.tasks) && input.tasks.length > 0
+        ? input.tasks.length
+        : typeof input?.n === "number" && input.n > 1
+          ? Math.trunc(input.n)
+          : null;
+    const qualifiers: string[] = [];
+    if (count) qualifiers.push(`×${count}`);
+    if (workspace && workspace !== "inherit") qualifiers.push(workspace);
+    if (model) qualifiers.push(model);
+    const suffix = qualifiers.length > 0 ? ` [${qualifiers.join("/")}]` : "";
+
+    let taskLabel: string;
+    if (action === "channel") {
+      taskLabel = `蜂群频道 · ${op ?? "list"}${channel ? ` #${channel}` : ""}`;
+    } else if (workerName) {
+      taskLabel = `蜂群 · ${action} ${workerName}${suffix}`;
+    } else {
+      taskLabel = `蜂群 · ${action}${suffix}`;
+    }
     return {
-      taskKind: "subagent",
+      taskKind: "swarm",
       taskId: findNativeSubagentId(call.rawOutput),
       taskAction: action,
-      taskLabel: workerName ? `多代理群组 · ${action} ${workerName}` : `多代理群组 · ${action}`,
+      taskLabel: taskLabel.slice(0, 120),
+    };
+  }
+
+  if (name === "post_message") {
+    const channel = firstString(input, ["channel", "Channel"]);
+    return {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "post",
+      taskLabel: channel && channel !== "main" ? `蜂群发帖 · #${channel}` : "蜂群发帖",
+    };
+  }
+
+  if (name === "read_board") {
+    const isStatus = input?.status === true;
+    const channel = firstString(input, ["channel", "Channel"]);
+    const since = typeof input?.since === "number" ? input.since : null;
+    return {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: isStatus ? "status" : "read",
+      taskLabel: isStatus
+        ? "蜂群 · 查看名册"
+        : since !== null
+          ? `蜂群 · 读板${channel && channel !== "main" ? ` #${channel}` : ""} since #${since}`
+          : channel && channel !== "main"
+            ? `蜂群 · 读板 #${channel}`
+            : "蜂群 · 读板",
+    };
+  }
+
+  if (name === "swarm_wait") {
+    const since = typeof input?.since === "number" ? input.since : null;
+    const mentionsOnly = input?.mentions_only !== false && input?.mentions_only !== "false";
+    const modeLabel = mentionsOnly ? "等待提及" : "等待任意消息";
+    return {
+      taskKind: "swarm",
+      taskId: null,
+      taskAction: "wait",
+      taskLabel: since !== null ? `蜂群 · ${modeLabel} (#${since})` : `蜂群 · ${modeLabel}`,
     };
   }
 
@@ -6184,7 +6256,11 @@ function summarizeArgs(rawInput: unknown, rawOutput?: unknown): string {
     record.absolute_path ??
     record.file_path ??
     record.toolSummary ??
-    record.Query;
+    record.Query ??
+    record.text ??
+    record.title ??
+    record.name ??
+    record.action;
   if (typeof preferred === "string") return preferred.slice(0, 160);
   const first = Object.values(record).find((value) => typeof value === "string");
   return typeof first === "string" ? first.slice(0, 160) : JSON.stringify(record).slice(0, 160);

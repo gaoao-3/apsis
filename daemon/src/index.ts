@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createNodeWebSocket } from "@hono/node-ws";
 import { Hono } from "hono";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import qrcode from "qrcode-terminal";
@@ -13,7 +14,11 @@ import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyStorageReclaimService } from "./agy/AgyStorageReclaimService.ts";
 import { AgyHubSessionManager } from "./agyHub/AgyHubSessionManager.ts";
-import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
+import {
+  configureExtraSwarmBrainRoots,
+  hydrateThreadSummariesWithSwarm,
+} from "./agyHub/HubSwarmReader.ts";
+import { SwarmWatchService } from "./agyHub/SwarmWatchService.ts";
 import { createHubTerminalWsSession, type HubTerminalWsSession } from "./agyHub/HubTerminalBridge.ts";
 import {
   HubVoiceSessionRegistry,
@@ -197,6 +202,22 @@ function main(): void {
   channels.setAntigravityRuntimeProvider(() => agy.managedRuntime);
   // 单实例托管 profile 接管旧影子账号的 token / 历史会话（幂等），必须在任何 agy 子进程启动前完成。
   agy.migrateLegacyAccountState();
+  const extraSwarmBrainRoots = [
+    path.join(agy.managedRuntime.profileDir, "antigravity-acp", "brain"),
+    path.join(runtimeConfig.dataDir, "antigravity", "profile", "antigravity-acp", "brain"),
+  ];
+  try {
+    for (const entry of fs.readdirSync(runtimeConfig.agyAccountsDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        extraSwarmBrainRoots.push(
+          path.join(runtimeConfig.agyAccountsDir, entry.name, ".gemini", "antigravity-cli", "brain"),
+        );
+      }
+    }
+  } catch {
+    // ignore missing shadow accounts dir
+  }
+  configureExtraSwarmBrainRoots(extraSwarmBrainRoots);
   const harness = new CliHarnessSessionManager(runtimeConfig, db, eventBus, channels);
   const agyLogSync = new AgyLogSyncService(db, {
     agyAccountsDir: runtimeConfig.agyAccountsDir,
@@ -567,12 +588,16 @@ function main(): void {
   });
 
   const workspaceWatch = new WorkspaceWatchService({ db, eventBus });
+  const swarmWatch = new SwarmWatchService({ db, eventBus });
+  swarmWatch.start();
   const watchHooks = {
     onThreadSubscribed: (tid: string) => {
       workspaceWatch.retainThread(tid);
+      swarmWatch.retainThread(tid);
     },
     onThreadUnsubscribed: (tid: string) => {
       workspaceWatch.releaseThread(tid);
+      swarmWatch.releaseThread(tid);
     },
   };
   wsHub.setSubscriptionHooks(watchHooks);
@@ -585,6 +610,7 @@ function main(): void {
     messageQueue?.dispose();
     terminal.disposeAll();
     workspaceWatch.disposeAll();
+    swarmWatch.disposeAll();
     nativeFsWatchDisposeAll();
     nativePreviewWsDisposeAll();
     nativeVoiceDisposeAll();

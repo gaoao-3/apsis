@@ -257,5 +257,49 @@ class ThreadRowStatusTest {
             swarmWorkingCount = 0,
         )
         assertNull(swarmIdle)
+
+        val swarmQuota = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmQuotaCount = 1,
+        )
+        assertEquals(ThreadRowStatusKind.AUTO_RESUME, swarmQuota?.kind)
+        assertEquals("蜂群限流", swarmQuota?.label)
+
+        val swarmError = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmErrorCount = 1,
+        )
+        assertEquals(ThreadRowStatusKind.FAILED, swarmError?.kind)
+        assertEquals("蜂群异常", swarmError?.label)
+
+        val swarmStall = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmStallAlert = true,
+        )
+        assertEquals(ThreadRowStatusKind.APPROVAL, swarmStall?.kind)
+        assertEquals("蜂群停滞", swarmStall?.label)
+
+        val swarmNeedsYou = resolveThreadRowStatus(
+            status = "idle",
+            isCompacting = false,
+            pendingRequestMethod = null,
+            hasUnseenCompletion = false,
+            isSelected = false,
+            swarmNeedsYou = true,
+        )
+        assertEquals(ThreadRowStatusKind.INPUT, swarmNeedsYou?.kind)
+        assertEquals("蜂群待处理", swarmNeedsYou?.label)
     }
 }

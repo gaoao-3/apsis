@@ -67,7 +67,11 @@ import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { buildContextSeed, type EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import { HubCapabilitiesBridge } from "./agyHub/HubCapabilitiesBridge.ts";
-import { hydrateThreadSummariesWithSwarm, hydrateThreadSummaryWithSwarm } from "./agyHub/HubSwarmReader.ts";
+import {
+  SwarmAssetError,
+  hydrateThreadSummariesWithSwarm,
+  hydrateThreadSummaryWithSwarm,
+} from "./agyHub/HubSwarmReader.ts";
 import { fetchHubVoiceHealth } from "./agyHub/HubVoiceBridge.ts";
 import {
   closeHubTerminal,
@@ -1446,6 +1450,14 @@ export function createApiRouter(ctx: AppContext): Hono {
     const rawLimit = Number(c.req.query("limit") ?? "10");
     const swarms = ctx.engines.listHubRecentSwarms(Number.isFinite(rawLimit) ? rawLimit : 10);
     return c.json({ swarms });
+  });
+
+  app.get("/api/antigravity/hub/swarms/resolve", (c) => {
+    const uri = c.req.query("uri")?.trim() ?? "";
+    if (!uri) {
+      return c.json({ error: "缺少 uri 参数" }, 400);
+    }
+    return c.json(ctx.engines.resolveSidecarSwarmUri(uri));
   });
 
   app.post("/api/hub/terminals/:tid/input", async (c) => {
@@ -3026,6 +3038,14 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   // --- Threads ---
 
+  app.get("/api/threads", (c) => {
+    const includeArchived = c.req.query("archived") === "1" || c.req.query("archived") === "true";
+    const rawThreads = ctx.db.listThreadSummaries(includeArchived);
+    const prHydrated = ctx.pullRequests ? ctx.pullRequests.hydrateThreadSummaries(rawThreads) : rawThreads;
+    const threads = hydrateThreadSummariesWithSwarm(prHydrated);
+    return c.json({ threads });
+  });
+
   app.post("/api/threads", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       projectId?: string | null;
@@ -3172,7 +3192,8 @@ export function createApiRouter(ctx: AppContext): Hono {
       payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
     });
 
-    return c.json({ thread, ...(worktreeMeta ? { worktreeMeta } : {}) });
+    const hydratedThread = hydrateThreadSummaryWithSwarm(thread);
+    return c.json({ thread: hydratedThread, ...(worktreeMeta ? { worktreeMeta } : {}) });
   });
 
   app.get("/api/threads/:id", (c) => {
@@ -3282,7 +3303,7 @@ export function createApiRouter(ctx: AppContext): Hono {
               payload: {
                 threadId: id,
                 seq: replay.currentSeq,
-                thread: ctx.db.getThreadSummary(id) ?? thread,
+                thread: hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id) ?? thread),
                 liveStream: ctx.engines.getLiveStream(id),
               },
             });
@@ -3312,7 +3333,7 @@ export function createApiRouter(ctx: AppContext): Hono {
           payload: {
             threadId: id,
             seq: currentSeq,
-            thread: ctx.db.getThreadSummary(id) ?? thread,
+            thread: hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id) ?? thread),
             liveStream: ctx.engines.getLiveStream(id),
           },
         });
@@ -3394,7 +3415,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         ...(body.archived !== undefined ? { archived: body.archived } : {}),
       });
     }
-    const updated = ctx.db.getThreadSummary(id)!;
+    const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
@@ -3454,7 +3475,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       updatedAt: nowIso,
     };
     ctx.db.updateThread(id, { autoResume: nextState });
-    const updated = ctx.db.getThreadSummary(id)!;
+    const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
@@ -3482,7 +3503,7 @@ export function createApiRouter(ctx: AppContext): Hono {
             updatedAt: new Date().toISOString(),
           };
     ctx.db.updateThread(id, { autoResume: nextState });
-    const updated = ctx.db.getThreadSummary(id)!;
+    const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
@@ -3933,7 +3954,121 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/threads/:id/hub/swarm", (c) => {
     const id = c.req.param("id");
-    return c.json(ctx.engines.getHubSwarmSnapshot(id));
+    const channel = c.req.query("channel")?.trim() || null;
+    const sinceRaw = c.req.query("since")?.trim();
+    const beforeRaw = c.req.query("before")?.trim();
+    const limitRaw = c.req.query("limit")?.trim();
+    const since = sinceRaw ? Number.parseInt(sinceRaw, 10) : null;
+    const before = beforeRaw ? Number.parseInt(beforeRaw, 10) : null;
+    const limit = limitRaw ? Number.parseInt(limitRaw, 10) : null;
+    return c.json(
+      ctx.engines.getHubSwarmSnapshot(id, {
+        channel,
+        since: since !== null && Number.isFinite(since) ? since : null,
+        before: before !== null && Number.isFinite(before) ? before : null,
+        limit: limit !== null && Number.isFinite(limit) ? limit : null,
+      }),
+    );
+  });
+
+  app.get("/api/threads/:id/hub/swarm/screenshots/:screenshotId", (c) => {
+    const id = c.req.param("id");
+    const screenshotId = c.req.param("screenshotId");
+    const fallbackPath = c.req.query("path")?.trim() || null;
+    try {
+      const asset = ctx.engines.readSwarmScreenshot(id, screenshotId, fallbackPath);
+      const ifNoneMatch = c.req.header("if-none-match")?.trim();
+      if (ifNoneMatch && ifNoneMatch === asset.etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: asset.etag,
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      return new Response(new Uint8Array(asset.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.byteLength),
+          "Content-Disposition": `inline; filename="${asset.fileName.replace(/["\\;\r\n]/g, "_")}"`,
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+          ETag: asset.etag,
+        },
+      });
+    } catch (err) {
+      if (err instanceof SwarmAssetError || err instanceof AgySubagentError) {
+        const status =
+          err.code === "NOT_FOUND"
+            ? 404
+            : err.code === "FORBIDDEN"
+              ? 403
+              : err.code === "TOO_LARGE"
+                ? 413
+                : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取蜂群截图失败" }, 500);
+    }
+  });
+
+  app.get("/api/threads/:id/hub/swarm/members/:memberKey/transcript", async (c) => {
+    const id = c.req.param("id");
+    const memberKey = c.req.param("memberKey");
+    const full = c.req.query("full") === "1" || c.req.query("full") === "true";
+    const limitRaw = c.req.query("limit")?.trim();
+    const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : 200;
+    const stepLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 200;
+    try {
+      const transcript = await ctx.engines.readSwarmMemberTranscript(id, memberKey, {
+        full,
+        stepLimit,
+      });
+      return c.json(transcript);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status =
+          err.code === "NOT_FOUND"
+            ? 404
+            : err.code === "FORBIDDEN"
+              ? 403
+              : err.code === "TOO_LARGE"
+                ? 413
+                : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取蜂群成员轨迹失败" }, 500);
+    }
+  });
+
+  app.post("/api/threads/:id/hub/swarm/message", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string;
+      target?: string | null;
+      mode?: string;
+    };
+    const text = body.text?.trim() ?? "";
+    if (!text) return c.json({ error: "消息不能为空" }, 400);
+    const mode: "auto" | "steer" | "follow_up" =
+      body.mode === "steer" || body.mode === "follow_up" ? body.mode : "auto";
+    try {
+      const res = await ctx.engines.sendSwarmMessage(id, {
+        text,
+        target: body.target ?? null,
+        mode,
+      });
+      return c.json(res);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status = err.code === "NOT_FOUND" ? 404 : err.code === "FORBIDDEN" ? 403 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "发送蜂群消息失败" }, 400);
+    }
   });
 
   app.get("/api/threads/:id/hub/side-questions", async (c) => {

@@ -260,6 +260,18 @@ test("isHiddenHubChildConversation and summary auto-sync skip run_workflow hidde
     true,
   );
   assert.equal(
+    isEphemeralWorkflowWorktreePath(
+      "file:///home/hina/.gemini/antigravity-cli/worktrees/dd65e6f3-6571-47d7-82c0-565a30649394/swarm-daemon-worker",
+    ),
+    true,
+  );
+  assert.equal(
+    isHiddenHubChildConversation("worker-swarm-1", {
+      source: "CORTEX_TRAJECTORY_SOURCE_SWARM_WORKER",
+    }),
+    true,
+  );
+  assert.equal(
     isEphemeralWorkflowWorktreePath("file:///home/hina/.keycode/worktrees/keycode-4556fb2f"),
     false,
   );

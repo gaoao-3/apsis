@@ -236,6 +236,9 @@ fun ChatWorkspaceExtensionOverlay(
     onOpenVoiceCall: (() -> Unit)? = null,
     voiceCallActive: Boolean = false,
     onOpenSwarmBoard: (() -> Unit)? = null,
+    swarmBadge: String? = null,
+    swarmActive: Boolean = false,
+    swarmHasAlert: Boolean = false,
     onOpenSideQuestions: (() -> Unit)? = null,
     onOpenHubTerminal: (() -> Unit)? = null,
     onOpenChapters: (() -> Unit)? = null,
@@ -474,6 +477,13 @@ fun ChatWorkspaceExtensionOverlay(
                     add(
                         WorkspaceMenuTileSpec(
                             title = "蜂群",
+                            badge = swarmBadge,
+                            highlighted = swarmActive || swarmHasAlert || !swarmBadge.isNullOrBlank(),
+                            highlightColor = when {
+                                swarmHasAlert -> palette.warning
+                                swarmActive -> palette.success
+                                else -> palette.accent
+                            },
                             iconVector = Icons.Rounded.Groups,
                             onClick = { onDismiss(); onOpenSwarmBoard() },
                         ),

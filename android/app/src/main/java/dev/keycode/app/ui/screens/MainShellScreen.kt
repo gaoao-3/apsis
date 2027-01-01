@@ -3923,6 +3923,7 @@ private fun DrawerThreadRow(
         thread.pendingRequest?.id,
         thread.pendingRequest?.method,
         thread.autoResume?.armed,
+        thread.swarmSummary,
         hasUnseenCompletion,
         selected,
         isArchived,

@@ -1534,6 +1534,7 @@ internal fun ChatBottomDockContainer(
     onTriggerScrollToBottom: () -> Unit,
     onRetryLoading: () -> Unit,
     onOpenSubagent: (String) -> Unit,
+    onOpenSwarmBoard: (() -> Unit)? = null,
     onShowAgyQuotaSheet: () -> Unit,
     onShowModelPicker: () -> Unit = {},
     onShowContextSheet: () -> Unit,
@@ -1671,6 +1672,8 @@ internal fun ChatBottomDockContainer(
             recyclingProcesses = recyclingProcesses,
             onRefreshProcesses = onRefreshProcesses,
             onRecycleIdleProcesses = onRecycleIdleProcesses,
+            swarmSummary = thread?.swarmSummary,
+            onOpenSwarmBoard = onOpenSwarmBoard,
         )
 
         ChatComposerDockSection(

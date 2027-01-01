@@ -89,3 +89,19 @@ internal fun toolDisplayName(toolName: String?): String {
     if (raw.isEmpty()) return "工具"
     return TOOL_DISPLAY_NAMES[raw.lowercase()] ?: raw
 }
+
+private val SWARM_TOOL_NAME_SET = setOf("swarm", "post_message", "read_board", "swarm_wait")
+private val SWARM_URI_IN_TEXT_RE = Regex("""sidecar://swarm[^\s)\]"'`<>]*""", RegexOption.IGNORE_CASE)
+
+/** 识别 Swarm 原生工具调用（兼容 Contract v2 `taskKind=="swarm"` 与历史消息的工具名）。 */
+internal fun isSwarmToolCall(tc: dev.keycode.app.data.ToolCallRecord): Boolean {
+    if (tc.taskKind.equals("swarm", ignoreCase = true)) return true
+    return tc.toolName.trim().lowercase() in SWARM_TOOL_NAME_SET
+}
+
+/** 从工具输出中提取 `sidecar://swarm/...` 看板链接（如 `open_board`）。 */
+internal fun extractSwarmBoardUri(resultText: String?): String? {
+    val text = resultText ?: return null
+    val raw = SWARM_URI_IN_TEXT_RE.find(text)?.value ?: return null
+    return trimBalancedUrlEnd(raw).takeIf { it.isNotEmpty() }
+}

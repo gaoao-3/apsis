@@ -21,6 +21,7 @@ import {
   Menu,
   MessageSquare,
   Minimize2,
+  Moon,
   PanelRight,
   Paperclip,
   PauseCircle,
@@ -44,11 +45,22 @@ import {
   aggregateThreadsAcrossEnvs,
   computeFleetSummary,
   displayHostName,
+  isThreadSwarmAlert,
   prioritizeRecentThreads,
   type EnvironmentRuntimeState,
   type SavedEnvironmentHost,
 } from "../lib/environments";
 import { formatBytes, formatTokens, formatUsd } from "../lib/format";
+import {
+  BUILTIN_SWARM_SLASH_COMMAND,
+  deriveSwarmSummaryBadge,
+  getSummaryTotalWorkers,
+  isSwarmToolCall,
+  normalizeSwarmModalTab,
+  parseSwarmSidecarUri,
+  parseSwarmToolCallMeta,
+  type SwarmBoardOpenIntent,
+} from "../lib/swarm";
 import { formatWebVoiceDuration, type WebVoiceCallSnapshot } from "../lib/voiceCall";
 import type {
   AttachmentRef,
@@ -62,6 +74,7 @@ import type {
   SubagentSummary,
   SubagentTranscript,
   SwarmSnapshot,
+  SwarmUpdatedWsEvent,
   ThinkingLevel,
   ThreadDetail,
   ThreadMessage,
@@ -102,7 +115,12 @@ interface ChatStageProps {
   onOpenHandoff?: (thread: ThreadSummary) => void;
   voiceCallSnapshot?: WebVoiceCallSnapshot | null;
   onOpenVoiceCall?: (thread: ThreadSummary) => void;
-  onOpenSwarmBoard?: (thread: ThreadSummary, snapshot?: SwarmSnapshot | null) => void;
+  onOpenSwarmBoard?: (
+    thread: ThreadSummary,
+    snapshot?: SwarmSnapshot | null,
+    intent?: SwarmBoardOpenIntent | null,
+  ) => void;
+  subscribeSwarmUpdated?: (cb: (ev: SwarmUpdatedWsEvent) => void) => () => void;
   requestedSubagentId?: string | null;
   onRequestedSubagentConsumed?: () => void;
   onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
@@ -142,6 +160,7 @@ export function ChatStage({
   voiceCallSnapshot,
   onOpenVoiceCall,
   onOpenSwarmBoard,
+  subscribeSwarmUpdated,
   requestedSubagentId,
   onRequestedSubagentConsumed,
   onQuickCreateThread,
@@ -161,6 +180,7 @@ export function ChatStage({
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
   const [lightboxAttachment, setLightboxAttachment] = useState<AttachmentRef | null>(null);
   const [atMatches, setAtMatches] = useState<string[]>([]);
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(0);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [homeProjectId, setHomeProjectId] = useState<string>(projects[0]?.id || "");
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -212,9 +232,13 @@ export function ChatStage({
     }
   }, [requestedSubagentId, onRequestedSubagentConsumed]);
 
-  // Lightly fetch & poll `/api/threads/:id/hub/swarm` for Hub/Agy threads
+  // Clear swarmSnapshot ONLY when switching threads (never flicker on message arrival)
   useEffect(() => {
     setSwarmSnapshot(null);
+  }, [thread?.id]);
+
+  // Fetch & gently poll `/api/threads/:id/hub/swarm` + subscribe to live WS `swarm.updated`
+  useEffect(() => {
     if (!thread || !isHubSwarmCapable) return;
     let cancelled = false;
     let timer: number | null = null;
@@ -223,8 +247,9 @@ export function ChatStage({
         const snap = await api.getThreadHubSwarm(thread.id);
         if (cancelled) return;
         setSwarmSnapshot(snap);
-        if (snap.found && (isRunning || snap.workingCount > 0)) {
-          timer = window.setTimeout(() => void pollSwarm(), 5000);
+        if (snap.found && !snap.closed) {
+          const fast = isRunning || snap.workingCount > 0;
+          timer = window.setTimeout(() => void pollSwarm(), fast ? 5000 : 12000);
         } else if (!snap.found && (isRunning || hasSwarmSignalInMessages)) {
           timer = window.setTimeout(() => void pollSwarm(), 6000);
         }
@@ -233,41 +258,51 @@ export function ChatStage({
       }
     };
     void pollSwarm();
+    const unsub = subscribeSwarmUpdated?.((ev) => {
+      if (ev.threadId !== thread.id) return;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      void pollSwarm();
+    });
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
+      unsub?.();
     };
-  }, [api, thread?.id, isHubSwarmCapable, isRunning, hasSwarmSignalInMessages, detail?.messages.length]);
+  }, [api, thread?.id, isHubSwarmCapable, isRunning, hasSwarmSignalInMessages, subscribeSwarmUpdated]);
 
-  const effectiveSwarmBadge = useMemo(() => {
-    if (swarmSnapshot?.found) {
-      const primary = swarmSnapshot.members.filter(
-        (m) => !m.killed && m.role !== "monitor" && m.role !== "narrator",
-      );
-      const total = primary.length > 0 ? primary.length : swarmSnapshot.members.filter((m) => !m.killed).length;
-      const errorCount = swarmSnapshot.members.filter(
-        (m) => !m.killed && (m.status === "error" || m.status === "quota" || m.status === "stuck"),
-      ).length;
-      const workingCount = primary.filter((m) => m.status === "working").length;
-      return {
-        title: swarmSnapshot.title || "Swarm 蜂群",
-        workingCount,
-        totalCount: total,
-        errorCount,
-        active: workingCount > 0,
-      };
+  const effectiveSwarmBadge = useMemo(
+    () => deriveSwarmSummaryBadge(swarmSnapshot, thread?.swarmSummary),
+    [swarmSnapshot, thread?.swarmSummary],
+  );
+
+  const openSwarmWithUri = (uri?: string, explicitIntent?: SwarmBoardOpenIntent | null) => {
+    if (!thread || !onOpenSwarmBoard) return;
+    const intent = explicitIntent ?? parseSwarmSidecarUri(uri);
+    onOpenSwarmBoard(thread, swarmSnapshot, intent);
+    if (uri && !explicitIntent && !effectiveSwarmBadge) {
+      void api
+        .resolveSwarmUri(uri)
+        .then((res) => {
+          if (!res.found) return;
+          const resolvedIntent: SwarmBoardOpenIntent = {
+            tab: normalizeSwarmModalTab(res.tab) ?? intent?.tab,
+            channel: res.channel ?? intent?.channel ?? null,
+            seq: res.seq ?? intent?.seq ?? null,
+            member: res.member ?? intent?.member ?? null,
+            rawUri: uri,
+          };
+          const targetThread =
+            (res.threadId ? threads.find((t) => t.id === res.threadId) : null) ?? thread;
+          onOpenSwarmBoard(targetThread, targetThread.id === thread.id ? swarmSnapshot : null, resolvedIntent);
+        })
+        .catch(() => {
+          // ignore on older daemons
+        });
     }
-    if (thread?.swarmSummary) {
-      return {
-        title: thread.swarmSummary.title || "Swarm 蜂群",
-        workingCount: thread.swarmSummary.workingCount,
-        totalCount: thread.swarmSummary.totalCount,
-        errorCount: thread.swarmSummary.errorCount,
-        active: thread.swarmSummary.active,
-      };
-    }
-    return null;
-  }, [swarmSnapshot, thread?.swarmSummary]);
+  };
 
   // Poll `/api/threads/:id/subagents` for Agy & Pi threads (fast when running, single fetch when idle)
   useEffect(() => {
@@ -379,16 +414,40 @@ export function ChatStage({
     };
   }, [api, input, thread]);
 
+  const defaultChannelIsAgy = useMemo(() => {
+    const def = channels.find((c) => c.enabled && c.isDefault) || channels.find((c) => c.enabled) || channels[0];
+    return def?.driver === "agy";
+  }, [channels]);
+
   const slashSuggestions = useMemo(() => {
     if (!input.startsWith("/") || input.includes(" ")) return [];
     const q = input.slice(1).toLowerCase();
-    const pool = thread?.engine === "agy" ? [...agyCommands, ...commands] : commands;
+    const includeAgy = thread ? thread.engine === "agy" : defaultChannelIsAgy;
+    const pool: SlashCommandDescriptor[] = includeAgy
+      ? [BUILTIN_SWARM_SLASH_COMMAND, ...agyCommands, ...commands]
+      : [...commands];
     const dedup = new Map<string, SlashCommandDescriptor>();
-    for (const c of pool) dedup.set(c.name, c);
+    for (const c of pool) {
+      if (!dedup.has(c.name) || c.source !== "builtin") {
+        dedup.set(c.name, c);
+      }
+    }
     return Array.from(dedup.values())
       .filter((c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aExact = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bExact = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        if (a.name === "swarm") return -1;
+        if (b.name === "swarm") return 1;
+        return a.name.localeCompare(b.name);
+      })
       .slice(0, 8);
-  }, [input, thread?.engine, agyCommands, commands]);
+  }, [input, thread, defaultChannelIsAgy, agyCommands, commands]);
+
+  useEffect(() => {
+    setActiveSuggestIdx(0);
+  }, [slashSuggestions.length, atMatches.length, input]);
 
   const availableModels = useMemo(() => {
     if (!thread) return models;
@@ -464,6 +523,36 @@ export function ChatStage({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const suggestionCount = slashSuggestions.length > 0 ? slashSuggestions.length : atMatches.length;
+    if (suggestionCount > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveSuggestIdx((i) => (i + 1) % suggestionCount);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveSuggestIdx((i) => (i - 1 + suggestionCount) % suggestionCount);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setAtMatches([]);
+        return;
+      }
+      if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        const idx = Math.min(activeSuggestIdx, suggestionCount - 1);
+        if (slashSuggestions.length > 0) {
+          setInput(`/${slashSuggestions[idx].name} `);
+        } else if (atMatches.length > 0) {
+          setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${atMatches[idx]} `));
+          setAtMatches([]);
+        }
+        return;
+      }
+    }
+
     const isTouchPrimary =
       typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
     if (!isTouchPrimary && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -587,16 +676,39 @@ export function ChatStage({
               )}
             </div>
 
-            <div className="luminous-composer focus-prism-bar rounded-2xl p-3">
-              <textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={handleKeyDown}
-                rows={2}
-                placeholder="输入开发需求、问题排查或代码重构指令，Enter 立即开始…"
-                className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
-              />
+            <div className="space-y-2">
+              {slashSuggestions.length > 0 && (
+                <div className="luminous-glass animate-bloom max-h-48 overflow-y-auto rounded-2xl p-1.5 text-xs shadow-xl">
+                  {slashSuggestions.map((cmd, idx) => (
+                    <button
+                      key={cmd.name}
+                      type="button"
+                      onClick={() => {
+                        setInput(`/${cmd.name} `);
+                        textareaRef.current?.focus();
+                      }}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-left transition ${
+                        idx === activeSuggestIdx
+                          ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]"
+                          : "hover:bg-[var(--bg-card-alt)]"
+                      }`}
+                    >
+                      <span className="font-mono-tabular font-medium text-[var(--accent)]">/{cmd.name}</span>
+                      <span className="truncate text-[var(--fg-muted)]">{cmd.description}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="luminous-composer focus-prism-bar rounded-2xl p-3">
+                <textarea
+                  ref={textareaRef}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  rows={2}
+                  placeholder="输入开发需求、问题排查或 /swarm 多代理协作指令，Enter 立即开始…"
+                  className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
+                />
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   {isMultiHost && environments && runtimeByEnv && activeHost && (
@@ -637,6 +749,7 @@ export function ChatStage({
                   发起会话
                 </button>
               </div>
+              </div>
             </div>
 
             {welcomeRecentItems.length > 0 ? (
@@ -673,6 +786,15 @@ export function ChatStage({
                           {t.pendingRequest ? (
                             <span className="shrink-0 rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warning)]">
                               待审批
+                            </span>
+                          ) : isThreadSwarmAlert(t) ? (
+                            <span className="shrink-0 rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--warning)]">
+                              蜂群告警
+                            </span>
+                          ) : t.swarmSummary?.active ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--success-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--success)]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)] living-dot" />
+                              蜂群 {t.swarmSummary.workingCount}/{getSummaryTotalWorkers(t.swarmSummary)}
                             </span>
                           ) : t.status === "running" ? (
                             <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
@@ -719,9 +841,18 @@ export function ChatStage({
                           <span className="truncate text-sm font-medium text-[var(--fg-primary)]">
                             {t.title || "未命名会话"}
                           </span>
-                          {t.status === "running" && (
+                          {isThreadSwarmAlert(t) ? (
+                            <span className="shrink-0 rounded-md bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--warning)]">
+                              蜂群告警
+                            </span>
+                          ) : t.swarmSummary?.active ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--success-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--success)]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)] living-dot" />
+                              蜂群 {t.swarmSummary.workingCount}/{getSummaryTotalWorkers(t.swarmSummary)}
+                            </span>
+                          ) : t.status === "running" ? (
                             <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] living-dot" />
-                          )}
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
                           <span>{t.projectName || "默认目录"}</span>
@@ -822,37 +953,72 @@ export function ChatStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {onOpenSwarmBoard && (effectiveSwarmBadge || hasSwarmSignalInMessages) && (
-            <button
-              type="button"
-              onClick={() => onOpenSwarmBoard(thread, swarmSnapshot)}
-              title={
-                effectiveSwarmBadge
-                  ? `${effectiveSwarmBadge.title} · 点击打开 Swarm 蜂群看板`
-                  : "打开 Swarm 蜂群看板"
-              }
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
-                (effectiveSwarmBadge?.errorCount ?? 0) > 0
-                  ? "border-[var(--warning)]/45 bg-[var(--warning-soft)] text-[var(--warning)]"
-                  : effectiveSwarmBadge?.active
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
-              }`}
-            >
-              {effectiveSwarmBadge?.active ? (
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--success)] living-dot" />
-              ) : (
-                <Users className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="font-mono-tabular whitespace-nowrap">
-                {effectiveSwarmBadge
-                  ? effectiveSwarmBadge.workingCount > 0
-                    ? `蜂群 · ${effectiveSwarmBadge.workingCount}/${effectiveSwarmBadge.totalCount} 运行中`
-                    : `蜂群 · ${effectiveSwarmBadge.totalCount}`
-                  : "蜂群"}
-              </span>
-            </button>
-          )}
+          {onOpenSwarmBoard && (effectiveSwarmBadge || hasSwarmSignalInMessages) && (() => {
+            const hasAlert = Boolean(
+              effectiveSwarmBadge &&
+                (effectiveSwarmBadge.errorCount > 0 ||
+                  effectiveSwarmBadge.stuckCount > 0 ||
+                  effectiveSwarmBadge.stallAlert ||
+                  effectiveSwarmBadge.quotaAlert ||
+                  effectiveSwarmBadge.needsYou),
+            );
+            return (
+              <button
+                type="button"
+                onClick={() => openSwarmWithUri(undefined, null)}
+                title={
+                  effectiveSwarmBadge
+                    ? `${effectiveSwarmBadge.title} · 点击打开 Swarm 蜂群看板`
+                    : "打开 Swarm 蜂群看板"
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
+                  hasAlert
+                    ? "border-[var(--warning)]/45 bg-[var(--warning-soft)] text-[var(--warning)]"
+                    : effectiveSwarmBadge?.active
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+                }`}
+              >
+                {hasAlert ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                ) : effectiveSwarmBadge?.active ? (
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--success)] living-dot" />
+                ) : (
+                  <Users className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="font-mono-tabular whitespace-nowrap">
+                  {effectiveSwarmBadge ? (
+                    effectiveSwarmBadge.workingCount > 0 ? (
+                      <>
+                        <span className="sm:hidden">
+                          {effectiveSwarmBadge.workingCount}/{effectiveSwarmBadge.totalWorkers}
+                        </span>
+                        <span className="hidden sm:inline">
+                          蜂群 · {effectiveSwarmBadge.workingCount}/{effectiveSwarmBadge.totalWorkers} 运行中
+                        </span>
+                      </>
+                    ) : hasAlert ? (
+                      <>
+                        <span className="sm:hidden">告警</span>
+                        <span className="hidden sm:inline">
+                          蜂群 · {effectiveSwarmBadge.quotaAlert ? "额度受限" : effectiveSwarmBadge.needsYou ? "待回复" : "需关注"}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="sm:hidden">{effectiveSwarmBadge.totalWorkers}</span>
+                        <span className="hidden sm:inline">
+                          蜂群 · {effectiveSwarmBadge.closed ? "已完结" : effectiveSwarmBadge.totalWorkers}
+                        </span>
+                      </>
+                    )
+                  ) : (
+                    "蜂群"
+                  )}
+                </span>
+              </button>
+            );
+          })()}
           {mergedSubagents.length > 0 && (
             <button
               type="button"
@@ -1041,7 +1207,9 @@ export function ChatStage({
               isLast={idx === detail.messages.length - 1 && !detail.liveStream}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
-              onOpenSwarmBoard={onOpenSwarmBoard ? () => onOpenSwarmBoard(thread, swarmSnapshot) : undefined}
+              onOpenSwarmBoard={
+                onOpenSwarmBoard ? (uri, intent) => openSwarmWithUri(uri, intent) : undefined
+              }
               onPreviewAttachment={(att) => setLightboxAttachment(att)}
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
               onSelectNextStep={(prompt) => void handleSend(prompt)}
@@ -1055,7 +1223,9 @@ export function ChatStage({
               liveSubagents={liveSubagents}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
-              onOpenSwarmBoard={onOpenSwarmBoard ? () => onOpenSwarmBoard(thread, swarmSnapshot) : undefined}
+              onOpenSwarmBoard={
+                onOpenSwarmBoard ? (uri, intent) => openSwarmWithUri(uri, intent) : undefined
+              }
               onOpenSubagent={(childId) => setOpenSubagentId(childId)}
             />
           )}
@@ -1072,58 +1242,98 @@ export function ChatStage({
       {/* Bottom Three-Tier Luminous Glass Composer */}
       <div className="relative z-30 shrink-0 px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:px-7 sm:pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
-          {/* Docked Running / Swarm Active / Scroll-To-Bottom Status Bar (non-overlapping with message content) */}
-          {!thread.pendingRequest && (!stickToBottom || isRunning || Boolean(effectiveSwarmBadge?.active)) && (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {isRunning && (
-                <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1 text-xs shadow-sm">
-                  <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
-                  <span className="font-medium text-[var(--fg-primary)]">
-                    {detail?.liveStream ? "回复中" : "运行中"}
-                  </span>
+          {/* Docked Running / Swarm Active / Swarm Alert / Scroll-To-Bottom Status Bar */}
+          {(() => {
+            const swarmHasAlert = Boolean(
+              effectiveSwarmBadge &&
+                (effectiveSwarmBadge.errorCount > 0 ||
+                  effectiveSwarmBadge.stuckCount > 0 ||
+                  effectiveSwarmBadge.stallAlert ||
+                  effectiveSwarmBadge.quotaAlert ||
+                  effectiveSwarmBadge.needsYou),
+            );
+            const showSwarmPill = Boolean(onOpenSwarmBoard && (effectiveSwarmBadge?.active || swarmHasAlert));
+            if (thread.pendingRequest || (stickToBottom && !isRunning && !showSwarmPill)) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {isRunning && (
+                  <div className="luminous-glass flex items-center gap-2 rounded-full px-3.5 py-1 text-xs shadow-sm">
+                    <span className="h-2 w-2 rounded-full bg-[var(--accent)] living-dot" />
+                    <span className="font-medium text-[var(--fg-primary)]">
+                      {detail?.liveStream ? "回复中" : "运行中"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void api.abortThread(thread.id)}
+                      className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:brightness-110"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      停止
+                    </button>
+                  </div>
+                )}
+                {showSwarmPill && effectiveSwarmBadge && (
                   <button
                     type="button"
-                    onClick={() => void api.abortThread(thread.id)}
-                    className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:brightness-110"
+                    onClick={() => openSwarmWithUri(undefined, { tab: "overview" })}
+                    className={`luminous-glass inline-flex max-w-full items-center gap-2 rounded-full border px-3.5 py-1 text-xs shadow-sm transition hover:brightness-105 ${
+                      swarmHasAlert
+                        ? "border-[var(--warning)]/45 bg-[var(--warning-soft)]/80"
+                        : "border-[var(--accent-border)]"
+                    }`}
                   >
-                    <Square className="h-2.5 w-2.5 fill-current" />
-                    停止
-                  </button>
-                </div>
-              )}
-              {!isRunning && effectiveSwarmBadge?.active && onOpenSwarmBoard && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSwarmBoard(thread, swarmSnapshot)}
-                  className="luminous-glass inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] px-3.5 py-1 text-xs shadow-sm transition hover:brightness-105"
-                >
-                  <span className="h-2 w-2 rounded-full bg-[var(--success)] living-dot" />
-                  <span className="font-medium text-[var(--fg-primary)]">
-                    蜂群后台协作中 ·{" "}
-                    <span className="font-mono-tabular text-[var(--accent)]">
-                      {effectiveSwarmBadge.workingCount}/{effectiveSwarmBadge.totalCount} 运行中
+                    {swarmHasAlert ? (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                    ) : (
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--success)] living-dot" />
+                    )}
+                    <span className="truncate font-medium text-[var(--fg-primary)]">
+                      {swarmHasAlert
+                        ? effectiveSwarmBadge.quotaAlert
+                          ? "蜂群额度受限"
+                          : effectiveSwarmBadge.needsYou
+                            ? "蜂群等待你的回复"
+                            : "蜂群存在告警"
+                        : isRunning
+                          ? "蜂群协作中"
+                          : "蜂群后台协作中"}
+                      {effectiveSwarmBadge.workingCount > 0 && (
+                        <>
+                          {" · "}
+                          <span className="font-mono-tabular text-[var(--accent)]">
+                            {effectiveSwarmBadge.workingCount}/{effectiveSwarmBadge.totalWorkers} 运行中
+                          </span>
+                        </>
+                      )}
+                      {effectiveSwarmBadge.activeWorkers.length > 0 && (
+                        <span className="hidden font-mono-tabular text-[11px] text-[var(--fg-muted)] sm:inline">
+                          {" "}
+                          ({effectiveSwarmBadge.activeWorkers.slice(0, 2).map((w) => `@${w}`).join(", ")}
+                          {effectiveSwarmBadge.activeWorkers.length > 2 ? "…" : ""})
+                        </span>
+                      )}
                     </span>
-                  </span>
-                  <span className="text-[11px] text-[var(--accent)]">查看看板 →</span>
-                </button>
-              )}
-              {!stickToBottom && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStickToBottom(true);
-                    if (scrollRef.current) {
-                      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-                    }
-                  }}
-                  className="luminous-glass flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-primary)] shadow-sm transition hover:border-[var(--accent-border)]"
-                  title="回到底部"
-                >
-                  <ArrowDown className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          )}
+                    <span className="shrink-0 text-[11px] text-[var(--accent)]">查看看板 →</span>
+                  </button>
+                )}
+                {!stickToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStickToBottom(true);
+                      if (scrollRef.current) {
+                        scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+                      }
+                    }}
+                    className="luminous-glass flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-primary)] shadow-sm transition hover:border-[var(--accent-border)]"
+                    title="回到底部"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Sticky Docked Ask / Approval Card (always above composer, max-height bounded, never obscured) */}
           {thread.pendingRequest && (
@@ -1177,7 +1387,7 @@ export function ChatStage({
           {/* Slash / @ Autocomplete Popup */}
           {(slashSuggestions.length > 0 || atMatches.length > 0) && (
             <div className="luminous-glass animate-bloom max-h-48 overflow-y-auto rounded-2xl p-1.5 text-xs shadow-xl">
-              {slashSuggestions.map((cmd) => (
+              {slashSuggestions.map((cmd, idx) => (
                 <button
                   key={cmd.name}
                   type="button"
@@ -1185,13 +1395,17 @@ export function ChatStage({
                     setInput(`/${cmd.name} `);
                     textareaRef.current?.focus();
                   }}
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-left hover:bg-[var(--bg-card-alt)]"
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-left transition ${
+                    idx === activeSuggestIdx
+                      ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]"
+                      : "hover:bg-[var(--bg-card-alt)]"
+                  }`}
                 >
                   <span className="font-mono-tabular font-medium text-[var(--accent)]">/{cmd.name}</span>
                   <span className="truncate text-[var(--fg-muted)]">{cmd.description}</span>
                 </button>
               ))}
-              {atMatches.map((rel) => (
+              {atMatches.map((rel, idx) => (
                 <button
                   key={rel}
                   type="button"
@@ -1200,7 +1414,11 @@ export function ChatStage({
                     setAtMatches([]);
                     textareaRef.current?.focus();
                   }}
-                  className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left font-mono-tabular hover:bg-[var(--bg-card-alt)]"
+                  className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left font-mono-tabular transition ${
+                    slashSuggestions.length === 0 && idx === activeSuggestIdx
+                      ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]"
+                      : "hover:bg-[var(--bg-card-alt)]"
+                  }`}
                 >
                   <span className="text-[var(--accent)]">@</span>
                   <span className="truncate text-[var(--fg-primary)]">{rel}</span>
@@ -1360,7 +1578,8 @@ export function ChatStage({
           threadId={thread.id}
           childId={openSubagentId}
           allSubagents={mergedSubagents}
-          allowDirectMessage={thread.channelId === "agy-hub"}
+          allowDirectMessage={isHubSwarmCapable}
+          onOpenSwarmBoard={onOpenSwarmBoard ? (uri) => openSwarmWithUri(uri) : undefined}
           onSwitchSubagent={(id) => setOpenSubagentId(id)}
           onClose={() => setOpenSubagentId(null)}
         />
@@ -1709,7 +1928,7 @@ function MessageBubble({
   isLast: boolean;
   onOpenArtifact: (id: string) => void;
   onOpenRemotePreview?: (url: string) => void;
-  onOpenSwarmBoard?: (uri?: string) => void;
+  onOpenSwarmBoard?: (uri?: string, intent?: SwarmBoardOpenIntent | null) => void;
   onPreviewAttachment?: (att: AttachmentRef) => void;
   onOpenSubagent: (childId: string) => void;
   onSelectNextStep: (prompt: string) => void;
@@ -1803,6 +2022,7 @@ function MessageBubble({
           live={false}
           hidePlanTools={hasTodos}
           hideSubagentTools={subagentRefs.length > 0}
+          onOpenSwarmBoard={onOpenSwarmBoard}
         />
       )}
       {subagentRefs.length > 0 && (
@@ -1823,7 +2043,7 @@ function MessageBubble({
           markdown={message.text}
           onOpenArtifact={onOpenArtifact}
           onOpenRemotePreview={onOpenRemotePreview}
-          onOpenSwarmBoard={onOpenSwarmBoard}
+          onOpenSwarmBoard={onOpenSwarmBoard ? (uri) => onOpenSwarmBoard(uri) : undefined}
           onSelectNextStep={isLast ? onSelectNextStep : undefined}
         />
       )}
@@ -1858,7 +2078,7 @@ function LiveStreamCard({
   liveSubagents: SubagentSummary[];
   onOpenArtifact: (id: string) => void;
   onOpenRemotePreview?: (url: string) => void;
-  onOpenSwarmBoard?: (uri?: string) => void;
+  onOpenSwarmBoard?: (uri?: string, intent?: SwarmBoardOpenIntent | null) => void;
   onOpenSubagent: (childId: string) => void;
 }) {
   const subagentRefs = useMemo(
@@ -1880,6 +2100,7 @@ function LiveStreamCard({
           live
           hidePlanTools={hasTodos}
           hideSubagentTools={subagentRefs.length > 0}
+          onOpenSwarmBoard={onOpenSwarmBoard}
         />
       ) : (
         <div className="flex items-center gap-2 py-1 text-[13px] text-[var(--fg-secondary)]">
@@ -1903,7 +2124,7 @@ function LiveStreamCard({
           markdown={live.text}
           onOpenArtifact={onOpenArtifact}
           onOpenRemotePreview={onOpenRemotePreview}
-          onOpenSwarmBoard={onOpenSwarmBoard}
+          onOpenSwarmBoard={onOpenSwarmBoard ? (uri) => onOpenSwarmBoard(uri) : undefined}
         />
       )}
     </div>
@@ -2565,6 +2786,7 @@ function WebSubagentTranscriptModal({
   childId,
   allSubagents,
   allowDirectMessage = false,
+  onOpenSwarmBoard,
   onSwitchSubagent,
   onClose,
 }: {
@@ -2573,6 +2795,7 @@ function WebSubagentTranscriptModal({
   childId: string;
   allSubagents: WebSubagentRef[];
   allowDirectMessage?: boolean;
+  onOpenSwarmBoard?: (uri?: string) => void;
   onSwitchSubagent: (id: string) => void;
   onClose: () => void;
 }) {
@@ -2762,7 +2985,11 @@ function WebSubagentTranscriptModal({
               )}
 
               {replyBody ? (
-                <MarkdownRenderer markdown={replyBody} onOpenArtifact={() => {}} />
+                <MarkdownRenderer
+                  markdown={replyBody}
+                  onOpenArtifact={() => {}}
+                  onOpenSwarmBoard={onOpenSwarmBoard}
+                />
               ) : transcript.status !== "running" ? (
                 <div className="text-xs text-[var(--fg-muted)]">子代理已完成执行。</div>
               ) : null}
@@ -2904,9 +3131,9 @@ function WebDiffLinesPreview({ lines }: { lines: WebDiffLine[] }) {
           key={idx}
           className={`flex gap-2 px-2 py-px whitespace-pre-wrap break-all ${
             line.type === "insert"
-              ? "border-l-2 border-emerald-500 bg-emerald-500/12 text-emerald-300"
+              ? "border-l-2 border-[var(--success)] bg-[var(--diff-add-bg)] text-[var(--success)]"
               : line.type === "delete"
-                ? "border-l-2 border-rose-500 bg-rose-500/12 text-rose-300"
+                ? "border-l-2 border-[var(--danger)] bg-[var(--diff-del-bg)] text-[var(--danger)]"
                 : "border-l-2 border-transparent text-[var(--fg-muted)]"
           }`}
         >
@@ -2978,18 +3205,26 @@ function WebExecutionTrace({
   live,
   hidePlanTools = false,
   hideSubagentTools = false,
+  onOpenSwarmBoard,
 }: {
   thinking: string | null | undefined;
   toolCalls: ToolCallRecord[];
   live: boolean;
   hidePlanTools?: boolean;
   hideSubagentTools?: boolean;
+  onOpenSwarmBoard?: (uri?: string, intent?: SwarmBoardOpenIntent | null) => void;
 }) {
   const visibleCalls = useMemo(
     () =>
       toolCalls.filter((tc) => {
         if (hidePlanTools && WEB_PLAN_TOOL_NAMES.has(tc.toolName.trim().toLowerCase())) return false;
-        if (hideSubagentTools && (isWebSubagentInvokeTool(tc) || isWebSubagentAuxTool(tc))) return false;
+        if (
+          hideSubagentTools &&
+          !isSwarmToolCall(tc) &&
+          (isWebSubagentInvokeTool(tc) || isWebSubagentAuxTool(tc))
+        ) {
+          return false;
+        }
         if (isWebNoticeOrReplyTool(tc)) return false;
         return true;
       }),
@@ -3012,11 +3247,18 @@ function WebExecutionTrace({
   let triggerLabel: string;
   if (live) {
     if (runningTool) {
+      const swarmRunning = parseSwarmToolCallMeta(runningTool);
       const codeMeta = parseWebCodeAction(runningTool);
-      const activeDesc = codeMeta
-        ? `${codeMeta.action === "create" ? "新建" : codeMeta.action === "delete" ? "删除" : "编辑"} ${codeMeta.fileName}`
-        : webToolDisplayName(runningTool.toolName);
-      triggerLabel = `正在调用 ${activeDesc}…`;
+      if (swarmRunning?.isParked) {
+        triggerLabel = "休眠等待蜂群消息…";
+      } else if (swarmRunning) {
+        triggerLabel = `${swarmRunning.title}…`;
+      } else {
+        const activeDesc = codeMeta
+          ? `${codeMeta.action === "create" ? "新建" : codeMeta.action === "delete" ? "删除" : "编辑"} ${codeMeta.fileName}`
+          : webToolDisplayName(runningTool.toolName);
+        triggerLabel = `正在调用 ${activeDesc}…`;
+      }
     } else if (visibleCalls.length > 0) {
       triggerLabel = `正在执行 · ${visibleCalls.length} 步`;
     } else {
@@ -3081,6 +3323,7 @@ function WebExecutionTrace({
               {visibleCalls.map((tc) => {
                 const isExp = expandedId === tc.toolCallId;
                 const codeMeta = parseWebCodeAction(tc);
+                const swarmMeta = parseSwarmToolCallMeta(tc);
                 const verb = codeMeta
                   ? codeMeta.action === "create"
                     ? tc.status === "running"
@@ -3099,54 +3342,136 @@ function WebExecutionTrace({
                   tc.argsSummary && tc.argsSummary.trim().toLowerCase() !== "generic" ? tc.argsSummary.trim() : "";
                 return (
                   <div key={tc.toolCallId} className="px-2.5 py-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(isExp ? null : tc.toolCallId)}
-                      className="flex w-full items-center gap-2 text-left"
-                    >
-                      {tc.status === "running" ? (
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                      ) : tc.status === "error" ? (
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
-                      ) : codeMeta ? (
-                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)] opacity-70" />
-                      )}
-                      {codeMeta ? (
-                        <>
-                          <span className="shrink-0 text-[var(--fg-muted)]">{verb}</span>
-                          <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]">
-                            {codeMeta.fileName}
-                          </span>
-                          <span className="flex-1" />
-                          {tc.status !== "running" && (
-                            <span className="shrink-0 font-mono-tabular text-[11px]">
-                              <span className="text-emerald-500">+{codeMeta.additions}</span>{" "}
-                              <span className="text-rose-500">-{codeMeta.deletions}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedId(isExp ? null : tc.toolCallId)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        {swarmMeta?.isParked ? (
+                          <Moon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        ) : tc.status === "running" ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                        ) : tc.status === "error" ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+                        ) : swarmMeta ? (
+                          swarmMeta.kind === "post_message" ? (
+                            <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          ) : (
+                            <Users className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          )
+                        ) : codeMeta ? (
+                          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)] opacity-70" />
+                        )}
+                        {codeMeta ? (
+                          <>
+                            <span className="shrink-0 text-[var(--fg-muted)]">{verb}</span>
+                            <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]">
+                              {codeMeta.fileName}
                             </span>
+                            <span className="flex-1" />
+                            {tc.status !== "running" && (
+                              <span className="shrink-0 font-mono-tabular text-[11px]">
+                                <span className="text-[var(--success)]">+{codeMeta.additions}</span>{" "}
+                                <span className="text-[var(--danger)]">-{codeMeta.deletions}</span>
+                              </span>
+                            )}
+                          </>
+                        ) : swarmMeta ? (
+                          <>
+                            <span className="shrink-0 font-medium text-[var(--fg-primary)]">
+                              {swarmMeta.title}
+                            </span>
+                            {swarmMeta.channel && (
+                              <span className="shrink-0 rounded bg-[var(--success-soft)] px-1.5 py-px font-mono-tabular text-[10px] text-[var(--success)]">
+                                #{swarmMeta.channel}
+                              </span>
+                            )}
+                            {swarmMeta.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className={`shrink-0 rounded px-1.5 py-px text-[10px] font-medium ${
+                                  tag === "done"
+                                    ? "bg-[var(--success-soft)] text-[var(--success)]"
+                                    : tag === "quota"
+                                      ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+                                      : "bg-[var(--warning-soft)] text-[var(--warning)]"
+                                }`}
+                              >
+                                {tag === "done" ? "完成" : tag === "stall" ? "停滞" : tag === "quota" ? "额度" : "受阻"}
+                              </span>
+                            ))}
+                            {swarmMeta.badge && !swarmMeta.seq && (
+                              <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-px font-mono-tabular text-[10px] text-[var(--accent)]">
+                                {swarmMeta.badge}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
+                              {swarmMeta.subtitle}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="shrink-0 font-medium text-[var(--fg-primary)]">{displayName}</span>
+                            {tc.bypassedSandbox && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
+                                <ShieldAlert className="h-2.5 w-2.5" />
+                                宿主机直跑
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
+                              {cleanSummary}
+                            </span>
+                          </>
+                        )}
+                        {tc.durationMs !== null && (
+                          <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                            {tc.durationMs < 1000 ? `${tc.durationMs}ms` : `${(tc.durationMs / 1000).toFixed(1)}s`}
+                          </span>
+                        )}
+                      </button>
+
+                      {swarmMeta && onOpenSwarmBoard && (
+                        <>
+                          {swarmMeta.seq && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenSwarmBoard(undefined, {
+                                  tab: "board",
+                                  seq: swarmMeta.seq,
+                                  channel: swarmMeta.channel ?? null,
+                                })
+                              }
+                              className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--accent)] transition hover:brightness-110"
+                              title="在蜂群公告板定位此消息"
+                            >
+                              #{swarmMeta.seq}
+                            </button>
+                          )}
+                          {(swarmMeta.openBoardUri || swarmMeta.isParked || swarmMeta.kind === "swarm") && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenSwarmBoard(
+                                  swarmMeta.openBoardUri ?? undefined,
+                                  swarmMeta.openBoardUri
+                                    ? null
+                                    : swarmMeta.targetMember
+                                      ? { tab: "members", member: swarmMeta.targetMember }
+                                      : { tab: "overview" },
+                                )
+                              }
+                              className="shrink-0 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] transition hover:brightness-110"
+                            >
+                              看板
+                            </button>
                           )}
                         </>
-                      ) : (
-                        <>
-                          <span className="shrink-0 font-medium text-[var(--fg-primary)]">{displayName}</span>
-                          {tc.bypassedSandbox && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
-                              <ShieldAlert className="h-2.5 w-2.5" />
-                              宿主机直跑
-                            </span>
-                          )}
-                          <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px] text-[var(--fg-muted)]">
-                            {cleanSummary}
-                          </span>
-                        </>
                       )}
-                      {tc.durationMs !== null && (
-                        <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
-                          {tc.durationMs < 1000 ? `${tc.durationMs}ms` : `${(tc.durationMs / 1000).toFixed(1)}s`}
-                        </span>
-                      )}
-                    </button>
+                    </div>
                     {isExp && (
                       <div className="mt-2 space-y-1.5">
                         {codeMeta && codeMeta.diffLines.length > 0 ? (

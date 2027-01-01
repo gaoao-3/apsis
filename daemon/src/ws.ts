@@ -3,6 +3,12 @@ import { hydrateThreadSummariesWithSwarm } from "./agyHub/HubSwarmReader.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
 import type { ThreadSummary } from "./types.ts";
 
+const HYDRATED_SNAPSHOT_PAYLOADS = new WeakSet<object>();
+
+export function markShellSnapshotHydrated(payload: object): void {
+  HYDRATED_SNAPSHOT_PAYLOADS.add(payload);
+}
+
 interface ClientSocket {
   readonly ws: WSContext;
   readonly deviceId: string | null;
@@ -112,13 +118,15 @@ export class WsHub implements DaemonEventBus {
     let effectiveEvent = event;
     if (event.type === "shell.snapshot") {
       const payload = event.payload as { threads?: ThreadSummary[] } | null;
-      if (payload && Array.isArray(payload.threads)) {
+      if (payload && Array.isArray(payload.threads) && !HYDRATED_SNAPSHOT_PAYLOADS.has(payload)) {
+        const nextPayload = {
+          ...payload,
+          threads: hydrateThreadSummariesWithSwarm(payload.threads),
+        };
+        HYDRATED_SNAPSHOT_PAYLOADS.add(nextPayload);
         effectiveEvent = {
           ...event,
-          payload: {
-            ...payload,
-            threads: hydrateThreadSummariesWithSwarm(payload.threads),
-          },
+          payload: nextPayload,
         };
       }
     }

@@ -111,8 +111,36 @@ export function pickNextBadgeColor(existingHosts: Pick<SavedEnvironmentHost, "ba
   return HOST_BADGE_COLORS[existingHosts.length % HOST_BADGE_COLORS.length];
 }
 
-export function isThreadAttention(thread: Pick<ThreadSummary, "pendingRequest" | "status">): boolean {
-  return Boolean(thread.pendingRequest) || thread.status === "waiting" || thread.status === "error";
+export function isThreadSwarmAlert(
+  thread: Pick<ThreadSummary, "swarmSummary">,
+): boolean {
+  const sw = thread.swarmSummary;
+  if (!sw) return false;
+  return (
+    (sw.errorCount ?? 0) > 0 ||
+    (sw.stuckCount ?? 0) > 0 ||
+    (sw.quotaCount ?? 0) > 0 ||
+    Boolean(sw.stallAlert) ||
+    Boolean(sw.quotaAlert) ||
+    Boolean(sw.needsYou)
+  );
+}
+
+export function isThreadRunning(
+  thread: Pick<ThreadSummary, "status" | "swarmSummary">,
+): boolean {
+  return thread.status === "running" || Boolean(thread.swarmSummary?.active);
+}
+
+export function isThreadAttention(
+  thread: Pick<ThreadSummary, "pendingRequest" | "status" | "swarmSummary">,
+): boolean {
+  return (
+    Boolean(thread.pendingRequest) ||
+    thread.status === "waiting" ||
+    thread.status === "error" ||
+    isThreadSwarmAlert(thread)
+  );
 }
 
 export function createEmptyRuntimeState(envId: string): EnvironmentRuntimeState {
@@ -320,7 +348,7 @@ export function computeFleetSummary(
     let hostRunning = 0;
     let hostAttention = 0;
     for (const t of threads) {
-      if (t.status === "running") hostRunning += 1;
+      if (isThreadRunning(t)) hostRunning += 1;
       if (isThreadAttention(t)) hostAttention += 1;
     }
     totalThreads += threads.length;
@@ -374,7 +402,7 @@ export function aggregateThreadsAcrossEnvs(
     const hostName = displayHostName(host, rt?.bootstrap?.hostname).toLowerCase();
     const list = filter === "archived" ? (rt?.archivedThreads ?? []) : (rt?.bootstrap?.threads ?? []);
     for (const thread of list) {
-      if (filter === "running" && thread.status !== "running") continue;
+      if (filter === "running" && !isThreadRunning(thread)) continue;
       if (filter === "attention" && !isThreadAttention(thread)) continue;
       if (q) {
         const hit =
@@ -382,6 +410,7 @@ export function aggregateThreadsAcrossEnvs(
           (thread.projectName || "").toLowerCase().includes(q) ||
           (thread.branch || "").toLowerCase().includes(q) ||
           (thread.modelId || "").toLowerCase().includes(q) ||
+          (thread.swarmSummary?.title || "").toLowerCase().includes(q) ||
           hostName.includes(q);
         if (!hit) continue;
       }
@@ -397,8 +426,9 @@ export function prioritizeRecentThreads(
   limit = 8,
 ): AggregatedThreadItem[] {
   const score = (t: ThreadSummary): number => {
-    if (t.pendingRequest) return 3;
-    if (t.status === "running") return 2;
+    if (t.pendingRequest) return 4;
+    if (isThreadSwarmAlert(t)) return 3;
+    if (isThreadRunning(t)) return 2;
     if (t.status === "waiting" || t.status === "error") return 1;
     return 0;
   };

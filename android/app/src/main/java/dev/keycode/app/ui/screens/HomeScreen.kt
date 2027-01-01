@@ -1046,6 +1046,8 @@ private fun FocusThreadRow(
         thread.isCompacting,
         thread.pendingRequest?.id,
         thread.pendingRequest?.method,
+        thread.autoResume?.armed,
+        thread.swarmSummary,
     ) {
         resolveThreadRowStatus(
             thread = thread,
@@ -1165,6 +1167,8 @@ private fun EditorialThreadRow(
         thread.isCompacting,
         thread.pendingRequest?.id,
         thread.pendingRequest?.method,
+        thread.autoResume?.armed,
+        thread.swarmSummary,
         hasUnseenCompletion,
         isArchived,
     ) {

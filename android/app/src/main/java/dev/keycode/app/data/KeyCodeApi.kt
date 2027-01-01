@@ -47,9 +47,27 @@ object KeyCodeJson {
     val instance =
         Json {
             ignoreUnknownKeys = true
+            coerceInputValues = true
             encodeDefaults = true
             isLenient = true
         }
+}
+
+private val SWARM_CONV_ID_RE = Regex("""^(?:[0-9a-fA-F-]{8,}|v[12]/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){1,2})$""")
+
+/**
+ * Resolves the conversation UUID/qualified ID to use when falling back to legacy
+ * `GET /api/threads/:id/subagent/:childId` on daemons that don't expose
+ * `/hub/swarm/members/:memberKey/transcript`. Never sends a bare roster name like `"verifier"`.
+ */
+internal fun resolveSwarmTranscriptFallbackId(
+    memberKey: String,
+    fallbackConversationId: String?,
+): String? {
+    val explicit = fallbackConversationId?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) return explicit
+    val key = memberKey.trim()
+    return if (SWARM_CONV_ID_RE.matches(key)) key else null
 }
 
 class KeyCodeApi {
@@ -3705,12 +3723,111 @@ class KeyCodeApi {
     suspend fun fetchHubSwarmSnapshot(
         creds: ConnectionCredentials,
         threadId: String,
-    ): SwarmSnapshot =
+        channel: String? = null,
+        since: Int? = null,
+        before: Int? = null,
+        limit: Int? = null,
+    ): SwarmSnapshot {
+        val qs = buildList {
+            if (!channel.isNullOrBlank()) add("channel=${enc(channel)}")
+            if (since != null && since >= 0) add("since=$since")
+            if (before != null && before > 0) add("before=$before")
+            if (limit != null && limit > 0) add("limit=$limit")
+        }.joinToString("&")
+        val path = "/api/threads/${enc(threadId)}/hub/swarm" + if (qs.isNotEmpty()) "?$qs" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            path,
+            fastRead = true,
+        )
+    }
+
+    suspend fun downloadHubSwarmScreenshotBytes(
+        creds: ConnectionCredentials,
+        threadId: String,
+        screenshotId: String,
+        assetUrl: String? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val base = creds.baseUrl.trimEnd('/')
+        val resolvedUrl = when {
+            !assetUrl.isNullOrBlank() && (assetUrl.startsWith("http://") || assetUrl.startsWith("https://")) -> assetUrl
+            !assetUrl.isNullOrBlank() && assetUrl.startsWith("/") -> "$base$assetUrl"
+            else -> "$base/api/threads/${enc(threadId)}/hub/swarm/screenshots/${enc(screenshotId)}"
+        }
+        val req = Request.Builder()
+            .url(resolvedUrl)
+            .header("Authorization", "Bearer ${creds.accessToken}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("读取蜂群截图失败 (${resp.code})")
+            }
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    suspend fun fetchHubSwarmMemberTranscript(
+        creds: ConnectionCredentials,
+        threadId: String,
+        memberKey: String,
+        full: Boolean = false,
+        limit: Int = 200,
+        fallbackConversationId: String? = null,
+    ): AgySubagentTranscript {
+        val path =
+            "/api/threads/${enc(threadId)}/hub/swarm/members/${enc(memberKey)}/transcript" +
+                "?full=${if (full) 1 else 0}&limit=${limit.coerceIn(1, 500)}"
+        return try {
+            val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path, fastRead = true)
+            KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
+        } catch (err: Exception) {
+            // Backward-compatible fallback for older daemons without `/hub/swarm/members/:memberKey/transcript`
+            val msg = err.message.orEmpty()
+            val fallbackId = resolveSwarmTranscriptFallbackId(memberKey, fallbackConversationId)
+            if (fallbackId != null && (msg.contains("404") || msg.contains("Not Found", ignoreCase = true))) {
+                fetchAgySubagentTranscript(creds, threadId, fallbackId, full = full)
+            } else {
+                throw err
+            }
+        }
+    }
+
+    suspend fun sendHubSwarmMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        text: String,
+        target: String? = null,
+        mode: String = "auto",
+    ): SwarmMessageResponse {
+        val body = buildJsonObject {
+            put("text", JsonPrimitive(text))
+            if (!target.isNullOrBlank()) put("target", JsonPrimitive(target))
+            if (mode.isNotBlank()) put("mode", JsonPrimitive(mode))
+        }.toString()
+        val raw = requestRaw(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/hub/swarm/message",
+            body,
+        )
+        return runCatching {
+            KeyCodeJson.instance.decodeFromString(SwarmMessageResponse.serializer(), raw)
+        }.getOrDefault(SwarmMessageResponse(ok = true))
+    }
+
+    suspend fun resolveHubSwarmUri(
+        creds: ConnectionCredentials,
+        uri: String,
+    ): SwarmResolveResponse =
         request(
             creds.baseUrl,
             creds.accessToken,
             "GET",
-            "/api/threads/${enc(threadId)}/hub/swarm",
+            "/api/antigravity/hub/swarms/resolve?uri=${enc(uri)}",
             fastRead = true,
         )
 

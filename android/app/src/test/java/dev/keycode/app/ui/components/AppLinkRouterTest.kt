@@ -127,12 +127,32 @@ class AppLinkRouterTest {
     }
 
     @Test
-    fun `buildUserBubbleAnnotatedString marks bare URLs with balanced parens`() {
-        val text = "看看 https://en.wikipedia.org/wiki/Kotlin_(programming_language) 和 apsis://threads/t1，谢谢"
+    fun `buildUserBubbleAnnotatedString marks bare URLs with balanced parens and sidecar swarm URI`() {
+        val text = "看看 https://en.wikipedia.org/wiki/Kotlin_(programming_language) 和 sidecar://swarm/swarm_board/?auto_open=false，谢谢"
         val annotated = buildUserBubbleAnnotatedString(text, Color.Cyan)
         val links = annotated.getLinkAnnotations(0, annotated.length)
         assertEquals(2, links.size)
         assertTrue(links[0].item.toString().contains("https://en.wikipedia.org/wiki/Kotlin_(programming_language)"))
-        assertTrue(links[1].item.toString().contains("apsis://threads/t1"))
+        assertTrue(links[1].item.toString().contains("sidecar://swarm/swarm_board/?auto_open=false"))
+    }
+
+    @Test
+    fun `parseSwarmSidecarUri parses tab, channel, seq, fragment, member and auto_open`() {
+        val deep = parseSwarmSidecarUri("sidecar://swarm/swarm_board/?tab=board&channel=%23ui&seq=12&auto_open=false")
+        assertEquals("open_board", deep?.action)
+        assertEquals("board", deep?.tab)
+        assertEquals("ui", deep?.channel)
+        assertEquals(12, deep?.seq)
+        assertEquals(false, deep?.autoOpen)
+
+        val memberLink = parseSwarmSidecarUri("sidecar://swarm/members/android-swarm")
+        assertEquals("members", memberLink?.tab)
+        assertEquals("android-swarm", memberLink?.member)
+
+        val fragLink = parseSwarmSidecarUri("sidecar://swarm#42")
+        assertEquals("board", fragLink?.tab)
+        assertEquals(42, fragLink?.seq)
+
+        assertNull(parseSwarmSidecarUri("https://example.com"))
     }
 }

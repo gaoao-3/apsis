@@ -237,11 +237,15 @@ internal fun mergeComposerSlashCommands(
     commands: List<SlashCommandDescriptor>,
     canCompact: Boolean,
     query: String?,
+    isAgyThread: Boolean = false,
 ): List<SlashCommandDescriptor> {
     val q = query.orEmpty().trim().lowercase(Locale.US)
     val builtIns = buildList {
         if (canCompact) {
             add(SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"))
+        }
+        if (isAgyThread) {
+            add(SlashCommandDescriptor("swarm", "启动多代理蜂群并行协作", "builtin"))
         }
         add(SlashCommandDescriptor("parse", "解析指定网页正文并提取为 Markdown", "builtin"))
         add(SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"))
@@ -250,7 +254,7 @@ internal fun mergeComposerSlashCommands(
     }
     // 将渠道实时指令与内置命令去重合并，保留核心高频指令靠前展示，支持按名称、描述与插件来源过滤
     val priorityOrder = listOf(
-        "usage", "compact", "clear", "goal", "schedule", "browser",
+        "usage", "swarm", "compact", "clear", "goal", "schedule", "browser",
         "boost", "teamwork", "grill-me", "learn", "plan", "parse", "git", "search",
     )
     val priorityMap = priorityOrder.withIndex().associate { (idx, name) -> name to idx }
@@ -557,9 +561,15 @@ fun ThreeTierComposer(
             null
         }
     }
-    val matchedCommands = remember(slashQuery, commands, canCompact, showSlashMenu) {
+    val isAgyComposer = driver == "agy" || agyModes.isNotEmpty()
+    val matchedCommands = remember(slashQuery, commands, canCompact, showSlashMenu, isAgyComposer) {
         if (slashQuery == null && !showSlashMenu) emptyList()
-        else mergeComposerSlashCommands(commands = commands, canCompact = canCompact, query = slashQuery)
+        else mergeComposerSlashCommands(
+            commands = commands,
+            canCompact = canCompact,
+            query = slashQuery,
+            isAgyThread = isAgyComposer,
+        )
     }
 
     val currentModelObj = remember(provider, modelId, models) {

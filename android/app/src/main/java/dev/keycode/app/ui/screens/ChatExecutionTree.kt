@@ -80,6 +80,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
+import dev.keycode.app.ui.components.extractSwarmBoardUri
+import dev.keycode.app.ui.components.isSwarmToolCall
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -310,7 +313,92 @@ internal fun isUnifiedDiffContent(text: String): Boolean {
  * 精简命令摘要中重复的 `cd /path/to/repo && ` 前缀，让折叠树中一眼就能看清真实动作（如 `git diff ...`、`npm run build`），
  * 展开三级详情时仍保留完整原始参数。
  */
+private fun parseSwarmArgsObject(argsJson: String): JsonObject? {
+    if (argsJson.isBlank()) return null
+    return runCatching { KeyCodeJson.instance.parseToJsonElement(argsJson) as? JsonObject }.getOrNull()
+}
+
+private fun JsonObject.strField(vararg keys: String): String? {
+    for (k in keys) {
+        val v = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()
+        if (!v.isNullOrEmpty()) return v
+    }
+    return null
+}
+
+internal fun formatSwarmCompactArgsSummary(tc: ToolCallRecord): String {
+    val obj = parseSwarmArgsObject(tc.argsJson)
+    val lower = tc.toolName.trim().lowercase(Locale.ROOT)
+    val action = tc.taskAction?.trim()?.lowercase(Locale.ROOT)
+        ?: obj?.strField("action")?.lowercase(Locale.ROOT)
+    if (obj != null) {
+        when (lower) {
+            "swarm" -> {
+                val name = obj.strField("name")
+                val model = obj.strField("model")
+                val title = obj.strField("title")
+                val workspace = obj.strField("workspace")
+                val channel = obj.strField("channel")
+                val op = obj.strField("op")
+                val parts = mutableListOf<String>()
+                when (action) {
+                    "add" -> {
+                        if (name != null) parts += "@$name"
+                        if (!workspace.isNullOrBlank() && workspace != "inherit") parts += "[$workspace]"
+                        if (!model.isNullOrBlank()) parts += model
+                    }
+                    "model" -> {
+                        if (name != null) parts += "@$name"
+                        if (model != null) parts += "→ $model"
+                    }
+                    "kill" -> if (name != null) parts += "@$name"
+                    "title" -> if (title != null) parts += title
+                    "channel" -> {
+                        if (op != null) parts += op
+                        if (channel != null) parts += "#${channel.trimStart('#')}"
+                        if (name != null) parts += "@$name"
+                    }
+                    "status", "models" -> Unit
+                    else -> {
+                        if (name != null) parts += "@$name"
+                    }
+                }
+                if (parts.isNotEmpty()) return parts.joinToString(" ")
+            }
+            "post_message" -> {
+                val ch = obj.strField("channel")?.trimStart('#')?.takeIf { it.isNotEmpty() && it != "main" }
+                val text = obj.strField("text")?.replace('\n', ' ')?.trim()?.take(72)
+                val prefix = if (ch != null) "#$ch " else ""
+                if (!text.isNullOrBlank()) return "$prefix$text"
+            }
+            "read_board" -> {
+                val ch = obj.strField("channel")
+                val since = obj.strField("since")
+                val seqs = (obj["seqs"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                val parts = mutableListOf<String>()
+                if (ch != null) parts += if (ch == "*") "全部频道" else "#${ch.trimStart('#')}"
+                if (!seqs.isNullOrEmpty()) parts += seqs.joinToString(",") { "#$it" }
+                else if (since != null) parts += "since #$since"
+                if (parts.isNotEmpty()) return parts.joinToString(" · ")
+            }
+            "swarm_wait" -> {
+                val since = obj.strField("since")
+                val mentionsOnly = obj.strField("mentions_only")
+                val parts = mutableListOf<String>()
+                if (since != null) parts += "since #$since"
+                if (mentionsOnly.equals("false", ignoreCase = true)) parts += "监听全部"
+                if (parts.isNotEmpty()) return parts.joinToString(" · ")
+            }
+        }
+    }
+    return tc.argsSummary.trim()
+}
+
 internal fun formatCompactArgsSummary(tc: ToolCallRecord): String {
+    if (isSwarmToolCall(tc)) {
+        val swarmSummary = formatSwarmCompactArgsSummary(tc)
+        if (swarmSummary.isNotBlank()) return swarmSummary
+    }
     val raw = tc.argsSummary.trim()
     if (raw.isEmpty()) return ""
     if (tc.toolName.lowercase() in SHELL_TOOL_NAMES) {
@@ -330,9 +418,10 @@ private fun isGitShellCommand(tc: ToolCallRecord): Boolean {
  * 为工具调用匹配专属双色 SVG 图标与自适应语义色（彻底零 Emoji）。
  */
 internal fun resolveToolIconSpec(tc: ToolCallRecord): TreeIconSpec =
-    when (tc.taskKind) {
-        "subagent" -> TreeIcons.Subagent
-        "background" -> TreeIcons.Background
+    when {
+        isSwarmToolCall(tc) -> TreeIcons.Subagent
+        tc.taskKind == "subagent" -> TreeIcons.Subagent
+        tc.taskKind == "background" -> TreeIcons.Background
         else -> {
             val lower = tc.toolName.lowercase(Locale.ROOT)
             when {
@@ -361,12 +450,34 @@ internal fun resolveToolIconSpec(tc: ToolCallRecord): TreeIconSpec =
 @DrawableRes
 internal fun resolveToolIconRes(tc: ToolCallRecord): Int = resolveToolIconSpec(tc).iconRes
 
-internal fun resolveToolTitle(tc: ToolCallRecord): String =
-    when (tc.taskKind) {
+internal fun resolveToolTitle(tc: ToolCallRecord): String {
+    if (isSwarmToolCall(tc)) {
+        val lower = tc.toolName.trim().lowercase(Locale.ROOT)
+        val action = tc.taskAction?.trim()?.lowercase(Locale.ROOT)
+            ?: parseSwarmArgsObject(tc.argsJson)?.strField("action")?.lowercase(Locale.ROOT)
+        return when (lower) {
+            "swarm" -> when (action) {
+                "add" -> "新增蜂群成员"
+                "status" -> "查询蜂群状态"
+                "models" -> "查询蜂群模型"
+                "model" -> "切换蜂群模型"
+                "kill" -> "结束蜂群成员"
+                "title" -> "命名蜂群"
+                "channel" -> "管理蜂群频道"
+                else -> tc.taskLabel?.takeIf { it.isNotBlank() } ?: toolDisplayName(tc.toolName)
+            }
+            "post_message" -> "发布蜂群公告"
+            "read_board" -> "读取蜂群公告"
+            "swarm_wait" -> "等待蜂群消息"
+            else -> tc.taskLabel?.takeIf { it.isNotBlank() } ?: toolDisplayName(tc.toolName)
+        }
+    }
+    return when (tc.taskKind) {
         "subagent" -> "子代理 · ${tc.taskLabel ?: toolDisplayName(tc.toolName)}"
         "background" -> "后台任务 · ${tc.taskLabel ?: tc.taskId ?: toolDisplayName(tc.toolName)}"
         else -> if (isGitShellCommand(tc)) "Git" else toolDisplayName(tc.toolName)
     }
+}
 
 internal fun resolveTaskActionLabel(action: String?): String? =
     when (action?.trim()?.lowercase()) {
@@ -374,15 +485,23 @@ internal fun resolveTaskActionLabel(action: String?): String? =
         "define" -> "定义角色"
         "message" -> "发消息"
         "workflow" -> "编排工作流"
-        "add" -> "新增节点"
+        "add" -> "新增成员"
         "run" -> "运行"
         "status" -> "查询状态"
         "kill" -> "停止"
         "kill_all" -> "全部停止"
         "send_input" -> "发送输入"
         "list" -> "列出任务"
+        "models" -> "可用模型"
         "model" -> "切模型"
         "title" -> "命名群组"
+        "channel" -> "管理频道"
+        "subscribe" -> "订阅频道"
+        "unsubscribe" -> "退订频道"
+        "archive" -> "归档频道"
+        "post" -> "发布公告"
+        "read" -> "读取公告"
+        "wait" -> "等待消息"
         else -> action
     }
 
@@ -971,6 +1090,12 @@ internal fun buildSemanticActivitySummary(
             val resolvedTitle = resolveToolTitle(activeTool)
             val verb =
                 when {
+                    isSwarmToolCall(activeTool) -> when (lower) {
+                        "post_message" -> "正在发布蜂群公告"
+                        "read_board" -> "正在读取蜂群公告"
+                        "swarm_wait" -> "正在等待蜂群消息"
+                        else -> "正在调度蜂群"
+                    }
                     activeTool.taskKind == "subagent" -> "正在协作子代理"
                     activeTool.taskKind == "background" -> "后台执行中"
                     lower == "git" || isGitShellCommand(activeTool) -> "正在执行 Git"
@@ -1001,6 +1126,7 @@ internal fun buildSemanticActivitySummary(
     var commandCount = 0
     var webCount = 0
     var todoCount = 0
+    var swarmCount = 0
     var subagentCount = 0
     var otherCount = 0
 
@@ -1008,6 +1134,7 @@ internal fun buildSemanticActivitySummary(
         for (tc in step.toolCalls) {
             val lower = tc.toolName.lowercase(Locale.ROOT)
             when {
+                isSwarmToolCall(tc) -> swarmCount++
                 tc.taskKind == "subagent" || tc.taskKind == "background" -> subagentCount++
                 lower in MODIFY_TOOL_NAMES -> modifyCount++
                 lower == "git" || isGitShellCommand(tc) || lower in SHELL_TOOL_NAMES -> commandCount++
@@ -1019,10 +1146,11 @@ internal fun buildSemanticActivitySummary(
         }
     }
 
-    val parts = ArrayList<String>(6)
+    val parts = ArrayList<String>(7)
     if (thinkingCount > 0) {
         parts.add(if (thinkingCount > 1) "思考 ${thinkingCount} 次" else "已思考")
     }
+    if (swarmCount > 0) parts.add("蜂群协作 ${swarmCount} 次")
     if (exploreCount > 0) parts.add("探索 ${exploreCount} 项")
     if (modifyCount > 0) parts.add("修改 ${modifyCount} 处")
     if (commandCount > 0) parts.add("执行 ${commandCount} 条命令")
@@ -1596,6 +1724,7 @@ internal fun TreeToolCallNode(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
 
     val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -1603,10 +1732,12 @@ internal fun TreeToolCallNode(
         label = "tree-tool-chevron",
     )
 
-    val toolTitle = remember(tc.toolName, tc.taskKind, tc.taskLabel, tc.taskId, tc.argsSummary) { resolveToolTitle(tc) }
+    val toolTitle = remember(tc.toolName, tc.taskKind, tc.taskAction, tc.taskLabel, tc.taskId, tc.argsJson, tc.argsSummary) { resolveToolTitle(tc) }
     val iconSpec = remember(tc.toolName, tc.taskKind, tc.argsSummary) { resolveToolIconSpec(tc) }
-    val compactArgs = remember(tc.toolName, tc.argsSummary) { shortenToolTargetPath(formatCompactArgsSummary(tc)) }
+    val compactArgs = remember(tc.toolName, tc.taskKind, tc.taskAction, tc.argsJson, tc.argsSummary) { shortenToolTargetPath(formatCompactArgsSummary(tc)) }
     val actionLabel = remember(tc.taskAction) { resolveTaskActionLabel(tc.taskAction) }
+    val swarmBoardUri = remember(tc.resultText) { extractSwarmBoardUri(tc.resultText) }
+    val isSwarmCall = remember(tc.toolName, tc.taskKind) { isSwarmToolCall(tc) }
     val hasExpandableDetail = tc.argsJson.isNotBlank() || !tc.resultText.isNullOrBlank() || tc.bypassedSandbox
 
     val rowHighlightBgState = animateColorAsState(
@@ -1762,6 +1893,27 @@ internal fun TreeToolCallNode(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+            }
+        }
+
+        // 工具输出里带了 Swarm 看板深链（open_board）或为 Swarm 调度工具时提供一键直达看板入口
+        if (swarmBoardUri != null || (isSwarmCall && tc.toolName.equals("swarm", ignoreCase = true))) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 32.dp, bottom = 2.dp),
+            ) {
+                Text(
+                    text = "打开蜂群看板 ›",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent.copy(alpha = 0.12f))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                runCatching { uriHandler.openUri(swarmBoardUri ?: "sidecar://swarm") }
+                            }.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
         }
 

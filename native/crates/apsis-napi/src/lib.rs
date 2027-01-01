@@ -1,5 +1,14 @@
 #![deny(clippy::all)]
 
+use apsis_core::agy_log::{
+    extract_agy_conversation_db_rows as core_agy_log_extract_db_rows, now_utc_ms,
+    read_agy_session_workspace_paths as core_agy_telemetry_read_workspace_paths,
+    read_latest_agy_compaction_info as core_agy_telemetry_read_compaction,
+    read_latest_agy_step_telemetry as core_agy_telemetry_read_latest,
+    scan_agy_logs_incremental as core_agy_log_scan_incremental, AgyCompactionInfo,
+    AgyConversationSummary, AgyLogCursorInput, AgyLogFileBatch, AgyLogLedgerRow, AgyLogRootTarget,
+    AgyLogScanResult, AgyStepTelemetry, ContextBreakdownCategory,
+};
 use apsis_core::fs_ops::{
     stat_dir_tree as core_stat_dir_tree, stat_subdirs_parallel as core_stat_subdirs_parallel,
     DirStatResult, FsWatchEvent, FsWatchManager, FsWatchOptions,
@@ -1113,5 +1122,363 @@ pub fn web_parse_html_async(
         html,
         base_url,
         max_chars: max_chars.map(|n| n as usize),
+    })
+}
+
+// ============================================================================
+// Stage 7A: Native Antigravity Log Scanner & Telemetry Reader (`rusqlite`)
+// ============================================================================
+
+#[napi(object)]
+pub struct JsAgyLogRootTarget {
+    pub root_dir: String,
+    pub agy_account_id: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsAgyLogCursorInput {
+    pub file_path: String,
+    pub size: f64,
+    pub mtime_ns: String,
+}
+
+#[napi(object)]
+pub struct JsAgyConversationSummary {
+    pub title: Option<String>,
+    pub workspace_name: Option<String>,
+    pub root_conversation_id: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsAgyLogLedgerRow {
+    pub message_id: String,
+    pub agy_session_id: String,
+    pub thread_title: String,
+    pub agy_account: Option<String>,
+    pub model_id: Option<String>,
+    pub input_tokens: f64,
+    pub cached_tokens: f64,
+    pub cache_write_tokens: f64,
+    pub thinking_tokens: f64,
+    pub response_tokens: f64,
+    pub output_tokens: f64,
+    pub created_at: String,
+}
+
+impl From<AgyLogLedgerRow> for JsAgyLogLedgerRow {
+    fn from(r: AgyLogLedgerRow) -> Self {
+        Self {
+            message_id: r.message_id,
+            agy_session_id: r.agy_session_id,
+            thread_title: r.thread_title,
+            agy_account: r.agy_account,
+            model_id: r.model_id,
+            input_tokens: r.input_tokens as f64,
+            cached_tokens: r.cached_tokens as f64,
+            cache_write_tokens: r.cache_write_tokens as f64,
+            thinking_tokens: r.thinking_tokens as f64,
+            response_tokens: r.response_tokens as f64,
+            output_tokens: r.output_tokens as f64,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsAgyLogFileBatch {
+    pub file_path: String,
+    pub size: f64,
+    pub mtime_ns: String,
+    pub rows: Vec<JsAgyLogLedgerRow>,
+}
+
+impl From<AgyLogFileBatch> for JsAgyLogFileBatch {
+    fn from(b: AgyLogFileBatch) -> Self {
+        Self {
+            file_path: b.file_path,
+            size: b.size as f64,
+            mtime_ns: b.mtime_ns,
+            rows: b.rows.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsAgyLogScanResult {
+    pub scanned_files: u32,
+    pub skipped_files: u32,
+    pub batches: Vec<JsAgyLogFileBatch>,
+}
+
+impl From<AgyLogScanResult> for JsAgyLogScanResult {
+    fn from(r: AgyLogScanResult) -> Self {
+        Self {
+            scanned_files: r.scanned_files,
+            skipped_files: r.skipped_files,
+            batches: r.batches.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsContextBreakdownCategory {
+    pub id: String,
+    pub label: String,
+    pub tokens: f64,
+}
+
+impl From<ContextBreakdownCategory> for JsContextBreakdownCategory {
+    fn from(c: ContextBreakdownCategory) -> Self {
+        Self {
+            id: c.id,
+            label: c.label,
+            tokens: c.tokens as f64,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsAgyStepTelemetry {
+    pub step_index: u32,
+    pub is_compaction: bool,
+    pub model: Option<String>,
+    pub input_tokens: f64,
+    pub cache_read_tokens: f64,
+    pub output_tokens: f64,
+    pub thinking_tokens: f64,
+    pub response_tokens: f64,
+    pub ttft_ms: Option<f64>,
+    pub streaming_ms: Option<f64>,
+    pub speed_tps: Option<f64>,
+    pub max_context_tokens: f64,
+    pub estimated_context_used: f64,
+    pub breakdown: Vec<JsContextBreakdownCategory>,
+}
+
+impl From<AgyStepTelemetry> for JsAgyStepTelemetry {
+    fn from(t: AgyStepTelemetry) -> Self {
+        Self {
+            step_index: t.step_index,
+            is_compaction: t.is_compaction,
+            model: t.model,
+            input_tokens: t.input_tokens as f64,
+            cache_read_tokens: t.cache_read_tokens as f64,
+            output_tokens: t.output_tokens as f64,
+            thinking_tokens: t.thinking_tokens as f64,
+            response_tokens: t.response_tokens as f64,
+            ttft_ms: t.ttft_ms,
+            streaming_ms: t.streaming_ms,
+            speed_tps: t.speed_tps,
+            max_context_tokens: t.max_context_tokens as f64,
+            estimated_context_used: t.estimated_context_used as f64,
+            breakdown: t.breakdown.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsAgyCompactionInfo {
+    pub step_index: u32,
+    pub tokens_before: Option<f64>,
+    pub tokens_after: Option<f64>,
+    pub summary_excerpt: Option<String>,
+}
+
+impl From<AgyCompactionInfo> for JsAgyCompactionInfo {
+    fn from(c: AgyCompactionInfo) -> Self {
+        Self {
+            step_index: c.step_index,
+            tokens_before: c.tokens_before.map(|v| v as f64),
+            tokens_after: c.tokens_after.map(|v| v as f64),
+            summary_excerpt: c.summary_excerpt,
+        }
+    }
+}
+
+pub struct AgyLogScanTask {
+    roots: Vec<AgyLogRootTarget>,
+    cursors: Vec<AgyLogCursorInput>,
+}
+
+impl Task for AgyLogScanTask {
+    type Output = AgyLogScanResult;
+    type JsValue = JsAgyLogScanResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_agy_log_scan_incremental(&self.roots, &self.cursors))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+#[napi]
+pub fn agy_log_scan_incremental_async(
+    roots: Vec<JsAgyLogRootTarget>,
+    cursors: Vec<JsAgyLogCursorInput>,
+) -> AsyncTask<AgyLogScanTask> {
+    let core_roots = roots
+        .into_iter()
+        .map(|r| AgyLogRootTarget {
+            root_dir: r.root_dir,
+            agy_account_id: r.agy_account_id,
+        })
+        .collect();
+    let core_cursors = cursors
+        .into_iter()
+        .filter_map(|c| {
+            if !c.size.is_finite() || c.size < 0.0 {
+                return None;
+            }
+            Some(AgyLogCursorInput {
+                file_path: c.file_path,
+                size: c.size.trunc() as u64,
+                mtime_ns: c.mtime_ns,
+            })
+        })
+        .collect();
+    AsyncTask::new(AgyLogScanTask {
+        roots: core_roots,
+        cursors: core_cursors,
+    })
+}
+
+#[napi]
+pub fn agy_log_extract_db_rows(
+    file: String,
+    session_id: String,
+    agy_account_id: Option<String>,
+    fallback_at_ms: Option<f64>,
+    summary: Option<JsAgyConversationSummary>,
+) -> Option<Vec<JsAgyLogLedgerRow>> {
+    let fallback_ms = fallback_at_ms
+        .filter(|v| v.is_finite())
+        .map(|v| v.trunc() as i64)
+        .unwrap_or_else(now_utc_ms);
+    let core_summary = summary.map(|s| AgyConversationSummary {
+        title: s.title,
+        workspace_name: s.workspace_name,
+        root_conversation_id: s.root_conversation_id,
+    });
+    core_agy_log_extract_db_rows(
+        Path::new(&file),
+        &session_id,
+        agy_account_id.as_deref(),
+        fallback_ms,
+        core_summary.as_ref(),
+    )
+    .map(|rows| rows.into_iter().map(Into::into).collect())
+}
+
+pub struct AgyTelemetryReadLatestTask {
+    home_path: String,
+    session_id: String,
+    profile_dir: Option<String>,
+}
+
+impl Task for AgyTelemetryReadLatestTask {
+    type Output = Option<AgyStepTelemetry>;
+    type JsValue = Option<JsAgyStepTelemetry>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_agy_telemetry_read_latest(
+            &self.home_path,
+            &self.session_id,
+            self.profile_dir.as_deref(),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.map(Into::into))
+    }
+}
+
+#[napi]
+pub fn agy_telemetry_read_latest_async(
+    home_path: String,
+    session_id: String,
+    profile_dir: Option<String>,
+) -> AsyncTask<AgyTelemetryReadLatestTask> {
+    AsyncTask::new(AgyTelemetryReadLatestTask {
+        home_path,
+        session_id,
+        profile_dir,
+    })
+}
+
+pub struct AgyTelemetryReadCompactionTask {
+    home_path: String,
+    session_id: String,
+    profile_dir: Option<String>,
+    min_step_index: Option<i64>,
+}
+
+impl Task for AgyTelemetryReadCompactionTask {
+    type Output = Option<AgyCompactionInfo>;
+    type JsValue = Option<JsAgyCompactionInfo>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_agy_telemetry_read_compaction(
+            &self.home_path,
+            &self.session_id,
+            self.profile_dir.as_deref(),
+            self.min_step_index,
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.map(Into::into))
+    }
+}
+
+#[napi]
+pub fn agy_telemetry_read_compaction_async(
+    home_path: String,
+    session_id: String,
+    profile_dir: Option<String>,
+    min_step_index: Option<i32>,
+) -> AsyncTask<AgyTelemetryReadCompactionTask> {
+    AsyncTask::new(AgyTelemetryReadCompactionTask {
+        home_path,
+        session_id,
+        profile_dir,
+        min_step_index: min_step_index.map(i64::from),
+    })
+}
+
+pub struct AgyTelemetryReadWorkspacePathsTask {
+    profile_dir: Option<String>,
+    session_id: String,
+    home_path: Option<String>,
+}
+
+impl Task for AgyTelemetryReadWorkspacePathsTask {
+    type Output = Option<Vec<String>>;
+    type JsValue = Option<Vec<String>>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_agy_telemetry_read_workspace_paths(
+            self.profile_dir.as_deref(),
+            &self.session_id,
+            self.home_path.as_deref(),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[napi]
+pub fn agy_telemetry_read_workspace_paths_async(
+    profile_dir: Option<String>,
+    session_id: String,
+    home_path: Option<String>,
+) -> AsyncTask<AgyTelemetryReadWorkspacePathsTask> {
+    AsyncTask::new(AgyTelemetryReadWorkspacePathsTask {
+        profile_dir,
+        session_id,
+        home_path,
     })
 }

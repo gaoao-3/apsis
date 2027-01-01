@@ -3,6 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { ContextBreakdownCategory } from "../types.ts";
+import {
+  nativeAgyTelemetryReadCompactionAsync,
+  nativeAgyTelemetryReadLatestAsync,
+  nativeAgyTelemetryReadWorkspacePathsAsync,
+} from "../native/nativeBridge.ts";
 
 /**
  * Antigravity 本地只读遥测读取器（零网络请求）。
@@ -631,6 +636,8 @@ export async function readLatestAgyStepTelemetry(
   profileDir?: string | null,
 ): Promise<AgyStepTelemetry | null> {
   if ((!homePath && !profileDir?.trim()) || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const nativeTelemetry = await nativeAgyTelemetryReadLatestAsync(homePath, sessionId, profileDir);
+  if (nativeTelemetry !== undefined) return nativeTelemetry;
   const dbPath = resolveAgyConversationDbPath(homePath, sessionId, profileDir);
   if (!isSqliteReadyForRead(dbPath)) return null;
 
@@ -807,6 +814,13 @@ export async function readLatestAgyCompactionInfo(
   minStepIndex?: number,
 ): Promise<AgyCompactionInfo | null> {
   if ((!homePath && !profileDir?.trim()) || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const nativeCompaction = await nativeAgyTelemetryReadCompactionAsync(
+    homePath,
+    sessionId,
+    profileDir,
+    minStepIndex,
+  );
+  if (nativeCompaction !== undefined) return nativeCompaction;
   const dbPath = resolveAgyConversationDbPath(homePath, sessionId, profileDir);
   if (!isSqliteReadyForRead(dbPath)) return null;
 
@@ -966,6 +980,12 @@ export async function readAgySessionWorkspacePaths(
   homePath?: string | null,
 ): Promise<readonly string[] | null> {
   if (!sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const nativePaths = await nativeAgyTelemetryReadWorkspacePathsAsync(
+    profileDir,
+    sessionId,
+    homePath,
+  );
+  if (nativePaths !== undefined) return nativePaths;
   const bases: string[] = [];
   if (profileDir?.trim()) {
     bases.push(path.join(profileDir.trim(), "antigravity-acp", "conversations", sessionId));

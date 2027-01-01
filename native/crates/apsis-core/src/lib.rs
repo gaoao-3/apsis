@@ -1,3 +1,4 @@
+pub mod agy_log;
 pub mod fs_ops;
 pub mod git;
 pub mod preview_proxy;
@@ -19,5 +20,6 @@ pub fn enabled_features() -> Vec<&'static str> {
         "fs-watch",
         "parallel-dir-scan",
         "html5-web-parser",
+        "agy-log-scanner",
     ]
 }

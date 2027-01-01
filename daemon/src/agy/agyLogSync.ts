@@ -5,6 +5,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { KeyCodeDatabase, AgyLogLedgerRowInput } from "../db.ts";
+import {
+  nativeAgyLogExtractDbRows,
+  nativeAgyLogScanIncrementalAsync,
+} from "../native/nativeBridge.ts";
 
 /**
  * Antigravity (CLI / Desktop / IDE / 多账号影子 HOME) 本地用量日志增量同步器。
@@ -799,6 +803,16 @@ export function extractAgyConversationDbRows(
   fallbackAtMs: number,
   summary?: ConversationSummaryInfo,
 ): AgyLogLedgerRowInput[] | null {
+  const nativeRows = nativeAgyLogExtractDbRows(
+    file,
+    sessionId,
+    agyAccountId,
+    fallbackAtMs,
+    summary,
+  );
+  if (nativeRows !== undefined) {
+    return nativeRows;
+  }
   const normCid = sessionId.toLowerCase();
   return withReadOnlySqlite(file, (db) => {
     const genMap = new Map<number, DecodedGenMeta>();
@@ -1085,6 +1099,48 @@ export class AgyLogSyncService {
   private async runSync(): Promise<AgyLogSyncStatus> {
     const roots = await discoverAgyRoots(this.cfg);
     const cursors = this.db.listUsageScanCursors("agy_log");
+
+    const nativeScan = await nativeAgyLogScanIncrementalAsync(
+      roots.map((r) => ({ rootDir: r.rootDir, agyAccountId: r.agyAccountId })),
+      Array.from(cursors.values(), (c) => ({
+        filePath: c.filePath,
+        size: c.size,
+        mtimeNs: c.mtimeNs,
+      })),
+    );
+    if (nativeScan !== null) {
+      let updatedFiles = 0;
+      let importedSteps = 0;
+      let processedSinceYield = 0;
+
+      for (const batch of nativeScan.batches) {
+        this.db.upsertAgyLogUsageBatch(batch.rows, {
+          filePath: batch.filePath,
+          source: "agy_log",
+          size: batch.size,
+          mtimeNs: batch.mtimeNs,
+        });
+        updatedFiles += 1;
+        importedSteps += batch.rows.length;
+
+        if (++processedSinceYield >= YIELD_EVERY_FILES) {
+          processedSinceYield = 0;
+          await yieldEventLoop();
+        }
+      }
+
+      const finished: AgyLogSyncStatus = {
+        syncing: false,
+        lastSyncAt: new Date().toISOString(),
+        scannedFiles: nativeScan.scannedFiles,
+        updatedFiles,
+        importedSteps,
+        skippedFiles: nativeScan.skippedFiles,
+      };
+      this.lastStatus = finished;
+      return finished;
+    }
+
     const readyDbSessions = new Set<string>();
 
     let scannedFiles = 0;

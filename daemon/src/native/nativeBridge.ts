@@ -231,6 +231,96 @@ export interface NativeParsedHtmlResult {
   readonly truncated: boolean;
 }
 
+export interface NativeAgyLogRootTarget {
+  readonly rootDir: string;
+  readonly agyAccountId?: string | null;
+}
+
+export interface NativeAgyLogCursorInput {
+  readonly filePath: string;
+  readonly size: number;
+  readonly mtimeNs: string;
+}
+
+export interface NativeAgyLogLedgerRow {
+  readonly messageId: string;
+  readonly agySessionId: string;
+  readonly threadTitle: string;
+  readonly agyAccount: string | null;
+  readonly modelId: string | null;
+  readonly inputTokens: number;
+  readonly cachedTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly outputTokens: number;
+  readonly createdAt: string;
+}
+
+export interface NativeAgyLogFileBatch {
+  readonly filePath: string;
+  readonly size: number;
+  readonly mtimeNs: string;
+  readonly rows: NativeAgyLogLedgerRow[];
+}
+
+export interface NativeAgyLogScanResult {
+  readonly scannedFiles: number;
+  readonly skippedFiles: number;
+  readonly batches: NativeAgyLogFileBatch[];
+}
+
+export interface NativeAgyConversationSummary {
+  readonly title?: string | null;
+  readonly workspaceName?: string | null;
+  readonly rootConversationId?: string | null;
+}
+
+export interface NativeAgyContextBreakdownCategory {
+  readonly id: string;
+  readonly label: string;
+  readonly tokens: number;
+}
+
+export interface NativeAgyStepTelemetry {
+  readonly stepIndex: number;
+  readonly isCompaction: boolean;
+  readonly model: string | null;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly ttftMs: number | null;
+  readonly streamingMs: number | null;
+  readonly speedTps: number | null;
+  readonly maxContextTokens: number;
+  readonly estimatedContextUsed: number;
+  readonly breakdown: NativeAgyContextBreakdownCategory[];
+}
+
+export interface NativeAgyCompactionInfo {
+  readonly stepIndex: number;
+  readonly tokensBefore: number | null;
+  readonly tokensAfter: number | null;
+  readonly summaryExcerpt: string | null;
+}
+
+interface RawNativeAgyLogLedgerRow {
+  messageId: string;
+  agySessionId: string;
+  threadTitle: string;
+  agyAccount?: string | null;
+  modelId?: string | null;
+  inputTokens: number;
+  cachedTokens: number;
+  cacheWriteTokens: number;
+  thinkingTokens: number;
+  responseTokens: number;
+  outputTokens: number;
+  createdAt: string;
+}
+
 interface RawNativeAddon {
   nativeInfo(): {
     version: string;
@@ -397,6 +487,66 @@ interface RawNativeAddon {
     baseUrl: string,
     maxChars?: number,
   ) => Promise<NativeParsedHtmlResult>;
+  agyLogScanIncrementalAsync?: (
+    roots: Array<{ rootDir: string; agyAccountId?: string | null }>,
+    cursors: Array<{ filePath: string; size: number; mtimeNs: string }>,
+  ) => Promise<{
+    scannedFiles: number;
+    skippedFiles: number;
+    batches: Array<{
+      filePath: string;
+      size: number;
+      mtimeNs: string;
+      rows: RawNativeAgyLogLedgerRow[];
+    }>;
+  }>;
+  agyLogExtractDbRows?: (
+    file: string,
+    sessionId: string,
+    agyAccountId: string | null | undefined,
+    fallbackAtMs: number,
+    summary?: {
+      title?: string | null;
+      workspaceName?: string | null;
+      rootConversationId?: string | null;
+    } | null,
+  ) => RawNativeAgyLogLedgerRow[] | null;
+  agyTelemetryReadLatestAsync?: (
+    homePath: string,
+    sessionId: string,
+    profileDir?: string | null,
+  ) => Promise<{
+    stepIndex: number;
+    isCompaction: boolean;
+    model?: string | null;
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+    thinkingTokens: number;
+    responseTokens: number;
+    ttftMs?: number | null;
+    streamingMs?: number | null;
+    speedTps?: number | null;
+    maxContextTokens: number;
+    estimatedContextUsed: number;
+    breakdown: Array<{ id: string; label: string; tokens: number }>;
+  } | null>;
+  agyTelemetryReadCompactionAsync?: (
+    homePath: string,
+    sessionId: string,
+    profileDir?: string | null,
+    minStepIndex?: number | null,
+  ) => Promise<{
+    stepIndex: number;
+    tokensBefore?: number | null;
+    tokensAfter?: number | null;
+    summaryExcerpt?: string | null;
+  } | null>;
+  agyTelemetryReadWorkspacePathsAsync?: (
+    profileDir: string | null | undefined,
+    sessionId: string,
+    homePath?: string | null,
+  ) => Promise<string[] | null>;
 }
 
 let attemptedLoad = false;
@@ -1028,5 +1178,191 @@ export async function nativeWebParseHtmlAsync(
     return await addon.webParseHtmlAsync(html, baseUrl, maxChars);
   } catch {
     return null;
+  }
+}
+
+// ============================================================================
+// Stage 7A: Native Antigravity Log Scanner & SQLite/Protobuf Telemetry Reader
+// ============================================================================
+
+function normalizeAgyLogLedgerRow(raw: RawNativeAgyLogLedgerRow): NativeAgyLogLedgerRow {
+  return {
+    messageId: raw.messageId,
+    agySessionId: raw.agySessionId,
+    threadTitle: raw.threadTitle,
+    agyAccount: raw.agyAccount ?? null,
+    modelId: raw.modelId ?? null,
+    inputTokens: raw.inputTokens,
+    cachedTokens: raw.cachedTokens,
+    cacheWriteTokens: raw.cacheWriteTokens,
+    thinkingTokens: raw.thinkingTokens,
+    responseTokens: raw.responseTokens,
+    outputTokens: raw.outputTokens,
+    createdAt: raw.createdAt,
+  };
+}
+
+export function isNativeAgyLogScannerAvailable(): boolean {
+  const addon = loadNativeAddon();
+  return Boolean(
+    addon &&
+      typeof addon.agyLogScanIncrementalAsync === "function" &&
+      typeof addon.agyLogExtractDbRows === "function" &&
+      typeof addon.agyTelemetryReadLatestAsync === "function" &&
+      typeof addon.agyTelemetryReadCompactionAsync === "function" &&
+      typeof addon.agyTelemetryReadWorkspacePathsAsync === "function",
+  );
+}
+
+export async function nativeAgyLogScanIncrementalAsync(
+  roots: readonly NativeAgyLogRootTarget[],
+  cursors: readonly NativeAgyLogCursorInput[],
+): Promise<NativeAgyLogScanResult | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.agyLogScanIncrementalAsync !== "function") return null;
+  try {
+    const raw = await addon.agyLogScanIncrementalAsync(
+      roots.map((r) => ({
+        rootDir: r.rootDir,
+        agyAccountId: r.agyAccountId ?? undefined,
+      })),
+      cursors.map((c) => ({
+        filePath: c.filePath,
+        size: c.size,
+        mtimeNs: c.mtimeNs,
+      })),
+    );
+    return {
+      scannedFiles: raw.scannedFiles,
+      skippedFiles: raw.skippedFiles,
+      batches: raw.batches.map((b) => ({
+        filePath: b.filePath,
+        size: b.size,
+        mtimeNs: b.mtimeNs,
+        rows: b.rows.map(normalizeAgyLogLedgerRow),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function nativeAgyLogExtractDbRows(
+  file: string,
+  sessionId: string,
+  agyAccountId?: string | null,
+  fallbackAtMs = Date.now(),
+  summary?: NativeAgyConversationSummary | null,
+): NativeAgyLogLedgerRow[] | null | undefined {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.agyLogExtractDbRows !== "function") return undefined;
+  try {
+    const raw = addon.agyLogExtractDbRows(
+      file,
+      sessionId,
+      agyAccountId ?? undefined,
+      Number.isFinite(fallbackAtMs) ? fallbackAtMs : Date.now(),
+      summary
+        ? {
+            title: summary.title ?? undefined,
+            workspaceName: summary.workspaceName ?? undefined,
+            rootConversationId: summary.rootConversationId ?? undefined,
+          }
+        : undefined,
+    );
+    if (raw == null) return null;
+    return raw.map(normalizeAgyLogLedgerRow);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function nativeAgyTelemetryReadLatestAsync(
+  homePath: string,
+  sessionId: string,
+  profileDir?: string | null,
+): Promise<NativeAgyStepTelemetry | null | undefined> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.agyTelemetryReadLatestAsync !== "function") return undefined;
+  try {
+    const raw = await addon.agyTelemetryReadLatestAsync(
+      homePath,
+      sessionId,
+      profileDir ?? undefined,
+    );
+    if (raw == null) return null;
+    return {
+      stepIndex: raw.stepIndex,
+      isCompaction: raw.isCompaction,
+      model: raw.model ?? null,
+      inputTokens: raw.inputTokens,
+      cacheReadTokens: raw.cacheReadTokens,
+      outputTokens: raw.outputTokens,
+      thinkingTokens: raw.thinkingTokens,
+      responseTokens: raw.responseTokens,
+      ttftMs: raw.ttftMs ?? null,
+      streamingMs: raw.streamingMs ?? null,
+      speedTps: raw.speedTps ?? null,
+      maxContextTokens: raw.maxContextTokens,
+      estimatedContextUsed: raw.estimatedContextUsed,
+      breakdown: (raw.breakdown ?? []).map((item) => ({
+        id: item.id,
+        label: item.label,
+        tokens: item.tokens,
+      })),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function nativeAgyTelemetryReadCompactionAsync(
+  homePath: string,
+  sessionId: string,
+  profileDir?: string | null,
+  minStepIndex?: number | null,
+): Promise<NativeAgyCompactionInfo | null | undefined> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.agyTelemetryReadCompactionAsync !== "function") return undefined;
+  try {
+    const normalizedMinStep =
+      typeof minStepIndex === "number" && Number.isFinite(minStepIndex)
+        ? Math.trunc(minStepIndex)
+        : undefined;
+    const raw = await addon.agyTelemetryReadCompactionAsync(
+      homePath,
+      sessionId,
+      profileDir ?? undefined,
+      normalizedMinStep,
+    );
+    if (raw == null) return null;
+    return {
+      stepIndex: raw.stepIndex,
+      tokensBefore: raw.tokensBefore ?? null,
+      tokensAfter: raw.tokensAfter ?? null,
+      summaryExcerpt: raw.summaryExcerpt ?? null,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function nativeAgyTelemetryReadWorkspacePathsAsync(
+  profileDir: string | null | undefined,
+  sessionId: string,
+  homePath?: string | null,
+): Promise<string[] | null | undefined> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.agyTelemetryReadWorkspacePathsAsync !== "function") return undefined;
+  try {
+    const raw = await addon.agyTelemetryReadWorkspacePathsAsync(
+      profileDir ?? undefined,
+      sessionId,
+      homePath ?? undefined,
+    );
+    if (raw == null) return null;
+    return [...raw];
+  } catch {
+    return undefined;
   }
 }

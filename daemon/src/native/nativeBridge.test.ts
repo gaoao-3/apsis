@@ -3,7 +3,15 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { AgyLogSyncService, extractAgyConversationDbRows } from "../agy/agyLogSync.ts";
+import {
+  readAgySessionWorkspacePaths,
+  readLatestAgyCompactionInfo,
+  readLatestAgyStepTelemetry,
+} from "../agy/telemetryReader.ts";
+import { KeyCodeDatabase } from "../db.ts";
 import { searchWorkspaceContent, searchWorkspaceFiles } from "../files/FileService.ts";
 import {
   getGitCommitDiff,
@@ -16,9 +24,14 @@ import { TerminalService } from "../terminal/TerminalService.ts";
 import { parseHtmlDocument, parseHtmlDocumentAsync } from "../web/webParserService.ts";
 import {
   getNativeRuntimeInfo,
+  isNativeAgyLogScannerAvailable,
   isNativeFsWatchAvailable,
   isNativeWebParserAvailable,
   nativeActivePtyCount,
+  nativeAgyLogExtractDbRows,
+  nativeAgyTelemetryReadCompactionAsync,
+  nativeAgyTelemetryReadLatestAsync,
+  nativeAgyTelemetryReadWorkspacePathsAsync,
   nativeFsStatDir,
   nativeFsStatDirAsync,
   nativeFsStatSubdirs,
@@ -386,4 +399,408 @@ test("Rust Stage 6 native html5ever/scraper web parser matches contract and reco
   assert.equal(pageSync.markdown, directSync.markdown);
   assert.equal(pageAsync.markdown, directSync.markdown);
   assert.equal(pageSync.finalUrl, url);
+});
+
+function pbEncodeVarint(value: number | bigint): number[] {
+  let v = typeof value === "bigint" ? value : BigInt(value);
+  const out: number[] = [];
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7fn) | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return out;
+}
+
+function pbVarint(fieldNum: number, value: number | bigint): Uint8Array {
+  return Uint8Array.from([...pbEncodeVarint((fieldNum << 3) | 0), ...pbEncodeVarint(value)]);
+}
+
+function pbBytes(fieldNum: number, payload: Uint8Array): Uint8Array {
+  return Uint8Array.from([
+    ...pbEncodeVarint((fieldNum << 3) | 2),
+    ...pbEncodeVarint(payload.length),
+    ...payload,
+  ]);
+}
+
+function pbString(fieldNum: number, text: string): Uint8Array {
+  return pbBytes(fieldNum, new TextEncoder().encode(text));
+}
+
+function pbConcat(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function pbDuration(ms: number): Uint8Array {
+  const seconds = Math.floor(ms / 1000);
+  const nanos = Math.round((ms - seconds * 1000) * 1_000_000);
+  const parts: Uint8Array[] = [];
+  if (seconds > 0) parts.push(pbVarint(1, seconds));
+  if (nanos > 0) parts.push(pbVarint(2, nanos));
+  return pbConcat(...parts);
+}
+
+function pbContextGroup(opts: {
+  name: string;
+  groupType?: number;
+  isFixed?: boolean;
+  tokens: number;
+  items?: Array<{ label: string; tokens: number }>;
+}): Uint8Array {
+  const parts: Uint8Array[] = [pbString(1, opts.name)];
+  if (opts.groupType !== undefined && opts.groupType !== 0) {
+    parts.push(pbVarint(2, opts.groupType));
+  }
+  if (opts.isFixed !== undefined && opts.isFixed !== false) {
+    parts.push(pbVarint(3, 1));
+  }
+  parts.push(pbVarint(4, opts.tokens));
+  for (const item of opts.items ?? []) {
+    parts.push(pbBytes(5, pbConcat(pbString(1, item.label), pbVarint(3, item.tokens))));
+  }
+  return pbConcat(...parts);
+}
+
+test("Rust Stage 7A native agy-log-scanner matches TS fallback end-to-end across sync, db rows, telemetry, compaction, and workspace paths", async (t) => {
+  resetNativeBridgeCacheForTests();
+  const info = getNativeRuntimeInfo();
+  if (!info || !isNativeAgyLogScannerAvailable()) {
+    t.skip("native agy-log-scanner addon not loaded (e.g. APSIS_DISABLE_NATIVE=1)");
+    return;
+  }
+  assert.ok(info.features.includes("agy-log-scanner"));
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-stage7a-parity-"));
+  try {
+    const hostHome = path.join(base, "host-home");
+    const agyCliRoot = path.join(hostHome, ".gemini", "antigravity-cli");
+    const convDir = path.join(agyCliRoot, "conversations");
+    const brainDir = path.join(agyCliRoot, "brain");
+    const profileDir = path.join(base, "profile");
+    const profileConvDir = path.join(profileDir, "antigravity-acp", "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(brainDir, { recursive: true });
+    fs.mkdirSync(profileConvDir, { recursive: true });
+
+    const rootSid = "11111111-2222-3333-4444-555555555555";
+    const subSid = "22222222-3333-4444-5555-666666666666";
+    const txSid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const metaSid = "sess-stage7a-meta";
+    const missingSid = "00000000-0000-0000-0000-000000000000";
+    const nowSec = Math.floor(Date.now() / 1000) - 120;
+    const fallbackAtMs = (nowSec - 60) * 1000;
+
+    // 1. conversation_summaries.db with parent_conversation_id root chain
+    const summaryDb = new DatabaseSync(path.join(agyCliRoot, "conversation_summaries.db"));
+    summaryDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL DEFAULT '',
+        parent_conversation_id TEXT
+      );
+    `);
+    summaryDb
+      .prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)")
+      .run(rootSid, "Stage 7A 主会话", '["file:///home/hina/%E6%95%B0%E6%8D%AE%E7%9B%98/projects/keycode"]', null);
+    summaryDb
+      .prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)")
+      .run(subSid, "子代理会话", "", rootSid);
+    summaryDb
+      .prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)")
+      .run(txSid, "Transcript 回退会话", '["file:///workspace/kettu"]', null);
+    summaryDb.close();
+
+    // 2. rootSid.db: steps (normal + cloned + compaction + post-compaction), gen_metadata, trajectory_metadata_blob
+    const rootDbPath = path.join(convDir, `${rootSid}.db`);
+    const rootDb = new DatabaseSync(rootDbPath);
+    rootDb.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE trajectory_metadata_blob (data BLOB);
+    `);
+
+    const step1Usage = pbConcat(
+      pbString(1, "MODEL_PLACEHOLDER_M532"),
+      pbVarint(2, 50_000),
+      pbVarint(3, 1_200),
+      pbVarint(5, 40_000),
+      pbString(7, "req-step-1"),
+      pbVarint(9, 400),
+      pbVarint(10, 800),
+    );
+    const step1Meta = pbConcat(
+      pbBytes(7, pbVarint(1, nowSec)),
+      pbBytes(9, step1Usage),
+      pbBytes(20, pbConcat(pbVarint(2, 1), pbVarint(3, 0), pbString(4, rootSid))),
+    );
+    const gen0Blob = pbBytes(
+      1,
+      pbConcat(
+        pbBytes(4, step1Usage),
+        pbBytes(11, pbDuration(450)),
+        pbBytes(12, pbDuration(2000)),
+        pbString(19, "gemini-4-neon"),
+      ),
+    );
+
+    // Cloned step from another cascade — must be filtered out by agyLogSync
+    const step2Meta = pbConcat(
+      pbBytes(7, pbVarint(1, nowSec + 5)),
+      pbBytes(
+        9,
+        pbConcat(
+          pbString(1, "MODEL_PLACEHOLDER_M532"),
+          pbVarint(2, 999_000),
+          pbVarint(3, 99_000),
+          pbVarint(5, 0),
+        ),
+      ),
+      pbBytes(
+        20,
+        pbConcat(pbVarint(2, 2), pbString(4, "99999999-9999-9999-9999-999999999999")),
+      ),
+    );
+
+    // Compaction step (step_type = 23) with summary payload (fn=30 -> fn=5)
+    const step3Payload = pbBytes(
+      30,
+      pbString(5, "## Compaction Summary\nRetained key context   for Stage 7A parity."),
+    );
+
+    // Post-compaction step (step_type = 15) with Antigravity 1.6.0 ContextGroup breakdown
+    const step4Usage = pbConcat(
+      pbVarint(1, 1537),
+      pbVarint(2, 12_000),
+      pbVarint(3, 600),
+      pbVarint(5, 8_000),
+      pbString(7, "req-step-4"),
+      pbVarint(9, 100),
+      pbVarint(10, 500),
+    );
+    const step4Meta = pbConcat(
+      pbBytes(7, pbVarint(1, nowSec + 20)),
+      pbBytes(9, step4Usage),
+      pbBytes(20, pbConcat(pbVarint(2, 4), pbVarint(3, 1), pbString(4, rootSid))),
+    );
+    const ctxGroups = pbConcat(
+      pbBytes(1, pbContextGroup({ name: "System Prompt", groupType: 1, isFixed: true, tokens: 2_000 })),
+      pbBytes(1, pbContextGroup({ name: "Tools", groupType: 2, isFixed: true, tokens: 3_000 })),
+      pbBytes(
+        1,
+        pbContextGroup({
+          name: "Chat Messages",
+          groupType: 7,
+          isFixed: false,
+          tokens: 7_000,
+          items: [
+            { label: "0: USER_INPUT", tokens: 1_500 },
+            { label: "1: SYSTEM_MESSAGE", tokens: 500 },
+            { label: "2: GENERIC", tokens: 5_000 },
+          ],
+        }),
+      ),
+    );
+    const ctxMeta = pbConcat(pbVarint(1, 12_000), pbBytes(3, ctxGroups), pbVarint(4, 512_000));
+    const gen1Blob = pbBytes(
+      1,
+      pbConcat(
+        pbBytes(4, step4Usage),
+        pbBytes(9, pbBytes(10, ctxMeta)),
+        pbBytes(11, pbDuration(320)),
+        pbBytes(12, pbDuration(1500)),
+        pbString(19, "gemini-pro-orchestrator-neon"),
+      ),
+    );
+
+    const wsUri = "file:///home/hina/%E6%95%B0%E6%8D%AE%E7%9B%98/projects/keycode";
+    const trajBlob = pbConcat(
+      pbBytes(1, pbString(1, wsUri)),
+      pbString(6, rootSid),
+      pbString(7, wsUri),
+    );
+
+    rootDb.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, gen0Blob);
+    rootDb.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, gen1Blob);
+    rootDb.prepare("INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)").run(1, 15, step1Meta, null);
+    rootDb.prepare("INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)").run(2, 1, step2Meta, null);
+    rootDb.prepare("INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)").run(3, 23, null, step3Payload);
+    rootDb.prepare("INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)").run(4, 15, step4Meta, null);
+    rootDb.prepare("INSERT INTO trajectory_metadata_blob (data) VALUES (?)").run(trajBlob);
+    rootDb.close();
+
+    // 3. subSid.db: child session attributed to rootSid via parent_conversation_id, using enum 1667
+    const subDbPath = path.join(convDir, `${subSid}.db`);
+    const subDb = new DatabaseSync(subDbPath);
+    subDb.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);");
+    const subStepMeta = pbConcat(
+      pbBytes(7, pbVarint(1, nowSec + 30)),
+      pbBytes(9, pbConcat(pbVarint(1, 1667), pbVarint(2, 4_000), pbVarint(3, 250))),
+      pbBytes(20, pbVarint(2, 1)),
+    );
+    subDb.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, subStepMeta);
+    subDb.close();
+
+    // 4. transcript.jsonl fallback for txSid (no .db)
+    const txDir = path.join(brainDir, txSid, ".system_generated", "logs");
+    fs.mkdirSync(txDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(txDir, "transcript.jsonl"),
+      [
+        JSON.stringify({ event: "ignore_me", text: "hello" }),
+        JSON.stringify({
+          step_index: 7,
+          model: "gemini-4-hydrogen",
+          input_tokens: 10_000,
+          output_tokens: 500,
+          cache_read_tokens: 2_000,
+          thinking_tokens: 150,
+          created_at: new Date((nowSec + 40) * 1000).toISOString(),
+        }),
+      ].join("\n") + "\n",
+    );
+
+    // 5. .meta workspace path file with percent-encoded Chinese URI
+    fs.writeFileSync(
+      path.join(profileConvDir, `${metaSid}.meta`),
+      JSON.stringify({ cwd: "file:///home/hina/%E6%95%B0%E6%8D%AE%E7%9B%98/worktree" }),
+    );
+
+    const readLedgerSnapshot = (sqliteDb: KeyCodeDatabase) =>
+      sqliteDb.sqlite
+        .prepare(
+          `SELECT message_id, agy_session_id, thread_title, agy_account, model_id,
+                  input_tokens, cached_tokens, cache_write_tokens, thinking_tokens,
+                  response_tokens, output_tokens, created_at
+           FROM usage_ledger
+           ORDER BY message_id ASC`,
+        )
+        .all();
+
+    const runAllChecks = async (dbFile: string) => {
+      const kcDb = new KeyCodeDatabase(dbFile);
+      try {
+        const syncer = new AgyLogSyncService(kcDb, { hostHome });
+        const syncFirst = await syncer.syncIncremental();
+        const syncSecond = await syncer.syncIncremental();
+        const ledgerRows = readLedgerSnapshot(kcDb);
+
+        const extracted = extractAgyConversationDbRows(
+          rootDbPath,
+          rootSid,
+          "acct-1",
+          fallbackAtMs,
+          { title: "Override Title", workspaceName: null, rootConversationId: null },
+        );
+        const extractedMissing = extractAgyConversationDbRows(
+          path.join(base, "does-not-exist.db"),
+          rootSid,
+          null,
+          fallbackAtMs,
+        );
+        const telemetry = await readLatestAgyStepTelemetry(hostHome, rootSid);
+        const telemetryMissing = await readLatestAgyStepTelemetry(hostHome, missingSid);
+        const compaction = await readLatestAgyCompactionInfo(hostHome, rootSid);
+        const compactionFiltered = await readLatestAgyCompactionInfo(hostHome, rootSid, null, 3);
+        const wsDb = await readAgySessionWorkspacePaths(null, rootSid, hostHome);
+        const wsMeta = await readAgySessionWorkspacePaths(profileDir, metaSid, hostHome);
+        const wsMissing = await readAgySessionWorkspacePaths(profileDir, missingSid, hostHome);
+
+        return {
+          syncFirst: {
+            scannedFiles: syncFirst.scannedFiles,
+            updatedFiles: syncFirst.updatedFiles,
+            importedSteps: syncFirst.importedSteps,
+            skippedFiles: syncFirst.skippedFiles,
+          },
+          syncSecond: {
+            scannedFiles: syncSecond.scannedFiles,
+            updatedFiles: syncSecond.updatedFiles,
+            importedSteps: syncSecond.importedSteps,
+            skippedFiles: syncSecond.skippedFiles,
+          },
+          ledgerRows,
+          extracted,
+          extractedMissing,
+          telemetry,
+          telemetryMissing,
+          compaction,
+          compactionFiltered,
+          wsDb,
+          wsMeta,
+          wsMissing,
+        };
+      } finally {
+        kcDb.sqlite.close();
+      }
+    };
+
+    // Native mode checks + verify null (not undefined) on missing targets
+    assert.equal(nativeAgyLogExtractDbRows(path.join(base, "does-not-exist.db"), rootSid, null, fallbackAtMs), null);
+    assert.equal(await nativeAgyTelemetryReadLatestAsync(hostHome, missingSid), null);
+    assert.equal(await nativeAgyTelemetryReadCompactionAsync(hostHome, missingSid), null);
+    assert.equal(await nativeAgyTelemetryReadWorkspacePathsAsync(profileDir, missingSid, hostHome), null);
+
+    const nativeRes = await runAllChecks(path.join(base, "native.sqlite"));
+
+    // Pure-TS fallback mode checks + verify undefined on disabled native wrappers
+    const prevEnv = process.env.APSIS_DISABLE_NATIVE;
+    let fallbackRes: Awaited<ReturnType<typeof runAllChecks>>;
+    try {
+      process.env.APSIS_DISABLE_NATIVE = "1";
+      assert.equal(isNativeAgyLogScannerAvailable(), false);
+      assert.equal(nativeAgyLogExtractDbRows(rootDbPath, rootSid, null, fallbackAtMs), undefined);
+      assert.equal(await nativeAgyTelemetryReadLatestAsync(hostHome, rootSid), undefined);
+      assert.equal(await nativeAgyTelemetryReadCompactionAsync(hostHome, rootSid), undefined);
+      assert.equal(await nativeAgyTelemetryReadWorkspacePathsAsync(profileDir, metaSid, hostHome), undefined);
+
+      fallbackRes = await runAllChecks(path.join(base, "fallback.sqlite"));
+    } finally {
+      if (prevEnv === undefined) delete process.env.APSIS_DISABLE_NATIVE;
+      else process.env.APSIS_DISABLE_NATIVE = prevEnv;
+      resetNativeBridgeCacheForTests();
+    }
+
+    // Sanity assertions on expected values
+    assert.deepEqual(nativeRes.syncFirst, {
+      scannedFiles: 3,
+      updatedFiles: 3,
+      importedSteps: 4,
+      skippedFiles: 0,
+    });
+    assert.deepEqual(nativeRes.syncSecond, {
+      scannedFiles: 3,
+      updatedFiles: 0,
+      importedSteps: 0,
+      skippedFiles: 3,
+    });
+    assert.equal(nativeRes.extractedMissing, null);
+    assert.equal(nativeRes.telemetryMissing, null);
+    assert.equal(nativeRes.compactionFiltered, null);
+    assert.equal(nativeRes.wsMissing, null);
+    assert.equal(nativeRes.telemetry?.stepIndex, 4);
+    assert.equal(nativeRes.telemetry?.model, "gemini-pro-orchestrator-neon");
+    assert.equal(nativeRes.compaction?.stepIndex, 3);
+    assert.equal(nativeRes.compaction?.tokensBefore, 50_000);
+    assert.equal(nativeRes.compaction?.tokensAfter, 12_000);
+    assert.equal(
+      nativeRes.compaction?.summaryExcerpt,
+      "Compaction Summary Retained key context for Stage 7A parity.",
+    );
+    assert.deepEqual(nativeRes.wsDb, ["/home/hina/数据盘/projects/keycode"]);
+    assert.deepEqual(nativeRes.wsMeta, ["/home/hina/数据盘/worktree"]);
+
+    // Exact native vs pure-TS fallback parity across all 5 Stage 7A surfaces
+    assert.deepEqual(nativeRes, fallbackRes);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

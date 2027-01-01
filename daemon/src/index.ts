@@ -37,7 +37,14 @@ import { ExternalSessionService } from "./externalSessions/ExternalSessionServic
 import { FcmPushService } from "./fcm.ts";
 import { CheckpointService } from "./git/CheckpointService.ts";
 import { CliHarnessSessionManager } from "./harness/CliHarnessSessionManager.ts";
-import { nativePreviewWsDisposeAll, nativeVoiceDisposeAll } from "./native/nativeBridge.ts";
+import {
+  getNativeLoadError,
+  getNativeRuntimeInfo,
+  nativeFsWatchDisposeAll,
+  nativePreviewWsDisposeAll,
+  nativeVoiceDisposeAll,
+} from "./native/nativeBridge.ts";
+import { WorkspaceWatchService } from "./files/WorkspaceWatchService.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { PreviewTokenStore } from "./preview/previewService.ts";
 import {
@@ -513,6 +520,17 @@ function main(): void {
     (info) => {
       const urls = detectAdvertiseUrls(info.port);
       console.log(`[Apsis Daemon] 已启动 · 环境=${environmentId.slice(0, 8)} (${os.hostname()})`);
+      const nativeInfo = getNativeRuntimeInfo();
+      if (nativeInfo) {
+        console.log(
+          `[Apsis Native] Rust 内核 v${nativeInfo.version} (${nativeInfo.platform}/${nativeInfo.arch}) 已预热 · ${nativeInfo.features.length} 项特性: ${nativeInfo.features.join(", ")}`,
+        );
+      } else {
+        const loadErr = getNativeLoadError();
+        console.log(
+          `[Apsis Native] 未加载原生加速包（已平滑运行于 TS 回退模式${loadErr ? `: ${loadErr}` : ""}）`,
+        );
+      }
       for (const u of urls) {
         console.log(`  → ${u}`);
       }
@@ -547,12 +565,26 @@ function main(): void {
     selfPort: config.port,
   });
 
+  const workspaceWatch = new WorkspaceWatchService({ db, eventBus });
+  const watchHooks = {
+    onThreadSubscribed: (tid: string) => {
+      workspaceWatch.retainThread(tid);
+    },
+    onThreadUnsubscribed: (tid: string) => {
+      workspaceWatch.releaseThread(tid);
+    },
+  };
+  wsHub.setSubscriptionHooks(watchHooks);
+  sseHub.setSubscriptionHooks(watchHooks);
+
   const gracefulStop = () => {
     agyReclaim.stop();
     threadAutomation.stop();
     scheduler.stop();
     messageQueue?.dispose();
     terminal.disposeAll();
+    workspaceWatch.disposeAll();
+    nativeFsWatchDisposeAll();
     nativePreviewWsDisposeAll();
     nativeVoiceDisposeAll();
     agyLogSync.stop();

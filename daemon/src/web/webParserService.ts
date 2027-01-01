@@ -1,3 +1,9 @@
+import {
+  nativeWebParseHtml,
+  nativeWebParseHtmlAsync,
+  type NativeParsedHtmlResult,
+} from "../native/nativeBridge.ts";
+
 export interface ParsedWebLink {
   readonly text: string;
   readonly url: string;
@@ -704,19 +710,78 @@ function buildExcerpt(markdown: string, fallbackDesc: string): string {
   return base.length > 240 ? `${base.slice(0, 239)}…` : base;
 }
 
-/** 将 HTML 文档解析为结构化元数据与干净的 Markdown 正文。 */
+export interface ParseHtmlDocumentOptions {
+  readonly maxChars?: number;
+  readonly statusCode?: number;
+  readonly contentType?: string;
+  readonly source?: "server-fetch" | "webview-dom";
+  readonly initialUrl?: string;
+}
+
+function wrapNativeParsedHtml(
+  nativeRes: NativeParsedHtmlResult,
+  baseUrl: string,
+  opts?: ParseHtmlDocumentOptions,
+): ParsedWebPage {
+  return {
+    url: opts?.initialUrl ?? baseUrl,
+    finalUrl: baseUrl,
+    title: nativeRes.title,
+    siteName: nativeRes.siteName,
+    description: nativeRes.description,
+    author: nativeRes.author,
+    publishedAt: nativeRes.publishedAt,
+    imageUrl: nativeRes.imageUrl,
+    lang: nativeRes.lang,
+    excerpt: nativeRes.excerpt,
+    markdown: nativeRes.markdown,
+    headings: nativeRes.headings,
+    links: nativeRes.links,
+    charCount: nativeRes.charCount,
+    wordCount: nativeRes.wordCount,
+    readingMinutes: nativeRes.readingMinutes,
+    truncated: nativeRes.truncated,
+    statusCode: opts?.statusCode ?? 200,
+    contentType: opts?.contentType ?? "text/html",
+    source: opts?.source ?? "server-fetch",
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/** 将 HTML 文档解析为结构化元数据与干净的 Markdown 正文（优先走 Rust html5ever 原生内核）。 */
 export function parseHtmlDocument(
   rawHtml: string,
   baseUrl: string,
-  opts?: {
-    readonly maxChars?: number;
-    readonly statusCode?: number;
-    readonly contentType?: string;
-    readonly source?: "server-fetch" | "webview-dom";
-    readonly initialUrl?: string;
-  },
+  opts?: ParseHtmlDocumentOptions,
 ): ParsedWebPage {
   const maxChars = clampMaxChars(opts?.maxChars);
+  const nativeRes = nativeWebParseHtml(rawHtml, baseUrl, maxChars);
+  if (nativeRes) {
+    return wrapNativeParsedHtml(nativeRes, baseUrl, opts);
+  }
+  return parseHtmlDocumentJsFallback(rawHtml, baseUrl, maxChars, opts);
+}
+
+/** 异步解析 HTML 文档（原生内核存在时卸载到 libuv 线程池，不阻塞 Node 事件循环）。 */
+export async function parseHtmlDocumentAsync(
+  rawHtml: string,
+  baseUrl: string,
+  opts?: ParseHtmlDocumentOptions,
+): Promise<ParsedWebPage> {
+  const maxChars = clampMaxChars(opts?.maxChars);
+  const nativeRes = await nativeWebParseHtmlAsync(rawHtml, baseUrl, maxChars);
+  if (nativeRes) {
+    return wrapNativeParsedHtml(nativeRes, baseUrl, opts);
+  }
+  return parseHtmlDocumentJsFallback(rawHtml, baseUrl, maxChars, opts);
+}
+
+function parseHtmlDocumentJsFallback(
+  rawHtml: string,
+  baseUrl: string,
+  maxChars: number,
+  opts?: ParseHtmlDocumentOptions,
+): ParsedWebPage {
   const meta = extractHeadMetadata(rawHtml, baseUrl);
 
   // 移除注释与非正文标签
@@ -1052,7 +1117,7 @@ export async function parseWebPage(input: {
     if (input.html.length > MAX_INLINE_HTML_CHARS) {
       throw new WebParseError(413, "传入的页面 DOM 内容过大，超出解析上限");
     }
-    return parseHtmlDocument(input.html, initialUrl.toString(), {
+    return await parseHtmlDocumentAsync(input.html, initialUrl.toString(), {
       maxChars,
       statusCode: 200,
       contentType: "text/html",
@@ -1120,7 +1185,7 @@ export async function parseWebPage(input: {
       (!mime && /<!doctype\s+html|<html\b|<body\b/i.test(decoded.slice(0, 2048)));
 
     if (looksLikeHtml) {
-      return parseHtmlDocument(decoded, currentUrl.toString(), {
+      return await parseHtmlDocumentAsync(decoded, currentUrl.toString(), {
         maxChars,
         statusCode: res.status,
         contentType: mime || "text/html",

@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
+import { nativeFsStatSubdirs } from "../native/nativeBridge.ts";
 import { createDirectoryLinkSync, removeLinkSync } from "../platform.ts";
 import { setHostPluginEnabledInGeminiDir } from "./shadowHome.ts";
 
@@ -730,11 +731,19 @@ export function scanAgyStorageSummary(
   }
 
   const sizeById = new Map<string, number>();
-  for (const entry of safeReadDir(brainDir)) {
-    if (!entry.isDirectory()) continue;
-    const id = entry.name.toLowerCase();
-    const bytes = dirSizeBytes(path.join(brainDir, entry.name));
-    sizeById.set(id, (sizeById.get(id) ?? 0) + bytes);
+  const nativeBrainSizes = nativeFsStatSubdirs(brainDir, 4);
+  if (nativeBrainSizes) {
+    for (const item of nativeBrainSizes) {
+      const id = item.name.toLowerCase();
+      sizeById.set(id, (sizeById.get(id) ?? 0) + item.bytes);
+    }
+  } else {
+    for (const entry of safeReadDir(brainDir)) {
+      if (!entry.isDirectory()) continue;
+      const id = entry.name.toLowerCase();
+      const bytes = dirSizeBytes(path.join(brainDir, entry.name));
+      sizeById.set(id, (sizeById.get(id) ?? 0) + bytes);
+    }
   }
   for (const entry of safeReadDir(convDir)) {
     if (!entry.isFile()) continue;

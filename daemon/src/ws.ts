@@ -20,9 +20,19 @@ export interface SettledAlertRecord {
 const MAX_RECENT_SETTLED = 32;
 const RECENT_SETTLED_TTL_MS = 10 * 60 * 1000;
 
+export interface ThreadSubscriptionHooks {
+  readonly onThreadSubscribed?: (threadId: string) => void;
+  readonly onThreadUnsubscribed?: (threadId: string) => void;
+}
+
 export class WsHub implements DaemonEventBus {
   private readonly clients = new Set<ClientSocket>();
   private readonly recentSettled: SettledAlertRecord[] = [];
+  private subscriptionHooks: ThreadSubscriptionHooks | null = null;
+
+  setSubscriptionHooks(hooks: ThreadSubscriptionHooks | null): void {
+    this.subscriptionHooks = hooks;
+  }
 
   register(ws: WSContext, deviceId: string | null = null): ClientSocket {
     const client: ClientSocket = { ws, deviceId, subscribedThreads: new Set() };
@@ -31,7 +41,13 @@ export class WsHub implements DaemonEventBus {
   }
 
   unregister(client: ClientSocket): void {
-    this.clients.delete(client);
+    if (!this.clients.delete(client)) return;
+    if (this.subscriptionHooks?.onThreadUnsubscribed) {
+      for (const tid of client.subscribedThreads) {
+        this.subscriptionHooks.onThreadUnsubscribed(tid);
+      }
+    }
+    client.subscribedThreads.clear();
   }
 
   onlineDeviceIds(): Set<string> {
@@ -77,9 +93,14 @@ export class WsHub implements DaemonEventBus {
       return;
     }
     if (msg.type === "subscribe" && typeof msg.threadId === "string") {
-      client.subscribedThreads.add(msg.threadId);
+      if (!client.subscribedThreads.has(msg.threadId)) {
+        client.subscribedThreads.add(msg.threadId);
+        this.subscriptionHooks?.onThreadSubscribed?.(msg.threadId);
+      }
     } else if (msg.type === "unsubscribe" && typeof msg.threadId === "string") {
-      client.subscribedThreads.delete(msg.threadId);
+      if (client.subscribedThreads.delete(msg.threadId)) {
+        this.subscriptionHooks?.onThreadUnsubscribed?.(msg.threadId);
+      }
     } else if (msg.type === "ping") {
       this.send(client.ws, { type: "pong", payload: { ts: Date.now() } });
     }

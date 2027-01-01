@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -45,6 +45,15 @@ import { TerminalPane, type TerminalChunkEvent, type TerminalStateEvent } from "
 
 export type InspectorTab = "files" | "git" | "terminal" | "artifacts" | "preview";
 
+export interface WorkspaceChangedEvent {
+  readonly threadId: string;
+  readonly cwd: string;
+  readonly paths: readonly string[];
+  readonly gitChanged: boolean;
+  readonly overflow: boolean;
+  readonly at: string;
+}
+
 interface WorkspaceInspectorProps {
   api: ApsisApiClient;
   hostLabel?: string;
@@ -61,6 +70,7 @@ interface WorkspaceInspectorProps {
   onClose: () => void;
   subscribeTerminalOutput: (cb: (ev: TerminalChunkEvent) => void) => () => void;
   subscribeTerminalState: (cb: (ev: TerminalStateEvent) => void) => () => void;
+  subscribeWorkspaceChanged?: (cb: (ev: WorkspaceChangedEvent) => void) => () => void;
 }
 
 export function WorkspaceInspector({
@@ -79,6 +89,7 @@ export function WorkspaceInspector({
   onClose,
   subscribeTerminalOutput,
   subscribeTerminalState,
+  subscribeWorkspaceChanged,
 }: WorkspaceInspectorProps) {
   const [widthPx, setWidthPx] = useState(460);
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -172,9 +183,20 @@ export function WorkspaceInspector({
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {activeTab === "files" && (
-          <FilesInspectorTab api={api} threadId={threadId} onInsertReference={onInsertReference} />
+          <FilesInspectorTab
+            api={api}
+            threadId={threadId}
+            onInsertReference={onInsertReference}
+            subscribeWorkspaceChanged={subscribeWorkspaceChanged}
+          />
         )}
-        {activeTab === "git" && <GitInspectorTab api={api} threadId={threadId} />}
+        {activeTab === "git" && (
+          <GitInspectorTab
+            api={api}
+            threadId={threadId}
+            subscribeWorkspaceChanged={subscribeWorkspaceChanged}
+          />
+        )}
         {activeTab === "terminal" && (
           <TerminalPane
             api={api}
@@ -211,16 +233,22 @@ function FilesInspectorTab({
   api,
   threadId,
   onInsertReference,
+  subscribeWorkspaceChanged,
 }: {
   api: ApsisApiClient;
   threadId: string;
   onInsertReference: (text: string) => void;
+  subscribeWorkspaceChanged?: (cb: (ev: WorkspaceChangedEvent) => void) => () => void;
 }) {
   const [relPath, setRelPath] = useState("");
+  const relPathRef = useRef("");
+  relPathRef.current = relPath;
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loadingTree, setLoadingTree] = useState(false);
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
   const [editDraft, setEditDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [grepQuery, setGrepQuery] = useState("");
@@ -234,6 +262,28 @@ function FilesInspectorTab({
     setGrepMatches(null);
     void loadTree("");
   }, [threadId]);
+
+  useEffect(() => {
+    if (!subscribeWorkspaceChanged) return;
+    let timer: number | null = null;
+    const unsub = subscribeWorkspaceChanged((ev) => {
+      if (ev.threadId !== threadId || editingRef.current) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void api
+          .getFileTree(threadId, relPathRef.current)
+          .then((res) => {
+            setEntries(res.entries);
+          })
+          .catch(() => {});
+      }, 240);
+    });
+    return () => {
+      unsub();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [api, threadId, subscribeWorkspaceChanged]);
 
   async function loadTree(target: string) {
     setLoadingTree(true);
@@ -484,7 +534,15 @@ function FilesInspectorTab({
   );
 }
 
-function GitInspectorTab({ api, threadId }: { api: ApsisApiClient; threadId: string }) {
+function GitInspectorTab({
+  api,
+  threadId,
+  subscribeWorkspaceChanged,
+}: {
+  api: ApsisApiClient;
+  threadId: string;
+  subscribeWorkspaceChanged?: (cb: (ev: WorkspaceChangedEvent) => void) => () => void;
+}) {
   const [subTab, setSubTab] = useState<"changes" | "log">("changes");
   const [status, setStatus] = useState<GitStatusReport | null>(null);
   const [diffs, setDiffs] = useState<GitDiffFile[]>([]);
@@ -495,29 +553,47 @@ function GitInspectorTab({ api, threadId }: { api: ApsisApiClient; threadId: str
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  async function refresh() {
-    setLoading(true);
-    try {
-      const [st, df, lg] = await Promise.all([
-        api.getGitStatus(threadId),
-        api.getGitDiff(threadId),
-        api.getGitLog(threadId, 25),
-      ]);
-      setStatus(st.status);
-      setDiffs(df.files);
-      setCommits(lg.commits);
-      if (df.files.length > 0 && !selectedPath) {
-        setSelectedPath(df.files[0].path);
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [st, df, lg] = await Promise.all([
+          api.getGitStatus(threadId),
+          api.getGitDiff(threadId),
+          api.getGitLog(threadId, 25),
+        ]);
+        setStatus(st.status);
+        setDiffs(df.files);
+        setCommits(lg.commits);
+        setSelectedPath((prev) => (prev || df.files.length === 0 ? prev : df.files[0].path));
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }
+    },
+    [api, threadId],
+  );
 
   useEffect(() => {
     setSelectedPath(null);
-    void refresh();
-  }, [threadId]);
+    void refresh(false);
+  }, [threadId, refresh]);
+
+  useEffect(() => {
+    if (!subscribeWorkspaceChanged) return;
+    let timer: number | null = null;
+    const unsub = subscribeWorkspaceChanged((ev) => {
+      if (ev.threadId !== threadId) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void refresh(true);
+      }, 300);
+    });
+    return () => {
+      unsub();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [threadId, subscribeWorkspaceChanged, refresh]);
 
   const activeDiff = diffs.find((d) => d.path === selectedPath) ?? diffs[0] ?? null;
 

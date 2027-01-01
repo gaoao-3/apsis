@@ -1,5 +1,9 @@
 #![deny(clippy::all)]
 
+use apsis_core::fs_ops::{
+    stat_dir_tree as core_stat_dir_tree, stat_subdirs_parallel as core_stat_subdirs_parallel,
+    DirStatResult, FsWatchEvent, FsWatchManager, FsWatchOptions,
+};
 use apsis_core::git::{
     git_commit_diff as core_git_commit_diff, git_commit_log as core_git_commit_log,
     git_list_branches as core_git_list_branches, git_status as core_git_status,
@@ -21,6 +25,9 @@ use apsis_core::voice::{
     VoicePipelineConfig, VoicePipelineManager, DEFAULT_OPUS_BITRATE_BPS, HUB_DOWNLINK_SAMPLE_RATE,
     HUB_UPLINK_SAMPLE_RATE,
 };
+use apsis_core::web_parser::{
+    parse_html_document as core_parse_html_document, ParsedHtmlResult, ParsedWebLink,
+};
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
@@ -40,6 +47,11 @@ fn global_preview_ws_manager() -> &'static PreviewWsManager {
 fn global_voice_manager() -> &'static VoicePipelineManager {
     static INSTANCE: OnceLock<VoicePipelineManager> = OnceLock::new();
     INSTANCE.get_or_init(VoicePipelineManager::new)
+}
+
+fn global_fs_watch_manager() -> &'static FsWatchManager {
+    static INSTANCE: OnceLock<FsWatchManager> = OnceLock::new();
+    INSTANCE.get_or_init(FsWatchManager::new)
 }
 
 #[napi(object)]
@@ -816,4 +828,290 @@ pub fn voice_session_dispose_all() -> u32 {
 #[napi]
 pub fn voice_session_active_count() -> u32 {
     global_voice_manager().active_count() as u32
+}
+
+// ============================================================================
+// Stage 5: Native Parallel Directory Scanner & Workspace File Watcher (notify)
+// ============================================================================
+
+#[napi(object)]
+pub struct JsDirStat {
+    pub path: String,
+    pub name: String,
+    pub bytes: f64,
+    pub file_count: f64,
+    pub dir_count: f64,
+    pub max_mtime_ms: f64,
+}
+
+impl From<DirStatResult> for JsDirStat {
+    fn from(r: DirStatResult) -> Self {
+        Self {
+            path: r.path,
+            name: r.name,
+            bytes: r.bytes as f64,
+            file_count: r.file_count as f64,
+            dir_count: r.dir_count as f64,
+            max_mtime_ms: r.max_mtime_ms,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsFsWatchOptions {
+    pub root: String,
+    pub debounce_ms: Option<u32>,
+    pub max_paths_per_event: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsFsWatchOpenedInfo {
+    pub watch_id: String,
+    pub root: String,
+    pub watched_dir_count: u32,
+}
+
+#[napi(object)]
+pub struct JsFsWatchEvent {
+    pub watch_id: String,
+    pub root: String,
+    pub changed_paths: Vec<String>,
+    pub git_changed: bool,
+    pub overflow: bool,
+}
+
+impl From<FsWatchEvent> for JsFsWatchEvent {
+    fn from(ev: FsWatchEvent) -> Self {
+        Self {
+            watch_id: ev.watch_id,
+            root: ev.root,
+            changed_paths: ev.changed_paths,
+            git_changed: ev.git_changed,
+            overflow: ev.overflow,
+        }
+    }
+}
+
+#[napi]
+pub fn fs_stat_dir(dir_path: String, max_depth: Option<u32>) -> JsDirStat {
+    core_stat_dir_tree(Path::new(&dir_path), max_depth.map(|d| d as usize)).into()
+}
+
+pub struct FsStatDirTask {
+    dir_path: String,
+    max_depth: Option<usize>,
+}
+
+impl Task for FsStatDirTask {
+    type Output = DirStatResult;
+    type JsValue = JsDirStat;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_stat_dir_tree(Path::new(&self.dir_path), self.max_depth))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+#[napi]
+pub fn fs_stat_dir_async(
+    dir_path: String,
+    max_depth: Option<u32>,
+) -> AsyncTask<FsStatDirTask> {
+    AsyncTask::new(FsStatDirTask {
+        dir_path,
+        max_depth: max_depth.map(|d| d as usize),
+    })
+}
+
+#[napi]
+pub fn fs_stat_subdirs(parent_dir: String, max_depth: Option<u32>) -> Vec<JsDirStat> {
+    core_stat_subdirs_parallel(Path::new(&parent_dir), max_depth.map(|d| d as usize))
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+pub struct FsStatSubdirsTask {
+    parent_dir: String,
+    max_depth: Option<usize>,
+}
+
+impl Task for FsStatSubdirsTask {
+    type Output = Vec<DirStatResult>;
+    type JsValue = Vec<JsDirStat>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_stat_subdirs_parallel(
+            Path::new(&self.parent_dir),
+            self.max_depth,
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into_iter().map(Into::into).collect())
+    }
+}
+
+#[napi]
+pub fn fs_stat_subdirs_async(
+    parent_dir: String,
+    max_depth: Option<u32>,
+) -> AsyncTask<FsStatSubdirsTask> {
+    AsyncTask::new(FsStatSubdirsTask {
+        parent_dir,
+        max_depth: max_depth.map(|d| d as usize),
+    })
+}
+
+#[napi]
+pub fn fs_watch_open(
+    env: Env,
+    options: JsFsWatchOptions,
+    on_event: JsFunction,
+) -> Result<JsFsWatchOpenedInfo> {
+    let mut tsfn: ThreadsafeFunction<JsFsWatchEvent, ErrorStrategy::Fatal> =
+        on_event.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))?;
+    let _ = tsfn.unref(&env);
+
+    let opened = global_fs_watch_manager()
+        .open(
+            FsWatchOptions {
+                root: options.root,
+                debounce_ms: options.debounce_ms.map(u64::from),
+                max_paths_per_event: options.max_paths_per_event.map(|n| n as usize),
+            },
+            move |ev| {
+                let _ = tsfn.call(ev.into(), ThreadsafeFunctionCallMode::NonBlocking);
+            },
+        )
+        .map_err(|msg| Error::new(Status::GenericFailure, msg))?;
+
+    Ok(JsFsWatchOpenedInfo {
+        watch_id: opened.watch_id,
+        root: opened.root,
+        watched_dir_count: opened.watched_dir_count,
+    })
+}
+
+#[napi]
+pub fn fs_watch_close(watch_id: String) -> bool {
+    global_fs_watch_manager().close(&watch_id)
+}
+
+#[napi]
+pub fn fs_watch_dispose_all() -> u32 {
+    global_fs_watch_manager().dispose_all() as u32
+}
+
+#[napi]
+pub fn fs_watch_active_count() -> u32 {
+    global_fs_watch_manager().active_count() as u32
+}
+
+// ============================================================================
+// Stage 6: Native WHATWG HTML5 Web Parser (html5ever / scraper)
+// ============================================================================
+
+#[napi(object)]
+pub struct JsParsedWebLink {
+    pub text: String,
+    pub url: String,
+}
+
+impl From<ParsedWebLink> for JsParsedWebLink {
+    fn from(link: ParsedWebLink) -> Self {
+        Self {
+            text: link.text,
+            url: link.url,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsParsedHtmlResult {
+    pub title: String,
+    pub site_name: String,
+    pub description: String,
+    pub author: String,
+    pub published_at: String,
+    pub image_url: String,
+    pub lang: String,
+    pub excerpt: String,
+    pub markdown: String,
+    pub headings: Vec<String>,
+    pub links: Vec<JsParsedWebLink>,
+    pub char_count: u32,
+    pub word_count: u32,
+    pub reading_minutes: u32,
+    pub truncated: bool,
+}
+
+impl From<ParsedHtmlResult> for JsParsedHtmlResult {
+    fn from(r: ParsedHtmlResult) -> Self {
+        Self {
+            title: r.title,
+            site_name: r.site_name,
+            description: r.description,
+            author: r.author,
+            published_at: r.published_at,
+            image_url: r.image_url,
+            lang: r.lang,
+            excerpt: r.excerpt,
+            markdown: r.markdown,
+            headings: r.headings,
+            links: r.links.into_iter().map(Into::into).collect(),
+            char_count: r.char_count,
+            word_count: r.word_count,
+            reading_minutes: r.reading_minutes,
+            truncated: r.truncated,
+        }
+    }
+}
+
+#[napi]
+pub fn web_parse_html(
+    html: String,
+    base_url: String,
+    max_chars: Option<u32>,
+) -> JsParsedHtmlResult {
+    core_parse_html_document(&html, &base_url, max_chars.map(|n| n as usize)).into()
+}
+
+pub struct WebParseHtmlTask {
+    html: String,
+    base_url: String,
+    max_chars: Option<usize>,
+}
+
+impl Task for WebParseHtmlTask {
+    type Output = ParsedHtmlResult;
+    type JsValue = JsParsedHtmlResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(core_parse_html_document(
+            &self.html,
+            &self.base_url,
+            self.max_chars,
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+#[napi]
+pub fn web_parse_html_async(
+    html: String,
+    base_url: String,
+    max_chars: Option<u32>,
+) -> AsyncTask<WebParseHtmlTask> {
+    AsyncTask::new(WebParseHtmlTask {
+        html,
+        base_url,
+        max_chars: max_chars.map(|n| n as usize),
+    })
 }

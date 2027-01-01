@@ -62,7 +62,11 @@ import { Sidebar } from "./components/Sidebar";
 import type { TerminalChunkEvent, TerminalStateEvent } from "./components/TerminalPane";
 import { ThreadHandoffModal } from "./components/ThreadHandoffModal";
 import { UsageView } from "./components/UsageView";
-import { WorkspaceInspector, type InspectorTab } from "./components/WorkspaceInspector";
+import {
+  WorkspaceInspector,
+  type InspectorTab,
+  type WorkspaceChangedEvent,
+} from "./components/WorkspaceInspector";
 
 const THEME_STORAGE_KEY = "apsis.web.theme.v1";
 
@@ -143,6 +147,7 @@ export function App() {
 
   const termOutputListeners = useRef(new Set<(ev: TerminalChunkEvent) => void>());
   const termStateListeners = useRef(new Set<(ev: TerminalStateEvent) => void>());
+  const workspaceChangedListeners = useRef(new Set<(ev: WorkspaceChangedEvent) => void>());
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -212,6 +217,13 @@ export function App() {
     termStateListeners.current.add(cb);
     return () => {
       termStateListeners.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeWorkspaceChanged = useCallback((cb: (ev: WorkspaceChangedEvent) => void) => {
+    workspaceChangedListeners.current.add(cb);
+    return () => {
+      workspaceChangedListeners.current.delete(cb);
     };
   }, []);
 
@@ -487,6 +499,20 @@ export function App() {
             ...prev,
             [envId]: pending,
           }));
+          break;
+        }
+        case "workspace.changed": {
+          if (!isActiveEnv) break;
+          const evPayload: WorkspaceChangedEvent = {
+            threadId: String(p.threadId ?? ""),
+            cwd: String(p.cwd ?? ""),
+            paths: Array.isArray(p.paths) ? p.paths.map(String) : [],
+            gitChanged: Boolean(p.gitChanged),
+            overflow: Boolean(p.overflow),
+            at: String(p.at ?? ""),
+          };
+          if (!evPayload.threadId) break;
+          for (const cb of workspaceChangedListeners.current) cb(evPayload);
           break;
         }
       }
@@ -1124,6 +1150,7 @@ export function App() {
                   onClose={() => setInspectorOpen(false)}
                   subscribeTerminalOutput={subscribeTerminalOutput}
                   subscribeTerminalState={subscribeTerminalState}
+                  subscribeWorkspaceChanged={subscribeWorkspaceChanged}
                 />
               )}
             </>

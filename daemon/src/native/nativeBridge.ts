@@ -178,6 +178,59 @@ export interface NativeVoiceSessionHandle {
   close(): boolean;
 }
 
+export interface NativeDirStat {
+  readonly path: string;
+  readonly name: string;
+  readonly bytes: number;
+  readonly fileCount: number;
+  readonly dirCount: number;
+  readonly maxMtimeMs: number;
+}
+
+export interface NativeFsWatchOptions {
+  readonly root: string;
+  readonly debounceMs?: number;
+  readonly maxPathsPerEvent?: number;
+}
+
+export interface NativeFsWatchEvent {
+  readonly watchId: string;
+  readonly root: string;
+  readonly changedPaths: string[];
+  readonly gitChanged: boolean;
+  readonly overflow: boolean;
+}
+
+export interface NativeFsWatchHandle {
+  readonly watchId: string;
+  readonly root: string;
+  readonly watchedDirCount: number;
+  close(): boolean;
+}
+
+export interface NativeParsedWebLink {
+  readonly text: string;
+  readonly url: string;
+}
+
+export interface NativeParsedHtmlResult {
+  readonly title: string;
+  readonly siteName: string;
+  readonly description: string;
+  readonly author: string;
+  readonly publishedAt: string;
+  readonly imageUrl: string;
+  readonly lang: string;
+  readonly excerpt: string;
+  readonly markdown: string;
+  readonly headings: string[];
+  readonly links: NativeParsedWebLink[];
+  readonly charCount: number;
+  readonly wordCount: number;
+  readonly readingMinutes: number;
+  readonly truncated: boolean;
+}
+
 interface RawNativeAddon {
   nativeInfo(): {
     version: string;
@@ -323,6 +376,27 @@ interface RawNativeAddon {
   voiceSessionClose?: (sessionId: string) => boolean;
   voiceSessionDisposeAll?: () => number;
   voiceSessionActiveCount?: () => number;
+  fsStatDir?: (dirPath: string, maxDepth?: number) => NativeDirStat;
+  fsStatDirAsync?: (dirPath: string, maxDepth?: number) => Promise<NativeDirStat>;
+  fsStatSubdirs?: (parentDir: string, maxDepth?: number) => NativeDirStat[];
+  fsStatSubdirsAsync?: (parentDir: string, maxDepth?: number) => Promise<NativeDirStat[]>;
+  fsWatchOpen?: (
+    options: NativeFsWatchOptions,
+    onEvent: (event: NativeFsWatchEvent) => void,
+  ) => {
+    watchId: string;
+    root: string;
+    watchedDirCount: number;
+  };
+  fsWatchClose?: (watchId: string) => boolean;
+  fsWatchDisposeAll?: () => number;
+  fsWatchActiveCount?: () => number;
+  webParseHtml?: (html: string, baseUrl: string, maxChars?: number) => NativeParsedHtmlResult;
+  webParseHtmlAsync?: (
+    html: string,
+    baseUrl: string,
+    maxChars?: number,
+  ) => Promise<NativeParsedHtmlResult>;
 }
 
 let attemptedLoad = false;
@@ -819,5 +893,140 @@ export function nativeVoiceActiveCount(): number {
     return addon.voiceSessionActiveCount();
   } catch {
     return 0;
+  }
+}
+
+// ============================================================================
+// Stage 5: Native Parallel Directory Scanner & Workspace File Watcher (notify)
+// ============================================================================
+
+export function isNativeFsWatchAvailable(): boolean {
+  const addon = loadNativeAddon();
+  return Boolean(addon && typeof addon.fsWatchOpen === "function");
+}
+
+export function nativeFsStatDir(dirPath: string, maxDepth = 5): NativeDirStat | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsStatDir !== "function") return null;
+  try {
+    return addon.fsStatDir(dirPath, maxDepth);
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeFsStatDirAsync(
+  dirPath: string,
+  maxDepth = 5,
+): Promise<NativeDirStat | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsStatDirAsync !== "function") return null;
+  try {
+    return await addon.fsStatDirAsync(dirPath, maxDepth);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeFsStatSubdirs(parentDir: string, maxDepth = 5): NativeDirStat[] | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsStatSubdirs !== "function") return null;
+  try {
+    return addon.fsStatSubdirs(parentDir, maxDepth);
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeFsStatSubdirsAsync(
+  parentDir: string,
+  maxDepth = 5,
+): Promise<NativeDirStat[] | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsStatSubdirsAsync !== "function") return null;
+  try {
+    return await addon.fsStatSubdirsAsync(parentDir, maxDepth);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeFsWatchOpen(
+  options: NativeFsWatchOptions,
+  onEvent: (event: NativeFsWatchEvent) => void,
+): NativeFsWatchHandle | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsWatchOpen !== "function" || typeof addon.fsWatchClose !== "function") {
+    return null;
+  }
+  const opened = addon.fsWatchOpen(options, onEvent);
+  const wid = opened.watchId;
+  const closeFn = addon.fsWatchClose;
+  return {
+    watchId: wid,
+    root: opened.root,
+    watchedDirCount: opened.watchedDirCount,
+    close: () => closeFn(wid),
+  };
+}
+
+export function nativeFsWatchDisposeAll(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsWatchDisposeAll !== "function") return 0;
+  try {
+    return addon.fsWatchDisposeAll();
+  } catch {
+    return 0;
+  }
+}
+
+export function nativeFsWatchActiveCount(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.fsWatchActiveCount !== "function") return 0;
+  try {
+    return addon.fsWatchActiveCount();
+  } catch {
+    return 0;
+  }
+}
+
+// ============================================================================
+// Stage 6: Native WHATWG HTML5 Web Parser (html5ever / scraper)
+// ============================================================================
+
+export function isNativeWebParserAvailable(): boolean {
+  const addon = loadNativeAddon();
+  return Boolean(
+    addon &&
+      typeof addon.webParseHtml === "function" &&
+      typeof addon.webParseHtmlAsync === "function",
+  );
+}
+
+export function nativeWebParseHtml(
+  html: string,
+  baseUrl: string,
+  maxChars?: number,
+): NativeParsedHtmlResult | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.webParseHtml !== "function") return null;
+  try {
+    return addon.webParseHtml(html, baseUrl, maxChars);
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeWebParseHtmlAsync(
+  html: string,
+  baseUrl: string,
+  maxChars?: number,
+): Promise<NativeParsedHtmlResult | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.webParseHtmlAsync !== "function") return null;
+  try {
+    return await addon.webParseHtmlAsync(html, baseUrl, maxChars);
+  } catch {
+    return null;
   }
 }

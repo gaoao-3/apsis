@@ -13,9 +13,20 @@ import {
   listBranches,
 } from "../git/GitService.ts";
 import { TerminalService } from "../terminal/TerminalService.ts";
+import { parseHtmlDocument, parseHtmlDocumentAsync } from "../web/webParserService.ts";
 import {
   getNativeRuntimeInfo,
+  isNativeFsWatchAvailable,
+  isNativeWebParserAvailable,
   nativeActivePtyCount,
+  nativeFsStatDir,
+  nativeFsStatDirAsync,
+  nativeFsStatSubdirs,
+  nativeFsStatSubdirsAsync,
+  nativeFsWatchActiveCount,
+  nativeFsWatchOpen,
+  nativeWebParseHtml,
+  nativeWebParseHtmlAsync,
   resetNativeBridgeCacheForTests,
 } from "./nativeBridge.ts";
 
@@ -239,4 +250,140 @@ test("GitService read-only status/diff/log/branches match between gix native and
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("Rust Stage 5 native parallel directory scanner & notify file watcher work end-to-end", async (t) => {
+  const info = getNativeRuntimeInfo();
+  if (!info || !isNativeFsWatchAvailable()) {
+    t.skip("native fs_ops addon not loaded (e.g. APSIS_DISABLE_NATIVE=1)");
+    return;
+  }
+  assert.ok(info.features.includes("fs-watch"));
+  assert.ok(info.features.includes("parallel-dir-scan"));
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-native-fsops-"));
+  try {
+    const brainDir = path.join(base, "brain");
+    for (let i = 0; i < 6; i++) {
+      const sub = path.join(brainDir, `sess-${i}`);
+      fs.mkdirSync(path.join(sub, "nested"), { recursive: true });
+      fs.writeFileSync(path.join(sub, "a.txt"), "x".repeat(100 + i * 10));
+      fs.writeFileSync(path.join(sub, "nested", "b.txt"), "y".repeat(250));
+    }
+
+    const syncBatch = nativeFsStatSubdirs(brainDir, 5);
+    const asyncBatch = await nativeFsStatSubdirsAsync(brainDir, 5);
+    assert.ok(syncBatch && asyncBatch);
+    assert.equal(syncBatch.length, 6);
+    assert.equal(asyncBatch.length, 6);
+
+    const byName = new Map(syncBatch.map((s) => [s.name, s]));
+    assert.equal(byName.get("sess-0")?.bytes, 350);
+    assert.equal(byName.get("sess-5")?.bytes, 400);
+    assert.equal(byName.get("sess-0")?.fileCount, 2);
+
+    const singleSync = nativeFsStatDir(brainDir, 5);
+    const singleAsync = await nativeFsStatDirAsync(brainDir, 5);
+    assert.ok(singleSync && singleAsync);
+    assert.equal(singleSync.bytes, singleAsync.bytes);
+    assert.equal(singleSync.fileCount, 12);
+
+    const workDir = path.join(base, "work");
+    fs.mkdirSync(path.join(workDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(workDir, "node_modules", "foo"), { recursive: true });
+    fs.mkdirSync(path.join(workDir, ".git"), { recursive: true });
+
+    const events: Array<{ paths: string[]; gitChanged: boolean }> = [];
+    const handle = nativeFsWatchOpen(
+      { root: workDir, debounceMs: 70, maxPathsPerEvent: 32 },
+      (ev) => {
+        events.push({ paths: ev.changedPaths, gitChanged: ev.gitChanged });
+      },
+    );
+    assert.ok(handle);
+    assert.equal(nativeFsWatchActiveCount() >= 1, true);
+
+    fs.writeFileSync(path.join(workDir, "node_modules", "foo", "skip.js"), "nope");
+    fs.writeFileSync(path.join(workDir, "src", "index.ts"), "export const ok = true;\n");
+    fs.writeFileSync(path.join(workDir, ".git", "HEAD"), "ref: refs/heads/main\n");
+
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const hasSrc = events.some((e) => e.paths.includes("src/index.ts"));
+      const hasGit = events.some((e) => e.gitChanged);
+      if (hasSrc && hasGit) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    assert.ok(events.some((e) => e.paths.includes("src/index.ts")));
+    assert.ok(events.some((e) => e.gitChanged));
+    assert.ok(!events.some((e) => e.paths.some((p) => p.includes("node_modules"))));
+
+    assert.equal(handle.close(), true);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("Rust Stage 6 native html5ever/scraper web parser matches contract and recovers malformed HTML", async (t) => {
+  resetNativeBridgeCacheForTests();
+  const info = getNativeRuntimeInfo();
+  if (!info || !isNativeWebParserAvailable()) {
+    t.skip("native html5-web-parser addon not loaded (e.g. APSIS_DISABLE_NATIVE=1)");
+    return;
+  }
+  assert.ok(info.features.includes("html5-web-parser"));
+
+  const malformedHtml = `
+    <!doctype html>
+    <html lang="zh-CN">
+      <head>
+        <title>Rust HTML5 解析测试</title>
+        <meta property="og:site_name" content="Apsis Docs" />
+        <meta name="author" content="Hina" />
+      </head>
+      <body>
+        <header><nav><a href="/home">首页导航</a></nav></header>
+        <article>
+          <h1>Stage 6 实战指南</h1>
+          <p>未闭合段落与 <strong>加粗文本 与 <a href="/guide/start">快速上手</a>
+          <p>第二段自动容错闭合，包含实体 &amp; &lt;html5ever&gt; 以及懒加载图片：
+            <img data-src="/img/arch.png" alt="架构图" />
+          <pre><code class="language-rust">fn main() { println!("ok"); }</code></pre>
+          <table>
+            <tr><th>阶段</th><th>引擎</tr>
+            <tr><td>Stage 6<td>html5ever
+          </table>
+        </article>
+        <footer>Copyright 2027</footer>
+      </body>
+    </html>
+  `;
+
+  const url = "https://docs.apsis.dev/rust/stage6";
+  const directSync = nativeWebParseHtml(malformedHtml, url);
+  const directAsync = await nativeWebParseHtmlAsync(malformedHtml, url);
+  assert.ok(directSync && directAsync);
+  assert.deepEqual(directAsync, directSync);
+
+  assert.equal(directSync.title, "Rust HTML5 解析测试");
+  assert.equal(directSync.siteName, "Apsis Docs");
+  assert.equal(directSync.author, "Hina");
+  assert.equal(directSync.lang, "zh-CN");
+  assert.ok(directSync.markdown.includes("# Stage 6 实战指南"));
+  assert.ok(directSync.markdown.includes("[快速上手](https://docs.apsis.dev/guide/start)"));
+  assert.ok(directSync.markdown.includes("![架构图](https://docs.apsis.dev/img/arch.png)"));
+  assert.ok(directSync.markdown.includes("```rust\nfn main() { println!(\"ok\"); }\n```"));
+  assert.ok(directSync.markdown.includes("| 阶段 | 引擎 |"));
+  assert.ok(directSync.markdown.includes("| Stage 6 | html5ever |"));
+  assert.ok(!directSync.markdown.includes("首页导航"));
+  assert.ok(!directSync.markdown.includes("Copyright 2027"));
+  assert.equal(directSync.charCount, directSync.markdown.length);
+  assert.ok(directSync.wordCount > 10);
+
+  const pageSync = parseHtmlDocument(malformedHtml, url);
+  const pageAsync = await parseHtmlDocumentAsync(malformedHtml, url);
+  assert.equal(pageSync.markdown, directSync.markdown);
+  assert.equal(pageAsync.markdown, directSync.markdown);
+  assert.equal(pageSync.finalUrl, url);
 });

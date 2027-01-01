@@ -24,10 +24,20 @@ export interface SseReplayResult {
   readonly events: readonly BufferedSseEvent[];
 }
 
+export interface SseSubscriptionHooks {
+  readonly onThreadSubscribed?: (threadId: string) => void;
+  readonly onThreadUnsubscribed?: (threadId: string) => void;
+}
+
 export class SseHub {
   private readonly listeners = new Map<string, Set<SseListener>>();
   private readonly threadSeq = new Map<string, number>();
   private readonly replayBuffer = new Map<string, BufferedSseEvent[]>();
+  private subscriptionHooks: SseSubscriptionHooks | null = null;
+
+  setSubscriptionHooks(hooks: SseSubscriptionHooks | null): void {
+    this.subscriptionHooks = hooks;
+  }
 
   currentSeq(threadId: string): number {
     return this.threadSeq.get(threadId) ?? 0;
@@ -39,14 +49,25 @@ export class SseHub {
       set = new Set();
       this.listeners.set(threadId, set);
     }
+    const added = !set.has(listener);
     set.add(listener);
+    if (added) {
+      this.subscriptionHooks?.onThreadSubscribed?.(threadId);
+    }
 
+    let released = false;
     return () => {
+      if (released) return;
+      released = true;
       const cur = this.listeners.get(threadId);
-      if (!cur) return;
-      cur.delete(listener);
-      if (cur.size === 0) {
-        this.listeners.delete(threadId);
+      if (cur) {
+        cur.delete(listener);
+        if (cur.size === 0) {
+          this.listeners.delete(threadId);
+        }
+      }
+      if (added) {
+        this.subscriptionHooks?.onThreadUnsubscribed?.(threadId);
       }
     };
   }

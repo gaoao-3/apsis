@@ -103,6 +103,7 @@ import {
   type HandoffWorkspaceMode,
   type ThreadHandoffBundle,
 } from "./handoff/linkedHandoff.ts";
+import { getNativeRuntimeInfo } from "./native/nativeBridge.ts";
 import type { CheckpointService } from "./git/CheckpointService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { PiPackagesError, PiPackagesService } from "./pi/PiPackagesService.ts";
@@ -337,6 +338,7 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.get("/health", (c) => {
     const bearer = extractBearerToken(c.req.header("authorization")) ?? c.req.query("token")?.trim() ?? null;
     const isAuthed = Boolean(bearer && ctx.db.findDeviceByTokenHash(sha256(bearer)));
+    const nativeInfo = getNativeRuntimeInfo();
     return c.json({
       ok: true,
       name: "apsis-daemon",
@@ -344,6 +346,15 @@ export function createApiRouter(ctx: AppContext): Hono {
       environmentId: ctx.environmentId,
       hostname: isAuthed ? os.hostname() : "",
       urls: isAuthed ? detectAdvertiseUrls(ctx.config.port) : [],
+      nativeCore: nativeInfo
+        ? {
+            enabled: true,
+            version: nativeInfo.version,
+            features: nativeInfo.features,
+          }
+        : {
+            enabled: false,
+          },
     });
   });
 

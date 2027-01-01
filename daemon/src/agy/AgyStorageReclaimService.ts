@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { KeyCodeDatabase } from "../db.ts";
+import { nativeFsStatDir, nativeFsStatSubdirs } from "../native/nativeBridge.ts";
 import type { AgyCapabilitiesService } from "./AgyCapabilitiesService.ts";
 
 export type AgyStorageReclaimMode = "compact" | "clean" | "compact_and_clean";
@@ -134,6 +135,12 @@ function safeReadDir(dir: string): fs.Dirent[] {
 }
 
 function dirSizeAndMtime(targetDir: string, depth = 0): { bytes: number; maxMtimeMs: number } {
+  if (depth === 0) {
+    const nativeStat = nativeFsStatDir(targetDir, 5);
+    if (nativeStat) {
+      return { bytes: nativeStat.bytes, maxMtimeMs: nativeStat.maxMtimeMs };
+    }
+  }
   if (depth > 5) return { bytes: 0, maxMtimeMs: 0 };
   let bytes = 0;
   let maxMtimeMs = 0;
@@ -276,12 +283,21 @@ export function scanAgyConversationEntries(cliRoot: string): ScannedAgyConversat
   }
 
   const brainStatsById = new Map<string, { bytes: number; mtimeMs: number }>();
-  for (const entry of safeReadDir(brainDir)) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const id = entry.name.toLowerCase();
-    if (!UUID_RE.test(id)) continue;
-    const info = dirSizeAndMtime(path.join(brainDir, entry.name));
-    brainStatsById.set(id, { bytes: info.bytes, mtimeMs: info.maxMtimeMs });
+  const nativeBrainStats = nativeFsStatSubdirs(brainDir, 5);
+  if (nativeBrainStats) {
+    for (const item of nativeBrainStats) {
+      const id = item.name.toLowerCase();
+      if (!UUID_RE.test(id)) continue;
+      brainStatsById.set(id, { bytes: item.bytes, mtimeMs: item.maxMtimeMs });
+    }
+  } else {
+    for (const entry of safeReadDir(brainDir)) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const id = entry.name.toLowerCase();
+      if (!UUID_RE.test(id)) continue;
+      const info = dirSizeAndMtime(path.join(brainDir, entry.name));
+      brainStatsById.set(id, { bytes: info.bytes, mtimeMs: info.maxMtimeMs });
+    }
   }
 
   const allIds = new Set<string>([...dbStatsById.keys(), ...brainStatsById.keys()]);

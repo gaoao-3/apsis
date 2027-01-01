@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { nativeGrepFiles, nativeSearchFiles } from "../native/nativeBridge.ts";
 import { prepareCommandForSpawn } from "../platform.ts";
 import type { AttachmentRef } from "../types.ts";
 
@@ -18,7 +19,7 @@ export interface CodeSearchResult {
   readonly query: string;
   readonly matches: readonly CodeSearchMatch[];
   readonly truncated: boolean;
-  readonly engine: "rg" | "node";
+  readonly engine: "native" | "rg" | "node";
   readonly durationMs: number;
 }
 
@@ -599,8 +600,13 @@ export function renameWorkspaceEntry(input: {
 }
 
 export function searchWorkspaceFiles(root: string, query: string, limit = 50): string[] {
-  const needle = query.trim().toLowerCase();
   const resolvedRoot = path.resolve(root);
+  const nativeMatches = nativeSearchFiles(resolvedRoot, query, limit);
+  if (nativeMatches !== null) {
+    return nativeMatches.slice(0, limit);
+  }
+
+  const needle = query.trim().toLowerCase();
   const matches: string[] = [];
 
   const walk = (dir: string, depth: number) => {
@@ -652,6 +658,21 @@ export async function searchWorkspaceContent(
 
   const resolvedRoot = path.resolve(root);
   if (!options.forceNodeFallback) {
+    const nativeRes = nativeGrepFiles(resolvedRoot, trimmed, {
+      caseSensitive: options.caseSensitive ?? false,
+      regex: options.regex ?? false,
+      limit,
+    });
+    if (nativeRes) {
+      return {
+        query: trimmed,
+        matches: nativeRes.matches,
+        truncated: nativeRes.truncated,
+        engine: "native",
+        durationMs: Date.now() - started,
+      };
+    }
+
     const rgRes = await tryRipgrepSearch(resolvedRoot, trimmed, {
       caseSensitive: options.caseSensitive ?? false,
       regex: options.regex ?? false,

@@ -108,6 +108,7 @@ import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { PiPackagesError, PiPackagesService } from "./pi/PiPackagesService.ts";
 import {
   PREVIEW_COOKIE_NAME,
+  PREVIEW_WS_TOKEN_PARAM,
   PreviewTokenStore,
   discoverLocalWebServers,
   extractPreviewCookieToken,
@@ -181,6 +182,8 @@ export interface AppContext {
   readonly localArtifactToken?: string;
   /** Milestone 3: 受信任设备审批入网服务；未注入时由路由层自建。 */
   readonly deviceJoin?: DeviceJoinService;
+  /** Rust Stage 2: 供 HTTP 反代路由与 WebSocket HMR 代理共享的短期预览令牌库。 */
+  readonly previewTokens?: PreviewTokenStore;
 }
 
 function toAgyAccountJson(account: {
@@ -296,7 +299,7 @@ function resolveClientIp(c: {
 
 export function createApiRouter(ctx: AppContext): Hono {
   const app = new Hono();
-  const previewTokens = new PreviewTokenStore();
+  const previewTokens = ctx.previewTokens ?? new PreviewTokenStore();
   const deviceJoin = ctx.deviceJoin ?? new DeviceJoinService();
   const authedDevices = new WeakMap<Request, { readonly id: string; readonly label: string }>();
   // Milestone 1 Multi-Host CORS: allow Apsis Web hosted on Host A to connect directly to
@@ -495,6 +498,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         return proxyLoopbackRequest(c.req.raw, refPort, qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname, {
           selfPort: ctx.config.port,
           authToken: null,
+          previewToken: cookieToken,
         });
       }
     }
@@ -507,18 +511,25 @@ export function createApiRouter(ctx: AppContext): Hono {
     const previewCookieToken = isPreviewProxyPath
       ? extractPreviewCookieToken(c.req.header("cookie"))
       : null;
-    const token =
-      extractBearerToken(c.req.header("authorization")) ??
-      c.req.query("token")?.trim() ??
-      previewCookieToken ??
-      null;
+    const previewQueryToken = isPreviewProxyPath
+      ? c.req.query(PREVIEW_WS_TOKEN_PARAM)?.trim() || null
+      : null;
+    const bearerToken = extractBearerToken(c.req.header("authorization"));
+    const queryToken = c.req.query("token")?.trim() || null;
+
+    // 预览代理路由接受短期受限预览令牌（pv_...），绝不放行其他任何 /api/*；
+    // 优先检查 __apsis_pt 与 Cookie，避免被上游应用自身的 ?token=... 参数误遮挡。
+    if (isPreviewProxyPath) {
+      const previewCandidates = [previewQueryToken, previewCookieToken, bearerToken, queryToken];
+      if (previewCandidates.some((cand) => previewTokens.verify(cand))) {
+        await next();
+        return;
+      }
+    }
+
+    const token = bearerToken ?? queryToken ?? previewCookieToken ?? null;
     if (!token) {
       return c.json({ error: "未提供认证令牌" }, 401);
-    }
-    // 预览代理路由接受短期受限预览令牌（pv_...），绝不放行其他任何 /api/*
-    if (isPreviewProxyPath && previewTokens.verify(token)) {
-      await next();
-      return;
     }
     // 允许本机子进程持临时受限令牌访问页面产物接口（不放开其它任何 API）
     if (
@@ -2674,26 +2685,40 @@ export function createApiRouter(ctx: AppContext): Hono {
   ) => {
     const port = Number.parseInt(c.req.param("port"), 10);
     const rawUrl = new URL(c.req.url);
-    const hadQueryToken = rawUrl.searchParams.has("token");
-    rawUrl.searchParams.delete("token");
+    const existingCookie = extractPreviewCookieToken(c.req.header("cookie"));
+    const bearerToken = extractBearerToken(c.req.header("authorization"));
+    const queryToken = rawUrl.searchParams.get("token")?.trim() || null;
+    const queryPreviewToken = rawUrl.searchParams.get(PREVIEW_WS_TOKEN_PARAM)?.trim() || null;
+
+    rawUrl.searchParams.delete(PREVIEW_WS_TOKEN_PARAM);
+    // 仅当 ?token= 属于 Apsis 鉴权令牌时剥离，保留上游应用（如 Vite/OAuth）自带的 ?token= 参数
+    const hadApsisQueryToken =
+      !!queryToken &&
+      (previewTokens.verify(queryToken) ||
+        queryToken.startsWith("pv_") ||
+        queryToken.startsWith("kc_") ||
+        (!existingCookie && !bearerToken && !queryPreviewToken));
+    if (hadApsisQueryToken) {
+      rawUrl.searchParams.delete("token");
+    }
     const qs = rawUrl.searchParams.toString();
 
-    const existingCookie = extractPreviewCookieToken(c.req.header("cookie"));
     const incomingToken =
-      extractBearerToken(c.req.header("authorization")) ??
-      c.req.query("token")?.trim() ??
+      bearerToken ??
+      queryPreviewToken ??
+      (hadApsisQueryToken ? queryToken : null) ??
       existingCookie;
     // 始终仅向浏览器下发短期受限 pv_... 预览令牌，绝不把主设备 kc_... 写入 Cookie
     const scopedCookieToken = previewTokens.verify(incomingToken)
       ? incomingToken!
       : previewTokens.mint().token;
 
-    // GET 请求若 URL 含 ?token=：
+    // GET 请求若 URL 含 Apsis ?token=：
     // - 若是主设备 kc_... 令牌或顶层导航，立刻 302 剥离查询串并写入 HttpOnly SameSite=Lax Cookie；
     // - 若已是受限 pv_... 预览令牌且在 iframe 中加载（跨宿主机预览场景），直接响应并种 Cookie 避免三方 iframe 重定向丢 Cookie。
-    const queryTokenIsScopedPreview = previewTokens.verify(c.req.query("token")?.trim());
+    const queryTokenIsScopedPreview = previewTokens.verify(queryToken);
     const isIframeLoad = (c.req.header("sec-fetch-dest") ?? "").toLowerCase() === "iframe";
-    if (hadQueryToken && c.req.method.toUpperCase() === "GET" && !(queryTokenIsScopedPreview && isIframeLoad)) {
+    if (hadApsisQueryToken && c.req.method.toUpperCase() === "GET" && !(queryTokenIsScopedPreview && isIframeLoad)) {
       const cleanLocation = qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname;
       return new Response(null, {
         status: 302,
@@ -2708,6 +2733,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     return proxyLoopbackRequest(c.req.raw, port, qs ? `${restPath}?${qs}` : restPath, {
       selfPort: ctx.config.port,
       authToken: existingCookie === scopedCookieToken ? null : scopedCookieToken,
+      previewToken: scopedCookieToken,
     });
   };
 

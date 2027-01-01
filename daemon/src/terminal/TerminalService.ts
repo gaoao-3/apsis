@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { nativeOpenPty, type NativePtyHandle } from "../native/nativeBridge.ts";
 import { resolveInteractiveShell } from "../platform.ts";
 import { terminateProcessTree } from "../processTree.ts";
 import { ensureWindowsConPtyBridge } from "./windowsConPty.ts";
@@ -32,6 +33,8 @@ interface ActivePtySession {
   exitCode: number | null;
   buffer: string;
   seq: number;
+  backend: "native" | "bridge";
+  nativePty: NativePtyHandle | null;
   proc: ChildProcess | null;
   pendingChunk: string;
   flushTimer: ReturnType<typeof setTimeout> | null;
@@ -256,6 +259,70 @@ export class TerminalService {
       FORCE_COLOR: "1",
     };
 
+    const session: ActivePtySession = {
+      sessionId: crypto.randomUUID().slice(0, 12),
+      threadId,
+      cwd: safeCwd,
+      startedAt: new Date().toISOString(),
+      cols,
+      rows,
+      running: true,
+      exitCode: null,
+      buffer: "",
+      seq: 0,
+      backend: "bridge",
+      nativePty: null,
+      proc: null,
+      pendingChunk: "",
+      flushTimer: null,
+    };
+
+    const onTextData = (text: string) => {
+      if (!text) return;
+      session.buffer = appendRingBuffer(session.buffer, text);
+      session.seq += text.length;
+      session.pendingChunk += text;
+      if (!session.flushTimer) {
+        session.flushTimer = setTimeout(() => this.flushOutput(session), OUTPUT_FLUSH_MS);
+      }
+    };
+
+    const onExit = (code: number | null) => {
+      this.flushOutput(session);
+      session.running = false;
+      session.exitCode = typeof code === "number" ? code : 0;
+      session.proc = null;
+      session.nativePty = null;
+      this.eventBus?.broadcastThread(threadId, {
+        type: "terminal.state",
+        payload: {
+          threadId,
+          sessionId: session.sessionId,
+          running: false,
+          exitCode: session.exitCode,
+          seq: session.seq,
+        },
+      });
+    };
+
+    const nativeHandle = nativeOpenPty(
+      {
+        cwd: safeCwd,
+        cols,
+        rows,
+        shell: process.platform === "win32" ? undefined : resolveShell(),
+      },
+      onTextData,
+      onExit,
+    );
+
+    if (nativeHandle) {
+      session.backend = "native";
+      session.nativePty = nativeHandle;
+      this.sessions.set(threadId, session);
+      return this.toSnapshot(session);
+    }
+
     const proc =
       process.platform === "win32"
         ? (() => {
@@ -281,53 +348,15 @@ export class TerminalService {
             });
           })();
 
-    const session: ActivePtySession = {
-      sessionId: crypto.randomUUID().slice(0, 12),
-      threadId,
-      cwd: safeCwd,
-      startedAt: new Date().toISOString(),
-      cols,
-      rows,
-      running: true,
-      exitCode: null,
-      buffer: "",
-      seq: 0,
-      proc,
-      pendingChunk: "",
-      flushTimer: null,
-    };
+    session.proc = proc;
     this.sessions.set(threadId, session);
 
-    const onData = (raw: Buffer) => {
-      const text = raw.toString("utf8");
-      if (!text) return;
-      session.buffer = appendRingBuffer(session.buffer, text);
-      session.seq += text.length;
-      session.pendingChunk += text;
-      if (!session.flushTimer) {
-        session.flushTimer = setTimeout(() => this.flushOutput(session), OUTPUT_FLUSH_MS);
-      }
-    };
+    const onData = (raw: Buffer) => onTextData(raw.toString("utf8"));
 
     proc.stdout?.on("data", onData);
     proc.stderr?.on("data", onData);
 
-    proc.on("close", (code) => {
-      this.flushOutput(session);
-      session.running = false;
-      session.exitCode = typeof code === "number" ? code : 0;
-      session.proc = null;
-      this.eventBus?.broadcastThread(threadId, {
-        type: "terminal.state",
-        payload: {
-          threadId,
-          sessionId: session.sessionId,
-          running: false,
-          exitCode: session.exitCode,
-          seq: session.seq,
-        },
-      });
-    });
+    proc.on("close", (code) => onExit(code));
 
     proc.on("error", (err) => {
       const msg = `\r\n\u001b[31m[PTY 启动失败] ${err.message}\u001b[0m\r\n`;
@@ -381,9 +410,17 @@ export class TerminalService {
     return { ...snap, delta: snap.buffer, fullReset: true };
   }
 
+  getSessionBackend(threadId: string): "native" | "bridge" | null {
+    return this.sessions.get(threadId)?.backend ?? null;
+  }
+
   writeInput(threadId: string, data: string): boolean {
     const session = this.sessions.get(threadId);
-    if (!session || !session.running || !session.proc?.stdin?.writable) return false;
+    if (!session || !session.running) return false;
+    if (session.nativePty) {
+      return session.nativePty.write(data);
+    }
+    if (!session.proc?.stdin?.writable) return false;
     const frame = JSON.stringify({ t: "i", d: Buffer.from(data, "utf8").toString("base64") });
     session.proc.stdin.write(`${frame}\n`);
     return true;
@@ -391,7 +428,11 @@ export class TerminalService {
 
   sendSignal(threadId: string, signal: "SIGINT" | "SIGTERM" = "SIGINT"): boolean {
     const session = this.sessions.get(threadId);
-    if (!session || !session.running || !session.proc?.stdin?.writable) return false;
+    if (!session || !session.running) return false;
+    if (session.nativePty) {
+      return session.nativePty.sendSignal(signal);
+    }
+    if (!session.proc?.stdin?.writable) return false;
     const frame = JSON.stringify({ t: "s", sig: signal });
     session.proc.stdin.write(`${frame}\n`);
     return true;
@@ -399,9 +440,13 @@ export class TerminalService {
 
   resize(threadId: string, cols: number, rows: number): boolean {
     const session = this.sessions.get(threadId);
-    if (!session || !session.running || !session.proc?.stdin?.writable) return false;
+    if (!session || !session.running) return false;
     session.cols = clampCols(cols);
     session.rows = clampRows(rows);
+    if (session.nativePty) {
+      return session.nativePty.resize(session.cols, session.rows);
+    }
+    if (!session.proc?.stdin?.writable) return false;
     const frame = JSON.stringify({ t: "r", c: session.cols, r: session.rows });
     session.proc.stdin.write(`${frame}\n`);
     return true;
@@ -452,6 +497,14 @@ export class TerminalService {
     if (session.flushTimer) {
       clearTimeout(session.flushTimer);
       session.flushTimer = null;
+    }
+    if (session.nativePty) {
+      try {
+        session.nativePty.kill();
+      } catch {
+        // ignore
+      }
+      session.nativePty = null;
     }
     if (session.proc) {
       const proc = session.proc;

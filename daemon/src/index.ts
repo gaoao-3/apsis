@@ -37,7 +37,13 @@ import { ExternalSessionService } from "./externalSessions/ExternalSessionServic
 import { FcmPushService } from "./fcm.ts";
 import { CheckpointService } from "./git/CheckpointService.ts";
 import { CliHarnessSessionManager } from "./harness/CliHarnessSessionManager.ts";
+import { nativePreviewWsDisposeAll, nativeVoiceDisposeAll } from "./native/nativeBridge.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
+import { PreviewTokenStore } from "./preview/previewService.ts";
+import {
+  attachWebSocketsWithPreviewProxy,
+  type MinimalWebSocketServerCtor,
+} from "./preview/previewWsProxy.ts";
 import { MessageQueueService } from "./queue/MessageQueueService.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
@@ -265,7 +271,8 @@ function main(): void {
 
   const app = new Hono();
   const deviceJoin = new DeviceJoinService();
-  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
+  const previewTokens = new PreviewTokenStore();
+  const { wss, injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
 
   app.get(
     "/ws",
@@ -327,6 +334,12 @@ function main(): void {
       const sampleRate = Number(c.req.query("sampleRate") ?? "16000");
       const playbackSpeed = Number(c.req.query("playbackSpeed") ?? "1.0");
       const planModel = Number(c.req.query("planModel") ?? "0");
+      const codecParam = c.req.query("codec")?.trim().toLowerCase();
+      const codec: "pcm" | "opus" = codecParam === "opus" ? "opus" : "pcm";
+      const dspParam = c.req.query("dsp")?.trim().toLowerCase();
+      const enableDsp = dspParam === "1" || dspParam === "true";
+      const opusBitrateRaw = Number(c.req.query("opusBitrate") ?? "");
+      const opusBitrate = Number.isFinite(opusBitrateRaw) && opusBitrateRaw > 0 ? opusBitrateRaw : undefined;
       const acceptLanguage = c.req.header("accept-language") ?? null;
 
       let voiceSession: HubVoiceProxySession | null = null;
@@ -370,6 +383,9 @@ function main(): void {
                 sampleRate: Number.isFinite(sampleRate) ? sampleRate : 16000,
                 playbackSpeed: Number.isFinite(playbackSpeed) ? playbackSpeed : 1.0,
                 planModel: Number.isFinite(planModel) ? planModel : 0,
+                codec,
+                enableDsp,
+                opusBitrate,
                 acceptLanguage,
                 initialConnectDelayMs: evicted ? 120 : 0,
                 onSessionClosed: () => {
@@ -481,6 +497,7 @@ function main(): void {
       environmentId,
       localArtifactToken,
       deviceJoin,
+      previewTokens,
     }),
   );
 
@@ -523,7 +540,12 @@ function main(): void {
     },
   );
 
-  injectWebSocket(server);
+  attachWebSocketsWithPreviewProxy(server, injectWebSocket, {
+    wssCtor: wss.constructor as unknown as MinimalWebSocketServerCtor,
+    previewTokens,
+    db,
+    selfPort: config.port,
+  });
 
   const gracefulStop = () => {
     agyReclaim.stop();
@@ -531,6 +553,8 @@ function main(): void {
     scheduler.stop();
     messageQueue?.dispose();
     terminal.disposeAll();
+    nativePreviewWsDisposeAll();
+    nativeVoiceDisposeAll();
     agyLogSync.stop();
     engines.shutdown();
     server.close(() => process.exit(0));

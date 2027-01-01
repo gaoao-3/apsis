@@ -16,6 +16,7 @@ import {
   resolveExecutablePath,
   resolveInteractiveShell,
 } from "../platform.ts";
+import { getNativeRuntimeInfo } from "../native/nativeBridge.ts";
 import { findDotNetCscExe } from "../terminal/windowsConPty.ts";
 import type { DoctorCheckItem, DoctorCheckStatus, DoctorReport } from "../types.ts";
 
@@ -117,14 +118,9 @@ export class DoctorService {
         ["--version"],
         isWin ? "winget install Git.Git" : "sudo apt install -y git",
       ),
-      this.checkBinaryTool(
-        "tool_rg",
-        "ripgrep (代码搜索)",
-        "rg",
-        ["--version"],
-        isWin ? "winget install BurntSushi.ripgrep.MSVC" : "sudo apt install -y ripgrep",
-      ),
+      this.checkSearchRuntime(),
       this.checkPtyRuntime(),
+      this.checkNativeKernel(),
       this.checkNodeRuntime(),
       this.checkDatabaseRuntime(),
       this.checkFcmRuntime(),
@@ -368,7 +364,74 @@ export class DoctorService {
     };
   }
 
+  private async checkNativeKernel(): Promise<DoctorCheckItem> {
+    const info = getNativeRuntimeInfo();
+    if (info) {
+      return {
+        id: "tool_native_kernel",
+        category: "toolchain",
+        name: "Rust 原生内核 (apsis-native)",
+        status: "ok",
+        summary: `已启用 · ${info.features.join(" + ")}`,
+        detail: `${info.platform}/${info.arch} · 进程内 napi-rs 零 IPC 绑定`,
+        version: `v${info.version}`,
+        path: info.addonPath,
+        fixCommand: null,
+      };
+    }
+    return {
+      id: "tool_native_kernel",
+      category: "toolchain",
+      name: "Rust 原生内核 (apsis-native)",
+      status: "ok",
+      summary: "未构建原生加速包（已自动平滑回退至 TS 实现）",
+      detail: "可选加速：提供 portable-pty 原生终端与内置 ripgrep 检索",
+      version: null,
+      path: null,
+      fixCommand: "cd native && npm run build",
+    };
+  }
+
+  private async checkSearchRuntime(): Promise<DoctorCheckItem> {
+    const info = getNativeRuntimeInfo();
+    if (info?.features.includes("ripgrep-search")) {
+      return {
+        id: "tool_rg",
+        category: "toolchain",
+        name: "ripgrep (代码搜索)",
+        status: "ok",
+        summary: "已启用 Rust 内置 ripgrep 检索引擎（零外部依赖）",
+        detail: info.addonPath,
+        version: `apsis-native v${info.version}`,
+        path: info.addonPath,
+        fixCommand: null,
+      };
+    }
+    const isWin = process.platform === "win32";
+    return this.checkBinaryTool(
+      "tool_rg",
+      "ripgrep (代码搜索)",
+      "rg",
+      ["--version"],
+      isWin ? "winget install BurntSushi.ripgrep.MSVC" : "sudo apt install -y ripgrep",
+    );
+  }
+
   private async checkPtyRuntime(): Promise<DoctorCheckItem> {
+    const info = getNativeRuntimeInfo();
+    if (info?.features.includes("portable-pty")) {
+      return {
+        id: "tool_pty",
+        category: "toolchain",
+        name: "原生 PTY 终端 (portable-pty)",
+        status: "ok",
+        summary: "已启用 Rust portable-pty 原生跨平台终端引擎",
+        detail: `${info.platform}/${info.arch} · 无需 Python3 / ConPTY 外置桥接`,
+        version: `apsis-native v${info.version}`,
+        path: info.addonPath,
+        fixCommand: null,
+      };
+    }
     if (process.platform === "win32") {
       const cscExe = findDotNetCscExe();
       const shell = resolveInteractiveShell({ platform: "win32" });

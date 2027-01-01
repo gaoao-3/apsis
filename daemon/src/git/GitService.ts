@@ -3,6 +3,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  nativeGitCommitDiff,
+  nativeGitCommitLog,
+  nativeGitListBranches,
+  nativeGitStatus,
+  nativeGitWorkingTreeDiff,
+} from "../native/nativeBridge.ts";
 import type {
   WorktreeBranchNamingStrategy,
   WorktreeOperationMeta,
@@ -195,6 +202,11 @@ export async function getGitStatus(cwd: string): Promise<GitStatusReport> {
     };
   }
 
+  const nativeReport = await nativeGitStatus(cwd);
+  if (nativeReport) {
+    return nativeReport;
+  }
+
   const rootRes = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
   if (!rootRes.ok) {
     return {
@@ -297,6 +309,11 @@ export async function getGitStatus(cwd: string): Promise<GitStatusReport> {
 }
 
 export async function listBranches(cwd: string): Promise<string[]> {
+  const nativeBranches = await nativeGitListBranches(cwd);
+  if (nativeBranches) {
+    return nativeBranches;
+  }
+
   const res = await runGit(cwd, [
     "for-each-ref",
     "--format=%(refname:short)",
@@ -311,6 +328,11 @@ export async function listBranches(cwd: string): Promise<string[]> {
 }
 
 export async function getWorkingTreeDiff(cwd: string): Promise<GitDiffFile[]> {
+  const nativeDiff = await nativeGitWorkingTreeDiff(cwd);
+  if (nativeDiff) {
+    return nativeDiff;
+  }
+
   const status = await getGitStatus(cwd);
   if (!status.isRepo) return [];
 
@@ -1126,9 +1148,14 @@ export async function listWorktrees(cwd: string): Promise<{
     parsed.map(async (item, idx) => {
       let dirtyCount = 0;
       if (!item.isBare && !item.prunable && fs.existsSync(item.worktreePath)) {
-        const st = await runGit(item.worktreePath, ["status", "--porcelain=v1"]);
-        if (st.ok && st.stdout.trim()) {
-          dirtyCount = st.stdout.trim().split(/\r?\n/).filter(Boolean).length;
+        const nativeSt = await nativeGitStatus(item.worktreePath);
+        if (nativeSt && nativeSt.isRepo) {
+          dirtyCount = nativeSt.files.length;
+        } else {
+          const st = await runGit(item.worktreePath, ["status", "--porcelain=v1"]);
+          if (st.ok && st.stdout.trim()) {
+            dirtyCount = st.stdout.trim().split(/\r?\n/).filter(Boolean).length;
+          }
         }
       }
       const realItem = safeRealpath(item.worktreePath);
@@ -1386,11 +1413,16 @@ export async function stageHunkPatch(input: {
  * Wave P7-1：读取当前仓库最近 N 条提交记录（含分支/标签 ref 与 numstat 增删统计）。
  */
 export async function getGitCommitLog(cwd: string, limit = 30): Promise<GitCommitLogResponse> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit || 30)));
+  const nativeLog = await nativeGitCommitLog(cwd, safeLimit);
+  if (nativeLog) {
+    return nativeLog;
+  }
+
   const status = await getGitStatus(cwd);
   if (!status.isRepo) {
     return { isRepo: false, branch: null, commits: [] };
   }
-  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit || 30)));
   const res = await runGit(cwd, [
     "log",
     "-n",
@@ -1417,6 +1449,10 @@ export async function getGitCommitDiff(cwd: string, sha: string): Promise<GitCom
   const cleanSha = sha.trim();
   if (!VALID_COMMIT_SHA_RE.test(cleanSha)) {
     throw new Error("无效的提交哈希");
+  }
+  const nativeDiff = await nativeGitCommitDiff(cwd, cleanSha);
+  if (nativeDiff) {
+    return nativeDiff;
   }
   const status = await getGitStatus(cwd);
   if (!status.isRepo) {

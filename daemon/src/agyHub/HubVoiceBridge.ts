@@ -1,4 +1,9 @@
 import type { WSContext } from "hono/ws";
+import {
+  isNativeVoiceAvailable,
+  nativeVoiceOpenSession,
+  type NativeVoiceSessionHandle,
+} from "../native/nativeBridge.ts";
 import type { HubConnectClient } from "./HubConnectClient.ts";
 import {
   ALLOWED_HUB_VOICE_NAMES,
@@ -35,11 +40,15 @@ export interface HubVoiceHealthResponse {
   readonly state: string;
   readonly voices: readonly HubVoicePreset[];
   readonly defaultVoice: string;
+  readonly supportedCodecs?: readonly ("pcm" | "opus")[];
 }
 
 export async function fetchHubVoiceHealth(
   client: HubConnectClient | null,
 ): Promise<HubVoiceHealthResponse> {
+  const supportedCodecs: readonly ("pcm" | "opus")[] = isNativeVoiceAvailable()
+    ? ["pcm", "opus"]
+    : ["pcm"];
   if (!client) {
     return {
       hubConnected: false,
@@ -47,6 +56,7 @@ export async function fetchHubVoiceHealth(
       state: "offline",
       voices: HUB_VOICE_PRESETS,
       defaultVoice: "Fola",
+      supportedCodecs,
     };
   }
   const health = await client.fetchVoiceHealth();
@@ -57,6 +67,7 @@ export async function fetchHubVoiceHealth(
       state: "offline",
       voices: HUB_VOICE_PRESETS,
       defaultVoice: "Fola",
+      supportedCodecs,
     };
   }
   return {
@@ -65,6 +76,7 @@ export async function fetchHubVoiceHealth(
     state: health.state,
     voices: HUB_VOICE_PRESETS,
     defaultVoice: "Fola",
+    supportedCodecs,
   };
 }
 
@@ -93,6 +105,14 @@ export interface HubVoiceSessionOptions {
   readonly initialConnectDelayMs?: number;
   /** Optional callback fired once when the proxy session terminates. */
   readonly onSessionClosed?: () => void;
+  /** Rust Stage 4: transport audio codec ("pcm" default for full backwards compatibility; "opus" for 12-16x bandwidth savings). */
+  readonly codec?: "pcm" | "opus";
+  /** Rust Stage 4: enable native 80Hz high-pass DC filter + noise-aware AGC + soft limiter + VAD on uplink mic PCM. */
+  readonly enableDsp?: boolean;
+  /** Target Opus bitrate in bps (8000..64000, default 24000) when codec="opus". */
+  readonly opusBitrate?: number;
+  /** Optional VAD speech threshold in dBFS (default -42). */
+  readonly vadThresholdDb?: number;
 }
 
 export interface HubVoiceProxySession {
@@ -283,6 +303,35 @@ export function createHubVoiceProxySession(
       ? opts.playbackSpeed
       : 1.0;
 
+  const requestedCodec: "pcm" | "opus" = opts.codec === "opus" ? "opus" : "pcm";
+  const enableDsp = opts.enableDsp === true;
+  const opusBitrate =
+    typeof opts.opusBitrate === "number" && Number.isFinite(opts.opusBitrate)
+      ? Math.max(8_000, Math.min(64_000, Math.round(opts.opusBitrate)))
+      : 24_000;
+  const vadThresholdDb =
+    typeof opts.vadThresholdDb === "number" && Number.isFinite(opts.vadThresholdDb)
+      ? opts.vadThresholdDb
+      : -42.0;
+
+  let voicePipeline: NativeVoiceSessionHandle | null = null;
+  if (requestedCodec === "opus" || enableDsp || sampleRate !== 16000) {
+    try {
+      voicePipeline = nativeVoiceOpenSession({
+        codec: requestedCodec,
+        uplinkInputRate: sampleRate,
+        downlinkRate: 24_000,
+        opusBitrate,
+        enableDsp,
+        vadThresholdDb,
+      });
+    } catch {
+      voicePipeline = null;
+    }
+  }
+  const effectiveCodec: "pcm" | "opus" = voicePipeline?.codec === "opus" ? "opus" : "pcm";
+  const upstreamSampleRate = voicePipeline ? voicePipeline.uplinkOutputRate : sampleRate;
+
   const wsBase = opts.hubBaseUrl
     .replace(/^https:/i, "wss:")
     .replace(/^http:/i, "ws:")
@@ -290,7 +339,7 @@ export function createHubVoiceProxySession(
   const params = new URLSearchParams({
     conversation_id: opts.conversationId,
     plan_model: String(planModel),
-    sample_rate: String(sampleRate),
+    sample_rate: String(upstreamSampleRate),
     voice: voiceName,
   });
   const upstreamUrl = `${wsBase}/voice/ws?${params.toString()}`;
@@ -338,7 +387,19 @@ export function createHubVoiceProxySession(
     }
   };
 
+  const disposeVoicePipeline = () => {
+    if (voicePipeline) {
+      try {
+        voicePipeline.close();
+      } catch {
+        // ignore
+      }
+      voicePipeline = null;
+    }
+  };
+
   const notifySessionClosed = () => {
+    disposeVoicePipeline();
     if (notifiedClosed) return;
     notifiedClosed = true;
     opts.onSessionClosed?.();
@@ -387,20 +448,36 @@ export function createHubVoiceProxySession(
     const decoded = decodeVoiceServerMessage(bytes);
     for (const ev of decoded) {
       if (ev.type === "voice_audio") {
-        try {
-          // Send raw 24kHz PCM bytes directly as binary WS frame without extra copy when standalone
-          const payload: Uint8Array<ArrayBuffer> =
-            ev.pcm.byteOffset === 0 &&
-            ev.pcm.byteLength === ev.pcm.buffer.byteLength &&
-            ev.pcm.buffer instanceof ArrayBuffer
-              ? (ev.pcm as Uint8Array<ArrayBuffer>)
-              : new Uint8Array(ev.pcm);
-          clientWs.send(payload);
-        } catch {
-          // Client closed
+        if (voicePipeline && effectiveCodec === "opus") {
+          try {
+            const down = voicePipeline.processDownlink(ev.pcm);
+            for (const pkt of down.packets) {
+              if (pkt.byteLength > 0) {
+                clientWs.send(new Uint8Array(pkt));
+              }
+            }
+          } catch {
+            // Client closed or encoder failure
+          }
+        } else {
+          try {
+            // Send raw 24kHz PCM bytes directly as binary WS frame without extra copy when standalone
+            const payload: Uint8Array<ArrayBuffer> =
+              ev.pcm.byteOffset === 0 &&
+              ev.pcm.byteLength === ev.pcm.buffer.byteLength &&
+              ev.pcm.buffer instanceof ArrayBuffer
+                ? (ev.pcm as Uint8Array<ArrayBuffer>)
+                : new Uint8Array(ev.pcm);
+            clientWs.send(payload);
+          } catch {
+            // Client closed
+          }
         }
       } else {
-        if (ev.type === "status") {
+        if (ev.type === "clear_audio") {
+          // Purge any partial buffered Opus downlink samples immediately on barge-in
+          voicePipeline?.resetDownlink();
+        } else if (ev.type === "status") {
           if (ev.state === "listening") {
             lastTerminalFailureReason = null;
             console.log(
@@ -469,6 +546,12 @@ export function createHubVoiceProxySession(
           voice: voiceName,
           sampleRate,
           playbackSpeed: lastPlaybackSpeed,
+          codec: effectiveCodec,
+          nativeDsp: Boolean(voicePipeline?.dspEnabled),
+          downlinkSampleRate: 24000,
+          ...(effectiveCodec === "opus"
+            ? { opusBitrate: voicePipeline?.opusBitrate ?? opusBitrate, opusFrameMs: voicePipeline?.opusFrameMs ?? 20 }
+            : {}),
         });
       }
       if (Math.abs(lastPlaybackSpeed - 1.0) > 0.01 || lastPlanModel !== undefined) {
@@ -686,16 +769,27 @@ export function createHubVoiceProxySession(
     }
   };
 
-  const forwardMicPcm = (pcm: Uint8Array) => {
-    if (closed || pcm.length === 0) return;
+  const forwardMicPcm = (incoming: Uint8Array) => {
+    if (closed || incoming.length === 0) return;
     if (!upstream || upstream.readyState !== WebSocket.OPEN) return;
     // Drop stale mic chunks during transient upstream stalls to prevent multi-second audio lag bursts.
     if (typeof upstream.bufferedAmount === "number" && upstream.bufferedAmount > MAX_UPSTREAM_MIC_BUFFER_BYTES) {
       return;
     }
+    let pcmToSend: Uint8Array = incoming;
+    if (voicePipeline) {
+      try {
+        const processed = voicePipeline.processUplink(incoming);
+        if (processed.pcm16k.byteLength === 0) return;
+        pcmToSend = processed.pcm16k;
+      } catch {
+        // Ignore corrupt/malformed Opus packet without tearing down live call
+        return;
+      }
+    }
     micSeq += 1;
     try {
-      upstream.send(encodeVoiceMicAudio(pcm, micSeq));
+      upstream.send(encodeVoiceMicAudio(pcmToSend, micSeq));
     } catch {
       // ignore send errors on closing socket
     }

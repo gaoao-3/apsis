@@ -1,0 +1,17 @@
+[workspace]
+members = [
+    "crates/apsis-core",
+    "crates/apsis-napi",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

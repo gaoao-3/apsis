@@ -1,0 +1,21 @@
+[package]
+name = "apsis-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+futures-util = "0.3"
+gix = { version = "0.91", default-features = false, features = ["status", "revision", "blob-diff", "max-performance", "sha1"] }
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+portable-pty = "0.8"
+regex = "1"
+rusty-opus = "1.2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = "0.24"
+
+[dev-dependencies]
+tempfile = "3"

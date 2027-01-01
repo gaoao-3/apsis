@@ -2,6 +2,10 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  nativeDiscoverListeningPorts,
+  nativeRewriteHtmlForProxy,
+} from "../native/nativeBridge.ts";
 
 export interface ListeningSocketInfo {
   readonly port: number;
@@ -23,6 +27,7 @@ export interface DiscoveredLocalServer {
 }
 
 export const PREVIEW_COOKIE_NAME = "apsis_preview_token";
+export const PREVIEW_WS_TOKEN_PARAM = "__apsis_pt";
 
 /**
  * 短期只读预览令牌仓库（`pv_...`）：
@@ -342,10 +347,13 @@ export async function discoverLocalWebServers(opts?: {
 }): Promise<DiscoveredLocalServer[]> {
   const selfPort = opts?.selfPort ?? 0;
   const timeoutMs = opts?.timeoutMs ?? 500;
+  const nativeSockets = nativeDiscoverListeningPorts();
   const sockets =
-    process.platform === "win32"
-      ? await runWindowsNetstatListeners()
-      : await runSsListeners();
+    nativeSockets !== null
+      ? nativeSockets
+      : process.platform === "win32"
+        ? await runWindowsNetstatListeners()
+        : await runSsListeners();
   const candidates = sockets.filter((sock) => {
     if (sock.port === selfPort) return false;
     if (IGNORED_PORTS.has(sock.port)) return false;
@@ -387,7 +395,7 @@ export function extractPreviewCookieToken(cookieHeader: string | undefined): str
   return null;
 }
 
-function stripPreviewCookie(cookieHeader: string): string {
+export function stripPreviewCookie(cookieHeader: string): string {
   return cookieHeader
     .split(";")
     .map((p) => p.trim())
@@ -396,10 +404,47 @@ function stripPreviewCookie(cookieHeader: string): string {
 }
 
 /**
- * 为通过 `/api/preview/proxy/:port` 访问的本地开发页重写根相对路径，
- * 并注入轻量 fetch/XHR 路径补丁，使 Vite/Next/React 等 SPA 子资源与接口调用无缝工作。
+ * 清理转发到上游本机开发服务前的查询参数：
+ * 仅剥离 Apsis 自身的 `__apsis_pt` 以及 `pv_`/`kc_` 预览认证令牌，
+ * 完整保留 Vite 6+ 自带的 `?token=<vite_hmr_token>` 等业务查询串。
  */
-export function rewriteHtmlForProxy(html: string, proxyPrefix: string): string {
+export function sanitizePreviewUpstreamPath(rawPathWithQuery: string): string {
+  const trimmed = rawPathWithQuery.trim();
+  const normalized = !trimmed ? "/" : trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const qIdx = normalized.indexOf("?");
+  if (qIdx < 0) return normalized;
+  const pathPart = normalized.slice(0, qIdx);
+  const queryPart = normalized.slice(qIdx + 1);
+  if (!queryPart) return pathPart;
+  const kept = queryPart
+    .split("&")
+    .filter((pair) => {
+      if (!pair) return false;
+      const eq = pair.indexOf("=");
+      const k = eq >= 0 ? pair.slice(0, eq) : pair;
+      const v = eq >= 0 ? pair.slice(eq + 1) : "";
+      if (k === PREVIEW_WS_TOKEN_PARAM) return false;
+      if (k === "token" && (v.startsWith("pv_") || v.startsWith("kc_"))) return false;
+      return true;
+    });
+  return kept.length > 0 ? `${pathPart}?${kept.join("&")}` : pathPart;
+}
+
+/**
+ * 为通过 `/api/preview/proxy/:port` 访问的本地开发页重写根相对路径，
+ * 并注入轻量 fetch / XHR / DOM / WebSocket (Vite & Next HMR) / EventSource 路径补丁，
+ * 优先使用 Rust 原生 `apsis-native` 重写器，未构建时自动回退 TS 实现。
+ */
+export function rewriteHtmlForProxy(
+  html: string,
+  proxyPrefix: string,
+  previewToken?: string | null,
+): string {
+  const nativeRewritten = nativeRewriteHtmlForProxy(html, proxyPrefix, previewToken);
+  if (nativeRewritten !== null) {
+    return nativeRewritten;
+  }
+
   const cleanPrefix = proxyPrefix.replace(/\/+$/, "");
   const escapedPrefix = cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const alreadyPrefixedRe = new RegExp(`^${escapedPrefix}(?:/|$)`);
@@ -413,9 +458,12 @@ export function rewriteHtmlForProxy(html: string, proxyPrefix: string): string {
     },
   );
 
-  // 注入轻量 fetch / XHR / DOM 动态属性（img.src / script.src / link.href / setAttribute）根路径重写脚本，
-  // 保证 React/Vue/Vite SPA 动态加载的图片、头像、静态资源与 API 全部走同一代理前缀
-  const shim = `<script data-apsis-proxy>(function(){if(window.__apsisProxyShim)return;window.__apsisProxyShim=1;var P=${JSON.stringify(cleanPrefix)};function rw(u){if(typeof u!=="string")return u;if(u.indexOf(P+"/")===0||u===P)return u;if(u.length>0&&u[0]==="/"&&u[1]!=="/")return P+u;return u;}var f=window.fetch;if(typeof f==="function"){window.fetch=function(i,n){if(typeof i==="string")return f.call(this,rw(i),n);if(i&&typeof i.url==="string"){var next=rw(i.url);if(next!==i.url)return f.call(this,new Request(next,i),n);}return f.call(this,i,n);};}var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var args=Array.prototype.slice.call(arguments);if(typeof u==="string")args[1]=rw(u);return xo.apply(this,args);};var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(typeof k==="string"&&typeof v==="string"){var lk=k.toLowerCase();if(lk==="src"||lk==="href"||lk==="poster"||lk==="action")v=rw(v);}return sa.call(this,k,v);};function patchProp(proto,prop){try{var d=Object.getOwnPropertyDescriptor(proto,prop);if(d&&d.set){Object.defineProperty(proto,prop,{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){return d.set.call(this,typeof v==="string"?rw(v):v);}});}}catch(e){}}if(typeof HTMLImageElement!=="undefined")patchProp(HTMLImageElement.prototype,"src");if(typeof HTMLScriptElement!=="undefined")patchProp(HTMLScriptElement.prototype,"src");if(typeof HTMLLinkElement!=="undefined")patchProp(HTMLLinkElement.prototype,"href");if(typeof HTMLMediaElement!=="undefined")patchProp(HTMLMediaElement.prototype,"src");})();</script>`;
+  const portMatch = /\/(\d+)$/.exec(cleanPrefix);
+  const targetPort = portMatch?.[1] ?? "";
+  const ptVal = previewToken ?? "";
+
+  // 注入轻量 fetch / XHR / WebSocket (Vite & Next HMR) / EventSource / DOM 动态属性根路径重写脚本
+  const shim = `<script data-apsis-proxy>(function(){if(window.__apsisProxyShim)return;window.__apsisProxyShim=1;var P=${JSON.stringify(cleanPrefix)};var TP=${JSON.stringify(targetPort)};var PT=${JSON.stringify(ptVal)};function rw(u){if(typeof u!=="string")return u;if(u.indexOf(P+"/")===0||u===P)return u;if(u.length>0&&u[0]==="/"&&u[1]!=="/")return P+u;return u;}function rwWs(u){if(typeof u!=="string")return u;try{var loc=window.location;var baseProto=loc.protocol==="https:"?"wss:":"ws:";var parsed=new URL(u,baseProto+"//"+loc.host+loc.pathname);if(parsed.protocol!=="ws:"&&parsed.protocol!=="wss:")return u;var h=parsed.hostname.toLowerCase();var isLocal=(h==="localhost"||h==="127.0.0.1"||h==="0.0.0.0"||h==="::1"||h==="[::1]")&&(!TP||String(parsed.port||"")===TP);var isSameHost=parsed.host===loc.host;if(!isLocal&&!isSameHost)return u;var np=parsed.pathname||"/";if(np.indexOf(P+"/")!==0&&np!==P)np=P+(np[0]==="/"?np:"/"+np);var next=new URL(baseProto+"//"+loc.host+np+parsed.search);if(PT&&!next.searchParams.has("${PREVIEW_WS_TOKEN_PARAM}"))next.searchParams.set("${PREVIEW_WS_TOKEN_PARAM}",PT);return next.toString();}catch(e){return u;}}var f=window.fetch;if(typeof f==="function"){window.fetch=function(i,n){if(typeof i==="string")return f.call(this,rw(i),n);if(i&&typeof i.url==="string"){var next=rw(i.url);if(next!==i.url)return f.call(this,new Request(next,i),n);}return f.call(this,i,n);};}var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var args=Array.prototype.slice.call(arguments);if(typeof u==="string")args[1]=rw(u);return xo.apply(this,args);};if(typeof window.WebSocket==="function"){var OrigWS=window.WebSocket;var PatchedWS=function(url,protocols){var nextUrl=rwWs(typeof url==="string"?url:String(url));return arguments.length>1?new OrigWS(nextUrl,protocols):new OrigWS(nextUrl);};PatchedWS.prototype=OrigWS.prototype;PatchedWS.CONNECTING=OrigWS.CONNECTING;PatchedWS.OPEN=OrigWS.OPEN;PatchedWS.CLOSING=OrigWS.CLOSING;PatchedWS.CLOSED=OrigWS.CLOSED;window.WebSocket=PatchedWS;}if(typeof window.EventSource==="function"){var OrigES=window.EventSource;var PatchedES=function(url,cfg){var nextUrl=rw(typeof url==="string"?url:String(url));return arguments.length>1?new OrigES(nextUrl,cfg):new OrigES(nextUrl);};PatchedES.prototype=OrigES.prototype;window.EventSource=PatchedES;}var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(typeof k==="string"&&typeof v==="string"){var lk=k.toLowerCase();if(lk==="src"||lk==="href"||lk==="poster"||lk==="action")v=rw(v);}return sa.call(this,k,v);};function patchProp(proto,prop){try{var d=Object.getOwnPropertyDescriptor(proto,prop);if(d&&d.set){Object.defineProperty(proto,prop,{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){return d.set.call(this,typeof v==="string"?rw(v):v);}});}}catch(e){}}if(typeof HTMLImageElement!=="undefined")patchProp(HTMLImageElement.prototype,"src");if(typeof HTMLScriptElement!=="undefined")patchProp(HTMLScriptElement.prototype,"src");if(typeof HTMLLinkElement!=="undefined")patchProp(HTMLLinkElement.prototype,"href");if(typeof HTMLMediaElement!=="undefined")patchProp(HTMLMediaElement.prototype,"src");})();</script>`;
 
   const headRe = /<head\b[^>]*>/i;
   if (headRe.test(out)) {
@@ -450,7 +498,11 @@ export async function proxyLoopbackRequest(
   req: Request,
   port: number,
   upstreamPathWithQuery: string,
-  opts: { readonly selfPort: number; readonly authToken?: string | null },
+  opts: {
+    readonly selfPort: number;
+    readonly authToken?: string | null;
+    readonly previewToken?: string | null;
+  },
 ): Promise<Response> {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     return new Response(JSON.stringify({ error: "仅允许代理 1024-65535 范围的本机端口" }), {
@@ -533,7 +585,7 @@ export async function proxyLoopbackRequest(
   const contentType = upstream.headers.get("content-type") ?? "";
   if (contentType.toLowerCase().includes("text/html") && method !== "HEAD") {
     const rawHtml = await upstream.text();
-    const rewritten = rewriteHtmlForProxy(rawHtml, proxyPrefix);
+    const rewritten = rewriteHtmlForProxy(rawHtml, proxyPrefix, opts.previewToken ?? opts.authToken ?? null);
     resHeaders.set("content-type", "text/html; charset=utf-8");
     return new Response(rewritten, {
       status: upstream.status,

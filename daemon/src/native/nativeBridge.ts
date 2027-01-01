@@ -1,0 +1,823 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface NativeRuntimeInfo {
+  readonly version: string;
+  readonly platform: string;
+  readonly arch: string;
+  readonly features: readonly string[];
+  readonly addonPath: string;
+}
+
+export interface NativeCodeSearchMatch {
+  readonly relativePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly lineText: string;
+  readonly matchText: string;
+}
+
+export interface NativeGrepOptions {
+  readonly caseSensitive?: boolean;
+  readonly regex?: boolean;
+  readonly limit?: number;
+  readonly maxPerFile?: number;
+  readonly maxFileBytes?: number;
+}
+
+export interface NativeGrepResult {
+  readonly matches: readonly NativeCodeSearchMatch[];
+  readonly truncated: boolean;
+}
+
+export interface NativePtyOpenOptions {
+  readonly cwd: string;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly shell?: string;
+}
+
+export interface NativePtyHandle {
+  readonly sessionId: string;
+  readonly pid: number | null;
+  readonly cols: number;
+  readonly rows: number;
+  readonly shell: string;
+  write(data: string): boolean;
+  resize(cols: number, rows: number): boolean;
+  sendSignal(signal: "SIGINT" | "SIGTERM"): boolean;
+  kill(): boolean;
+}
+
+export interface NativeListeningPort {
+  readonly port: number;
+  readonly host: string;
+  readonly pid: number | null;
+  readonly processName: string;
+}
+
+export interface NativePreviewWsOpenOptions {
+  readonly port: number;
+  readonly selfPort?: number;
+  readonly upstreamPathAndQuery: string;
+  readonly protocols?: readonly string[];
+  readonly cookie?: string | null;
+  readonly connectTimeoutMs?: number;
+}
+
+export interface NativePreviewWsHandle {
+  readonly sessionId: string;
+  readonly negotiatedProtocol: string | null;
+  sendText(text: string): boolean;
+  sendBinary(data: Buffer): boolean;
+  close(code?: number, reason?: string): boolean;
+}
+
+export interface NativeGitFileChange {
+  readonly path: string;
+  readonly status: string;
+  readonly staged: boolean;
+  readonly unstaged: boolean;
+  readonly insertions: number;
+  readonly deletions: number;
+}
+
+export interface NativeGitStatusReport {
+  readonly isRepo: boolean;
+  readonly repoRoot: string | null;
+  readonly branch: string | null;
+  readonly isWorktree: boolean;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly files: NativeGitFileChange[];
+}
+
+export interface NativeGitDiffFile {
+  readonly path: string;
+  readonly status: "modified" | "added" | "deleted" | "renamed" | "untracked";
+  readonly patch: string;
+  readonly insertions: number;
+  readonly deletions: number;
+}
+
+export interface NativeGitCommitSummary {
+  readonly hash: string;
+  readonly shortHash: string;
+  readonly subject: string;
+  readonly body: string;
+  readonly authorName: string;
+  readonly authorEmail: string;
+  readonly authoredAt: string;
+  readonly refs: string[];
+  readonly filesChanged: number;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface NativeGitCommitLogResponse {
+  readonly isRepo: boolean;
+  readonly branch: string | null;
+  readonly commits: NativeGitCommitSummary[];
+}
+
+export interface NativeGitCommitDiffResponse {
+  readonly commit: NativeGitCommitSummary;
+  readonly files: NativeGitDiffFile[];
+}
+
+export interface NativePcmAnalysis {
+  readonly samples: number;
+  readonly durationMs: number;
+  readonly rms: number;
+  readonly peak: number;
+  readonly dbFs: number;
+  readonly isSpeech: boolean;
+  readonly clippedSamples: number;
+}
+
+export interface NativeVoiceSessionOptions {
+  readonly codec?: "pcm" | "opus";
+  readonly uplinkInputRate?: number;
+  readonly downlinkRate?: number;
+  readonly opusBitrate?: number;
+  readonly enableDsp?: boolean;
+  readonly vadThresholdDb?: number;
+}
+
+export interface NativeVoiceUplinkResult {
+  readonly pcm16k: Buffer;
+  readonly rms: number;
+  readonly peak: number;
+  readonly dbFs: number;
+  readonly speechActive: boolean;
+  readonly durationMs: number;
+}
+
+export interface NativeVoiceDownlinkResult {
+  readonly packets: Buffer[];
+  readonly rms: number;
+  readonly peak: number;
+  readonly durationMs: number;
+}
+
+export interface NativeVoiceSessionHandle {
+  readonly sessionId: string;
+  readonly codec: "pcm" | "opus";
+  readonly uplinkInputRate: number;
+  readonly uplinkOutputRate: number;
+  readonly downlinkRate: number;
+  readonly opusBitrate: number;
+  readonly opusFrameMs: number;
+  readonly dspEnabled: boolean;
+  processUplink(chunk: Uint8Array): NativeVoiceUplinkResult;
+  processDownlink(pcm: Uint8Array): NativeVoiceDownlinkResult;
+  resetDownlink(): boolean;
+  flushDownlink(): Buffer[];
+  close(): boolean;
+}
+
+interface RawNativeAddon {
+  nativeInfo(): {
+    version: string;
+    platform: string;
+    arch: string;
+    features: string[];
+  };
+  searchFiles(root: string, query: string, limit?: number): string[];
+  grepFiles(
+    root: string,
+    query: string,
+    options?: {
+      caseSensitive?: boolean;
+      regex?: boolean;
+      limit?: number;
+      maxPerFile?: number;
+      maxFileBytes?: number;
+    },
+  ): {
+    matches: Array<{
+      relativePath: string;
+      line: number;
+      column: number;
+      lineText: string;
+      matchText: string;
+    }>;
+    truncated: boolean;
+  };
+  ptyOpen(
+    options: { cwd: string; cols?: number; rows?: number; shell?: string },
+    onData: (chunk: string) => void,
+    onExit: (code: number) => void,
+  ): {
+    sessionId: string;
+    pid?: number | null;
+    cols: number;
+    rows: number;
+    shell: string;
+  };
+  ptyWrite(sessionId: string, data: string): boolean;
+  ptyResize(sessionId: string, cols: number, rows: number): boolean;
+  ptySignal(sessionId: string, signal: string): boolean;
+  ptyKill(sessionId: string): boolean;
+  ptyDisposeAll(): number;
+  ptyActiveCount(): number;
+  rewriteHtmlForProxy?: (html: string, proxyPrefix: string, previewToken?: string | null) => string;
+  discoverListeningPorts?: () => Array<{
+    port: number;
+    host: string;
+    pid?: number | null;
+    processName: string;
+  }> | null;
+  previewWsOpen?: (
+    options: {
+      port: number;
+      selfPort?: number;
+      upstreamPathAndQuery: string;
+      protocols?: string[];
+      cookie?: string | null;
+      connectTimeoutMs?: number;
+    },
+    onText: (text: string) => void,
+    onBinary: (data: Buffer) => void,
+    onClose: (ev: { code: number; reason: string }) => void,
+  ) => Promise<{
+    sessionId: string;
+    negotiatedProtocol?: string | null;
+  }>;
+  previewWsSendText?: (sessionId: string, text: string) => boolean;
+  previewWsSendBinary?: (sessionId: string, data: Buffer) => boolean;
+  previewWsClose?: (sessionId: string, code?: number, reason?: string) => boolean;
+  previewWsDisposeAll?: () => number;
+  previewWsActiveCount?: () => number;
+  gitStatus?: (cwd: string) => Promise<{
+    isRepo: boolean;
+    repoRoot?: string | null;
+    branch?: string | null;
+    isWorktree: boolean;
+    ahead: number;
+    behind: number;
+    files: NativeGitFileChange[];
+  }>;
+  gitWorkingTreeDiff?: (cwd: string) => Promise<
+    Array<{
+      path: string;
+      status: string;
+      patch: string;
+      insertions: number;
+      deletions: number;
+    }>
+  >;
+  gitCommitLog?: (
+    cwd: string,
+    limit?: number,
+  ) => Promise<{
+    isRepo: boolean;
+    branch?: string | null;
+    commits: NativeGitCommitSummary[];
+  }>;
+  gitCommitDiff?: (
+    cwd: string,
+    sha: string,
+  ) => Promise<{
+    commit: NativeGitCommitSummary;
+    files: Array<{
+      path: string;
+      status: string;
+      patch: string;
+      insertions: number;
+      deletions: number;
+    }>;
+  }>;
+  gitListBranches?: (cwd: string) => Promise<string[]>;
+  voicePcmAnalyze?: (
+    pcm: Buffer,
+    sampleRate?: number,
+    vadThresholdDb?: number,
+  ) => NativePcmAnalysis;
+  voicePcmResample?: (pcm: Buffer, fromRate: number, toRate: number) => Buffer;
+  voiceOpusEncodeFrame?: (pcm: Buffer, sampleRate: number, bitrateBps?: number) => Buffer;
+  voiceOpusDecodeFrame?: (opus: Buffer, sampleRate: number) => Buffer;
+  voiceSessionOpen?: (options?: {
+    codec?: string;
+    uplinkInputRate?: number;
+    downlinkRate?: number;
+    opusBitrate?: number;
+    enableDsp?: boolean;
+    vadThresholdDb?: number;
+  }) => {
+    sessionId: string;
+    codec: string;
+    uplinkInputRate: number;
+    uplinkOutputRate: number;
+    downlinkRate: number;
+    opusBitrate: number;
+    opusFrameMs: number;
+    dspEnabled: boolean;
+  };
+  voiceSessionProcessUplink?: (sessionId: string, chunk: Buffer) => NativeVoiceUplinkResult;
+  voiceSessionProcessDownlink?: (sessionId: string, pcm: Buffer) => NativeVoiceDownlinkResult;
+  voiceSessionResetDownlink?: (sessionId: string) => boolean;
+  voiceSessionFlushDownlink?: (sessionId: string) => Buffer[];
+  voiceSessionClose?: (sessionId: string) => boolean;
+  voiceSessionDisposeAll?: () => number;
+  voiceSessionActiveCount?: () => number;
+}
+
+let attemptedLoad = false;
+let cachedAddon: RawNativeAddon | null = null;
+let cachedAddonPath: string | null = null;
+let cachedLoadError: string | null = null;
+
+function candidateAddonPaths(): string[] {
+  const fileName = `apsis-native.${process.platform}-${process.arch}.node`;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const out: string[] = [];
+  const envOverride = process.env.APSIS_NATIVE_ADDON_PATH?.trim();
+  if (envOverride) {
+    out.push(path.resolve(envOverride));
+  }
+  // Repo layout: daemon/src/native -> ../../../native/
+  out.push(path.resolve(here, "../../../native", fileName));
+  // Alternate layout: daemon/dist/native -> ../../native/
+  out.push(path.resolve(here, "../../native", fileName));
+  return out;
+}
+
+function isNativeDisabled(): boolean {
+  const raw = process.env.APSIS_DISABLE_NATIVE?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+export function resetNativeBridgeCacheForTests(): void {
+  attemptedLoad = false;
+  cachedAddon = null;
+  cachedAddonPath = null;
+  cachedLoadError = null;
+}
+
+export function getNativeLoadError(): string | null {
+  loadNativeAddon();
+  return cachedLoadError;
+}
+
+function loadNativeAddon(): RawNativeAddon | null {
+  if (isNativeDisabled()) {
+    return null;
+  }
+  if (attemptedLoad) {
+    return cachedAddon;
+  }
+  attemptedLoad = true;
+
+  const req = createRequire(import.meta.url);
+  for (const candidate of candidateAddonPaths()) {
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const loaded = req(candidate) as Partial<RawNativeAddon>;
+      if (
+        typeof loaded.nativeInfo === "function" &&
+        typeof loaded.searchFiles === "function" &&
+        typeof loaded.grepFiles === "function" &&
+        typeof loaded.ptyOpen === "function"
+      ) {
+        cachedAddon = loaded as RawNativeAddon;
+        cachedAddonPath = candidate;
+        cachedLoadError = null;
+        return cachedAddon;
+      }
+      cachedLoadError = `Native addon at ${candidate} missing expected N-API exports`;
+    } catch (err) {
+      cachedLoadError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return null;
+}
+
+export function getNativeRuntimeInfo(): NativeRuntimeInfo | null {
+  const addon = loadNativeAddon();
+  if (!addon || !cachedAddonPath) return null;
+  try {
+    const info = addon.nativeInfo();
+    return {
+      version: info.version,
+      platform: info.platform,
+      arch: info.arch,
+      features: info.features,
+      addonPath: cachedAddonPath,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function nativeSearchFiles(root: string, query: string, limit = 50): string[] | null {
+  const addon = loadNativeAddon();
+  if (!addon) return null;
+  try {
+    return addon.searchFiles(root, query, limit);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeGrepFiles(
+  root: string,
+  query: string,
+  opts: NativeGrepOptions = {},
+): NativeGrepResult | null {
+  const addon = loadNativeAddon();
+  if (!addon) return null;
+  try {
+    return addon.grepFiles(root, query, {
+      caseSensitive: opts.caseSensitive ?? false,
+      regex: opts.regex ?? false,
+      limit: opts.limit ?? 80,
+      maxPerFile: opts.maxPerFile ?? 12,
+      maxFileBytes: opts.maxFileBytes ?? 512 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function nativeOpenPty(
+  opts: NativePtyOpenOptions,
+  onData: (chunk: string) => void,
+  onExit: (exitCode: number) => void,
+): NativePtyHandle | null {
+  const addon = loadNativeAddon();
+  if (!addon) return null;
+  try {
+    const opened = addon.ptyOpen(
+      {
+        cwd: opts.cwd,
+        cols: opts.cols,
+        rows: opts.rows,
+        shell: opts.shell,
+      },
+      onData,
+      onExit,
+    );
+    const sid = opened.sessionId;
+    return {
+      sessionId: sid,
+      pid: opened.pid ?? null,
+      cols: opened.cols,
+      rows: opened.rows,
+      shell: opened.shell,
+      write: (data: string) => addon.ptyWrite(sid, data),
+      resize: (cols: number, rows: number) => addon.ptyResize(sid, cols, rows),
+      sendSignal: (signal: "SIGINT" | "SIGTERM") => addon.ptySignal(sid, signal),
+      kill: () => addon.ptyKill(sid),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function nativeDisposeAllPtys(): number {
+  const addon = loadNativeAddon();
+  if (!addon) return 0;
+  try {
+    return addon.ptyDisposeAll();
+  } catch {
+    return 0;
+  }
+}
+
+export function nativeActivePtyCount(): number {
+  const addon = loadNativeAddon();
+  if (!addon) return 0;
+  try {
+    return addon.ptyActiveCount();
+  } catch {
+    return 0;
+  }
+}
+
+export function nativeRewriteHtmlForProxy(
+  html: string,
+  proxyPrefix: string,
+  previewToken?: string | null,
+): string | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.rewriteHtmlForProxy !== "function") return null;
+  try {
+    return addon.rewriteHtmlForProxy(html, proxyPrefix, previewToken ?? undefined);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeDiscoverListeningPorts(): NativeListeningPort[] | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.discoverListeningPorts !== "function") return null;
+  try {
+    const raw = addon.discoverListeningPorts();
+    if (!Array.isArray(raw)) return null;
+    return raw.map((item) => ({
+      port: item.port,
+      host: item.host,
+      pid: item.pid ?? null,
+      processName: item.processName,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export function isNativePreviewWsAvailable(): boolean {
+  const addon = loadNativeAddon();
+  return Boolean(
+    addon &&
+      typeof addon.previewWsOpen === "function" &&
+      typeof addon.previewWsSendText === "function" &&
+      typeof addon.previewWsSendBinary === "function" &&
+      typeof addon.previewWsClose === "function",
+  );
+}
+
+export async function nativePreviewWsOpen(
+  opts: NativePreviewWsOpenOptions,
+  onText: (text: string) => void,
+  onBinary: (data: Buffer) => void,
+  onClose: (code: number, reason: string) => void,
+): Promise<NativePreviewWsHandle | null> {
+  const addon = loadNativeAddon();
+  if (
+    !addon ||
+    typeof addon.previewWsOpen !== "function" ||
+    typeof addon.previewWsSendText !== "function" ||
+    typeof addon.previewWsSendBinary !== "function" ||
+    typeof addon.previewWsClose !== "function"
+  ) {
+    return null;
+  }
+  const sendTextFn = addon.previewWsSendText;
+  const sendBinaryFn = addon.previewWsSendBinary;
+  const closeFn = addon.previewWsClose;
+  const opened = await addon.previewWsOpen(
+    {
+      port: opts.port,
+      selfPort: opts.selfPort,
+      upstreamPathAndQuery: opts.upstreamPathAndQuery,
+      protocols: opts.protocols ? [...opts.protocols] : undefined,
+      cookie: opts.cookie ?? undefined,
+      connectTimeoutMs: opts.connectTimeoutMs,
+    },
+    onText,
+    onBinary,
+    (ev) => onClose(ev.code, ev.reason),
+  );
+  const sid = opened.sessionId;
+  return {
+    sessionId: sid,
+    negotiatedProtocol: opened.negotiatedProtocol ?? null,
+    sendText: (text: string) => sendTextFn(sid, text),
+    sendBinary: (data: Buffer) => sendBinaryFn(sid, data),
+    close: (code?: number, reason?: string) => closeFn(sid, code, reason),
+  };
+}
+
+export function nativePreviewWsDisposeAll(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.previewWsDisposeAll !== "function") return 0;
+  try {
+    return addon.previewWsDisposeAll();
+  } catch {
+    return 0;
+  }
+}
+
+export function nativePreviewWsActiveCount(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.previewWsActiveCount !== "function") return 0;
+  try {
+    return addon.previewWsActiveCount();
+  } catch {
+    return 0;
+  }
+}
+
+function normalizeGitDiffStatus(raw: string): NativeGitDiffFile["status"] {
+  if (raw === "added" || raw === "deleted" || raw === "renamed" || raw === "untracked") {
+    return raw;
+  }
+  return "modified";
+}
+
+export async function nativeGitStatus(cwd: string): Promise<NativeGitStatusReport | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.gitStatus !== "function") return null;
+  try {
+    const raw = await addon.gitStatus(cwd);
+    return {
+      isRepo: raw.isRepo,
+      repoRoot: raw.repoRoot ?? null,
+      branch: raw.branch ?? null,
+      isWorktree: raw.isWorktree,
+      ahead: raw.ahead,
+      behind: raw.behind,
+      files: raw.files,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeGitWorkingTreeDiff(cwd: string): Promise<NativeGitDiffFile[] | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.gitWorkingTreeDiff !== "function") return null;
+  try {
+    const raw = await addon.gitWorkingTreeDiff(cwd);
+    return raw.map((f) => ({
+      path: f.path,
+      status: normalizeGitDiffStatus(f.status),
+      patch: f.patch,
+      insertions: f.insertions,
+      deletions: f.deletions,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeGitCommitLog(
+  cwd: string,
+  limit = 30,
+): Promise<NativeGitCommitLogResponse | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.gitCommitLog !== "function") return null;
+  try {
+    const raw = await addon.gitCommitLog(cwd, limit);
+    return {
+      isRepo: raw.isRepo,
+      branch: raw.branch ?? null,
+      commits: raw.commits,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeGitCommitDiff(
+  cwd: string,
+  sha: string,
+): Promise<NativeGitCommitDiffResponse | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.gitCommitDiff !== "function") return null;
+  // Let domain errors (invalid SHA / non-repo / commit not found) propagate identically to CLI path
+  const raw = await addon.gitCommitDiff(cwd, sha);
+  return {
+    commit: raw.commit,
+    files: raw.files.map((f) => ({
+      path: f.path,
+      status: normalizeGitDiffStatus(f.status),
+      patch: f.patch,
+      insertions: f.insertions,
+      deletions: f.deletions,
+    })),
+  };
+}
+
+export async function nativeGitListBranches(cwd: string): Promise<string[] | null> {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.gitListBranches !== "function") return null;
+  try {
+    return await addon.gitListBranches(cwd);
+  } catch {
+    return null;
+  }
+}
+
+function asNodeBuffer(data: Uint8Array): Buffer {
+  return Buffer.isBuffer(data)
+    ? data
+    : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+}
+
+export function isNativeVoiceAvailable(): boolean {
+  const addon = loadNativeAddon();
+  return Boolean(
+    addon &&
+      typeof addon.voiceSessionOpen === "function" &&
+      typeof addon.voiceSessionProcessUplink === "function" &&
+      typeof addon.voiceSessionProcessDownlink === "function" &&
+      typeof addon.voiceSessionClose === "function",
+  );
+}
+
+export function nativeVoiceAnalyzePcm(
+  pcm: Uint8Array,
+  sampleRate = 16_000,
+  vadThresholdDb = -42.0,
+): NativePcmAnalysis | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voicePcmAnalyze !== "function") return null;
+  try {
+    return addon.voicePcmAnalyze(asNodeBuffer(pcm), sampleRate, vadThresholdDb);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeVoiceResamplePcm(
+  pcm: Uint8Array,
+  fromRate: number,
+  toRate: number,
+): Buffer | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voicePcmResample !== "function") return null;
+  try {
+    return addon.voicePcmResample(asNodeBuffer(pcm), fromRate, toRate);
+  } catch {
+    return null;
+  }
+}
+
+export function nativeVoiceOpusEncodeFrame(
+  pcm: Uint8Array,
+  sampleRate: number,
+  bitrateBps = 24_000,
+): Buffer | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voiceOpusEncodeFrame !== "function") return null;
+  return addon.voiceOpusEncodeFrame(asNodeBuffer(pcm), sampleRate, bitrateBps);
+}
+
+export function nativeVoiceOpusDecodeFrame(
+  opus: Uint8Array,
+  sampleRate: number,
+): Buffer | null {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voiceOpusDecodeFrame !== "function") return null;
+  return addon.voiceOpusDecodeFrame(asNodeBuffer(opus), sampleRate);
+}
+
+export function nativeVoiceOpenSession(
+  opts: NativeVoiceSessionOptions = {},
+): NativeVoiceSessionHandle | null {
+  const addon = loadNativeAddon();
+  if (
+    !addon ||
+    typeof addon.voiceSessionOpen !== "function" ||
+    typeof addon.voiceSessionProcessUplink !== "function" ||
+    typeof addon.voiceSessionProcessDownlink !== "function" ||
+    typeof addon.voiceSessionResetDownlink !== "function" ||
+    typeof addon.voiceSessionFlushDownlink !== "function" ||
+    typeof addon.voiceSessionClose !== "function"
+  ) {
+    return null;
+  }
+  const opened = addon.voiceSessionOpen({
+    codec: opts.codec,
+    uplinkInputRate: opts.uplinkInputRate,
+    downlinkRate: opts.downlinkRate,
+    opusBitrate: opts.opusBitrate,
+    enableDsp: opts.enableDsp,
+    vadThresholdDb: opts.vadThresholdDb,
+  });
+  const sid = opened.sessionId;
+  const processUplinkFn = addon.voiceSessionProcessUplink;
+  const processDownlinkFn = addon.voiceSessionProcessDownlink;
+  const resetDownlinkFn = addon.voiceSessionResetDownlink;
+  const flushDownlinkFn = addon.voiceSessionFlushDownlink;
+  const closeFn = addon.voiceSessionClose;
+  return {
+    sessionId: sid,
+    codec: opened.codec === "opus" ? "opus" : "pcm",
+    uplinkInputRate: opened.uplinkInputRate,
+    uplinkOutputRate: opened.uplinkOutputRate,
+    downlinkRate: opened.downlinkRate,
+    opusBitrate: opened.opusBitrate,
+    opusFrameMs: opened.opusFrameMs,
+    dspEnabled: opened.dspEnabled,
+    processUplink: (chunk: Uint8Array) => processUplinkFn(sid, asNodeBuffer(chunk)),
+    processDownlink: (pcm: Uint8Array) => processDownlinkFn(sid, asNodeBuffer(pcm)),
+    resetDownlink: () => resetDownlinkFn(sid),
+    flushDownlink: () => flushDownlinkFn(sid),
+    close: () => closeFn(sid),
+  };
+}
+
+export function nativeVoiceDisposeAll(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voiceSessionDisposeAll !== "function") return 0;
+  try {
+    return addon.voiceSessionDisposeAll();
+  } catch {
+    return 0;
+  }
+}
+
+export function nativeVoiceActiveCount(): number {
+  const addon = loadNativeAddon();
+  if (!addon || typeof addon.voiceSessionActiveCount !== "function") return 0;
+  try {
+    return addon.voiceSessionActiveCount();
+  } catch {
+    return 0;
+  }
+}

@@ -15,6 +15,15 @@ import {
   sanitizeWsCloseCode,
   truncateWsCloseReason,
 } from "./HubVoiceBridge.ts";
+import {
+  getNativeRuntimeInfo,
+  nativeVoiceActiveCount,
+  nativeVoiceAnalyzePcm,
+  nativeVoiceOpusDecodeFrame,
+  nativeVoiceOpusEncodeFrame,
+  nativeVoiceResamplePcm,
+  resetNativeBridgeCacheForTests,
+} from "../native/nativeBridge.ts";
 
 // Helper to construct protobuf server frames directly for codec decoder verification
 function varint(n: number): number[] {
@@ -522,5 +531,170 @@ describe("VoiceProtoCodec (M5)", () => {
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(createdCount, 1);
     assert.equal(secondClosedCode, 1011);
+  });
+
+  it("accelerates full-duplex Opus voice bridge, 48kHz->16kHz resampling, DSP, barge-in reset, and graceful PCM fallback", async (t) => {
+    resetNativeBridgeCacheForTests();
+    if (!getNativeRuntimeInfo()) {
+      t.skip("native .node addon not built for this platform yet");
+      return;
+    }
+
+    const synthSine = (freqHz: number, rate: number, samples: number, amp = 0.45): Buffer => {
+      const buf = Buffer.alloc(samples * 2);
+      for (let i = 0; i < samples; i++) {
+        const s = Math.sin((2 * Math.PI * freqHz * i) / rate) * amp;
+        buf.writeInt16LE(Math.round(s * 32767), i * 2);
+      }
+      return buf;
+    };
+
+    // 1. Stateless analyze + resample + Opus roundtrip
+    const pcm48k = synthSine(440, 48_000, 960, 0.45); // 20ms @ 48kHz (1920 bytes)
+    const pcm16k = nativeVoiceResamplePcm(pcm48k, 48_000, 16_000)!;
+    assert.equal(pcm16k.length, 640); // 20ms @ 16kHz
+    const stats = nativeVoiceAnalyzePcm(pcm16k, 16_000)!;
+    assert.equal(stats.isSpeech, true);
+    assert.ok(stats.rms > 0.25 && stats.rms < 0.4);
+
+    const opusUpPacket = nativeVoiceOpusEncodeFrame(pcm16k, 16_000, 20_000)!;
+    assert.ok(opusUpPacket.length > 0 && opusUpPacket.length < 120, "Opus must compress 640B -> <120B");
+
+    // 2. Full-duplex HubVoiceProxySession with codec="opus" + enableDsp=true
+    const clientReceived: Array<string | Uint8Array> = [];
+    const upstreamSent: Uint8Array[] = [];
+    let upstreamUrl = "";
+    let upstreamInstance: Record<string, unknown> = {};
+
+    const mockClientWs = {
+      send(data: string | Uint8Array) {
+        clientReceived.push(data);
+      },
+      close() {},
+    } as unknown as Parameters<typeof createHubVoiceProxySession>[0];
+
+    const opusSession = createHubVoiceProxySession(mockClientWs, {
+      hubBaseUrl: "http://127.0.0.1:4400",
+      conversationId: "conv-opus-1",
+      voice: "Fola",
+      sampleRate: 16000,
+      codec: "opus",
+      enableDsp: true,
+      opusBitrate: 24_000,
+      clientIdleTimeoutMs: 0,
+      createUpstreamSocket: (url) => {
+        upstreamUrl = url;
+        const fake = {
+          readyState: WebSocket.OPEN as number,
+          bufferedAmount: 0,
+          binaryType: "arraybuffer",
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: unknown }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+          send(data: Uint8Array) {
+            upstreamSent.push(data);
+          },
+          close() {
+            this.readyState = WebSocket.CLOSED;
+          },
+        };
+        upstreamInstance = fake;
+        return fake as unknown as WebSocket;
+      },
+    });
+
+    assert.ok(upstreamUrl.includes("sample_rate=16000"));
+    assert.ok(nativeVoiceActiveCount() >= 1);
+    (upstreamInstance.onopen as () => void)();
+
+    const bridgeOpen = clientReceived
+      .filter((x): x is string => typeof x === "string")
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === "bridge_open")!;
+    assert.equal(bridgeOpen.codec, "opus");
+    assert.equal(bridgeOpen.nativeDsp, true);
+    assert.equal(bridgeOpen.opusFrameMs, 20);
+
+    // Client sends 16kHz Opus packet -> decoded to 640B 16kHz PCM and wrapped in mic_audio protobuf
+    opusSession.handleClientMessage(opusUpPacket);
+    assert.equal(upstreamSent.length, 1);
+    assert.equal(upstreamSent[0]![0], 0x12);
+    assert.ok(upstreamSent[0]!.length > 640, "decoded 16kHz PCM must be forwarded to Hub");
+
+    // Hub sends 24kHz PCM (600 samples = 1200B) -> emits 1x 20ms (480-sample) Opus packet (<140B)
+    const hubPcm24k = synthSine(660, 24_000, 600, 0.4);
+    (upstreamInstance.onmessage as (ev: { data: unknown }) => void)({
+      data: new Uint8Array(lenField(1, hubPcm24k)).buffer,
+    });
+    const opusDownFrames = clientReceived.filter((x) => x instanceof Uint8Array) as Uint8Array[];
+    assert.equal(opusDownFrames.length, 1);
+    assert.ok(opusDownFrames[0]!.length < 140, "downlink 24kHz Opus must compress 960B -> <140B");
+    const decodedDown = nativeVoiceOpusDecodeFrame(opusDownFrames[0]!, 24_000)!;
+    assert.equal(decodedDown.length, 480 * 2);
+
+    // Barge-in `clear_audio` resets buffered 120 residual samples so next 300-sample chunk won't prematurely emit
+    (upstreamInstance.onmessage as (ev: { data: unknown }) => void)({
+      data: new Uint8Array(lenField(9, [])).buffer,
+    });
+    const partial300 = synthSine(660, 24_000, 300, 0.4);
+    (upstreamInstance.onmessage as (ev: { data: unknown }) => void)({
+      data: new Uint8Array(lenField(1, partial300)).buffer,
+    });
+    assert.equal(clientReceived.filter((x) => x instanceof Uint8Array).length, 1);
+
+    opusSession.close();
+    assert.equal(nativeVoiceActiveCount(), 0);
+
+    // 3. Graceful fallback under APSIS_DISABLE_NATIVE=1 downgrades codec="opus" cleanly to "pcm"
+    const prevEnv = process.env.APSIS_DISABLE_NATIVE;
+    try {
+      process.env.APSIS_DISABLE_NATIVE = "1";
+      resetNativeBridgeCacheForTests();
+      const fbReceived: Array<string | Uint8Array> = [];
+      let fbUpstream: Record<string, unknown> = {};
+      const fbSession = createHubVoiceProxySession(
+        {
+          send(d: string | Uint8Array) {
+            fbReceived.push(d);
+          },
+          close() {},
+        } as unknown as Parameters<typeof createHubVoiceProxySession>[0],
+        {
+          hubBaseUrl: "http://127.0.0.1:4400",
+          conversationId: "conv-opus-fallback",
+          codec: "opus",
+          clientIdleTimeoutMs: 0,
+          createUpstreamSocket: () => {
+            const fake = {
+              readyState: WebSocket.OPEN as number,
+              bufferedAmount: 0,
+              binaryType: "arraybuffer",
+              onopen: null as (() => void) | null,
+              onmessage: null as ((ev: { data: unknown }) => void) | null,
+              onerror: null as (() => void) | null,
+              onclose: null as ((ev: { code: number; reason: string }) => void) | null,
+              send() {},
+              close() {
+                this.readyState = WebSocket.CLOSED;
+              },
+            };
+            fbUpstream = fake;
+            return fake as unknown as WebSocket;
+          },
+        },
+      );
+      (fbUpstream.onopen as () => void)();
+      const fbOpen = fbReceived
+        .filter((x): x is string => typeof x === "string")
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .find((m) => m.type === "bridge_open")!;
+      assert.equal(fbOpen.codec, "pcm");
+      fbSession.close();
+    } finally {
+      if (prevEnv === undefined) delete process.env.APSIS_DISABLE_NATIVE;
+      else process.env.APSIS_DISABLE_NATIVE = prevEnv;
+      resetNativeBridgeCacheForTests();
+    }
   });
 });

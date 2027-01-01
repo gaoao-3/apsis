@@ -1,0 +1,11 @@
+{
+  "name": "@apsis/native",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs --release",
+    "build:debug": "node build.mjs --debug",
+    "test": "cargo test --workspace"
+  }
+}

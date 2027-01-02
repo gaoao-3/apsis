@@ -1340,6 +1340,117 @@ fun ChatScreen(
         label = "folio-top-safe",
     )
 
+    val supportsSubagents = isAgyThread || currentDriver == "pi"
+    val toolSubagentEntries = remember(messages, liveStream?.toolCalls, supportsSubagents) {
+        if (supportsSubagents) {
+            extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
+        } else {
+            emptyList()
+        }
+    }
+    val subagentEntries = remember(toolSubagentEntries, liveSubagents, supportsSubagents) {
+        if (supportsSubagents) {
+            dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
+        } else {
+            emptyList()
+        }
+    }
+    val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
+    val hasPendingUiRequest = thread?.pendingRequest != null
+
+    // Live Swarm status snapshot: WS-triggered + gentle fallback polling so Swarm stays live even while coordinator sleeps
+    var polledSwarmSnapshot by remember(threadId) { mutableStateOf<dev.keycode.app.data.SwarmSnapshot?>(null) }
+    var swarmRefreshNonce by remember(threadId) { mutableIntStateOf(0) }
+    val isSwarmCapableThread = thread?.channelId == "agy-hub" ||
+        thread?.swarmSummary != null ||
+        (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
+    LaunchedEffect(threadId, isActiveInShell) {
+        if (!isActiveInShell) return@LaunchedEffect
+        store.swarmUpdates.collect { ev ->
+            if (ev.threadId == threadId) {
+                swarmRefreshNonce++
+            }
+        }
+    }
+    LaunchedEffect(threadId, isSwarmCapableThread, isActiveInShell, swarmRefreshNonce) {
+        if (!isActiveInShell || !isSwarmCapableThread) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        while (true) {
+            val snap = runCatching { store.api.fetchHubSwarmSnapshot(creds, threadId) }.getOrNull()
+            if (snap != null) {
+                polledSwarmSnapshot = snap
+            }
+            val activeNow = (snap?.found == true && snap.workingCount > 0) ||
+                thread?.swarmSummary?.active == true ||
+                isThreadBusy
+            val openSwarm = snap?.found == true && !snap.closed
+            if (!activeNow && !openSwarm) break
+            kotlinx.coroutines.delay(if (activeNow) 4_500L else 10_000L)
+        }
+    }
+    val liveSwarmSnap = polledSwarmSnapshot?.takeIf { it.found }
+    val liveSwarmSummary = thread?.swarmSummary
+    val liveSwarmActive = liveSwarmSnap?.let { it.workingCount > 0 }
+        ?: (liveSwarmSummary?.active == true)
+    val liveSwarmWorking = liveSwarmSnap?.workingCount
+        ?: (liveSwarmSummary?.workingCount ?: 0)
+    val liveSwarmTotal = liveSwarmSnap?.let { resolveSwarmLiveWorkerTotal(it) }
+        ?: (liveSwarmSummary?.effectiveTotalWorkers ?: 0)
+    val liveSwarmQuotaAlert = (liveSwarmSnap?.quotaCount ?: 0) > 0 ||
+        (liveSwarmSummary?.quotaCount ?: 0) > 0 ||
+        liveSwarmSummary?.quotaAlert == true
+    val liveSwarmErrorAlert = (liveSwarmSnap?.errorCount ?: 0) > 0 ||
+        (liveSwarmSummary?.errorCount ?: 0) > 0
+    val liveSwarmStallAlert = liveSwarmSnap?.stall != null ||
+        (liveSwarmSnap?.stuckCount ?: 0) > 0 ||
+        (liveSwarmSummary?.stuckCount ?: 0) > 0 ||
+        liveSwarmSummary?.stallAlert == true
+    val liveSwarmNeedsYou = liveSwarmSnap?.needsYou == true ||
+        liveSwarmSummary?.needsYou == true ||
+        (liveSwarmSnap?.systemAttention?.isNotEmpty() == true) ||
+        (liveSwarmSummary?.attentionCount ?: 0) > 0
+    val liveSwarmHasAlert = liveSwarmQuotaAlert || liveSwarmErrorAlert || liveSwarmStallAlert || liveSwarmNeedsYou
+    val liveSwarmHeadSeq = liveSwarmSnap?.headSeq ?: (liveSwarmSummary?.headSeq ?: 0)
+    val hasLiveSwarm = liveSwarmSnap != null || liveSwarmSummary != null
+
+    val swarmMemberConvIds = remember(liveSwarmSnap) {
+        liveSwarmSnap?.members
+            ?.mapNotNull { it.conversationId.trim().takeIf(String::isNotBlank) }
+            ?.toSet()
+            .orEmpty()
+    }
+    val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy, hasLiveSwarm, swarmMemberConvIds) {
+        dev.keycode.app.ui.components.buildChatCompanionItems(
+            subagents = subagentEntries,
+            sideQuestions = hubSideQuestions,
+            isThreadBusy = isThreadBusy,
+            excludeSwarmWorkers = hasLiveSwarm,
+            swarmMemberIds = swarmMemberConvIds,
+        )
+    }
+    val showSwarmTopPill = hasLiveSwarm && !showWorkspaceMenu && !showInThreadSearch
+    val showVoiceTopPill = voiceCallUiState.isLive && !showVoiceCallSheet && !showInThreadSearch
+    val showCompanionTopStrip = companionChips.isNotEmpty() && !(hasPendingUiRequest && imeVisible) && !showInThreadSearch
+    val showTopOverlayBand = showVoiceTopPill || showSwarmTopPill || showCompanionTopStrip
+    val hasPersistentTopOverlay = showTopOverlayBand ||
+        ((showWorkspaceMenu || showInThreadSearch) && (hasLiveSwarm || voiceCallUiState.isLive || companionChips.isNotEmpty()))
+    var topOverlayHeightPx by remember(threadId) { mutableIntStateOf(0) }
+    LaunchedEffect(hasPersistentTopOverlay) {
+        if (!hasPersistentTopOverlay) {
+            topOverlayHeightPx = 0
+        }
+    }
+    val rawTopOverlayClearanceDp = dev.keycode.app.ui.components.resolveChatTopOverlayClearanceDp(
+        hasPersistentOverlay = hasPersistentTopOverlay,
+        measuredOverlayHeightDp = with(density) { topOverlayHeightPx.toDp().value },
+    ).dp
+    val animatedTopOverlayClearanceDp by animateDpAsState(
+        targetValue = rawTopOverlayClearanceDp,
+        animationSpec = tween(durationMillis = 160),
+        label = "chat-top-overlay-clearance",
+    )
+    val effectiveTopBarHeightDp = topBarHeightDp + animatedTopOverlayClearanceDp
+
     Box(
         modifier =
             Modifier
@@ -1439,7 +1550,7 @@ fun ChatScreen(
                 canopyNestedScroll = canopyNestedScroll,
                 isActiveInShell = isActiveInShell,
                 imeVisible = imeVisible,
-                topBarHeightDp = topBarHeightDp,
+                topBarHeightDp = effectiveTopBarHeightDp,
                 bottomBarHeightDp = bottomBarHeightDp,
                 isAgyThread = isAgyThread,
                 currentDriver = currentDriver,
@@ -1492,7 +1603,7 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                            .padding(top = effectiveTopBarHeightDp, bottom = bottomBarHeightDp),
                     onRetry = {
                         loadingError = null
                         store.reconnectNow(threadId)
@@ -1511,11 +1622,12 @@ fun ChatScreen(
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeVisible) 0.dp else navBarBottomDp
 
-            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（主题包壁纸或圆角内舱激活时跳过，防止遮挡圆角边沿）
+            // 顶部状态栏 + 单行悬浮顶栏（含 Swarm/Voice/伴随胶囊带）柔和遮罩（主题包壁纸或圆角内舱激活时跳过，防止遮挡圆角边沿）
             if (!hasChatPackWallpaper && !isInsetChatStage) {
                 TopChromeEdgeMask(
-                    height = topBarHeightDp + 16.dp,
+                    height = effectiveTopBarHeightDp + 18.dp,
                     color = palette.canvas,
+                    solidBottomDp = if (animatedTopOverlayClearanceDp > 0.5.dp) effectiveTopBarHeightDp - 2.dp else null,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -1538,24 +1650,6 @@ fun ChatScreen(
                             .windowInsetsPadding(imeInsets),
                 )
             }
-
-            val supportsSubagents = isAgyThread || currentDriver == "pi"
-            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, supportsSubagents) {
-                if (supportsSubagents) {
-                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
-                } else {
-                    emptyList()
-                }
-            }
-            val subagentEntries = remember(toolSubagentEntries, liveSubagents, supportsSubagents) {
-                if (supportsSubagents) {
-                    dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
-                } else {
-                    emptyList()
-                }
-            }
-            val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
-            val hasPendingUiRequest = thread?.pendingRequest != null
 
             LaunchedEffect(thread?.pendingRequest?.id) {
                 if (thread?.pendingRequest != null) {
@@ -1600,7 +1694,7 @@ fun ChatScreen(
                         .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
                         .layout { measurable, constraints ->
                             val topPx = (
-                                if (isFolioStage) topBarHeightDp + animatedFolioTopSafeState.value else topBarHeightDp
+                                if (isFolioStage) effectiveTopBarHeightDp + animatedFolioTopSafeState.value else effectiveTopBarHeightDp
                             ).roundToPx().coerceAtLeast(0)
                             val bottomPx = bottomBarHeightDp.roundToPx().coerceAtLeast(0)
                             val innerMaxH = (constraints.maxHeight - topPx - bottomPx).coerceAtLeast(0)
@@ -1645,61 +1739,6 @@ fun ChatScreen(
                 onToggleCanopyCollapsed = { canopyCollapsed = !canopyCollapsed },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-
-            // Live Swarm status snapshot: WS-triggered + gentle fallback polling so Swarm stays live even while coordinator sleeps
-            var polledSwarmSnapshot by remember(threadId) { mutableStateOf<dev.keycode.app.data.SwarmSnapshot?>(null) }
-            var swarmRefreshNonce by remember(threadId) { mutableIntStateOf(0) }
-            val isSwarmCapableThread = thread?.channelId == "agy-hub" ||
-                thread?.swarmSummary != null ||
-                (thread?.engine == "agy" && !thread.agySessionId.isNullOrBlank())
-            LaunchedEffect(threadId, isActiveInShell) {
-                if (!isActiveInShell) return@LaunchedEffect
-                store.swarmUpdates.collect { ev ->
-                    if (ev.threadId == threadId) {
-                        swarmRefreshNonce++
-                    }
-                }
-            }
-            LaunchedEffect(threadId, isSwarmCapableThread, isActiveInShell, swarmRefreshNonce) {
-                if (!isActiveInShell || !isSwarmCapableThread) return@LaunchedEffect
-                val creds = store.currentCreds() ?: return@LaunchedEffect
-                while (true) {
-                    val snap = runCatching { store.api.fetchHubSwarmSnapshot(creds, threadId) }.getOrNull()
-                    if (snap != null) {
-                        polledSwarmSnapshot = snap
-                    }
-                    val activeNow = (snap?.found == true && snap.workingCount > 0) ||
-                        thread?.swarmSummary?.active == true ||
-                        isThreadBusy
-                    val openSwarm = snap?.found == true && !snap.closed
-                    if (!activeNow && !openSwarm) break
-                    kotlinx.coroutines.delay(if (activeNow) 4_500L else 10_000L)
-                }
-            }
-            val liveSwarmSnap = polledSwarmSnapshot?.takeIf { it.found }
-            val liveSwarmSummary = thread?.swarmSummary
-            val liveSwarmActive = liveSwarmSnap?.let { it.workingCount > 0 }
-                ?: (liveSwarmSummary?.active == true)
-            val liveSwarmWorking = liveSwarmSnap?.workingCount
-                ?: (liveSwarmSummary?.workingCount ?: 0)
-            val liveSwarmTotal = liveSwarmSnap?.let { resolveSwarmLiveWorkerTotal(it) }
-                ?: (liveSwarmSummary?.effectiveTotalWorkers ?: 0)
-            val liveSwarmQuotaAlert = (liveSwarmSnap?.quotaCount ?: 0) > 0 ||
-                (liveSwarmSummary?.quotaCount ?: 0) > 0 ||
-                liveSwarmSummary?.quotaAlert == true
-            val liveSwarmErrorAlert = (liveSwarmSnap?.errorCount ?: 0) > 0 ||
-                (liveSwarmSummary?.errorCount ?: 0) > 0
-            val liveSwarmStallAlert = liveSwarmSnap?.stall != null ||
-                (liveSwarmSnap?.stuckCount ?: 0) > 0 ||
-                (liveSwarmSummary?.stuckCount ?: 0) > 0 ||
-                liveSwarmSummary?.stallAlert == true
-            val liveSwarmNeedsYou = liveSwarmSnap?.needsYou == true ||
-                liveSwarmSummary?.needsYou == true ||
-                (liveSwarmSnap?.systemAttention?.isNotEmpty() == true) ||
-                (liveSwarmSummary?.attentionCount ?: 0) > 0
-            val liveSwarmHasAlert = liveSwarmQuotaAlert || liveSwarmErrorAlert || liveSwarmStallAlert || liveSwarmNeedsYou
-            val liveSwarmHeadSeq = liveSwarmSnap?.headSeq ?: (liveSwarmSummary?.headSeq ?: 0)
-            val hasLiveSwarm = liveSwarmSnap != null || liveSwarmSummary != null
 
             // agy / Pi 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
             LaunchedEffect(threadId, supportsSubagents, isThreadBusy, toolSubagentEntries.size, isActiveInShell) {
@@ -1838,7 +1877,7 @@ fun ChatScreen(
                         .fillMaxSize()
                         .zIndex(4f)
                         .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars))
-                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                        .padding(top = effectiveTopBarHeightDp, bottom = bottomBarHeightDp),
                 )
             }
 
@@ -2021,7 +2060,7 @@ fun ChatScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(if (hasPendingUiRequest) 5f else 2f)
-                    .padding(top = topBarHeightDp + 6.dp)
+                    .padding(top = effectiveTopBarHeightDp + 4.dp)
                     .windowInsetsPadding(imeInsets.union(WindowInsets.navigationBars)),
             )
 
@@ -2285,29 +2324,16 @@ fun ChatScreen(
             }
 
             // Milestone 5 + P2-3 + Swarm: unified TopCenter overlay column (Voice mini pill + Live Swarm pill + Companion strip) — zero Z-overlap
-            val swarmMemberConvIds = remember(liveSwarmSnap) {
-                liveSwarmSnap?.members
-                    ?.mapNotNull { it.conversationId.trim().takeIf(String::isNotBlank) }
-                    ?.toSet()
-                    .orEmpty()
-            }
-            val companionChips = remember(subagentEntries, hubSideQuestions, isThreadBusy, hasLiveSwarm, swarmMemberConvIds) {
-                dev.keycode.app.ui.components.buildChatCompanionItems(
-                    subagents = subagentEntries,
-                    sideQuestions = hubSideQuestions,
-                    isThreadBusy = isThreadBusy,
-                    excludeSwarmWorkers = hasLiveSwarm,
-                    swarmMemberIds = swarmMemberConvIds,
-                )
-            }
-            val showSwarmTopPill = hasLiveSwarm && !showSwarmBoardSheet && !showWorkspaceMenu
-            val showVoiceTopPill = voiceCallUiState.isLive && !showVoiceCallSheet
-            val showCompanionTopStrip = companionChips.isNotEmpty() && !(hasPendingUiRequest && imeVisible)
-            if (showVoiceTopPill || showSwarmTopPill || showCompanionTopStrip) {
+            if (showTopOverlayBand) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = topBarHeightDp + 6.dp)
+                        .padding(top = topBarHeightDp + 2.dp)
+                        .onSizeChanged { size ->
+                            if (size.height != topOverlayHeightPx) {
+                                topOverlayHeightPx = size.height
+                            }
+                        }
                         .zIndex(4f),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),

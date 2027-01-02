@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -13,6 +14,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -41,21 +43,28 @@ fun ApsisModalBottomSheet(
         containerColor = glassContainerColor ?: palette.shell,
         contentColor = palette.foreground,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = if (showDragHandle) {
-            {
+        // Material 3 会给非空 dragHandle 槽位套可聚焦语义与系统 Tooltip，抽屉首帧打开时易抢焦点自动弹出「拖动手柄」白框；
+        // 改为在内容区顶部自绘纯视觉指示条，同时完整保留整页下拉关闭手势。
+        dragHandle = null,
+        content = {
+            if (showDragHandle) {
                 Box(
                     modifier = Modifier
-                        .padding(top = 10.dp, bottom = 6.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(palette.separator),
-                )
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(palette.separator),
+                    )
+                }
             }
-        } else {
-            null
+            content()
         },
-        content = content,
     )
 }
 

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -325,6 +326,15 @@ internal fun resolveSwarmLiveWorkerTotal(snapshot: SwarmSnapshot): Int {
             !it.role.equals("coordinator", ignoreCase = true)
     }
     return if (nonRole.isNotEmpty()) nonRole.size else snapshot.members.count { !it.killed && !it.isRoleWorker }
+}
+
+internal fun resolveSwarmMentionFilterChipIndex(
+    mentionFilter: String?,
+    options: List<String>,
+): Int {
+    val target = mentionFilter?.trim()?.takeIf(String::isNotBlank) ?: return 0
+    val matchedIdx = options.indexOfFirst { it.equals(target, ignoreCase = true) }
+    return if (matchedIdx >= 0) matchedIdx + 1 else 0
 }
 
 internal fun resolveSwarmChannelList(snapshot: SwarmSnapshot): List<SwarmChannelInfo> {
@@ -1663,30 +1673,39 @@ fun HubSwarmBoardSheet(
                                 }
 
                                 // Mention filter + Sort toggle row
+                                val mentionFilterListState = rememberLazyListState()
+                                LaunchedEffect(mentionFilter, mentionFilterOptions) {
+                                    val targetIdx = resolveSwarmMentionFilterChipIndex(mentionFilter, mentionFilterOptions)
+                                    runCatching { mentionFilterListState.animateScrollToItem(targetIdx) }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .horizontalScroll(rememberScrollState()),
+                                    LazyRow(
+                                        state = mentionFilterListState,
+                                        modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        SwarmFilterChip(
-                                            label = "全部提及",
-                                            selected = mentionFilter == null,
-                                            palette = palette,
-                                            onClick = { mentionFilter = null },
-                                        )
-                                        mentionFilterOptions.forEach { opt ->
-                                            val display = if (opt.startsWith("#")) "@$opt" else "@$opt"
+                                        item(key = "mention-all") {
+                                            SwarmFilterChip(
+                                                label = "全部提及",
+                                                selected = mentionFilter == null,
+                                                palette = palette,
+                                                onClick = { mentionFilter = null },
+                                            )
+                                        }
+                                        items(mentionFilterOptions, key = { "mention:$it" }) { opt ->
+                                            val display = "@$opt"
                                             SwarmFilterChip(
                                                 label = display,
-                                                selected = mentionFilter == opt,
+                                                selected = mentionFilter.equals(opt, ignoreCase = true),
                                                 palette = palette,
-                                                onClick = { mentionFilter = if (mentionFilter == opt) null else opt },
+                                                onClick = {
+                                                    mentionFilter = if (mentionFilter.equals(opt, ignoreCase = true)) null else opt
+                                                },
                                             )
                                         }
                                     }

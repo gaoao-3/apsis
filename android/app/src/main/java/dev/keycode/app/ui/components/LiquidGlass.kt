@@ -1031,6 +1031,7 @@ fun TopChromeEdgeMask(
     height: Dp,
     color: Color,
     modifier: Modifier = Modifier,
+    solidBottomDp: Dp? = null,
 ) {
     Box(
         modifier =
@@ -1038,17 +1039,27 @@ fun TopChromeEdgeMask(
                 .fillMaxWidth()
                 .height(height)
                 .drawWithCache {
-                    val brush =
-                        Brush.verticalGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to color,
-                                    0.72f to color,
-                                    0.85f to color.copy(alpha = 0.86f),
-                                    0.94f to color.copy(alpha = 0.36f),
-                                    1.00f to Color.Transparent,
-                                ),
+                    val colorStops = if (solidBottomDp != null && size.height > 1f) {
+                        val solidEnd = (solidBottomDp.toPx() / size.height).coerceIn(0.10f, 0.96f)
+                        val mid1 = (solidEnd + (1f - solidEnd) * 0.38f).coerceAtMost(0.98f)
+                        val mid2 = (solidEnd + (1f - solidEnd) * 0.72f).coerceAtMost(0.99f)
+                        arrayOf(
+                            0.00f to color,
+                            solidEnd to color,
+                            mid1 to color.copy(alpha = 0.82f),
+                            mid2 to color.copy(alpha = 0.32f),
+                            1.00f to Color.Transparent,
                         )
+                    } else {
+                        arrayOf(
+                            0.00f to color,
+                            0.72f to color,
+                            0.85f to color.copy(alpha = 0.86f),
+                            0.94f to color.copy(alpha = 0.36f),
+                            1.00f to Color.Transparent,
+                        )
+                    }
+                    val brush = Brush.verticalGradient(colorStops = colorStops)
                     onDrawBehind {
                         drawRect(brush = brush)
                     }

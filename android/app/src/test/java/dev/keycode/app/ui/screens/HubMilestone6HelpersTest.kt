@@ -257,5 +257,12 @@ class HubMilestone6HelpersTest {
         val detail = resolveSwarmToolExpandableDetail(readStep, parsedTool)
         assertNotNull(detail)
         assertTrue(detail!!.contains("HubSwarmBoardSheet.kt"))
+
+        val mentionOptions = listOf("android-swarm", "coordinator", "crash-auditor", "#ops")
+        assertEquals(0, resolveSwarmMentionFilterChipIndex(null, mentionOptions))
+        assertEquals(2, resolveSwarmMentionFilterChipIndex("coordinator", mentionOptions))
+        assertEquals(3, resolveSwarmMentionFilterChipIndex("Crash-Auditor", mentionOptions))
+        assertEquals(4, resolveSwarmMentionFilterChipIndex("#ops", mentionOptions))
+        assertEquals(0, resolveSwarmMentionFilterChipIndex("unknown", mentionOptions))
     }
 }

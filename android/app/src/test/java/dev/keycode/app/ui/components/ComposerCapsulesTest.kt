@@ -271,4 +271,12 @@ class ComposerCapsulesTest {
             unfiltered.map { it.id },
         )
     }
+
+    @Test
+    fun `resolveChatTopOverlayClearanceDp reserves measured overlay height and collapses to zero when inactive`() {
+        assertEquals(0f, resolveChatTopOverlayClearanceDp(hasPersistentOverlay = false, measuredOverlayHeightDp = 32f), 0.001f)
+        assertEquals(36f, resolveChatTopOverlayClearanceDp(hasPersistentOverlay = true, measuredOverlayHeightDp = 0f), 0.001f)
+        assertEquals(40f, resolveChatTopOverlayClearanceDp(hasPersistentOverlay = true, measuredOverlayHeightDp = 32f), 0.001f)
+        assertEquals(76f, resolveChatTopOverlayClearanceDp(hasPersistentOverlay = true, measuredOverlayHeightDp = 68f), 0.001f)
+    }
 }

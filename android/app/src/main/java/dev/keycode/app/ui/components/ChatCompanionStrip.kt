@@ -71,6 +71,22 @@ internal fun isSwarmWorkerCompanionEntry(
 }
 
 /**
+ * 计算顶栏下方居中浮层带（Voice 通话迷你条 / Swarm 看板胶囊 / 伴随子代理条）应为消息视口与顶部遮罩预留的净空高度（dp），
+ * 防止滚动正文或 Markdown 表头直接穿插在胶囊背后造成文字重叠遮挡。
+ */
+internal fun resolveChatTopOverlayClearanceDp(
+    hasPersistentOverlay: Boolean,
+    measuredOverlayHeightDp: Float,
+    topGapDp: Float = 2f,
+    bottomClearanceDp: Float = 6f,
+    fallbackPillHeightDp: Float = 28f,
+): Float {
+    if (!hasPersistentOverlay) return 0f
+    val contentHeight = if (measuredOverlayHeightDp > 0.5f) measuredOverlayHeightDp else fallbackPillHeightDp
+    return (topGapDp + contentHeight + bottomClearanceDp).coerceAtLeast(0f)
+}
+
+/**
  * 构建主会话顶部的「子代理 / Side Chat」伴随胶囊列表。
  * 规则：
  * 1. 任何运行中或异常的子代理始终前置露出，方便随时一键切入 transcript；

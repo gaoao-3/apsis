@@ -391,6 +391,7 @@ fun ChatScreen(
     var annotatingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
     var previewingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
     var showContextSheet by remember(threadId) { mutableStateOf(false) }
+    var showThreadInfoSheet by remember(threadId) { mutableStateOf(false) }
     var showEngineSheet by remember(threadId) { mutableStateOf(false) }
     var showModelPicker by remember(threadId) { mutableStateOf(false) }
     var showAgyQuotaSheet by remember(threadId) { mutableStateOf(false) }
@@ -1734,7 +1735,7 @@ fun ChatScreen(
                 },
                 onOpenDrawer = onOpenDrawer,
                 onBack = onBack,
-                onShowModelPicker = { showModelPicker = true },
+                onOpenThreadInfo = { showThreadInfoSheet = true },
                 onToggleWorkspaceMenu = { showWorkspaceMenu = !showWorkspaceMenu },
                 onToggleCanopyCollapsed = { canopyCollapsed = !canopyCollapsed },
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -2174,6 +2175,7 @@ fun ChatScreen(
                     withTimeoutOrNull(450L) { motionScheduler.awaitIdle() }
                     showWorkspaceMenu = false
                     showInThreadSearch = false
+                    showThreadInfoSheet = false
                     expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
                 }
             }
@@ -2557,6 +2559,83 @@ fun ChatScreen(
             store = store,
             threadId = threadId,
             onDismiss = { showArtifactSnapshotsSheet = false },
+        )
+    }
+
+    if (showThreadInfoSheet && thread != null) {
+        val activeModelsForInfo = when {
+            isAgyThread -> agyModels
+            isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
+            else -> state.models
+        }
+        val activeModelObjForInfo = remember(thread.provider, thread.modelId, activeModelsForInfo) {
+            dev.keycode.app.ui.components.findMatchingModelDescriptor(
+                activeModelsForInfo,
+                thread.provider,
+                thread.modelId,
+            )
+        }
+        val infoModelLabel = remember(activeModelObjForInfo, thread.modelId) {
+            val raw = activeModelObjForInfo?.name?.takeIf(String::isNotBlank)
+                ?: dev.keycode.app.ui.components.stripModelThinkingSuffix(thread.modelId)?.takeIf(String::isNotBlank)
+                ?: thread.modelId?.takeIf(String::isNotBlank)
+            raw?.let { dev.keycode.app.ui.components.formatCleanModelName(it, activeModelObjForInfo?.id ?: thread.modelId) }
+        }
+        dev.keycode.app.ui.components.ChatThreadInfoSheet(
+            thread = thread,
+            currentDriver = currentDriver,
+            modelLabel = infoModelLabel,
+            messageCount = messages.size,
+            onRenameTitle = { nextTitle ->
+                runCatching {
+                    val creds = store.currentCreds() ?: throw IllegalStateException("尚未连接主机")
+                    val updated = store.api.patchThread(creds, thread.id, title = nextTitle)
+                    store.applyLocalModelThinkingUpdate(threadId = thread.id, updatedThread = updated)
+                    store.refreshBootstrap()
+                }
+            },
+            onAiSummarizeTitle = {
+                runCatching {
+                    val creds = store.currentCreds() ?: throw IllegalStateException("尚未连接主机")
+                    val res = store.api.summarizeThreadTitle(creds, thread.id, dryRun = true)
+                    res.title to res.fallbackReason
+                }
+            },
+            onTogglePin = {
+                runCatching {
+                    val creds = store.currentCreds() ?: throw IllegalStateException("尚未连接主机")
+                    val nextPinned = thread.pinnedAt == null
+                    val updated = store.api.patchThread(creds, thread.id, pinned = nextPinned)
+                    store.applyLocalModelThinkingUpdate(threadId = thread.id, updatedThread = updated)
+                    store.refreshBootstrap()
+                    nextPinned
+                }
+            },
+            onScrollToTop = {
+                stickToBottom = false
+                scope.launch {
+                    programmaticScroll = true
+                    try {
+                        listState.animateScrollToItem(0)
+                    } finally {
+                        programmaticScroll = false
+                    }
+                }
+            },
+            onOpenSearch = { showInThreadSearch = true },
+            onOpenFiles = { onOpenFiles(threadId) },
+            onOpenGit = {
+                if (thread.worktreePath != null) {
+                    (onOpenGitWorktrees ?: onOpenGit)(threadId)
+                } else {
+                    onOpenGit(threadId)
+                }
+            },
+            onOpenContextSheet = { showContextSheet = true },
+            onOpenChapters = if (thread.channelId == "agy-hub") ({ showChapterNavigatorSheet = true }) else null,
+            onForkThread = { forkTarget = null to "" },
+            onExportMarkdown = { showExportMarkdownDialog = true },
+            onDismiss = { showThreadInfoSheet = false },
         )
     }
 

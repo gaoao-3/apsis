@@ -1010,7 +1010,7 @@ internal fun ChatTopChromeBar(
     onTopBarHeightChanged: (Int) -> Unit,
     onOpenDrawer: (() -> Unit)?,
     onBack: () -> Unit,
-    onShowModelPicker: () -> Unit,
+    onOpenThreadInfo: () -> Unit,
     onToggleWorkspaceMenu: () -> Unit,
     onToggleCanopyCollapsed: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1157,7 +1157,7 @@ internal fun ChatTopChromeBar(
                     dark = dark,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onShowModelPicker()
+                        onOpenThreadInfo()
                     },
                     modifier = Modifier.weight(1f),
                 )

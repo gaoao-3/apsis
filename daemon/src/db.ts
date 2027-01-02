@@ -181,11 +181,38 @@ export function decodeCompressedText(raw: StoredTextColumn | null | undefined): 
 
 export interface StorageCompactionResult {
   readonly compressedMessages: number;
+  readonly compressedThinking: number;
   readonly compressedArtifacts: number;
+  readonly purgedArtifacts: number;
+  readonly purgedArtifactVersions: number;
+  readonly purgedPairingTokens: number;
+  readonly purgedStaleRecords: number;
+  readonly ftsRebuilt: boolean;
   readonly savedBytes: number;
   readonly pageCountBefore: number;
   readonly pageCountAfter: number;
+  readonly freelistBefore: number;
+  readonly freelistAfter: number;
   readonly vacuumed: boolean;
+}
+
+export interface DatabaseStorageStats {
+  readonly pageCount: number;
+  readonly pageSize: number;
+  readonly freelistCount: number;
+  readonly dbLogicalBytes: number;
+  readonly messageCount: number;
+  readonly uncompressedToolCallCount: number;
+  readonly uncompressedThinkingCount: number;
+  readonly uncompressedArtifactVersionCount: number;
+  readonly artifactCount: number;
+  readonly softDeletedArtifactCount: number;
+  readonly softDeletedArtifactVersionCount: number;
+  readonly softDeletedArtifactBytes: number;
+  readonly stalePairingTokenCount: number;
+  readonly deviceCount: number;
+  readonly ftsHealthy: boolean;
+  readonly ftsVersion: string;
 }
 
 type MessageRow = {
@@ -193,7 +220,7 @@ type MessageRow = {
   readonly thread_id: string;
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
-  readonly thinking: string | null;
+  readonly thinking: StoredTextColumn | null;
   readonly tool_calls_json: StoredTextColumn;
   readonly attachments_json: string;
   readonly usage_json: string | null;
@@ -207,7 +234,7 @@ function mapMessageRow(r: MessageRow): ThreadMessage {
     threadId: r.thread_id,
     role: r.role,
     text: r.text,
-    thinking: r.thinking,
+    thinking: r.thinking === null ? null : decodeCompressedText(r.thinking),
     toolCalls: JSON.parse(decodeCompressedText(r.tool_calls_json)) as ToolCallRecord[],
     attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
     usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
@@ -327,6 +354,7 @@ export class KeyCodeDatabase {
     this.sqlite.exec("PRAGMA journal_mode = WAL;");
     this.sqlite.exec("PRAGMA synchronous = NORMAL;");
     this.sqlite.exec("PRAGMA foreign_keys = ON;");
+    this.sqlite.exec("PRAGMA recursive_triggers = ON;");
     this.sqlite.exec("PRAGMA busy_timeout = 5000;");
     this.sqlite.exec("PRAGMA temp_store = MEMORY;");
     this.sqlite.exec("PRAGMA cache_size = -16384;");
@@ -780,43 +808,100 @@ export class KeyCodeDatabase {
   }
 
   private ensureMessagesFtsIndex(): void {
+    const migratedV2 = this.sqlite
+      .prepare("SELECT value FROM meta WHERE key = 'fts5_messages_ext_v2'")
+      .get() as { value: string } | undefined;
+
+    if (!migratedV2) {
+      // 一次性幂等升级为外部内容 FTS5（零重复正文存储 + rowid O(log N) 更新/删除），
+      // 彻底清除旧版 INSERT OR REPLACE 产生的重复行与孤儿行。
+      this.sqlite.exec("BEGIN IMMEDIATE;");
+      try {
+        this.sqlite.exec(`
+          DROP TRIGGER IF EXISTS trg_messages_fts_ai;
+          DROP TRIGGER IF EXISTS trg_messages_fts_ad;
+          DROP TRIGGER IF EXISTS trg_messages_fts_au;
+          DROP TRIGGER IF EXISTS trg_threads_fts_bd;
+          DROP TABLE IF EXISTS messages_fts;
+
+          CREATE VIRTUAL TABLE messages_fts USING fts5(
+            text,
+            content='messages',
+            content_rowid='rowid',
+            tokenize='unicode61'
+          );
+
+          CREATE TRIGGER trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
+          END;
+
+          CREATE TRIGGER trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, text)
+            VALUES ('delete', old.rowid, old.text);
+          END;
+
+          CREATE TRIGGER trg_messages_fts_au AFTER UPDATE OF text ON messages
+          WHEN old.text IS NOT new.text BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, text)
+            VALUES ('delete', old.rowid, old.text);
+            INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
+          END;
+
+          INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+        `);
+        this.sqlite
+          .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts5_messages_ext_v2', '1')")
+          .run();
+        this.sqlite
+          .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts5_messages_backfilled_v1', '1')")
+          .run();
+        this.sqlite.exec("COMMIT;");
+      } catch (err) {
+        this.sqlite.exec("ROLLBACK;");
+        throw err;
+      }
+      return;
+    }
+
+    // 幂等兜底：确保外部内容表与触发器存在
     this.sqlite.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-        message_id UNINDEXED,
-        thread_id UNINDEXED,
-        role UNINDEXED,
         text,
+        content='messages',
+        content_rowid='rowid',
         tokenize='unicode61'
       );
 
       CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
-        INSERT INTO messages_fts(message_id, thread_id, role, text)
-        VALUES (new.id, new.thread_id, new.role, new.text);
+        INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
       END;
 
       CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
-        DELETE FROM messages_fts WHERE message_id = old.id;
+        INSERT INTO messages_fts(messages_fts, rowid, text)
+        VALUES ('delete', old.rowid, old.text);
       END;
 
-      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF text ON messages BEGIN
-        DELETE FROM messages_fts WHERE message_id = old.id;
-        INSERT INTO messages_fts(message_id, thread_id, role, text)
-        VALUES (new.id, new.thread_id, new.role, new.text);
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF text ON messages
+      WHEN old.text IS NOT new.text BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, text)
+        VALUES ('delete', old.rowid, old.text);
+        INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
       END;
     `);
+  }
 
-    const backfilled = this.sqlite
-      .prepare("SELECT value FROM meta WHERE key = 'fts5_messages_backfilled_v1'")
-      .get() as { value: string } | undefined;
-    if (!backfilled) {
-      this.sqlite.exec("DELETE FROM messages_fts;");
-      this.sqlite.exec(
-        "INSERT INTO messages_fts(message_id, thread_id, role, text) SELECT id, thread_id, role, text FROM messages;",
-      );
-      this.sqlite
-        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts5_messages_backfilled_v1', '1')")
-        .run();
+  checkMessagesFtsIntegrity(): boolean {
+    try {
+      this.sqlite.exec("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check');");
+      return true;
+    } catch {
+      return false;
     }
+  }
+
+  rebuildMessagesFts(): void {
+    this.sqlite.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
+    this.sqlite.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize');");
   }
 
   getMeta(key: string): string | null {
@@ -843,8 +928,25 @@ export class KeyCodeDatabase {
   // --- Pairing & Auth ---
 
   createPairingToken(tokenHash: string, label: string, expiresAt: string): void {
+    this.purgeExpiredPairingTokens(1);
     this.stmt("INSERT INTO pairing_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)")
       .run(tokenHash, label, expiresAt);
+  }
+
+  purgeExpiredPairingTokens(olderThanDays = 1, nowMs: number = Date.now()): number {
+    const nowIso = new Date(nowMs).toISOString();
+    const safeDays = Math.max(0, Number.isFinite(olderThanDays) ? olderThanDays : 1);
+    if (safeDays === 0) {
+      const res = this.stmt(
+        "DELETE FROM pairing_tokens WHERE used_at IS NOT NULL OR expires_at <= ?",
+      ).run(nowIso);
+      return Number(res.changes ?? 0);
+    }
+    const cutoffIso = new Date(nowMs - safeDays * 86_400_000).toISOString();
+    const res = this.stmt(
+      "DELETE FROM pairing_tokens WHERE expires_at <= ? OR (used_at IS NOT NULL AND used_at <= ?)",
+    ).run(nowIso, cutoffIso);
+    return Number(res.changes ?? 0);
   }
 
   consumePairingToken(tokenHash: string): { label: string } | null {
@@ -1591,16 +1693,27 @@ export class KeyCodeDatabase {
 
   appendMessage(msg: ThreadMessage): void {
     const encodedToolCalls = encodeCompressedText(JSON.stringify(msg.toolCalls));
+    const encodedThinking = msg.thinking !== null ? encodeCompressedText(msg.thinking) : null;
     this.stmt(
-      `INSERT OR REPLACE INTO messages (
+      `INSERT INTO messages (
         id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, acp_message_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        thread_id = excluded.thread_id,
+        role = excluded.role,
+        text = excluded.text,
+        thinking = excluded.thinking,
+        tool_calls_json = excluded.tool_calls_json,
+        attachments_json = excluded.attachments_json,
+        usage_json = excluded.usage_json,
+        acp_message_id = excluded.acp_message_id,
+        created_at = excluded.created_at`,
     ).run(
       msg.id,
       msg.threadId,
       msg.role,
       msg.text,
-      msg.thinking,
+      encodedThinking,
       encodedToolCalls,
       JSON.stringify(msg.attachments),
       msg.usage ? JSON.stringify(msg.usage) : null,
@@ -3851,10 +3964,12 @@ export class KeyCodeDatabase {
       project_name: string | null;
       version_content: StoredTextColumn | null;
     };
+    // 限制搜索期解压的压缩产物单条大小与上限，防止全量解压数十 MB 的内嵌图库 HTML 造成内存尖峰与事件循环阻塞
+    const MAX_SEARCHABLE_ARTIFACT_BLOB_BYTES = 512 * 1024;
     const artifactRows = this.stmt(
       `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
               t.title AS thread_title, p.name AS project_name,
-              v.content AS version_content
+              CASE WHEN typeof(v.content) = 'blob' AND LENGTH(v.content) > ? THEN NULL ELSE v.content END AS version_content
        FROM artifacts a
        LEFT JOIN threads t ON t.id = a.thread_id
        LEFT JOIN projects p ON p.id = t.project_id
@@ -3867,12 +3982,13 @@ export class KeyCodeDatabase {
          )
        ORDER BY a.updated_at DESC
        LIMIT ?`,
-    ).all(escapedLike, escapedLike, escapedLike, artifactLimit) as ArtifactSearchRow[];
+    ).all(MAX_SEARCHABLE_ARTIFACT_BLOB_BYTES, escapedLike, escapedLike, escapedLike, artifactLimit) as ArtifactSearchRow[];
 
     const seenArtifactIds = new Set<string>(artifactRows.map((a) => a.id));
     if (artifactRows.length < artifactLimit) {
       const needleLower = query.toLowerCase();
-      const blobRows = this.stmt(
+      const MAX_SCANNED_ARTIFACT_BLOBS = 120;
+      const blobStmt = this.stmt(
         `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
                 t.title AS thread_title, p.name AS project_name,
                 v.content AS version_content
@@ -3880,10 +3996,14 @@ export class KeyCodeDatabase {
          LEFT JOIN threads t ON t.id = a.thread_id
          LEFT JOIN projects p ON p.id = t.project_id
          LEFT JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version
-         WHERE a.deleted_at IS NULL AND typeof(v.content) = 'blob'
-         ORDER BY a.updated_at DESC`,
-      ).all() as ArtifactSearchRow[];
-      for (const b of blobRows) {
+         WHERE a.deleted_at IS NULL
+           AND typeof(v.content) = 'blob'
+           AND LENGTH(v.content) <= ?
+         ORDER BY a.updated_at DESC
+         LIMIT ?`,
+      );
+      for (const raw of blobStmt.iterate(MAX_SEARCHABLE_ARTIFACT_BLOB_BYTES, MAX_SCANNED_ARTIFACT_BLOBS)) {
+        const b = raw as unknown as ArtifactSearchRow;
         if (artifactRows.length >= artifactLimit) break;
         if (seenArtifactIds.has(b.id)) continue;
         const decoded = decodeCompressedText(b.version_content);
@@ -3963,7 +4083,7 @@ export class KeyCodeDatabase {
               `SELECT m.id, m.thread_id, m.role, m.text, m.created_at,
                       t.title AS thread_title, p.name AS project_name
                FROM messages_fts f
-               JOIN messages m ON m.id = f.message_id
+               JOIN messages m ON m.rowid = f.rowid
                JOIN threads t ON t.id = m.thread_id
                LEFT JOIN projects p ON p.id = t.project_id
                WHERE messages_fts MATCH ?
@@ -4085,16 +4205,151 @@ export class KeyCodeDatabase {
   }
 
   /**
-   * 压缩存量未压缩的 messages.tool_calls_json 与 artifact_versions.content，
-   * 并执行 WAL 截断检查点与可选 VACUUM / 增量回收。
+   * 物理清理已软删除且超过保留期的产物（ON DELETE CASCADE 同步释放 artifact_versions 体积）。
+   * 传入 olderThanDays = 0 可立即清理全部软删除产物。
    */
-  compactStorage(options?: { readonly vacuum?: boolean }): StorageCompactionResult {
+  purgeDeletedArtifacts(
+    olderThanDays = 7,
+    nowMs: number = Date.now(),
+  ): { readonly purgedArtifacts: number; readonly purgedVersions: number; readonly freedBytes: number } {
+    const safeDays = Math.max(0, Number.isFinite(olderThanDays) ? olderThanDays : 7);
+    const cutoffIso = safeDays === 0 ? null : new Date(nowMs - safeDays * 86_400_000).toISOString();
+
+    const statsRow = cutoffIso
+      ? (this.stmt(
+          `SELECT COUNT(DISTINCT a.id) AS art_cnt,
+                  COUNT(v.version) AS ver_cnt,
+                  COALESCE(SUM(LENGTH(v.content)), 0) AS total_bytes
+           FROM artifacts a
+           LEFT JOIN artifact_versions v ON v.artifact_id = a.id
+           WHERE a.deleted_at IS NOT NULL AND a.deleted_at <= ?`,
+        ).get(cutoffIso) as { art_cnt?: number; ver_cnt?: number; total_bytes?: number } | undefined)
+      : (this.stmt(
+          `SELECT COUNT(DISTINCT a.id) AS art_cnt,
+                  COUNT(v.version) AS ver_cnt,
+                  COALESCE(SUM(LENGTH(v.content)), 0) AS total_bytes
+           FROM artifacts a
+           LEFT JOIN artifact_versions v ON v.artifact_id = a.id
+           WHERE a.deleted_at IS NOT NULL`,
+        ).get() as { art_cnt?: number; ver_cnt?: number; total_bytes?: number } | undefined);
+
+    const artCnt = Number(statsRow?.art_cnt ?? 0);
+    if (artCnt <= 0) {
+      return { purgedArtifacts: 0, purgedVersions: 0, freedBytes: 0 };
+    }
+
+    const delRes = cutoffIso
+      ? this.stmt("DELETE FROM artifacts WHERE deleted_at IS NOT NULL AND deleted_at <= ?").run(cutoffIso)
+      : this.stmt("DELETE FROM artifacts WHERE deleted_at IS NOT NULL").run();
+
+    return {
+      purgedArtifacts: Number(delRes.changes ?? artCnt),
+      purgedVersions: Number(statsRow?.ver_cnt ?? 0),
+      freedBytes: Number(statsRow?.total_bytes ?? 0),
+    };
+  }
+
+  /** 清理超期的 PR 已读状态（>90 天）与陈旧的 Hub 忽略记录（>180 天）。 */
+  purgeStaleMaintenanceRecords(nowMs: number = Date.now()): number {
+    const cutoff90d = new Date(nowMs - 90 * 86_400_000).toISOString();
+    const cutoff180d = new Date(nowMs - 180 * 86_400_000).toISOString();
+    const r1 = this.stmt("DELETE FROM pr_viewed_files WHERE viewed_at <= ?").run(cutoff90d);
+    const r2 = this.stmt("DELETE FROM hub_ignored_cascades WHERE created_at <= ?").run(cutoff180d);
+    return Number(r1.changes ?? 0) + Number(r2.changes ?? 0);
+  }
+
+  /** 读取数据库存储健康统计（页数、空闲页、未压缩长文本、软删除产物占比、FTS5 完整性等）。 */
+  getStorageStats(nowMs: number = Date.now()): DatabaseStorageStats {
+    const pageCount = Number(
+      (this.sqlite.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0,
+    );
+    const pageSize = Number(
+      (this.sqlite.prepare("PRAGMA page_size").get() as { page_size?: number } | undefined)?.page_size ?? 4096,
+    );
+    const freelistCount = Number(
+      (this.sqlite.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)
+        ?.freelist_count ?? 0,
+    );
+    const msgStats = this.stmt(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN typeof(tool_calls_json) = 'text' AND LENGTH(tool_calls_json) >= ? THEN 1 ELSE 0 END), 0) AS uncomp_tc,
+              COALESCE(SUM(CASE WHEN typeof(thinking) = 'text' AND LENGTH(thinking) >= ? THEN 1 ELSE 0 END), 0) AS uncomp_thinking
+       FROM messages`,
+    ).get(COMPRESS_MIN_BYTES, COMPRESS_MIN_BYTES) as
+      | { total?: number; uncomp_tc?: number; uncomp_thinking?: number }
+      | undefined;
+
+    const artStats = this.stmt(
+      `SELECT COUNT(*) AS total_arts,
+              COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted_arts
+       FROM artifacts`,
+    ).get() as { total_arts?: number; deleted_arts?: number } | undefined;
+
+    const artVerStats = this.stmt(
+      `SELECT COALESCE(SUM(CASE WHEN typeof(v.content) = 'text' AND LENGTH(v.content) >= ? THEN 1 ELSE 0 END), 0) AS uncomp_vers,
+              COALESCE(SUM(CASE WHEN a.deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS del_vers,
+              COALESCE(SUM(CASE WHEN a.deleted_at IS NOT NULL THEN LENGTH(v.content) ELSE 0 END), 0) AS del_bytes
+       FROM artifact_versions v
+       JOIN artifacts a ON a.id = v.artifact_id`,
+    ).get(COMPRESS_MIN_BYTES) as
+      | { uncomp_vers?: number; del_vers?: number; del_bytes?: number }
+      | undefined;
+
+    const nowIso = new Date(nowMs).toISOString();
+    const pairingStats = this.stmt(
+      "SELECT COUNT(*) AS stale FROM pairing_tokens WHERE used_at IS NOT NULL OR expires_at <= ?",
+    ).get(nowIso) as { stale?: number } | undefined;
+
+    const devStats = this.stmt("SELECT COUNT(*) AS cnt FROM devices").get() as { cnt?: number } | undefined;
+    const ftsVersion = this.getMeta("fts5_messages_ext_v2") === "1" ? "ext-v2" : "legacy-v1";
+
+    return {
+      pageCount,
+      pageSize,
+      freelistCount,
+      dbLogicalBytes: pageCount * pageSize,
+      messageCount: Number(msgStats?.total ?? 0),
+      uncompressedToolCallCount: Number(msgStats?.uncomp_tc ?? 0),
+      uncompressedThinkingCount: Number(msgStats?.uncomp_thinking ?? 0),
+      uncompressedArtifactVersionCount: Number(artVerStats?.uncomp_vers ?? 0),
+      artifactCount: Number(artStats?.total_arts ?? 0),
+      softDeletedArtifactCount: Number(artStats?.deleted_arts ?? 0),
+      softDeletedArtifactVersionCount: Number(artVerStats?.del_vers ?? 0),
+      softDeletedArtifactBytes: Number(artVerStats?.del_bytes ?? 0),
+      stalePairingTokenCount: Number(pairingStats?.stale ?? 0),
+      deviceCount: Number(devStats?.cnt ?? 0),
+      ftsHealthy: this.checkMessagesFtsIntegrity(),
+      ftsVersion,
+    };
+  }
+
+  /**
+   * 压缩存量未压缩的 messages.tool_calls_json / messages.thinking / artifact_versions.content，
+   * 清理超期软删除产物、失效配对令牌与陈旧记录，校验/优化 FTS5，并执行增量回收或 VACUUM 与 WAL 截断检查点。
+   */
+  compactStorage(options?: {
+    readonly vacuum?: boolean;
+    readonly deletedArtifactRetentionDays?: number;
+    readonly purgePairingTokens?: boolean;
+    readonly purgeStaleRecords?: boolean;
+    readonly optimizeFts?: boolean;
+    readonly rebuildFts?: boolean;
+    readonly nowMs?: number;
+  }): StorageCompactionResult {
+    const nowMs = options?.nowMs ?? Date.now();
     const readPageCount = () =>
       Number(
         (this.sqlite.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0,
       );
+    const readFreelistCount = () =>
+      Number(
+        (this.sqlite.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)
+          ?.freelist_count ?? 0,
+      );
     const pageCountBefore = readPageCount();
+    const freelistBefore = readFreelistCount();
     let compressedMessages = 0;
+    let compressedThinking = 0;
     let compressedArtifacts = 0;
     let savedBytes = 0;
 
@@ -4104,6 +4359,12 @@ export class KeyCodeDatabase {
       )
       .all(COMPRESS_MIN_BYTES) as Array<{ id: string; tool_calls_json: string }>;
 
+    const thinkingRows = this.stmt(
+        `SELECT id, thinking FROM messages
+         WHERE typeof(thinking) = 'text' AND LENGTH(thinking) >= ?`,
+      )
+      .all(COMPRESS_MIN_BYTES) as Array<{ id: string; thinking: string }>;
+
     const artRows = this.stmt(
         `SELECT artifact_id, version, content FROM artifact_versions
          WHERE typeof(content) = 'text' AND LENGTH(content) >= ?`,
@@ -4111,11 +4372,12 @@ export class KeyCodeDatabase {
       .all(COMPRESS_MIN_BYTES) as Array<{ artifact_id: string; version: number; content: string }>;
 
     const updateMsg = this.stmt("UPDATE messages SET tool_calls_json = ? WHERE id = ?");
+    const updateThinking = this.stmt("UPDATE messages SET thinking = ? WHERE id = ?");
     const updateArt = this.stmt(
       "UPDATE artifact_versions SET content = ? WHERE artifact_id = ? AND version = ?",
     );
 
-    if (msgRows.length > 0 || artRows.length > 0) {
+    if (msgRows.length > 0 || thinkingRows.length > 0 || artRows.length > 0) {
       this.sqlite.exec("BEGIN IMMEDIATE;");
       try {
         for (const r of msgRows) {
@@ -4124,6 +4386,15 @@ export class KeyCodeDatabase {
             const rawLen = Buffer.byteLength(r.tool_calls_json, "utf8");
             updateMsg.run(encoded, r.id);
             compressedMessages += 1;
+            savedBytes += Math.max(0, rawLen - encoded.byteLength);
+          }
+        }
+        for (const r of thinkingRows) {
+          const encoded = encodeCompressedText(r.thinking);
+          if (encoded instanceof Uint8Array) {
+            const rawLen = Buffer.byteLength(r.thinking, "utf8");
+            updateThinking.run(encoded, r.id);
+            compressedThinking += 1;
             savedBytes += Math.max(0, rawLen - encoded.byteLength);
           }
         }
@@ -4143,22 +4414,54 @@ export class KeyCodeDatabase {
       }
     }
 
+    const retentionDays = options?.deletedArtifactRetentionDays ?? 7;
+    const purgedArt =
+      retentionDays >= 0
+        ? this.purgeDeletedArtifacts(retentionDays, nowMs)
+        : { purgedArtifacts: 0, purgedVersions: 0, freedBytes: 0 };
+    savedBytes += purgedArt.freedBytes;
+
+    const purgedPairingTokens =
+      options?.purgePairingTokens === false ? 0 : this.purgeExpiredPairingTokens(1, nowMs);
+    const purgedStaleRecords =
+      options?.purgeStaleRecords === false ? 0 : this.purgeStaleMaintenanceRecords(nowMs);
+
+    let ftsRebuilt = false;
+    if (options?.rebuildFts === true || !this.checkMessagesFtsIntegrity()) {
+      this.rebuildMessagesFts();
+      ftsRebuilt = true;
+    } else if (options?.optimizeFts !== false) {
+      this.sqlite.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize');");
+    }
+
     let vacuumed = false;
     if (options?.vacuum) {
       this.stmtCache.clear();
       this.sqlite.exec("VACUUM;");
+      // VACUUM 后同步重建一次 FTS5（仅用 sqlite.exec，不污染刚清空的 stmtCache）
+      this.sqlite.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
       vacuumed = true;
-    } else if (savedBytes > 0) {
+      ftsRebuilt = true;
+    } else if (savedBytes > 0 || purgedArt.purgedArtifacts > 0 || readFreelistCount() > 0) {
       this.sqlite.exec("PRAGMA incremental_vacuum;");
     }
+    this.sqlite.exec("PRAGMA optimize;");
     this.sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
 
     return {
       compressedMessages,
+      compressedThinking,
       compressedArtifacts,
+      purgedArtifacts: purgedArt.purgedArtifacts,
+      purgedArtifactVersions: purgedArt.purgedVersions,
+      purgedPairingTokens,
+      purgedStaleRecords,
+      ftsRebuilt,
       savedBytes,
       pageCountBefore,
       pageCountAfter: readPageCount(),
+      freelistBefore,
+      freelistAfter: readFreelistCount(),
       vacuumed,
     };
   }

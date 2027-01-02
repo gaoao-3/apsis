@@ -528,18 +528,41 @@ export class DoctorService {
   private async checkDatabaseRuntime(): Promise<DoctorCheckItem> {
     try {
       const stat = fs.existsSync(this.config.dbPath) ? fs.statSync(this.config.dbPath) : null;
+      const walPath = `${this.config.dbPath}-wal`;
+      const walBytes = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
       const threadCount = this.db.listThreadSummaries(true).length;
       const taskCount = this.db.listScheduledTasks().length;
+      const stats = this.db.getStorageStats();
+      const uncompCount =
+        stats.uncompressedToolCallCount +
+        stats.uncompressedThinkingCount +
+        stats.uncompressedArtifactVersionCount;
+      const reclaimableArtBytes = stats.softDeletedArtifactBytes;
+      const needsAttention =
+        !stats.ftsHealthy ||
+        reclaimableArtBytes >= 20 * 1024 * 1024 ||
+        uncompCount >= 200;
+
+      const detailParts = [
+        path.basename(this.config.dbPath),
+        walBytes > 0 ? `WAL ${formatBytes(walBytes)}` : null,
+        `FTS5 ${stats.ftsVersion}(${stats.ftsHealthy ? "正常" : "需重建"})`,
+        reclaimableArtBytes > 0
+          ? `可回收软删产物 ${stats.softDeletedArtifactCount} 个 (${formatBytes(reclaimableArtBytes)})`
+          : null,
+        stats.stalePairingTokenCount > 0 ? `失效配对码 ${stats.stalePairingTokenCount} 条` : null,
+      ].filter(Boolean);
+
       return {
         id: "runtime_sqlite",
         category: "runtime",
         name: "SQLite 数据库",
-        status: "ok",
-        summary: `${stat ? formatBytes(stat.size) : "内存库"} · ${threadCount} 个会话 · ${taskCount} 个巡检任务`,
-        detail: path.basename(this.config.dbPath),
+        status: needsAttention ? "warn" : "ok",
+        summary: `${stat ? formatBytes(stat.size) : "内存库"} · ${threadCount} 个会话 · ${taskCount} 个巡检任务${!stats.ftsHealthy ? " · FTS5 索引需修复" : ""}`,
+        detail: detailParts.join(" · "),
         version: "WAL",
         path: null,
-        fixCommand: null,
+        fixCommand: needsAttention ? "POST /api/system/database/compact" : null,
       };
     } catch (err) {
       return {

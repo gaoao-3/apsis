@@ -6505,6 +6505,70 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // --- System Database Storage Stats & On-Demand Compaction ---
+
+  const readDatabaseFileSizes = () => {
+    const safeFileSize = (p: string | undefined): number => {
+      if (!p) return 0;
+      try {
+        return fs.statSync(p).size;
+      } catch {
+        return 0;
+      }
+    };
+    const dbPath = ctx.config.dbPath;
+    return {
+      dbFileBytes: safeFileSize(dbPath),
+      walFileBytes: dbPath ? safeFileSize(`${dbPath}-wal`) : 0,
+      shmFileBytes: dbPath ? safeFileSize(`${dbPath}-shm`) : 0,
+    };
+  };
+
+  app.get("/api/system/database/stats", (c) => {
+    const stats = ctx.db.getStorageStats();
+    return c.json({
+      ...readDatabaseFileSizes(),
+      stats,
+    });
+  });
+
+  app.post("/api/system/database/compact", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      vacuum?: boolean;
+      deletedArtifactRetentionDays?: number;
+      purgePairingTokens?: boolean;
+      purgeStaleRecords?: boolean;
+      rebuildFts?: boolean;
+    };
+    const retentionRaw = body.deletedArtifactRetentionDays;
+    const deletedArtifactRetentionDays =
+      typeof retentionRaw === "number" && Number.isFinite(retentionRaw)
+        ? Math.max(0, Math.min(365, Math.floor(retentionRaw)))
+        : 7;
+    try {
+      const result = ctx.db.compactStorage({
+        vacuum: body.vacuum === true,
+        deletedArtifactRetentionDays,
+        purgePairingTokens: body.purgePairingTokens !== false,
+        purgeStaleRecords: body.purgeStaleRecords !== false,
+        rebuildFts: body.rebuildFts === true,
+        optimizeFts: true,
+      });
+      const stats = ctx.db.getStorageStats();
+      return c.json({
+        ok: true,
+        result,
+        ...readDatabaseFileSizes(),
+        stats,
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "数据库维护压缩失败" },
+        500,
+      );
+    }
+  });
+
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---
 
   app.get("/api/system/update/check", async (c) => {

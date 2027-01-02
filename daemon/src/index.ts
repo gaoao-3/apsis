@@ -533,6 +533,47 @@ function main(): void {
   // 同端口托管 Apsis Web 静态构建产物（web/dist），开发期可通过 Vite 代理直连本端口
   registerWebStaticRoutes(app);
 
+  let dbMaintenanceBootTimer: ReturnType<typeof setTimeout> | null = null;
+  let dbMaintenanceInterval: ReturnType<typeof setInterval> | null = null;
+  const runDbMaintenance = () => {
+    try {
+      const res = db.compactStorage({
+        vacuum: false,
+        deletedArtifactRetentionDays: 7,
+        purgePairingTokens: true,
+        purgeStaleRecords: true,
+        optimizeFts: true,
+      });
+      const freedPages = Math.max(0, res.pageCountBefore - res.pageCountAfter);
+      if (
+        res.compressedMessages > 0 ||
+        res.compressedThinking > 0 ||
+        res.compressedArtifacts > 0 ||
+        res.purgedArtifacts > 0 ||
+        res.purgedPairingTokens > 0 ||
+        res.purgedStaleRecords > 0 ||
+        res.ftsRebuilt ||
+        freedPages > 0
+      ) {
+        const savedMb = (res.savedBytes / (1024 * 1024)).toFixed(2);
+        console.log(
+          `[Apsis DB] 自动维护完成：压缩(tc=${res.compressedMessages}, think=${res.compressedThinking}, art=${res.compressedArtifacts}) 清理(art=${res.purgedArtifacts}, pair=${res.purgedPairingTokens}, stale=${res.purgedStaleRecords}) 释放=${savedMb}MB 页=${res.pageCountBefore}->${res.pageCountAfter}${res.ftsRebuilt ? " FTS已重建" : ""}`,
+        );
+      }
+    } catch (err) {
+      console.warn("[Apsis DB] 自动存储维护失败:", err instanceof Error ? err.message : err);
+    }
+  };
+  const scheduleDbMaintenance = () => {
+    dbMaintenanceBootTimer = setTimeout(() => {
+      dbMaintenanceBootTimer = null;
+      runDbMaintenance();
+      dbMaintenanceInterval = setInterval(runDbMaintenance, 24 * 60 * 60 * 1000);
+      dbMaintenanceInterval.unref?.();
+    }, 30_000);
+    dbMaintenanceBootTimer.unref?.();
+  };
+
   const server = serve(
     {
       fetch: app.fetch,
@@ -577,6 +618,8 @@ function main(): void {
       engines.startAgyQuotaAutoRefresh();
       // 按用户策略（默认关闭，开启后定期巡检）自动回收超期旧会话与孤立缓存
       agyReclaim.start();
+      // 启动后延迟 30 秒执行一次轻量 SQLite 存储维护，之后每 24 小时增量瘦身与 WAL 截断
+      scheduleDbMaintenance();
     },
   );
 
@@ -604,6 +647,14 @@ function main(): void {
   sseHub.setSubscriptionHooks(watchHooks);
 
   const gracefulStop = () => {
+    if (dbMaintenanceBootTimer) {
+      clearTimeout(dbMaintenanceBootTimer);
+      dbMaintenanceBootTimer = null;
+    }
+    if (dbMaintenanceInterval) {
+      clearInterval(dbMaintenanceInterval);
+      dbMaintenanceInterval = null;
+    }
     agyReclaim.stop();
     threadAutomation.stop();
     scheduler.stop();
@@ -619,7 +670,13 @@ function main(): void {
     engines.shutdown();
     const finalizeDbAndExit = () => {
       try {
-        db.sqlite.close();
+        db.sqlite.exec("PRAGMA optimize;");
+        db.sqlite.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      } catch {
+        // ignore
+      }
+      try {
+        db.close();
       } catch {
         // ignore double-close
       }

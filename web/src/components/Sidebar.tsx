@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Archive,
   ArrowRightLeft,
@@ -71,6 +71,62 @@ interface EnvThreadGroups {
   visibleCount: number;
 }
 
+const faviconBlobCache = new Map<string, string>();
+
+const ElapsedTicker = memo(function ElapsedTicker({ sinceIso }: { sinceIso: string }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
+      {formatElapsed(sinceIso, nowMs)}
+    </span>
+  );
+});
+
+const ProjectFavicon = memo(function ProjectFavicon({
+  api,
+  projectId,
+}: {
+  api: ApsisApiClient;
+  projectId: string;
+}) {
+  const cacheKey = `${api.getBaseUrl()}|${projectId}`;
+  const [src, setSrc] = useState<string | null>(() => faviconBlobCache.get(cacheKey) ?? null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (faviconBlobCache.has(cacheKey)) {
+      setSrc(faviconBlobCache.get(cacheKey) ?? null);
+      return;
+    }
+    const ctrl = new AbortController();
+    let active = true;
+    api
+      .fetchProjectFaviconBlob(projectId, ctrl.signal)
+      .then(({ blob }) => {
+        if (!active) return;
+        const url = URL.createObjectURL(blob);
+        faviconBlobCache.set(cacheKey, url);
+        setSrc(url);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [api, projectId, cacheKey]);
+
+  if (failed || !src) {
+    return <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+  }
+  return <img src={src} alt="" className="h-4 w-4 shrink-0 rounded" />;
+});
+
 export function Sidebar({
   environments,
   runtimeByEnv,
@@ -98,7 +154,6 @@ export function Sidebar({
   const [search, setSearch] = useState("");
   const [collapsedHosts, setCollapsedHosts] = useState<Record<string, boolean>>({});
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [newThreadTarget, setNewThreadTarget] = useState<{ envId: string; projectId: string | null } | null>(null);
   const [addProjectEnvId, setAddProjectEnvId] = useState<string | null>(null);
 
@@ -109,17 +164,6 @@ export function Sidebar({
     [environments, scopeEnvId],
   );
   const showHostHeaders = scopedEnvs.length > 1;
-
-  const hasRunning = useMemo(
-    () => scopedEnvs.some((e) => (runtimeByEnv[e.id]?.bootstrap?.threads ?? []).some((t) => isThreadRunning(t))),
-    [scopedEnvs, runtimeByEnv],
-  );
-
-  useEffect(() => {
-    if (!hasRunning) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [hasRunning]);
 
   useEffect(() => {
     if (filter === "archived") {
@@ -224,9 +268,18 @@ export function Sidebar({
     return (
       <div
         key={`${envId}:${t.id}`}
+        role="button"
+        tabIndex={0}
         onClick={() => {
           onSelectThread(envId, t.id);
           onCloseMobile?.();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectThread(envId, t.id);
+            onCloseMobile?.();
+          }
         }}
         className={`group relative flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2.5 text-left transition md:py-2 ${
           active
@@ -296,9 +349,7 @@ export function Sidebar({
               蜂群·{swAlertLabel}
             </span>
           ) : t.status === "running" ? (
-            <span className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
-              {formatElapsed(t.runningStartedAt || t.updatedAt, nowMs)}
-            </span>
+            <ElapsedTicker sinceIso={t.runningStartedAt || t.updatedAt} />
           ) : sw?.active ? (
             <span className="rounded-md bg-[var(--success-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--success)] group-hover:hidden">
               蜂群 {sw.workingCount}/{swTotal}
@@ -384,11 +435,7 @@ export function Sidebar({
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
                   )}
                   {proj.hasFavicon && group.api ? (
-                    <img
-                      src={group.api.urlFor(`/api/projects/${encodeURIComponent(proj.id)}/favicon`, true)}
-                      alt=""
-                      className="h-4 w-4 shrink-0 rounded"
-                    />
+                    <ProjectFavicon api={group.api} projectId={proj.id} />
                   ) : (
                     <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                   )}
@@ -399,7 +446,7 @@ export function Sidebar({
                   type="button"
                   title={`在 ${proj.name} 中新建会话`}
                   onClick={() => setNewThreadTarget({ envId, projectId: proj.id })}
-                  className="rounded p-0.5 text-[var(--fg-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)]"
+                  className="rounded p-1 text-[var(--fg-muted)] opacity-75 transition hover:bg-[var(--bg-card)] hover:text-[var(--fg-primary)] md:p-0.5 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -603,9 +650,10 @@ export function Sidebar({
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
           <input
             type="text"
+            data-apsis-sidebar-search="1"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={isMultiHost ? "筛选跨主机 / 会话 / 分支…" : "筛选会话 / 分支 / 模型…"}
+            placeholder={isMultiHost ? "筛选跨主机 / 会话 / 分支… (⌘K)" : "筛选会话 / 分支 / 模型… (⌘K)"}
             className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pr-7 pl-8 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none transition focus:border-[var(--accent-border)]"
           />
           {search && (

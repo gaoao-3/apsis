@@ -406,18 +406,27 @@ export function HubVoiceCallModal({
                 snapshot.lines.map((line) => (
                   <div key={line.id} className="flex items-start gap-2">
                     <span
-                      className="mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                      className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold text-[var(--fg-primary)]"
                       style={
                         line.speaker === "agent"
                           ? {
-                              backgroundColor: rgbCss(activePreset.coreRgb, 0.16),
-                              color: rgbCss(activePreset.glintRgb),
+                              backgroundColor: rgbCss(activePreset.coreRgb, 0.18),
+                              borderColor: rgbCss(activePreset.coreRgb, 0.36),
                             }
-                          : undefined
+                          : {
+                              borderColor: "var(--border-subtle)",
+                              backgroundColor: "var(--bg-card)",
+                            }
                       }
                     >
                       {line.speaker === "agent" ? (
-                        activePreset.name
+                        <>
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: rgbCss(activePreset.coreRgb) }}
+                          />
+                          <span>{activePreset.name}</span>
+                        </>
                       ) : (
                         <span className="text-[var(--fg-secondary)]">你</span>
                       )}

@@ -31,10 +31,28 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom"],
-          markdown: ["marked", "dompurify", "highlight.js"],
-          terminal: ["@xterm/xterm", "@xterm/addon-fit"],
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/scheduler/")
+          ) {
+            return "react";
+          }
+          if (id.includes("node_modules/@xterm/")) {
+            return "terminal";
+          }
+          if (id.includes("node_modules/highlight.js/")) {
+            return "hljs";
+          }
+          if (id.includes("node_modules/marked/") || id.includes("node_modules/dompurify/")) {
+            return "markdown";
+          }
+          if (id.includes("node_modules/lucide-react/")) {
+            return "icons";
+          }
+          return undefined;
         },
       },
     },

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   CalendarClock,
   CircleDot,
   GitPullRequest,
   KeyRound,
+  Loader2,
   LogOut,
   MessageSquareText,
   Moon,
@@ -56,24 +57,59 @@ import type {
   TodoItem,
 } from "./types/api";
 import type { SwarmBoardOpenIntent } from "./lib/swarm";
-import { AutomationView, type AutomationTab } from "./components/AutomationView";
+import type { AutomationTab } from "./components/AutomationView";
 import { ChatStage } from "./components/ChatStage";
-import { HostFleetModal } from "./components/HostFleetModal";
-import { HubSwarmBoardModal } from "./components/HubSwarmBoardModal";
-import { HubVoiceCallMiniPill, HubVoiceCallModal } from "./components/HubVoiceCallModal";
-import { IssuesView } from "./components/IssuesView";
 import { PairingGate } from "./components/PairingGate";
-import { PullRequestsView } from "./components/PullRequestsView";
-import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import type { TerminalChunkEvent, TerminalStateEvent } from "./components/TerminalPane";
-import { ThreadHandoffModal } from "./components/ThreadHandoffModal";
-import { UsageView } from "./components/UsageView";
-import {
-  WorkspaceInspector,
-  type InspectorTab,
-  type WorkspaceChangedEvent,
+import type {
+  ArtifactUpdatedEvent,
+  InspectorTab,
+  WorkspaceChangedEvent,
 } from "./components/WorkspaceInspector";
+
+const AutomationView = lazy(() =>
+  import("./components/AutomationView").then((m) => ({ default: m.AutomationView })),
+);
+const HostFleetModal = lazy(() =>
+  import("./components/HostFleetModal").then((m) => ({ default: m.HostFleetModal })),
+);
+const HubSwarmBoardModal = lazy(() =>
+  import("./components/HubSwarmBoardModal").then((m) => ({ default: m.HubSwarmBoardModal })),
+);
+const HubVoiceCallModal = lazy(() =>
+  import("./components/HubVoiceCallModal").then((m) => ({ default: m.HubVoiceCallModal })),
+);
+const HubVoiceCallMiniPill = lazy(() =>
+  import("./components/HubVoiceCallModal").then((m) => ({ default: m.HubVoiceCallMiniPill })),
+);
+const IssuesView = lazy(() =>
+  import("./components/IssuesView").then((m) => ({ default: m.IssuesView })),
+);
+const PullRequestsView = lazy(() =>
+  import("./components/PullRequestsView").then((m) => ({ default: m.PullRequestsView })),
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const ThreadHandoffModal = lazy(() =>
+  import("./components/ThreadHandoffModal").then((m) => ({ default: m.ThreadHandoffModal })),
+);
+const UsageView = lazy(() =>
+  import("./components/UsageView").then((m) => ({ default: m.UsageView })),
+);
+const WorkspaceInspector = lazy(() =>
+  import("./components/WorkspaceInspector").then((m) => ({ default: m.WorkspaceInspector })),
+);
+
+function LazyViewFallback({ label = "加载视图…" }: { label?: string }) {
+  return (
+    <div className="atelier-canvas flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+      <span>{label}</span>
+    </div>
+  );
+}
 
 const THEME_STORAGE_KEY = "apsis.web.theme.v1";
 
@@ -165,6 +201,7 @@ export function App() {
   const termStateListeners = useRef(new Set<(ev: TerminalStateEvent) => void>());
   const workspaceChangedListeners = useRef(new Set<(ev: WorkspaceChangedEvent) => void>());
   const swarmUpdatedListeners = useRef(new Set<(ev: SwarmUpdatedWsEvent) => void>());
+  const artifactUpdatedListeners = useRef(new Set<(ev: ArtifactUpdatedEvent) => void>());
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -216,12 +253,60 @@ export function App() {
     const root = document.documentElement;
     root.classList.remove("dark", "light");
     root.classList.add(theme);
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.content = theme === "light" ? "#F6F4EF" : "#0E0F12";
+    }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
       // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    if (!handoffBanner) return;
+    const timer = window.setTimeout(() => setHandoffBanner(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [handoffBanner]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setMainView("chat");
+        if (window.innerWidth < 768) {
+          setMobileSidebarOpen(true);
+        }
+        window.setTimeout(() => {
+          const input = document.querySelector<HTMLInputElement>("[data-apsis-sidebar-search]");
+          input?.focus();
+          input?.select();
+        }, 40);
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        if (activeThreadIdRef.current) {
+          e.preventDefault();
+          setMainView("chat");
+          setInspectorOpen((v) => !v);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        if (pairDialog) {
+          setPairDialog(null);
+        } else if (showAddHostModal) {
+          setShowAddHostModal(false);
+        } else if (showHostFleetModal) {
+          setShowHostFleetModal(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pairDialog, showAddHostModal, showHostFleetModal]);
 
   const subscribeTerminalOutput = useCallback((cb: (ev: TerminalChunkEvent) => void) => {
     termOutputListeners.current.add(cb);
@@ -248,6 +333,13 @@ export function App() {
     swarmUpdatedListeners.current.add(cb);
     return () => {
       swarmUpdatedListeners.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeArtifactUpdated = useCallback((cb: (ev: ArtifactUpdatedEvent) => void) => {
+    artifactUpdatedListeners.current.add(cb);
+    return () => {
+      artifactUpdatedListeners.current.delete(cb);
     };
   }, []);
 
@@ -601,6 +693,18 @@ export function App() {
             updatedAtMs: typeof p.updatedAtMs === "number" ? p.updatedAtMs : null,
           };
           for (const cb of swarmUpdatedListeners.current) cb(evPayload);
+          break;
+        }
+        case "artifact.updated": {
+          if (!isActiveEnv) break;
+          const art = p.artifact as { id?: string; threadId?: string | null; workspaceCwd?: string | null } | undefined;
+          const evPayload: ArtifactUpdatedEvent = {
+            artifactId: typeof art?.id === "string" ? art.id : typeof p.artifactId === "string" ? p.artifactId : null,
+            action: typeof p.action === "string" ? p.action : "updated",
+            threadId: typeof art?.threadId === "string" ? art.threadId : null,
+            workspaceCwd: typeof art?.workspaceCwd === "string" ? art.workspaceCwd : null,
+          };
+          for (const cb of artifactUpdatedListeners.current) cb(evPayload);
           break;
         }
         case "thread.error": {
@@ -1288,6 +1392,14 @@ export function App() {
                 requestedSubagentId={requestedSubagentId}
                 onRequestedSubagentConsumed={() => setRequestedSubagentId(null)}
                 onQuickCreateThread={(prompt, pid) => handleQuickCreateAndSend(prompt, pid)}
+                onForkThread={async (upToMessageId) => {
+                  if (!activeEnvId || !activeThreadId) return;
+                  const res = await activeApi.forkThread(activeThreadId, { upToMessageId });
+                  await fetchBootstrapForEnv(activeEnvId, false);
+                  handleSelectEnvThread(activeEnvId, res.thread.id);
+                  setHandoffBanner(`已从该消息分叉新会话：${res.thread.title || res.thread.id.slice(0, 8)}`);
+                }}
+                onShowToast={(msg) => setHandoffBanner(msg)}
                 onReloadThread={async () => {
                   if (activeEnvId && activeThreadId) await loadThreadDetail(activeEnvId, activeThreadId);
                 }}
@@ -1313,86 +1425,121 @@ export function App() {
               />
 
               {inspectorOpen && activeThread && (
-                <WorkspaceInspector
-                  key={`${activeEnvId}:${activeThread.id}`}
-                  api={activeApi}
-                  hostLabel={activeHostLabel}
-                  threadId={activeThread.id}
-                  workspaceCwd={activeThread.worktreePath || activeThread.cwd}
-                  theme={theme}
-                  activeTab={inspectorTab}
-                  selectedArtifactId={selectedArtifactId}
-                  previewTargetUrl={previewTargetUrl}
-                  onChangeTab={setInspectorTab}
-                  onSelectArtifact={setSelectedArtifactId}
-                  onChangePreviewUrl={setPreviewTargetUrl}
-                  onInsertReference={(txt) => setDraftInsertText(txt)}
-                  onClose={() => setInspectorOpen(false)}
-                  subscribeTerminalOutput={subscribeTerminalOutput}
-                  subscribeTerminalState={subscribeTerminalState}
-                  subscribeWorkspaceChanged={subscribeWorkspaceChanged}
-                />
+                <Suspense
+                  fallback={
+                    <aside className="hidden w-[420px] shrink-0 items-center justify-center border-l border-[var(--border-subtle)] bg-[var(--bg-shell)] text-xs text-[var(--fg-muted)] lg:flex">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
+                      加载工作区检查器…
+                    </aside>
+                  }
+                >
+                  <WorkspaceInspector
+                    key={`${activeEnvId}:${activeThread.id}`}
+                    api={activeApi}
+                    hostLabel={activeHostLabel}
+                    threadId={activeThread.id}
+                    workspaceCwd={activeThread.worktreePath || activeThread.cwd}
+                    theme={theme}
+                    activeTab={inspectorTab}
+                    selectedArtifactId={selectedArtifactId}
+                    previewTargetUrl={previewTargetUrl}
+                    onChangeTab={setInspectorTab}
+                    onSelectArtifact={setSelectedArtifactId}
+                    onChangePreviewUrl={setPreviewTargetUrl}
+                    onInsertReference={(txt) => setDraftInsertText(txt)}
+                    onSendArtifactAction={async (text) => {
+                      const clean = text.trim();
+                      if (!clean || !activeThread) return;
+                      try {
+                        await activeApi.sendMessage(activeThread.id, { text: clean, mode: "auto" });
+                        setHandoffBanner(`已发送产物交互指令：${clean.slice(0, 48)}`);
+                      } catch (err) {
+                        setHandoffBanner(err instanceof Error ? err.message : "发送产物指令失败");
+                      }
+                    }}
+                    onShowToast={(msg) => setHandoffBanner(msg)}
+                    onClose={() => setInspectorOpen(false)}
+                    subscribeTerminalOutput={subscribeTerminalOutput}
+                    subscribeTerminalState={subscribeTerminalState}
+                    subscribeWorkspaceChanged={subscribeWorkspaceChanged}
+                    subscribeArtifactUpdated={subscribeArtifactUpdated}
+                  />
+                </Suspense>
               )}
             </>
           )}
 
           {mainView === "pulls" && (
-            <PullRequestsView
-              key={activeEnvId}
-              api={activeApi}
-              onHandoffToAgent={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, false, title)}
-            />
+            <Suspense fallback={<LazyViewFallback label="加载 PR 审阅收件箱…" />}>
+              <PullRequestsView
+                key={activeEnvId}
+                api={activeApi}
+                onHandoffToAgent={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, false, title)}
+              />
+            </Suspense>
           )}
 
           {mainView === "issues" && (
-            <IssuesView
-              key={activeEnvId}
-              api={activeApi}
-              projects={activeBootstrap?.projects ?? []}
-              onHandoffIssue={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, true, title)}
-            />
+            <Suspense fallback={<LazyViewFallback label="加载 Issues…" />}>
+              <IssuesView
+                key={activeEnvId}
+                api={activeApi}
+                projects={activeBootstrap?.projects ?? []}
+                onHandoffIssue={(pid, title, prompt) => handleQuickCreateAndSend(prompt, pid, true, title)}
+              />
+            </Suspense>
           )}
 
           {mainView === "usage" && (
-            <UsageView
-              key={activeEnvId}
-              api={activeApi}
-              onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
-            />
+            <Suspense fallback={<LazyViewFallback label="加载用量统计…" />}>
+              <UsageView
+                key={activeEnvId}
+                api={activeApi}
+                onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
+              />
+            </Suspense>
           )}
 
           {mainView === "automation" && (
-            <AutomationView
-              key={activeEnvId}
-              api={activeApi}
-              projects={activeBootstrap?.projects ?? []}
-              homeDir={activeBootstrap?.homeDir}
-              initialTab={automationTab}
-              onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
-              onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
-            />
+            <Suspense fallback={<LazyViewFallback label="加载自动化与会话导入…" />}>
+              <AutomationView
+                key={activeEnvId}
+                api={activeApi}
+                projects={activeBootstrap?.projects ?? []}
+                homeDir={activeBootstrap?.homeDir}
+                initialTab={automationTab}
+                onOpenThread={(tid) => handleSelectEnvThread(activeEnvId, tid)}
+                onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
+              />
+            </Suspense>
           )}
 
           {mainView === "settings" && (
-            <SettingsView
-              key={activeEnvId}
-              api={activeApi}
-              channels={activeBootstrap?.channels ?? []}
-              onChannelsUpdated={handleChannelsUpdatedForActiveEnv}
-              onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
-            />
+            <Suspense fallback={<LazyViewFallback label="加载设置中心…" />}>
+              <SettingsView
+                key={activeEnvId}
+                api={activeApi}
+                channels={activeBootstrap?.channels ?? []}
+                onChannelsUpdated={handleChannelsUpdatedForActiveEnv}
+                onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
+              />
+            </Suspense>
           )}
         </div>
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
       {showMobileBottomBar && (
-        <nav className="luminous-glass safe-bottom flex shrink-0 items-center justify-around border-x-0 border-b-0 px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] md:hidden">
+        <nav
+          aria-label="主导航"
+          className="luminous-glass safe-bottom flex shrink-0 items-center justify-around border-x-0 border-b-0 px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] md:hidden"
+        >
           {(
             [
               ["chat", "对话", MessageSquareText],
               ["pulls", "PR", GitPullRequest],
               ["issues", "Issues", CircleDot],
+              ["automation", "自动化", CalendarClock],
               ["usage", "用量", BarChart3],
               ["settings", "设置", Settings],
             ] as const
@@ -1401,14 +1548,14 @@ export function App() {
               key={id}
               type="button"
               onClick={() => setMainView(id)}
-              className={`relative flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10.5px] font-medium transition ${
+              className={`relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-medium transition ${
                 mainView === id ? "text-[var(--accent)]" : "text-[var(--fg-muted)]"
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{label}</span>
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate">{label}</span>
               {id === "chat" && fleet.attentionCount > 0 && (
-                <span className="absolute top-1 right-3 h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />
+                <span className="absolute top-1.5 right-1/4 h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />
               )}
             </button>
           ))}
@@ -1424,54 +1571,58 @@ export function App() {
       )}
 
       {showHostFleetModal && (
-        <HostFleetModal
-          hosts={envStore.hosts}
-          activeEnvId={activeEnvId}
-          runtimeByEnv={runtimeByEnv}
-          onClose={() => setShowHostFleetModal(false)}
-          onAddHost={() => setShowAddHostModal(true)}
-          onActivateHost={handleActivateHost}
-          onRefreshHost={(envId) => fetchBootstrapForEnv(envId, false)}
-          onUpdateHostMeta={(envId, patch) =>
-            setEnvStore((prev) => ({
-              ...prev,
-              hosts: updateEnvironmentHostMeta(prev.hosts, envId, patch),
-            }))
-          }
-          onRemoveHost={handleRemoveHost}
-        />
+        <Suspense fallback={null}>
+          <HostFleetModal
+            hosts={envStore.hosts}
+            activeEnvId={activeEnvId}
+            runtimeByEnv={runtimeByEnv}
+            onClose={() => setShowHostFleetModal(false)}
+            onAddHost={() => setShowAddHostModal(true)}
+            onActivateHost={handleActivateHost}
+            onRefreshHost={(envId) => fetchBootstrapForEnv(envId, false)}
+            onUpdateHostMeta={(envId, patch) =>
+              setEnvStore((prev) => ({
+                ...prev,
+                hosts: updateEnvironmentHostMeta(prev.hosts, envId, patch),
+              }))
+            }
+            onRemoveHost={handleRemoveHost}
+          />
+        </Suspense>
       )}
 
       {handoffTarget && (
-        <ThreadHandoffModal
-          sourceEnvId={handoffTarget.envId}
-          thread={handoffTarget.thread}
-          environments={envStore.hosts}
-          runtimeByEnv={runtimeByEnv}
-          apiByEnv={apiByEnv}
-          onClose={() => setHandoffTarget(null)}
-          onOpenAddHost={() => setShowAddHostModal(true)}
-          onHandoffComplete={(targetEnvId, result, targetHostName) => {
-            setHandoffTarget(null);
-            void fetchBootstrapForEnv(targetEnvId, false);
-            if (handoffTarget.envId !== targetEnvId) {
-              void fetchBootstrapForEnv(handoffTarget.envId, false);
-            }
-            handleSelectEnvThread(targetEnvId, result.thread.id);
-            const parts = [
-              `已移交至 ${targetHostName}`,
-              result.worktreeCreated ? "已建隔离 Worktree" : null,
-              result.gitReport.commitsFetched ? "已同步未推送提交" : null,
-              result.gitReport.patchApplied ? "已还原改动" : null,
-              result.gitReport.restoredUntrackedCount > 0
-                ? `+${result.gitReport.restoredUntrackedCount} 新文件`
-                : null,
-              `${result.importedMessages} 条消息`,
-              result.importedTodos > 0 ? `${result.importedTodos} 条待办` : null,
-            ].filter(Boolean);
-            setHandoffBanner(parts.join(" · "));
-          }}
-        />
+        <Suspense fallback={null}>
+          <ThreadHandoffModal
+            sourceEnvId={handoffTarget.envId}
+            thread={handoffTarget.thread}
+            environments={envStore.hosts}
+            runtimeByEnv={runtimeByEnv}
+            apiByEnv={apiByEnv}
+            onClose={() => setHandoffTarget(null)}
+            onOpenAddHost={() => setShowAddHostModal(true)}
+            onHandoffComplete={(targetEnvId, result, targetHostName) => {
+              setHandoffTarget(null);
+              void fetchBootstrapForEnv(targetEnvId, false);
+              if (handoffTarget.envId !== targetEnvId) {
+                void fetchBootstrapForEnv(handoffTarget.envId, false);
+              }
+              handleSelectEnvThread(targetEnvId, result.thread.id);
+              const parts = [
+                `已移交至 ${targetHostName}`,
+                result.worktreeCreated ? "已建隔离 Worktree" : null,
+                result.gitReport.commitsFetched ? "已同步未推送提交" : null,
+                result.gitReport.patchApplied ? "已还原改动" : null,
+                result.gitReport.restoredUntrackedCount > 0
+                  ? `+${result.gitReport.restoredUntrackedCount} 新文件`
+                  : null,
+                `${result.importedMessages} 条消息`,
+                result.importedTodos > 0 ? `${result.importedTodos} 条待办` : null,
+              ].filter(Boolean);
+              setHandoffBanner(parts.join(" · "));
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Milestone 3: Floating Trusted-Device Approval Overlay (across ALL connected hosts) */}
@@ -1583,120 +1734,128 @@ export function App() {
           !voiceHealth?.supportedCodecs?.length ||
           voiceHealth.supportedCodecs.includes("opus");
         return (
-          <HubVoiceCallModal
-            open={true}
-            threadTitle={
-              voiceSnapshot.isLive && voiceSnapshot.activeThreadTitle
-                ? voiceSnapshot.activeThreadTitle
-                : voiceModalTarget.threadTitle
-            }
-            hostLabel={
-              voiceSnapshot.isLive && voiceSnapshot.activeHostLabel
-                ? voiceSnapshot.activeHostLabel
-                : voiceModalTarget.hostLabel
-            }
-            snapshot={voiceSnapshot}
-            voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
-            hubVoiceReady={voiceHealthLoading ? true : Boolean(voiceHealth?.ready)}
-            serverSupportsOpus={serverSupportsOpus}
-            healthLoading={voiceHealthLoading}
-            onSelectVoice={(voiceName) => voiceControllerRef.current?.selectVoice(voiceName)}
-            onSelectSpeed={(speed) => voiceControllerRef.current?.setPlaybackSpeed(speed)}
-            onToggleDsp={(enabled) => voiceControllerRef.current?.setDspEnabled(enabled)}
-            onToggleLowBandwidthOpus={(enabled) =>
-              voiceControllerRef.current?.setLowBandwidthOpus(enabled)
-            }
-            onStartCall={() => {
-              const targetHost =
-                envStore.hosts.find((h) => h.id === voiceModalTarget.envId) ?? activeHost;
-              if (!targetHost) return;
-              void voiceControllerRef.current?.startCall({
-                baseUrl: targetHost.baseUrl,
-                token: targetHost.token,
-                envId: targetHost.id,
-                hostLabel: voiceModalTarget.hostLabel,
-                threadId: voiceModalTarget.threadId,
-                threadTitle: voiceModalTarget.threadTitle,
-                keepTranscript: voiceSnapshot.phase === "error",
-                resetElapsed: true,
-                serverSupportsOpus,
-              });
-            }}
-            onHangup={() => voiceControllerRef.current?.stopCall(true)}
-            onToggleMute={() => voiceControllerRef.current?.toggleMute()}
-            onToggleSpeakerMute={() => voiceControllerRef.current?.toggleSpeakerMute()}
-            onSendText={(text) => voiceControllerRef.current?.sendTextTranscript(text)}
-            onMinimize={() => setVoiceModalTarget(null)}
-            onClose={() => setVoiceModalTarget(null)}
-          />
+          <Suspense fallback={null}>
+            <HubVoiceCallModal
+              open={true}
+              threadTitle={
+                voiceSnapshot.isLive && voiceSnapshot.activeThreadTitle
+                  ? voiceSnapshot.activeThreadTitle
+                  : voiceModalTarget.threadTitle
+              }
+              hostLabel={
+                voiceSnapshot.isLive && voiceSnapshot.activeHostLabel
+                  ? voiceSnapshot.activeHostLabel
+                  : voiceModalTarget.hostLabel
+              }
+              snapshot={voiceSnapshot}
+              voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
+              hubVoiceReady={voiceHealthLoading ? true : Boolean(voiceHealth?.ready)}
+              serverSupportsOpus={serverSupportsOpus}
+              healthLoading={voiceHealthLoading}
+              onSelectVoice={(voiceName) => voiceControllerRef.current?.selectVoice(voiceName)}
+              onSelectSpeed={(speed) => voiceControllerRef.current?.setPlaybackSpeed(speed)}
+              onToggleDsp={(enabled) => voiceControllerRef.current?.setDspEnabled(enabled)}
+              onToggleLowBandwidthOpus={(enabled) =>
+                voiceControllerRef.current?.setLowBandwidthOpus(enabled)
+              }
+              onStartCall={() => {
+                const targetHost =
+                  envStore.hosts.find((h) => h.id === voiceModalTarget.envId) ?? activeHost;
+                if (!targetHost) return;
+                void voiceControllerRef.current?.startCall({
+                  baseUrl: targetHost.baseUrl,
+                  token: targetHost.token,
+                  envId: targetHost.id,
+                  hostLabel: voiceModalTarget.hostLabel,
+                  threadId: voiceModalTarget.threadId,
+                  threadTitle: voiceModalTarget.threadTitle,
+                  keepTranscript: voiceSnapshot.phase === "error",
+                  resetElapsed: true,
+                  serverSupportsOpus,
+                });
+              }}
+              onHangup={() => voiceControllerRef.current?.stopCall(true)}
+              onToggleMute={() => voiceControllerRef.current?.toggleMute()}
+              onToggleSpeakerMute={() => voiceControllerRef.current?.toggleSpeakerMute()}
+              onSendText={(text) => voiceControllerRef.current?.sendTextTranscript(text)}
+              onMinimize={() => setVoiceModalTarget(null)}
+              onClose={() => setVoiceModalTarget(null)}
+            />
+          </Suspense>
         );
       })()}
 
       {voiceSnapshot.isLive && !voiceModalTarget && (
-        <HubVoiceCallMiniPill
-          snapshot={voiceSnapshot}
-          voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
-          onExpand={() =>
-            setVoiceModalTarget({
-              envId: voiceSnapshot.activeEnvId || activeEnvId,
-              threadId: voiceSnapshot.activeThreadId || activeThreadId || "",
-              threadTitle: voiceSnapshot.activeThreadTitle || activeThread?.title || "Hub 实时语音通话",
-              hostLabel: voiceSnapshot.activeHostLabel || activeHostLabel,
-            })
-          }
-          onToggleMute={() => voiceControllerRef.current?.toggleMute()}
-          onHangup={() => voiceControllerRef.current?.stopCall(true)}
-        />
+        <Suspense fallback={null}>
+          <HubVoiceCallMiniPill
+            snapshot={voiceSnapshot}
+            voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
+            onExpand={() =>
+              setVoiceModalTarget({
+                envId: voiceSnapshot.activeEnvId || activeEnvId,
+                threadId: voiceSnapshot.activeThreadId || activeThreadId || "",
+                threadTitle: voiceSnapshot.activeThreadTitle || activeThread?.title || "Hub 实时语音通话",
+                hostLabel: voiceSnapshot.activeHostLabel || activeHostLabel,
+              })
+            }
+            onToggleMute={() => voiceControllerRef.current?.toggleMute()}
+            onHangup={() => voiceControllerRef.current?.stopCall(true)}
+          />
+        </Suspense>
       )}
 
       {swarmModalTarget && (() => {
         const targetApi = apiByEnv[swarmModalTarget.envId] ?? activeApi;
         if (!targetApi) return null;
         return (
-          <HubSwarmBoardModal
-            key={`${swarmModalTarget.envId}:${swarmModalTarget.threadId}`}
-            api={targetApi}
-            threadId={swarmModalTarget.threadId}
-            threadTitle={swarmModalTarget.threadTitle}
-            initialSnapshot={swarmModalTarget.initialSnapshot}
-            initialIntent={swarmModalTarget.initialIntent}
-            subscribeSwarmUpdated={subscribeSwarmUpdated}
-            onInsertDraft={(text) => {
-              setSwarmModalTarget(null);
-              if (swarmModalTarget.envId !== activeEnvId || swarmModalTarget.threadId !== activeThreadId) {
-                handleSelectEnvThread(swarmModalTarget.envId, swarmModalTarget.threadId);
-              }
-              setDraftInsertText(text);
-            }}
-            onSelectRecentSwarm={(coordinatorConvId) => {
-              const targetRuntime = runtimeByEnv[swarmModalTarget.envId];
-              const allEnvThreads = [
-                ...(targetRuntime?.bootstrap?.threads ?? []),
-                ...(targetRuntime?.archivedThreads ?? []),
-              ];
-              const matched = allEnvThreads.find(
-                (t) =>
-                  t.agySessionId === coordinatorConvId ||
-                  t.swarmSummary?.coordinatorConvId === coordinatorConvId,
-              );
-              if (!matched) return false;
-              handleSelectEnvThread(swarmModalTarget.envId, matched.id);
-              setSwarmModalTarget({
-                envId: swarmModalTarget.envId,
-                threadId: matched.id,
-                threadTitle: matched.title,
-                initialSnapshot: null,
-                initialIntent: { tab: "overview" },
-              });
-              return true;
-            }}
-            onClose={() => setSwarmModalTarget(null)}
-          />
+          <Suspense fallback={null}>
+            <HubSwarmBoardModal
+              key={`${swarmModalTarget.envId}:${swarmModalTarget.threadId}`}
+              api={targetApi}
+              threadId={swarmModalTarget.threadId}
+              threadTitle={swarmModalTarget.threadTitle}
+              initialSnapshot={swarmModalTarget.initialSnapshot}
+              initialIntent={swarmModalTarget.initialIntent}
+              subscribeSwarmUpdated={subscribeSwarmUpdated}
+              onInsertDraft={(text) => {
+                setSwarmModalTarget(null);
+                if (swarmModalTarget.envId !== activeEnvId || swarmModalTarget.threadId !== activeThreadId) {
+                  handleSelectEnvThread(swarmModalTarget.envId, swarmModalTarget.threadId);
+                }
+                setDraftInsertText(text);
+              }}
+              onSelectRecentSwarm={(coordinatorConvId) => {
+                const targetRuntime = runtimeByEnv[swarmModalTarget.envId];
+                const allEnvThreads = [
+                  ...(targetRuntime?.bootstrap?.threads ?? []),
+                  ...(targetRuntime?.archivedThreads ?? []),
+                ];
+                const matched = allEnvThreads.find(
+                  (t) =>
+                    t.agySessionId === coordinatorConvId ||
+                    t.swarmSummary?.coordinatorConvId === coordinatorConvId,
+                );
+                if (!matched) return false;
+                handleSelectEnvThread(swarmModalTarget.envId, matched.id);
+                setSwarmModalTarget({
+                  envId: swarmModalTarget.envId,
+                  threadId: matched.id,
+                  threadTitle: matched.title,
+                  initialSnapshot: null,
+                  initialIntent: { tab: "overview" },
+                });
+                return true;
+              }}
+              onClose={() => setSwarmModalTarget(null)}
+            />
+          </Suspense>
         );
       })()}
 
       {pairDialog && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
           onClick={() => setPairDialog(null)}
         >

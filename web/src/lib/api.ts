@@ -95,15 +95,52 @@ export class ApsisApiClient {
     return `${full}${sep}token=${encodeURIComponent(this.token)}`;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const headers = new Headers(init.headers);
+  private async request<T>(
+    path: string,
+    init: RequestInit & { timeoutMs?: number } = {},
+  ): Promise<T> {
+    const { timeoutMs, signal: callerSignal, ...restInit } = init;
+    const headers = new Headers(restInit.headers);
     if (this.token) {
       headers.set("Authorization", `Bearer ${this.token}`);
     }
-    if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    if (restInit.body && !(restInit.body instanceof FormData) && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const res = await fetch(this.urlFor(path), { ...init, headers });
+    const effectiveTimeout =
+      timeoutMs ??
+      (restInit.body instanceof FormData || path.includes("/handoff/") || path.includes("/runtime/install")
+        ? 120_000
+        : 30_000);
+    const controller = new AbortController();
+    let timedOut = false;
+    const onCallerAbort = () => controller.abort();
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        controller.abort();
+      } else {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    const timer =
+      effectiveTimeout > 0
+        ? globalThis.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, effectiveTimeout)
+        : null;
+    let res: Response;
+    try {
+      res = await fetch(this.urlFor(path), { ...restInit, headers, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) {
+        throw new ApiError("宿主机请求超时，请检查主机是否在线或休眠", 408);
+      }
+      throw err;
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+      if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+    }
     const text = await res.text();
     let json: unknown = null;
     if (text) {
@@ -132,7 +169,16 @@ export class ApsisApiClient {
     const clean = baseUrl.replace(/\/+$/, "");
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${clean}/health`, { headers });
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 8_000);
+    let res: Response;
+    try {
+      res = await fetch(`${clean}/health`, { headers, signal: controller.signal });
+    } catch {
+      throw new ApiError("宿主机连接超时或不可达", 408);
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
     if (!res.ok) throw new ApiError(`宿主机不可达 (HTTP ${res.status})`, res.status);
     return (await res.json()) as { ok: boolean; hostname: string; environmentId: string; version: string };
   }
@@ -551,6 +597,28 @@ export class ApsisApiClient {
       `/api/artifacts/${encodeURIComponent(id)}${version ? `?version=${version}` : ""}`,
     );
     return res.artifact;
+  }
+
+  async restoreArtifactVersion(id: string, version: number): Promise<ArtifactDetail> {
+    const res = await this.request<{ artifact: ArtifactDetail }>(
+      `/api/artifacts/${encodeURIComponent(id)}/versions/${Math.floor(version)}/restore`,
+      { method: "POST" },
+    );
+    return res.artifact;
+  }
+
+  deleteArtifact(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  forkThread(
+    threadId: string,
+    input: { upToMessageId?: string | null; title?: string | null; createWorktree?: boolean } = {},
+  ): Promise<{ thread: ThreadSummary }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
 
   // --- VCS Pull Requests & Issues ---
@@ -1256,5 +1324,12 @@ export class ApsisApiClient {
   ): Promise<{ blob: Blob; contentType: string }> {
     const query = threadId ? `?threadId=${encodeURIComponent(threadId)}` : "";
     return this.requestBlob(`/api/attachments/${encodeURIComponent(attachmentId)}${query}`, signal);
+  }
+
+  fetchProjectFaviconBlob(
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    return this.requestBlob(`/api/projects/${encodeURIComponent(projectId)}/favicon`, signal);
   }
 }

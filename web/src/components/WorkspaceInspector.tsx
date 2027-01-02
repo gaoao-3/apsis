@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -28,13 +28,20 @@ import {
   Smartphone,
   Sparkles,
   Terminal as TerminalIcon,
+  Trash2,
   Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
-import { formatBytes, formatRelativeTime } from "../lib/format";
+import {
+  injectApsisArtifactBridge,
+  loadArtifactPersistedState,
+  saveArtifactPersistedStateKey,
+  type ArtifactBridgeMessage,
+} from "../lib/artifactBridge";
+import { copyTextToClipboard, formatBytes, formatRelativeTime } from "../lib/format";
 import { buildRemotePreviewProxyUrl, parseLocalhostUrl } from "../lib/previewUrl";
 import type {
   ArtifactDetail,
@@ -48,7 +55,11 @@ import type {
   GitStatusReport,
 } from "../types/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { TerminalPane, type TerminalChunkEvent, type TerminalStateEvent } from "./TerminalPane";
+import type { TerminalChunkEvent, TerminalStateEvent } from "./TerminalPane";
+
+const TerminalPane = lazy(() =>
+  import("./TerminalPane").then((m) => ({ default: m.TerminalPane })),
+);
 
 export type InspectorTab = "files" | "git" | "terminal" | "artifacts" | "preview";
 
@@ -59,6 +70,26 @@ export interface WorkspaceChangedEvent {
   readonly gitChanged: boolean;
   readonly overflow: boolean;
   readonly at: string;
+}
+
+export interface ArtifactUpdatedEvent {
+  readonly artifactId: string | null;
+  readonly action: string;
+  readonly threadId: string | null;
+  readonly workspaceCwd: string | null;
+}
+
+const INSPECTOR_WIDTH_KEY = "apsis.web.inspector.width.v1";
+
+function loadSavedInspectorWidth(): number {
+  if (typeof window === "undefined") return 460;
+  try {
+    const raw = Number(window.localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 340 && raw <= 820) return Math.round(raw);
+  } catch {
+    // ignore
+  }
+  return 460;
 }
 
 interface WorkspaceInspectorProps {
@@ -74,10 +105,13 @@ interface WorkspaceInspectorProps {
   onSelectArtifact: (id: string | null) => void;
   onChangePreviewUrl?: (url: string | null) => void;
   onInsertReference: (refText: string) => void;
+  onSendArtifactAction?: (text: string) => void | Promise<void>;
+  onShowToast?: (msg: string) => void;
   onClose: () => void;
   subscribeTerminalOutput: (cb: (ev: TerminalChunkEvent) => void) => () => void;
   subscribeTerminalState: (cb: (ev: TerminalStateEvent) => void) => () => void;
   subscribeWorkspaceChanged?: (cb: (ev: WorkspaceChangedEvent) => void) => () => void;
+  subscribeArtifactUpdated?: (cb: (ev: ArtifactUpdatedEvent) => void) => () => void;
 }
 
 export function WorkspaceInspector({
@@ -93,12 +127,17 @@ export function WorkspaceInspector({
   onSelectArtifact,
   onChangePreviewUrl,
   onInsertReference,
+  onSendArtifactAction,
+  onShowToast,
   onClose,
   subscribeTerminalOutput,
   subscribeTerminalState,
   subscribeWorkspaceChanged,
+  subscribeArtifactUpdated,
 }: WorkspaceInspectorProps) {
-  const [widthPx, setWidthPx] = useState(460);
+  const [widthPx, setWidthPx] = useState<number>(() => loadSavedInspectorWidth());
+  const widthRef = useRef(widthPx);
+  widthRef.current = widthPx;
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
@@ -114,7 +153,7 @@ export function WorkspaceInspector({
   function startResize(e: React.MouseEvent) {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = widthPx;
+    const startW = widthRef.current;
     const onMove = (mv: MouseEvent) => {
       const next = Math.max(340, Math.min(820, startW + (startX - mv.clientX)));
       setWidthPx(next);
@@ -122,6 +161,11 @@ export function WorkspaceInspector({
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      try {
+        window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(widthRef.current));
+      } catch {
+        // ignore
+      }
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -205,21 +249,34 @@ export function WorkspaceInspector({
           />
         )}
         {activeTab === "terminal" && (
-          <TerminalPane
-            api={api}
-            threadId={threadId}
-            theme={theme}
-            subscribeTerminalOutput={subscribeTerminalOutput}
-            subscribeTerminalState={subscribeTerminalState}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                <span>正在加载终端组件…</span>
+              </div>
+            }
+          >
+            <TerminalPane
+              api={api}
+              threadId={threadId}
+              theme={theme}
+              subscribeTerminalOutput={subscribeTerminalOutput}
+              subscribeTerminalState={subscribeTerminalState}
+            />
+          </Suspense>
         )}
         {activeTab === "artifacts" && (
           <ArtifactsInspectorTab
             api={api}
             threadId={threadId}
             workspaceCwd={workspaceCwd}
+            theme={theme}
             selectedArtifactId={selectedArtifactId}
             onSelectArtifact={onSelectArtifact}
+            onSendArtifactAction={onSendArtifactAction}
+            onShowToast={onShowToast}
+            subscribeArtifactUpdated={subscribeArtifactUpdated}
           />
         )}
         {activeTab === "preview" && (
@@ -1314,128 +1371,395 @@ function GitInspectorTab({
   );
 }
 
+function triggerBrowserDownload(name: string, contentOrDataUrl: string, mimeType = "text/plain") {
+  const safeName = (name || "artifact-export").replace(/[/\\]/g, "_");
+  const a = document.createElement("a");
+  a.download = safeName;
+  if (/^data:/i.test(contentOrDataUrl)) {
+    a.href = contentOrDataUrl;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return;
+  }
+  const blob = new Blob([contentOrDataUrl], { type: mimeType || "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function ArtifactsInspectorTab({
   api,
   threadId,
   workspaceCwd,
+  theme,
   selectedArtifactId,
   onSelectArtifact,
+  onSendArtifactAction,
+  onShowToast,
+  subscribeArtifactUpdated,
 }: {
   api: ApsisApiClient;
   threadId: string;
   workspaceCwd: string;
+  theme: "dark" | "light";
   selectedArtifactId: string | null;
   onSelectArtifact: (id: string | null) => void;
+  onSendArtifactAction?: (text: string) => void | Promise<void>;
+  onShowToast?: (msg: string) => void;
+  subscribeArtifactUpdated?: (cb: (ev: ArtifactUpdatedEvent) => void) => () => void;
 }) {
   const [list, setList] = useState<ArtifactSummary[]>([]);
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [historyStack, setHistoryStack] = useState<string[]>([]);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
-  useEffect(() => {
+  const loadList = useCallback(() => {
     setLoading(true);
     api
       .listArtifacts({ workspaceCwd })
       .then((res) => {
         setList(res.artifacts);
       })
+      .catch(() => {})
       .finally(() => setLoading(false));
-  }, [api, threadId, workspaceCwd]);
+  }, [api, workspaceCwd]);
+
+  useEffect(() => {
+    loadList();
+  }, [loadList, threadId]);
 
   useEffect(() => {
     if (!selectedArtifactId) {
       setDetail(null);
+      setIsFullscreen(false);
       return;
     }
+    let active = true;
     api
       .getArtifact(selectedArtifactId)
-      .then(setDetail)
-      .catch(() => setDetail(null));
+      .then((art) => {
+        if (active) setDetail(art);
+      })
+      .catch(() => {
+        if (active) setDetail(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [api, selectedArtifactId]);
 
+  // Live refresh when Agent creates/updates/restores/deletes artifacts
+  useEffect(() => {
+    if (!subscribeArtifactUpdated) return;
+    return subscribeArtifactUpdated((ev) => {
+      loadList();
+      if (selectedArtifactId && ev.artifactId === selectedArtifactId) {
+        if (ev.action === "deleted") {
+          onSelectArtifact(null);
+          setDetail(null);
+          setIsFullscreen(false);
+        } else {
+          void api
+            .getArtifact(selectedArtifactId)
+            .then(setDetail)
+            .catch(() => {});
+        }
+      }
+    });
+  }, [subscribeArtifactUpdated, loadList, selectedArtifactId, onSelectArtifact, api]);
+
+  // Close fullscreen overlay on Escape
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isFullscreen]);
+
+  const bridgeToken = useMemo(() => {
+    const idPart = detail?.id || "none";
+    const verPart = detail?.version || 0;
+    const rand = Math.random().toString(36).slice(2, 10);
+    return `${idPart}_${verPart}_${rand}`;
+  }, [detail?.id, detail?.version, theme]);
+
+  const bridgedSrcDoc = useMemo(() => {
+    if (!detail) return "";
+    if (detail.kind === "svg") {
+      const bg = theme === "light" ? "#faf8f4" : "#0e0f12";
+      return injectApsisArtifactBridge(
+        `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:${bg}">${detail.content}</body></html>`,
+        {
+          artifactId: detail.id,
+          version: detail.version,
+          theme,
+          bridgeToken,
+          initialState: loadArtifactPersistedState(detail.id),
+        },
+      );
+    }
+    if (detail.kind === "html") {
+      return injectApsisArtifactBridge(detail.content, {
+        artifactId: detail.id,
+        version: detail.version,
+        theme,
+        bridgeToken,
+        initialState: loadArtifactPersistedState(detail.id),
+      });
+    }
+    return "";
+  }, [detail, theme, bridgeToken]);
+
+  // Handle verified postMessage bridge actions from sandboxed Artifact iframe
+  useEffect(() => {
+    if (!detail) return;
+    const onMessage = (ev: MessageEvent) => {
+      if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
+      const data = ev.data as Partial<ArtifactBridgeMessage> | null;
+      if (!data || data.__apsisArtifact !== true || data.bridgeToken !== bridgeToken) return;
+
+      switch (data.action) {
+        case "sendAction":
+          if (typeof data.text === "string" && data.text.trim()) {
+            void onSendArtifactAction?.(data.text.trim());
+          }
+          break;
+        case "copyText":
+          if (typeof data.text === "string") {
+            void copyTextToClipboard(data.text).then((ok) => {
+              if (ok) onShowToast?.("已复制到剪贴板");
+            });
+          }
+          break;
+        case "toast":
+          if (typeof data.message === "string" && data.message.trim()) {
+            onShowToast?.(data.message.trim());
+          }
+          break;
+        case "haptic":
+          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            const ms = data.style === "heavy" ? 28 : data.style === "confirm" ? 18 : 10;
+            try {
+              navigator.vibrate(ms);
+            } catch {
+              // ignore
+            }
+          }
+          break;
+        case "openArtifact":
+          if (typeof data.artifactId === "string" && data.artifactId.trim()) {
+            setHistoryStack((prev) => [...prev, detail.id]);
+            onSelectArtifact(data.artifactId.trim());
+          }
+          break;
+        case "downloadFile":
+          if (typeof data.name === "string" && typeof data.content === "string") {
+            triggerBrowserDownload(data.name, data.content, data.mimeType || "text/plain");
+            onShowToast?.(`已导出 ${data.name}`);
+          }
+          break;
+        case "setState":
+          if (typeof data.key === "string") {
+            saveArtifactPersistedStateKey(detail.id, data.key, data.value);
+          }
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [detail, bridgeToken, onSendArtifactAction, onShowToast, onSelectArtifact]);
+
   if (detail) {
-    return (
-      <div className="flex h-full flex-col text-xs">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
+    const latestVersion = detail.versions.reduce((max, v) => Math.max(max, v.version), detail.version);
+    const isOlderVersion = detail.version < latestVersion;
+
+    const handleRestoreVersion = async () => {
+      if (!isOlderVersion || busyAction) return;
+      setBusyAction(true);
+      try {
+        const restored = await api.restoreArtifactVersion(detail.id, detail.version);
+        setDetail(restored);
+        loadList();
+        onShowToast?.(`已基于 v${detail.version} 恢复为新版本 v${restored.version}`);
+      } catch (err) {
+        onShowToast?.(err instanceof Error ? err.message : "恢复版本失败");
+      } finally {
+        setBusyAction(false);
+      }
+    };
+
+    const handleDeleteArtifact = async () => {
+      if (busyAction || !window.confirm(`确认删除页面产物「${detail.title || detail.id}」及其全部版本？`)) {
+        return;
+      }
+      setBusyAction(true);
+      try {
+        await api.deleteArtifact(detail.id);
+        setIsFullscreen(false);
+        setDetail(null);
+        onSelectArtifact(null);
+        loadList();
+        onShowToast?.("已删除页面产物");
+      } catch (err) {
+        onShowToast?.(err instanceof Error ? err.message : "删除产物失败");
+      } finally {
+        setBusyAction(false);
+      }
+    };
+
+    const renderPreviewContent = () => {
+      if (showSource) {
+        return (
+          <pre className="p-3 font-mono-tabular text-[11.5px] whitespace-pre-wrap text-[var(--fg-primary)]">
+            {detail.content}
+          </pre>
+        );
+      }
+      if (detail.kind === "html" || detail.kind === "svg") {
+        return (
+          <iframe
+            ref={iframeRef}
+            key={bridgeToken}
+            title={detail.title}
+            sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+            srcDoc={bridgedSrcDoc}
+            className="h-full w-full border-0 bg-[var(--bg-canvas)]"
+          />
+        );
+      }
+      return (
+        <div className="p-4">
+          <MarkdownRenderer markdown={detail.content} />
+        </div>
+      );
+    };
+
+    const toolbar = (
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {historyStack.length > 0 ? (
             <button
               type="button"
-              onClick={() => onSelectArtifact(null)}
-              className="rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              onClick={() => {
+                const prevId = historyStack[historyStack.length - 1];
+                setHistoryStack((s) => s.slice(0, -1));
+                onSelectArtifact(prevId);
+              }}
+              className="shrink-0 rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            >
+              返回上一页
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setIsFullscreen(false);
+                onSelectArtifact(null);
+              }}
+              className="shrink-0 rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
             >
               返回列表
             </button>
-            <span className="truncate font-medium text-[var(--fg-primary)]">{detail.title}</span>
-            <span className="font-mono-tabular text-[10.5px] text-[var(--accent)]">v{detail.version}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {detail.versions.length > 1 && (
-              <select
-                value={detail.version}
-                onChange={(e) => {
-                  void api.getArtifact(detail.id, Number(e.target.value)).then(setDetail);
-                }}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
-              >
-                {detail.versions.map((v) => (
-                  <option key={v.version} value={v.version}>
-                    v{v.version}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowSource((v) => !v)}
-              title="切换预览 / 源码"
-              className={`rounded-lg p-1 ${showSource ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-secondary)]"}`}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              title="下载产物"
-              onClick={() => {
-                const ext = detail.kind === "html" ? "html" : detail.kind === "svg" ? "svg" : "md";
-                const blob = new Blob([detail.content], { type: "text/plain;charset=utf-8" });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = `${detail.title || detail.id}.${ext}`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-              }}
-              className="rounded-lg p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-auto">
-          {showSource ? (
-            <pre className="p-3 font-mono-tabular text-[11.5px] whitespace-pre-wrap text-[var(--fg-primary)]">
-              {detail.content}
-            </pre>
-          ) : detail.kind === "html" || detail.kind === "svg" ? (
-            <iframe
-              title={detail.title}
-              sandbox="allow-scripts allow-downloads"
-              srcDoc={
-                detail.kind === "svg"
-                  ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0e0f12">${detail.content}</body></html>`
-                  : detail.content
-              }
-              className="h-full w-full border-0 bg-white"
-            />
-          ) : (
-            <div className="p-4">
-              <MarkdownRenderer markdown={detail.content} />
-            </div>
           )}
+          <span className="truncate font-medium text-[var(--fg-primary)]">{detail.title}</span>
+          <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--accent)]">v{detail.version}</span>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {detail.versions.length > 1 && (
+            <select
+              value={detail.version}
+              onChange={(e) => {
+                void api.getArtifact(detail.id, Number(e.target.value)).then(setDetail);
+              }}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono-tabular text-[11px]"
+            >
+              {detail.versions.map((v) => (
+                <option key={v.version} value={v.version}>
+                  v{v.version}
+                </option>
+              ))}
+            </select>
+          )}
+          {isOlderVersion && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleRestoreVersion()}
+              title="将此历史版本恢复为最新版本"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              恢复
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowSource((v) => !v)}
+            title="切换预览 / 源码"
+            className={`rounded-lg p-1 ${showSource ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"}`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            title={isFullscreen ? "退出全屏" : "全屏预览"}
+            className={`rounded-lg p-1 ${isFullscreen ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"}`}
+          >
+            {isFullscreen ? <X className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="下载产物"
+            onClick={() => {
+              const ext = detail.kind === "html" ? "html" : detail.kind === "svg" ? "svg" : "md";
+              triggerBrowserDownload(`${detail.title || detail.id}.${ext}`, detail.content, "text/plain;charset=utf-8");
+            }}
+            className="rounded-lg p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={busyAction}
+            title="删除产物"
+            onClick={() => void handleDeleteArtifact()}
+            className="rounded-lg p-1 text-[var(--fg-muted)] hover:text-[var(--danger)] disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+
+    if (isFullscreen) {
+      return (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`全屏预览 ${detail.title}`}
+          className="safe-top safe-bottom fixed inset-0 z-50 flex flex-col bg-[var(--bg-shell)] text-xs"
+        >
+          {toolbar}
+          <div className="min-h-0 flex-1 overflow-auto">{renderPreviewContent()}</div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex h-full flex-col text-xs">
+        {toolbar}
+        <div className="min-h-0 flex-1 overflow-auto">{renderPreviewContent()}</div>
       </div>
     );
   }

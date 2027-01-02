@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   KeyRound,
   Link2,
   Loader2,
@@ -12,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { ApsisApiClient } from "../lib/api";
-import { parsePairingInput } from "../lib/format";
+import { copyTextToClipboard, parsePairingInput } from "../lib/format";
 import type { DeviceJoinRequest, SavedSessionCreds } from "../types/api";
 
 interface PairingGateProps {
@@ -33,6 +35,7 @@ export function PairingGate({
   const [baseUrl, setBaseUrl] = useState(defaultOrigin);
   const [showCustomUrl, setShowCustomUrl] = useState(isAddMode);
   const [authTab, setAuthTab] = useState<"code" | "approval">("code");
+  const [copiedCli, setCopiedCli] = useState(false);
   const [credentialInput, setCredentialInput] = useState("");
   const [deviceLabel, setDeviceLabel] = useState("Apsis Web");
   const [busy, setBusy] = useState(false);
@@ -522,9 +525,26 @@ export function PairingGate({
             在目标机器终端运行下方命令，或在已连接设备的「生成配对码」中直接复制{" "}
             <span className="font-mono-tabular text-[var(--fg-primary)]">apsis://pair</span> 深链：
           </p>
-          <code className="mt-2 block select-all rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono-tabular text-[11.5px] text-[var(--fg-primary)]">
-            cd daemon &amp;&amp; node src/index.ts pair --label &quot;Apsis Web&quot;
-          </code>
+          <div className="mt-2 flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5">
+            <code className="min-w-0 flex-1 select-all break-all font-mono-tabular text-[11.5px] text-[var(--fg-primary)]">
+              cd daemon &amp;&amp; node src/index.ts pair --label &quot;Apsis Web&quot;
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                void copyTextToClipboard('cd daemon && node src/index.ts pair --label "Apsis Web"').then((ok) => {
+                  if (!ok) return;
+                  setCopiedCli(true);
+                  window.setTimeout(() => setCopiedCli(false), 1400);
+                });
+              }}
+              title="复制配对命令"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+            >
+              {copiedCli ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedCli ? "已复制" : "复制"}</span>
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -533,6 +553,9 @@ export function PairingGate({
   if (isAddMode) {
     return (
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="添加新宿主机"
         className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
         onClick={onCancel}
       >

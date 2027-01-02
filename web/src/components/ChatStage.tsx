@@ -1,4 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -11,12 +24,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Circle,
   Clock,
+  Copy,
   Cpu,
   Download,
   FileCode2,
   GitBranch,
+  GitFork,
   ListTodo,
   Loader2,
   Menu,
@@ -28,8 +44,10 @@ import {
   PauseCircle,
   Phone,
   Plus,
+  Quote,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Server,
   ShieldAlert,
@@ -51,7 +69,8 @@ import {
   type EnvironmentRuntimeState,
   type SavedEnvironmentHost,
 } from "../lib/environments";
-import { formatBytes, formatTokens, formatUsd } from "../lib/format";
+import { copyTextToClipboard, formatBytes, formatRelativeTime, formatTokens, formatUsd } from "../lib/format";
+import { applyAtMentionReplacement, extractAtMentionAtCursor } from "../lib/markdownHelpers";
 import { computeFixedPopoverLayout, type ComputedPopoverStyle } from "../lib/popover";
 import {
   BUILTIN_SWARM_SLASH_COMMAND,
@@ -85,9 +104,51 @@ import type {
   TodoItem,
   ToolCallRecord,
 } from "../types/api";
-import { ChatThreadInfoModal } from "./ChatThreadInfoModal";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { InspectorTab } from "./WorkspaceInspector";
+
+const ChatThreadInfoModal = lazy(() =>
+  import("./ChatThreadInfoModal").then((m) => ({ default: m.ChatThreadInfoModal })),
+);
+
+const DRAFTS_STORAGE_KEY = "apsis.web.drafts.v1";
+
+function loadSavedDrafts(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDraftForThread(drafts: Record<string, string>, threadId: string, text: string): Record<string, string> {
+  const next = { ...drafts };
+  if (text.trim()) {
+    next[threadId] = text;
+  } else {
+    delete next[threadId];
+  }
+  const keys = Object.keys(next);
+  if (keys.length > 40) {
+    for (const oldKey of keys.slice(0, keys.length - 40)) {
+      delete next[oldKey];
+    }
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
 
 interface ChatStageProps {
   api: ApsisApiClient;
@@ -132,6 +193,8 @@ interface ChatStageProps {
   requestedSubagentId?: string | null;
   onRequestedSubagentConsumed?: () => void;
   onQuickCreateThread: (prompt: string, projectId?: string | null) => Promise<void>;
+  onForkThread?: (upToMessageId: string) => Promise<void>;
+  onShowToast?: (msg: string) => void;
   onReloadThread: () => Promise<void>;
   onLoadOlder: () => Promise<void>;
 }
@@ -175,10 +238,14 @@ export function ChatStage({
   requestedSubagentId,
   onRequestedSubagentConsumed,
   onQuickCreateThread,
+  onForkThread,
+  onShowToast,
   onReloadThread,
   onLoadOlder,
 }: ChatStageProps) {
   const [input, setInput] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const [sendMode, setSendMode] = useState<"steer" | "follow_up">("follow_up");
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
@@ -187,24 +254,57 @@ export function ChatStage({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
   const [liveSubagents, setLiveSubagents] = useState<SubagentSummary[]>([]);
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
   const [lightboxAttachment, setLightboxAttachment] = useState<AttachmentRef | null>(null);
   const [atMatches, setAtMatches] = useState<string[]>([]);
+  const [atSpan, setAtSpan] = useState<{ start: number; end: number } | null>(null);
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(0);
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [homeProjectId, setHomeProjectId] = useState<string>(projects[0]?.id || "");
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const sendingRef = useRef(false);
+  const dragDepthRef = useRef(0);
+  const draftsRef = useRef<Record<string, string>>(loadSavedDrafts());
+  const prevThreadIdRef = useRef<string | null>(null);
+  const inputRef = useRef(input);
+  inputRef.current = input;
 
   const thread = detail?.thread ?? null;
   useEffect(() => {
+    const prevId = prevThreadIdRef.current;
+    const nextId = thread?.id ?? null;
+    if (prevId && prevId !== nextId) {
+      draftsRef.current = saveDraftForThread(draftsRef.current, prevId, inputRef.current);
+    }
+    if (prevId !== nextId) {
+      prevThreadIdRef.current = nextId;
+      const restored = nextId ? draftsRef.current[nextId] ?? "" : "";
+      setInput(restored);
+      setCursorPos(restored.length);
+      setSlashDismissed(false);
+      setAtMatches([]);
+      setAtSpan(null);
+      setAttachments([]);
+      setStatusError(null);
+      setStickToBottom(true);
+      setDraggingFile(false);
+      dragDepthRef.current = 0;
+      setSearchOpen(false);
+      setSearchQuery("");
+      setSearchMatchIdx(0);
+    }
     setShowThreadInfoModal(false);
     setShowModelMenu(false);
     setOpenSubagentId(null);
@@ -408,34 +508,101 @@ export function ChatStage({
     ta.style.height = `${Math.min(200, Math.max(44, ta.scrollHeight))}px`;
   }, [input]);
 
-  // @ 文件引用补全
+  // @ 文件引用补全（按当前光标位置匹配，支持空 `@` 立即列出）
   useEffect(() => {
     if (!thread) {
       setAtMatches([]);
+      setAtSpan(null);
       return;
     }
-    const match = /(?:^|\s)@([^\s@]{1,40})$/.exec(input);
-    if (!match) {
+    const found = extractAtMentionAtCursor(input, cursorPos);
+    if (!found) {
       setAtMatches([]);
+      setAtSpan(null);
       return;
     }
+    setAtSpan({ start: found.start, end: found.end });
     let active = true;
-    const q = match[1];
     const timer = window.setTimeout(() => {
       api
-        .searchFiles(thread.id, q)
+        .searchFiles(thread.id, found.query)
         .then((res) => {
           if (active) setAtMatches(res.files.slice(0, 8));
         })
         .catch(() => {
           if (active) setAtMatches([]);
         });
-    }, 140);
+    }, 120);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [api, input, thread]);
+  }, [api, input, cursorPos, thread]);
+
+  // Persist current thread draft lazily so reload/switch preserves work
+  useEffect(() => {
+    if (!thread?.id) return;
+    const timer = window.setTimeout(() => {
+      draftsRef.current = saveDraftForThread(draftsRef.current, thread.id, input);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [thread?.id, input]);
+
+  // In-thread search matches & Cmd/Ctrl+F shortcut
+  const searchMatchIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!searchOpen || !q) return [] as string[];
+    const ids: string[] = [];
+    for (const msg of visibleMessages) {
+      const hitText = msg.text.toLowerCase().includes(q);
+      const hitTools = msg.toolCalls.some(
+        (tc) => tc.toolName.toLowerCase().includes(q) || tc.argsSummary.toLowerCase().includes(q),
+      );
+      if (hitText || hitTools) ids.push(msg.id);
+    }
+    return ids;
+  }, [searchOpen, searchQuery, visibleMessages]);
+
+  const activeSearchMatchId =
+    searchMatchIds.length > 0
+      ? searchMatchIds[Math.min(searchMatchIdx, searchMatchIds.length - 1)]
+      : null;
+
+  useEffect(() => {
+    setSearchMatchIdx(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!activeSearchMatchId || !scrollRef.current) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(activeSearchMatchId)
+        : activeSearchMatchId.replace(/"/g, '\\"');
+    const target = scrollRef.current.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    if (target) {
+      setStickToBottom(false);
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [activeSearchMatchId, searchMatchIdx]);
+
+  useEffect(() => {
+    if (!thread) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }, 20);
+      } else if (e.key === "Escape" && searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [thread, searchOpen]);
 
   const defaultChannelIsAgy = useMemo(() => {
     const def = channels.find((c) => c.enabled && c.isDefault) || channels.find((c) => c.enabled) || channels[0];
@@ -443,7 +610,7 @@ export function ChatStage({
   }, [channels]);
 
   const slashSuggestions = useMemo(() => {
-    if (!input.startsWith("/") || input.includes(" ")) return [];
+    if (slashDismissed || !input.startsWith("/") || input.includes(" ")) return [];
     const q = input.slice(1).toLowerCase();
     const includeAgy = thread ? thread.engine === "agy" : defaultChannelIsAgy;
     const pool: SlashCommandDescriptor[] = includeAgy
@@ -466,7 +633,7 @@ export function ChatStage({
         return a.name.localeCompare(b.name);
       })
       .slice(0, 8);
-  }, [input, thread, defaultChannelIsAgy, agyCommands, commands]);
+  }, [slashDismissed, input, thread, defaultChannelIsAgy, agyCommands, commands]);
 
   useEffect(() => {
     setActiveSuggestIdx(0);
@@ -498,7 +665,7 @@ export function ChatStage({
     return [];
   }, [environments, runtimeByEnv]);
 
-  async function handleFilesUpload(fileList: FileList | null) {
+  async function handleFilesUpload(fileList: FileList | File[] | null) {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
     setStatusError(null);
@@ -512,6 +679,40 @@ export function ChatStage({
       setStatusError(err instanceof Error ? err.message : "上传附件失败");
     } finally {
       setUploading(false);
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items || items.length === 0) return;
+    const pastedFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) pastedFiles.push(f);
+      }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void handleFilesUpload(pastedFiles);
+    }
+  }
+
+  async function handleLoadOlderPreservingScroll() {
+    if (loadingOlder) return;
+    const el = scrollRef.current;
+    const prevBottomOffset = el ? el.scrollHeight - el.scrollTop : null;
+    setLoadingOlder(true);
+    try {
+      await onLoadOlder();
+      if (el && prevBottomOffset !== null) {
+        requestAnimationFrame(() => {
+          el.scrollTop = Math.max(0, el.scrollHeight - prevBottomOffset);
+        });
+      }
+    } finally {
+      setLoadingOlder(false);
     }
   }
 
@@ -543,6 +744,9 @@ export function ChatStage({
         });
       }
       setInput("");
+      setCursorPos(0);
+      setSlashDismissed(false);
+      draftsRef.current = saveDraftForThread(draftsRef.current, thread.id, "");
       setAttachments([]);
       setStickToBottom(true);
     } catch (err) {
@@ -551,6 +755,86 @@ export function ChatStage({
       sendingRef.current = false;
       setSending(false);
     }
+  }
+
+  // Stable refs/callbacks so memoized MessageBubble rows don't re-render while typing
+  const sendRef = useRef(handleSend);
+  sendRef.current = handleSend;
+  const openSwarmRef = useRef(openSwarmWithUri);
+  openSwarmRef.current = openSwarmWithUri;
+  const forkRef = useRef(onForkThread);
+  forkRef.current = onForkThread;
+  const toastRef = useRef(onShowToast);
+  toastRef.current = onShowToast;
+
+  const stableOpenSwarm = useCallback(
+    (uri?: string, intent?: SwarmBoardOpenIntent | null) => openSwarmRef.current(uri, intent),
+    [],
+  );
+  const stablePreviewAttachment = useCallback((att: AttachmentRef) => setLightboxAttachment(att), []);
+  const stableOpenSubagent = useCallback((childId: string) => setOpenSubagentId(childId), []);
+  const stableSelectNextStep = useCallback((prompt: string) => {
+    void sendRef.current(prompt);
+  }, []);
+  const stableQuoteMessage = useCallback((msg: ThreadMessage) => {
+    const clean = msg.text.trim();
+    if (!clean) return;
+    const excerpt = clean
+      .split("\n")
+      .slice(0, 4)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const block = `${excerpt}\n\n`;
+    setInput((prev) => (prev.trim() ? `${prev}\n${block}` : block));
+    setSlashDismissed(false);
+    window.setTimeout(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+        setCursorPos(ta.value.length);
+      }
+    }, 10);
+  }, []);
+  const stableResendMessage = useCallback((msg: ThreadMessage) => {
+    const clean = msg.text.trim();
+    if (!clean) return;
+    void sendRef.current(clean);
+  }, []);
+  const stableForkFromMessage = useCallback(async (messageId: string) => {
+    if (!forkRef.current) return;
+    try {
+      await forkRef.current(messageId);
+    } catch (err) {
+      toastRef.current?.(err instanceof Error ? err.message : "分叉会话失败");
+    }
+  }, []);
+  const stableCopyMessage = useCallback((text: string) => {
+    void copyTextToClipboard(text).then((ok) => {
+      if (ok) toastRef.current?.("已复制消息全文");
+    });
+  }, []);
+
+  function selectAtMatch(rel: string) {
+    if (!atSpan) {
+      setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `));
+      setAtMatches([]);
+      setAtSpan(null);
+      textareaRef.current?.focus();
+      return;
+    }
+    const { text: nextText, nextCursor } = applyAtMentionReplacement(input, atSpan, rel);
+    setInput(nextText);
+    setCursorPos(nextCursor);
+    setAtMatches([]);
+    setAtSpan(null);
+    window.setTimeout(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 0);
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -568,17 +852,20 @@ export function ChatStage({
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        if (slashSuggestions.length > 0) setSlashDismissed(true);
         setAtMatches([]);
+        setAtSpan(null);
         return;
       }
       if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && !e.nativeEvent.isComposing) {
         e.preventDefault();
         const idx = Math.min(activeSuggestIdx, suggestionCount - 1);
         if (slashSuggestions.length > 0) {
-          setInput(`/${slashSuggestions[idx].name} `);
+          const nextVal = `/${slashSuggestions[idx].name} `;
+          setInput(nextVal);
+          setCursorPos(nextVal.length);
         } else if (atMatches.length > 0) {
-          setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${atMatches[idx]} `));
-          setAtMatches([]);
+          selectAtMatch(atMatches[idx]);
         }
         return;
       }
@@ -595,8 +882,33 @@ export function ChatStage({
     }
   }
 
-  function handleDrop(e: DragEvent<HTMLDivElement>) {
+  function hasDraggedFiles(e: DragEvent<HTMLElement>): boolean {
+    return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  }
+
+  function handleDragEnter(e: DragEvent<HTMLDivElement>) {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingFile(true);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLDivElement>) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (!draggingFile) setDraggingFile(true);
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    if (!hasDraggedFiles(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDraggingFile(false);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
     setDraggingFile(false);
     void handleFilesUpload(e.dataTransfer.files);
   }
@@ -934,11 +1246,9 @@ export function ChatStage({
   return (
     <section
       className="atelier-canvas relative flex h-full min-w-0 flex-1 flex-col"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDraggingFile(true);
-      }}
-      onDragLeave={() => setDraggingFile(false)}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {draggingFile && (
@@ -1159,6 +1469,29 @@ export function ChatStage({
 
           <button
             type="button"
+            title="会话内搜索 (⌘F / Ctrl+F)"
+            onClick={() => {
+              setSearchOpen((v) => {
+                const next = !v;
+                if (next) {
+                  window.setTimeout(() => searchInputRef.current?.focus(), 20);
+                } else {
+                  setSearchQuery("");
+                }
+                return next;
+              });
+            }}
+            className={`inline-flex items-center justify-center rounded-xl border p-1.5 text-xs transition ${
+              searchOpen
+                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+            }`}
+          >
+            <Search className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             title="压缩上下文"
             onClick={() => void api.compactThread(thread.id)}
             className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] sm:inline-flex"
@@ -1187,6 +1520,77 @@ export function ChatStage({
         <TodoBanner todos={todos} onClose={() => setShowTodos(false)} />
       )}
 
+      {/* In-Thread Search Bar */}
+      {searchOpen && (
+        <div className="z-20 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-shell)]/92 px-3 py-2 backdrop-blur-md sm:px-6">
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && searchMatchIds.length > 0) {
+                  e.preventDefault();
+                  setSearchMatchIdx((i) =>
+                    e.shiftKey
+                      ? (i - 1 + searchMatchIds.length) % searchMatchIds.length
+                      : (i + 1) % searchMatchIds.length,
+                  );
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }
+              }}
+              placeholder="在当前会话中搜索消息或工具调用…"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
+            />
+            {searchQuery.trim() && (
+              <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+                {searchMatchIds.length > 0
+                  ? `${Math.min(searchMatchIdx + 1, searchMatchIds.length)} / ${searchMatchIds.length}`
+                  : "0 条匹配"}
+              </span>
+            )}
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                disabled={searchMatchIds.length === 0}
+                title="上一条匹配 (Shift+Enter)"
+                onClick={() =>
+                  setSearchMatchIdx((i) => (i - 1 + searchMatchIds.length) % searchMatchIds.length)
+                }
+                className="rounded-lg p-1 text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)] disabled:opacity-35"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={searchMatchIds.length === 0}
+                title="下一条匹配 (Enter)"
+                onClick={() => setSearchMatchIdx((i) => (i + 1) % searchMatchIds.length)}
+                className="rounded-lg p-1 text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)] disabled:opacity-35"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="关闭搜索 (Esc)"
+                onClick={() => {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }}
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Timeline */}
       <div
         ref={scrollRef}
@@ -1210,9 +1614,11 @@ export function ChatStage({
             <div className="flex justify-center">
               <button
                 type="button"
-                onClick={() => void onLoadOlder()}
-                className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+                disabled={loadingOlder}
+                onClick={() => void handleLoadOlderPreservingScroll()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)] disabled:opacity-55"
               >
+                {loadingOlder && <Loader2 className="h-3 w-3 animate-spin" />}
                 加载更早历史（共 {detail.totalMessages ?? "?"} 条）
               </button>
             </div>
@@ -1228,14 +1634,17 @@ export function ChatStage({
               isPlanStreaming={isRunning}
               liveSubagents={liveSubagents}
               isLast={idx === visibleMessages.length - 1 && !effectiveLiveStream}
+              isSearchHit={activeSearchMatchId === msg.id}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
-              onOpenSwarmBoard={
-                onOpenSwarmBoard ? (uri, intent) => openSwarmWithUri(uri, intent) : undefined
-              }
-              onPreviewAttachment={(att) => setLightboxAttachment(att)}
-              onOpenSubagent={(childId) => setOpenSubagentId(childId)}
-              onSelectNextStep={(prompt) => void handleSend(prompt)}
+              onOpenSwarmBoard={onOpenSwarmBoard ? stableOpenSwarm : undefined}
+              onPreviewAttachment={stablePreviewAttachment}
+              onOpenSubagent={stableOpenSubagent}
+              onSelectNextStep={stableSelectNextStep}
+              onCopyMessage={stableCopyMessage}
+              onQuoteMessage={stableQuoteMessage}
+              onResendMessage={stableResendMessage}
+              onForkMessage={onForkThread ? stableForkFromMessage : undefined}
             />
           ))}
 
@@ -1439,11 +1848,7 @@ export function ChatStage({
                 <button
                   key={rel}
                   type="button"
-                  onClick={() => {
-                    setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${rel} `));
-                    setAtMatches([]);
-                    textareaRef.current?.focus();
-                  }}
+                  onClick={() => selectAtMatch(rel)}
                   className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left font-mono-tabular transition ${
                     slashSuggestions.length === 0 && idx === activeSuggestIdx
                       ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]"
@@ -1509,7 +1914,14 @@ export function ChatStage({
             <textarea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                if (slashDismissed) setSlashDismissed(false);
+              }}
+              onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+              onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+              onPaste={handlePaste}
               onKeyDown={handleKeyDown}
               rows={1}
               placeholder={
@@ -1517,7 +1929,7 @@ export function ChatStage({
                   ? sendMode === "steer"
                     ? "输入指令中途插话（Steer）…"
                     : "输入消息加入待发队列（Queue）…"
-                  : "发送消息，/ 技能 · @ 文件…"
+                  : "发送消息，/ 技能 · @ 文件 · 支持 Ctrl+V 贴图…"
               }
               className="w-full resize-none bg-transparent px-2 py-1 text-sm leading-snug text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
             />
@@ -1658,40 +2070,42 @@ export function ChatStage({
       </div>
 
       {showThreadInfoModal && (
-        <ChatThreadInfoModal
-          thread={thread}
-          modelLabel={availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
-          messages={visibleMessages}
-          contextStats={detail?.contextStats}
-          onRenameTitle={async (nextTitle) => {
-            if (onPatchThread) {
-              await onPatchThread({ title: nextTitle });
-            } else {
-              await api.patchThread(thread.id, { title: nextTitle });
-              await onReloadThread();
-            }
-          }}
-          onAiSummarizeTitle={() => api.summarizeThreadTitle(thread.id, { dryRun: true })}
-          onTogglePin={async () => {
-            const nextPinned = !thread.pinnedAt;
-            if (onPatchThread) {
-              await onPatchThread({ pinned: nextPinned });
-            } else {
-              await api.patchThread(thread.id, { pinned: nextPinned });
-              await onReloadThread();
-            }
-          }}
-          onCompactContext={async () => {
-            await api.compactThread(thread.id);
-          }}
-          onScrollToTop={() => {
-            setStickToBottom(false);
-            scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-          }}
-          onOpenInspectorTab={onOpenInspectorTab}
-          onOpenHandoff={onOpenHandoff ? () => onOpenHandoff(thread) : undefined}
-          onClose={() => setShowThreadInfoModal(false)}
-        />
+        <Suspense fallback={null}>
+          <ChatThreadInfoModal
+            thread={thread}
+            modelLabel={availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+            messages={visibleMessages}
+            contextStats={detail?.contextStats}
+            onRenameTitle={async (nextTitle) => {
+              if (onPatchThread) {
+                await onPatchThread({ title: nextTitle });
+              } else {
+                await api.patchThread(thread.id, { title: nextTitle });
+                await onReloadThread();
+              }
+            }}
+            onAiSummarizeTitle={() => api.summarizeThreadTitle(thread.id, { dryRun: true })}
+            onTogglePin={async () => {
+              const nextPinned = !thread.pinnedAt;
+              if (onPatchThread) {
+                await onPatchThread({ pinned: nextPinned });
+              } else {
+                await api.patchThread(thread.id, { pinned: nextPinned });
+                await onReloadThread();
+              }
+            }}
+            onCompactContext={async () => {
+              await api.compactThread(thread.id);
+            }}
+            onScrollToTop={() => {
+              setStickToBottom(false);
+              scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            onOpenInspectorTab={onOpenInspectorTab}
+            onOpenHandoff={onOpenHandoff ? () => onOpenHandoff(thread) : undefined}
+            onClose={() => setShowThreadInfoModal(false)}
+          />
+        </Suspense>
       )}
 
       {openSubagentId && (
@@ -2026,7 +2440,7 @@ function AttachmentLightboxModal({
   );
 }
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   api,
   message,
   todos,
@@ -2034,12 +2448,17 @@ function MessageBubble({
   isPlanStreaming,
   liveSubagents,
   isLast,
+  isSearchHit,
   onOpenArtifact,
   onOpenRemotePreview,
   onOpenSwarmBoard,
   onPreviewAttachment,
   onOpenSubagent,
   onSelectNextStep,
+  onCopyMessage,
+  onQuoteMessage,
+  onResendMessage,
+  onForkMessage,
 }: {
   api: ApsisApiClient;
   message: ThreadMessage;
@@ -2048,13 +2467,20 @@ function MessageBubble({
   isPlanStreaming: boolean;
   liveSubagents: SubagentSummary[];
   isLast: boolean;
+  isSearchHit?: boolean;
   onOpenArtifact: (id: string) => void;
   onOpenRemotePreview?: (url: string) => void;
   onOpenSwarmBoard?: (uri?: string, intent?: SwarmBoardOpenIntent | null) => void;
   onPreviewAttachment?: (att: AttachmentRef) => void;
   onOpenSubagent: (childId: string) => void;
   onSelectNextStep: (prompt: string) => void;
+  onCopyMessage?: (text: string) => void;
+  onQuoteMessage?: (msg: ThreadMessage) => void;
+  onResendMessage?: (msg: ThreadMessage) => void;
+  onForkMessage?: (messageId: string) => Promise<void>;
 }) {
+  const [copied, setCopied] = useState(false);
+  const [forking, setForking] = useState(false);
   const isAssistant = message.role === "assistant";
   const changedFiles = useMemo(
     () => (isAssistant ? extractWebChangedFiles(message.toolCalls) : []),
@@ -2072,9 +2498,30 @@ function MessageBubble({
     [isAssistant, message.toolCalls, liveSubagents],
   );
 
+  const handleCopyClick = () => {
+    if (!message.text.trim()) return;
+    onCopyMessage?.(message.text);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  const handleForkClick = async () => {
+    if (!onForkMessage || forking) return;
+    setForking(true);
+    try {
+      await onForkMessage(message.id);
+    } finally {
+      setForking(false);
+    }
+  };
+
+  const searchRing = isSearchHit
+    ? "rounded-2xl ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-canvas)]"
+    : "";
+
   if (message.role === "system") {
     return (
-      <div className="flex items-center justify-center py-1">
+      <div data-message-id={message.id} className={`flex items-center justify-center py-1 ${searchRing}`}>
         <div className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3.5 py-1 text-[11.5px] text-[var(--fg-muted)]">
           {message.text}
         </div>
@@ -2100,7 +2547,7 @@ function MessageBubble({
     };
 
     return (
-      <div className="flex justify-end">
+      <div data-message-id={message.id} className={`group/msg flex flex-col items-end gap-1 ${searchRing}`}>
         <div className="max-w-[90%] space-y-2 rounded-2xl rounded-tr-md border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3.5 py-2.5 text-sm text-[var(--fg-primary)] shadow-xs sm:max-w-[82%] sm:px-4">
           {message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -2137,6 +2584,52 @@ function MessageBubble({
           )}
           {message.text && <div className="break-words whitespace-pre-wrap leading-relaxed">{message.text}</div>}
         </div>
+        <div className="flex items-center gap-1.5 px-1 text-[10.5px] text-[var(--fg-muted)] opacity-80 transition sm:opacity-0 sm:group-hover/msg:opacity-100 sm:focus-within:opacity-100">
+          {message.createdAt && <span title={message.createdAt}>{formatRelativeTime(message.createdAt)}</span>}
+          {message.text.trim() && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyClick}
+                title="复制消息"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuoteMessage?.(message)}
+                title="引用到输入框"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                <Quote className="h-3 w-3" />
+                <span>引用</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onResendMessage?.(message)}
+                title="重新发送此消息"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>重发</span>
+              </button>
+            </>
+          )}
+          {onForkMessage && (
+            <button
+              type="button"
+              disabled={forking}
+              onClick={() => void handleForkClick()}
+              title="从此消息分叉新会话"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--accent)] disabled:opacity-50"
+            >
+              <GitFork className="h-3 w-3" />
+              <span>分叉</span>
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -2144,7 +2637,7 @@ function MessageBubble({
   const hasTodos = todos.length > 0;
 
   return (
-    <div className="space-y-2">
+    <div data-message-id={message.id} className={`group/msg space-y-2 ${searchRing}`}>
       {(Boolean(message.thinking) || message.toolCalls.length > 0) && (
         <WebExecutionTrace
           thinking={message.thinking}
@@ -2178,21 +2671,62 @@ function MessageBubble({
         />
       )}
       {changedFiles.length > 0 && <WebChangedFilesCard files={changedFiles} />}
-      {message.usage && (
-        <div className="flex flex-wrap items-center gap-2 pt-0.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
-          <span>{formatTokens(message.usage.inputTokens + message.usage.outputTokens)} tok</span>
-          {message.usage.cachedTokens > 0 && (
-            <span>
-              · 缓存 {Math.round((message.usage.cachedTokens / Math.max(1, message.usage.inputTokens + message.usage.cachedTokens)) * 100)}%
-            </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--fg-muted)]">
+        <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
+          {message.createdAt && <span title={message.createdAt}>{formatRelativeTime(message.createdAt)}</span>}
+          {message.usage && (
+            <>
+              <span>· {formatTokens(message.usage.inputTokens + message.usage.outputTokens)} tok</span>
+              {message.usage.cachedTokens > 0 && (
+                <span>
+                  · 缓存 {Math.round((message.usage.cachedTokens / Math.max(1, message.usage.inputTokens + message.usage.cachedTokens)) * 100)}%
+                </span>
+              )}
+              {message.usage.costUsd > 0 && <span>· {formatUsd(message.usage.costUsd)}</span>}
+              {message.usage.speedTps && <span>· {message.usage.speedTps.toFixed(1)} tok/s</span>}
+            </>
           )}
-          {message.usage.costUsd > 0 && <span>· {formatUsd(message.usage.costUsd)}</span>}
-          {message.usage.speedTps && <span>· {message.usage.speedTps.toFixed(1)} tok/s</span>}
         </div>
-      )}
+        <div className="flex items-center gap-1 opacity-80 transition sm:opacity-0 sm:group-hover/msg:opacity-100 sm:focus-within:opacity-100">
+          {message.text.trim() && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyClick}
+                title="复制回复全文"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuoteMessage?.(message)}
+                title="引用此回复"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                <Quote className="h-3 w-3" />
+                <span>引用</span>
+              </button>
+            </>
+          )}
+          {onForkMessage && (
+            <button
+              type="button"
+              disabled={forking}
+              onClick={() => void handleForkClick()}
+              title="从此回复分叉新会话"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--accent)] disabled:opacity-50"
+            >
+              <GitFork className="h-3 w-3" />
+              <span>分叉</span>
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
-}
+});
 
 function LiveStreamCard({
   live,
@@ -2252,6 +2786,7 @@ function LiveStreamCard({
       {live.text && (
         <MarkdownRenderer
           markdown={live.text}
+          streaming
           onOpenArtifact={onOpenArtifact}
           onOpenRemotePreview={onOpenRemotePreview}
           onOpenSwarmBoard={onOpenSwarmBoard ? (uri) => onOpenSwarmBoard(uri) : undefined}
@@ -3710,6 +4245,8 @@ function PendingApprovalCard({
   const [otherMode, setOtherMode] = useState(false);
   const [otherText, setOtherText] = useState("");
   const [formAnswers, setFormAnswers] = useState<Record<string, string | string[] | boolean>>({});
+  const [fieldOtherOpen, setFieldOtherOpen] = useState<Record<string, boolean>>({});
+  const [fieldOtherText, setFieldOtherText] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -3717,7 +4254,17 @@ function PendingApprovalCard({
     setTextValue(request.prefill || "");
     setOtherMode(false);
     setOtherText("");
-    setFormAnswers({});
+    const defaults: Record<string, string | string[] | boolean> = {};
+    for (let idx = 0; idx < (request.fields ?? []).length; idx++) {
+      const field = request.fields![idx];
+      const key = field.id.trim() || `field_${idx}`;
+      if (field.defaultValue !== undefined && field.defaultValue !== null) {
+        defaults[key] = field.defaultValue;
+      }
+    }
+    setFormAnswers(defaults);
+    setFieldOtherOpen({});
+    setFieldOtherText({});
   }, [request.id, request.title, request.message]);
 
   const isStructuredForm = request.method === "form" && Array.isArray(request.fields) && request.fields.length > 0;
@@ -3849,48 +4396,122 @@ function PendingApprovalCard({
                         <div className="text-[11px] text-[var(--fg-muted)]">{field.description}</div>
                       )}
                       {field.kind === "single" && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {(field.options ?? []).map((opt) => (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => setFormAnswers((prev) => ({ ...prev, [key]: opt.value }))}
-                              className={`rounded-xl border px-3 py-1.5 text-xs transition ${
-                                curVal === opt.value
-                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {field.kind === "multi" && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {(field.options ?? []).map((opt) => {
-                            const arr = Array.isArray(curVal) ? curVal : [];
-                            const active = arr.includes(opt.value);
-                            return (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {(field.options ?? []).map((opt) => (
                               <button
                                 key={opt.value}
                                 type="button"
-                                onClick={() =>
-                                  setFormAnswers((prev) => ({
-                                    ...prev,
-                                    [key]: active ? arr.filter((x) => x !== opt.value) : [...arr, opt.value],
-                                  }))
-                                }
+                                onClick={() => {
+                                  setFieldOtherOpen((prev) => ({ ...prev, [key]: false }));
+                                  setFormAnswers((prev) => ({ ...prev, [key]: opt.value }));
+                                }}
                                 className={`rounded-xl border px-3 py-1.5 text-xs transition ${
-                                  active
+                                  !fieldOtherOpen[key] && curVal === opt.value
                                     ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
                                 }`}
                               >
                                 {opt.label}
                               </button>
-                            );
-                          })}
+                            ))}
+                            {field.allowOther && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = !fieldOtherOpen[key];
+                                  setFieldOtherOpen((prev) => ({ ...prev, [key]: next }));
+                                  if (next) {
+                                    setFormAnswers((prev) => ({ ...prev, [key]: fieldOtherText[key] ?? "" }));
+                                  }
+                                }}
+                                className={`rounded-xl border px-3 py-1.5 text-xs transition ${
+                                  fieldOtherOpen[key]
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                                }`}
+                              >
+                                其他（自定义）
+                              </button>
+                            )}
+                          </div>
+                          {field.allowOther && fieldOtherOpen[key] && (
+                            <input
+                              type="text"
+                              value={fieldOtherText[key] ?? ""}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setFieldOtherText((prev) => ({ ...prev, [key]: v }));
+                                setFormAnswers((prev) => ({ ...prev, [key]: v }));
+                              }}
+                              placeholder="输入自定义回答…"
+                              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+                            />
+                          )}
+                        </div>
+                      )}
+                      {field.kind === "multi" && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {(field.options ?? []).map((opt) => {
+                              const arr = Array.isArray(curVal) ? curVal : [];
+                              const active = arr.includes(opt.value);
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() =>
+                                    setFormAnswers((prev) => ({
+                                      ...prev,
+                                      [key]: active ? arr.filter((x) => x !== opt.value) : [...arr, opt.value],
+                                    }))
+                                  }
+                                  className={`rounded-xl border px-3 py-1.5 text-xs transition ${
+                                    active
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                            {field.allowOther && (
+                              <button
+                                type="button"
+                                onClick={() => setFieldOtherOpen((prev) => ({ ...prev, [key]: !prev[key] }))}
+                                className={`rounded-xl border px-3 py-1.5 text-xs transition ${
+                                  fieldOtherOpen[key]
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+                                }`}
+                              >
+                                其他（自定义）
+                              </button>
+                            )}
+                          </div>
+                          {field.allowOther && fieldOtherOpen[key] && (
+                            <input
+                              type="text"
+                              value={fieldOtherText[key] ?? ""}
+                              onChange={(e) => {
+                                const prevOther = (fieldOtherText[key] ?? "").trim();
+                                const nextRaw = e.target.value;
+                                const nextOther = nextRaw.trim();
+                                setFieldOtherText((prev) => ({ ...prev, [key]: nextRaw }));
+                                setFormAnswers((prev) => {
+                                  const arr = Array.isArray(prev[key]) ? (prev[key] as string[]) : [];
+                                  const withoutOld = prevOther ? arr.filter((x) => x !== prevOther) : arr;
+                                  return {
+                                    ...prev,
+                                    [key]: nextOther ? [...withoutOld, nextOther] : withoutOld,
+                                  };
+                                });
+                              }}
+                              placeholder="输入补充选项…"
+                              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+                            />
+                          )}
                         </div>
                       )}
                       {field.kind === "boolean" && (

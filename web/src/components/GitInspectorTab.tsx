@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
+import { appConfirm } from "./AppDialog";
 import type {
   GitCommitDiffResponse,
   GitCommitSummary,
@@ -397,9 +398,9 @@ export function GitInspectorTab({
                   <button
                     type="button"
                     title="还原工作区修改"
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
-                      if (window.confirm(`确定放弃 ${f.path} 的未提交更改？`)) {
+                      if (await appConfirm(`确定放弃 ${f.path} 的未提交更改？`)) {
                         void api
                           .discardGitFiles(threadId, [f.path])
                           .then(() => refresh())
@@ -447,7 +448,7 @@ export function GitInspectorTab({
                   });
                 }
               }}
-              placeholder="新建分支名（如 feat/xxx）…"
+              placeholder="新分支名（如 feat/xxx）"
               className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
             />
             <button
@@ -516,13 +517,13 @@ export function GitInspectorTab({
                           type="button"
                           disabled={Boolean(busyMsg)}
                           title="删除本地分支"
-                          onClick={() => {
-                            if (!window.confirm(`确认删除本地分支「${b}」？`)) return;
+                          onClick={async () => {
+                            if (!(await appConfirm(`确认删除本地分支「${b}」？`))) return;
                             void runBusy("删除分支…", async () => {
                               try {
                                 await api.deleteGitBranch(threadId, b, false);
                               } catch {
-                                if (window.confirm(`分支「${b}」尚未合并，是否强制删除 (-D)？`)) {
+                                if (await appConfirm(`分支「${b}」尚未合并，是否强制删除 (-D)？`)) {
                                   await api.deleteGitBranch(threadId, b, true);
                                 } else {
                                   return;
@@ -627,8 +628,8 @@ export function GitInspectorTab({
                   <button
                     type="button"
                     disabled={Boolean(busyMsg)}
-                    onClick={() => {
-                      if (!window.confirm(`确认永久丢弃 ${s.ref}？`)) return;
+                    onClick={async () => {
+                      if (!(await appConfirm(`确认永久丢弃 ${s.ref}？`))) return;
                       void runBusy("丢弃 Stash…", async () => {
                         const res = await api.runGitStash(threadId, { action: "drop", stashRef: s.ref });
                         if (res.stashes) setStashes(res.stashes);
@@ -658,8 +659,8 @@ export function GitInspectorTab({
               <button
                 type="button"
                 disabled={Boolean(busyMsg)}
-                onClick={() => {
-                  if (!window.confirm("确认撤销最近一次本地提交（改动将保留在工作区）？")) return;
+                onClick={async () => {
+                  if (!(await appConfirm("确认撤销最近一次本地提交（改动将保留在工作区）？"))) return;
                   void runBusy("撤销提交…", async () => {
                     await api.undoLastGitCommit(threadId);
                     showToast("已撤销最近一次本地提交");
@@ -713,8 +714,8 @@ export function GitInspectorTab({
                         <button
                           type="button"
                           disabled={Boolean(busyMsg)}
-                          onClick={() => {
-                            if (!window.confirm(`确认创建一条 Revert 提交以回滚 ${c.shortHash}？`)) return;
+                          onClick={async () => {
+                            if (!(await appConfirm(`确认创建一条 Revert 提交以回滚 ${c.shortHash}？`))) return;
                             void runBusy("Revert 中…", async () => {
                               await api.revertGitCommit(threadId, c.hash);
                               showToast(`已 Revert ${c.shortHash}`);
@@ -768,7 +769,7 @@ export function GitInspectorTab({
               type="text"
               value={newWtBranch}
               onChange={(e) => setNewWtBranch(e.target.value)}
-              placeholder="新建 Worktree 分支名（留空自动命名）…"
+              placeholder="新分支名（留空自动）"
               className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
             />
             <button
@@ -838,8 +839,8 @@ export function GitInspectorTab({
                       <button
                         type="button"
                         disabled={Boolean(busyMsg)}
-                        onClick={() => {
-                          if (!window.confirm(`确认将分支「${wt.branch}」合并回主分支？`)) return;
+                        onClick={async () => {
+                          if (!(await appConfirm(`确认将分支「${wt.branch}」合并回主分支？`))) return;
                           void runBusy("合并 Worktree…", async () => {
                             await api.mergeGitWorktree(threadId, wt.branch!);
                             showToast(`已合并分支 ${wt.branch}`);
@@ -855,12 +856,12 @@ export function GitInspectorTab({
                     <button
                       type="button"
                       disabled={Boolean(busyMsg)}
-                      onClick={() => {
+                      onClick={async () => {
                         const warn =
                           wt.dirtyCount > 0
                             ? `该 Worktree 仍有 ${wt.dirtyCount} 个未提交改动，确认强制移除？`
                             : `确认移除 Worktree「${wt.branch || wt.path}」？`;
-                        if (!window.confirm(warn)) return;
+                        if (!(await appConfirm(warn))) return;
                         void runBusy("移除 Worktree…", async () => {
                           await api.removeGitWorktree(threadId, {
                             worktreePath: wt.path,

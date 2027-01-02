@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { appConfirm } from "./AppDialog";
 import { formatRelativeTime } from "../lib/format";
 import type { PullRequestFilesDetailResponse, PullRequestInboxItem } from "../types/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -129,7 +130,7 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
   }
 
   async function handleMerge() {
-    if (!selected || !window.confirm(`确认以 Squash 方式合并 PR #${selected.number}？`)) return;
+    if (!selected || !(await appConfirm(`确认以 Squash 方式合并 PR #${selected.number}？`))) return;
     setActionBusy(true);
     try {
       await api.mergePullRequest(selected.projectId, selected.number, "squash");

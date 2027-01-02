@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Check, ClipboardPaste, Copy, Play, Power, RotateCcw, Square, Trash2 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import { copyTextToClipboard } from "../lib/format";
+import { appPrompt } from "./AppDialog";
 import type { ProjectActionItem } from "../types/api";
 
 export interface TerminalChunkEvent {
@@ -388,7 +389,13 @@ export function TerminalPane({
         // fall through to manual prompt fallback on non-HTTPS LAN
       }
     }
-    const fallback = window.prompt("粘贴要发送到终端的文本：");
+    const fallback = await appPrompt({
+      title: "粘贴到终端",
+      message: "当前环境无法直接读取系统剪贴板，请输入或粘贴要发送到终端的文本：",
+      placeholder: "粘贴命令或文本…",
+      confirmLabel: "发送",
+      multiline: true,
+    });
     if (fallback) {
       sendRawInput(fallback);
       termRef.current?.focus();

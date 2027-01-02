@@ -24,7 +24,8 @@ import {
   XCircle,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
-import { formatRelativeTime } from "../lib/format";
+import { formatRelativeTime, stripMarkdownForPreview } from "../lib/format";
+import { appConfirm } from "./AppDialog";
 import type {
   ExternalSessionSource,
   ExternalSessionSummary,
@@ -449,7 +450,7 @@ function ScheduledTasksPanel({
                       disabled={mutatingTaskId === task.id}
                       onClick={async () => {
                         if (mutatingTaskId === task.id) return;
-                        if (!window.confirm(`确认删除定时任务「${task.name}」？`)) return;
+                        if (!(await appConfirm(`确认删除定时任务「${task.name}」？`))) return;
                         setMutatingTaskId(task.id);
                         try {
                           await api.deleteScheduledTask(task.id);
@@ -558,6 +559,14 @@ function TaskEditorCard({
   const [payload, setPayload] = useState(initial?.payload ?? "");
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saving, onCancel]);
+
   async function handleSubmit() {
     if (!name.trim() || !cronExpr.trim() || !payload.trim()) {
       onError("请填写任务名称、Cron 表达式与执行内容");
@@ -597,148 +606,171 @@ function TaskEditorCard({
   }
 
   return (
-    <div className="luminous-glass animate-bloom space-y-3.5 rounded-2xl p-4 text-xs">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold text-[var(--fg-primary)]">
-          {initial ? "编辑定时任务" : "新建定时巡检任务"}
-        </span>
-        <button type="button" onClick={onCancel} className="text-[var(--fg-muted)]">
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="space-y-1">
-          <span className="text-[var(--fg-muted)]">任务名称</span>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="例如：每日构建与依赖巡检"
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-          />
-        </label>
-
-        <label className="space-y-1">
-          <span className="text-[var(--fg-muted)]">关联项目（自动填充工作目录）</span>
-          <select
-            value={projectId}
-            onChange={(e) => {
-              const pid = e.target.value;
-              setProjectId(pid);
-              const found = projects.find((p) => p.id === pid);
-              if (found) setCwd(found.rootPath);
-            }}
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={initial ? "编辑定时任务" : "新建定时巡检任务"}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-xs sm:items-center sm:p-4"
+      onClick={() => !saving && onCancel()}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="luminous-glass animate-bloom safe-bottom flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[var(--border-strong)] bg-[var(--bg-shell)] text-xs shadow-2xl sm:max-h-[85dvh] sm:rounded-3xl"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-[var(--accent)]" />
+            <span className="text-sm font-semibold text-[var(--fg-primary)]">
+              {initial ? "编辑定时任务" : "新建定时巡检任务"}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onCancel}
+            aria-label="关闭"
+            className="rounded-lg p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40"
           >
-            <option value="">自定义目录</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-        <label className="space-y-1">
-          <span className="text-[var(--fg-muted)]">工作目录 (cwd)</span>
-          <input
-            type="text"
-            value={cwd}
-            onChange={(e) => setCwd(e.target.value)}
-            placeholder="/path/to/repo"
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none"
-          />
-        </label>
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="text-[var(--fg-muted)]">任务名称</span>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：每日构建与依赖巡检"
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="text-[var(--fg-muted)]">执行方式</span>
-            <select
-              value={actionType}
-              onChange={(e) => setActionType(e.target.value as "shell" | "prompt")}
-              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
-            >
-              <option value="prompt">AI 智能体指令</option>
-              <option value="shell">Shell 脚本命令</option>
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--fg-muted)]">推送通知</span>
-            <select
-              value={notifyMode}
-              onChange={(e) => setNotifyMode(e.target.value as "always" | "on_error" | "never")}
-              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
-            >
-              <option value="on_error">仅失败时通知</option>
-              <option value="always">每次执行都通知</option>
-              <option value="never">静默执行</option>
-            </select>
+            <label className="space-y-1">
+              <span className="text-[var(--fg-muted)]">关联项目（自动填充工作目录）</span>
+              <select
+                value={projectId}
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  setProjectId(pid);
+                  const found = projects.find((p) => p.id === pid);
+                  if (found) setCwd(found.rootPath);
+                }}
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
+              >
+                <option value="">自定义目录</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[var(--fg-muted)]">工作目录 (cwd)</span>
+              <input
+                type="text"
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                placeholder="/path/to/repo"
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[var(--fg-muted)]">执行方式</span>
+                <select
+                  value={actionType}
+                  onChange={(e) => setActionType(e.target.value as "shell" | "prompt")}
+                  className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
+                >
+                  <option value="prompt">AI 智能体指令</option>
+                  <option value="shell">Shell 脚本命令</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--fg-muted)]">推送通知</span>
+                <select
+                  value={notifyMode}
+                  onChange={(e) => setNotifyMode(e.target.value as "always" | "on_error" | "never")}
+                  className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] outline-none"
+                >
+                  <option value="on_error">仅失败时通知</option>
+                  <option value="always">每次执行都通知</option>
+                  <option value="never">静默执行</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-[var(--fg-muted)]">Cron 表达式（分 时 日 月 周）</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={cronExpr}
+                onChange={(e) => setCronExpr(e.target.value)}
+                placeholder="0 9 * * *"
+                className="w-40 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 font-mono-tabular text-xs text-[var(--accent)] outline-none focus:border-[var(--accent)]"
+              />
+              {CRON_PRESETS.map((preset) => (
+                <button
+                  key={preset.expr}
+                  type="button"
+                  onClick={() => setCronExpr(preset.expr)}
+                  className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                    cronExpr === preset.expr
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[var(--fg-muted)]">
+              {actionType === "prompt" ? "AI 巡检指令（将自动投递到关联会话）" : "Shell 执行命令（超时 120s）"}
+            </span>
+            <textarea
+              rows={3}
+              value={payload}
+              onChange={(e) => setPayload(e.target.value)}
+              placeholder={
+                actionType === "prompt"
+                  ? "例如：检查 git status、运行单元测试并总结昨晚新增的 PR / Issue 变化"
+                  : "例如：git fetch --all && npm test"
+              }
+              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2.5 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
+            />
           </label>
         </div>
-      </div>
 
-      <div className="space-y-1.5">
-        <span className="text-[var(--fg-muted)]">Cron 表达式（分 时 日 月 周）</span>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={cronExpr}
-            onChange={(e) => setCronExpr(e.target.value)}
-            placeholder="0 9 * * *"
-            className="w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 font-mono-tabular text-xs text-[var(--accent)] outline-none focus:border-[var(--accent)]"
-          />
-          {CRON_PRESETS.map((preset) => (
-            <button
-              key={preset.expr}
-              type="button"
-              onClick={() => setCronExpr(preset.expr)}
-              className={`rounded-lg border px-2 py-1 text-[11px] transition ${
-                cronExpr === preset.expr
-                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <label className="block space-y-1">
-        <span className="text-[var(--fg-muted)]">
-          {actionType === "prompt" ? "AI 巡检指令（将自动投递到关联会话）" : "Shell 执行命令（超时 120s）"}
-        </span>
-        <textarea
-          rows={3}
-          value={payload}
-          onChange={(e) => setPayload(e.target.value)}
-          placeholder={
-            actionType === "prompt"
-              ? "例如：检查 git status、运行单元测试并总结昨晚新增的 PR / Issue 变化"
-              : "例如：git fetch --all && npm test"
-          }
-          className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2.5 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-        />
-      </label>
-
-      <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-1.5 text-[var(--fg-secondary)]"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => void handleSubmit()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-1.5 font-medium text-white disabled:opacity-50"
-        >
-          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {initial ? "保存修改" : "创建任务"}
-        </button>
+        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)] px-4 py-3 sm:px-5">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onCancel}
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] disabled:opacity-45"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSubmit()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          >
+            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {initial ? "保存修改" : "创建任务"}
+          </button>
+        </footer>
       </div>
     </div>
   );
@@ -933,7 +965,9 @@ function ExternalSessionsPanel({
                   </div>
 
                   {item.preview && (
-                    <p className="line-clamp-2 text-[12px] text-[var(--fg-secondary)]">{item.preview}</p>
+                    <p className="line-clamp-2 text-[12px] text-[var(--fg-secondary)]">
+                      {stripMarkdownForPreview(item.preview)}
+                    </p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--fg-muted)]">

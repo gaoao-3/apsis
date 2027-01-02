@@ -18,6 +18,7 @@ import {
   type EnvironmentRuntimeState,
   type SavedEnvironmentHost,
 } from "../lib/environments";
+import { appConfirm } from "./AppDialog";
 
 interface HostFleetModalProps {
   hosts: SavedEnvironmentHost[];
@@ -198,8 +199,8 @@ export function HostFleetModal({
                     <button
                       type="button"
                       title="移除此宿主机"
-                      onClick={() => {
-                        if (window.confirm(`确认移除宿主机「${name}」？（不影响宿主机本地数据）`)) {
+                      onClick={async () => {
+                        if (await appConfirm(`确认移除宿主机「${name}」？（不影响宿主机本地数据）`)) {
                           onRemoveHost(host.id);
                         }
                       }}

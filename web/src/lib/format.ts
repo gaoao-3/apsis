@@ -127,6 +127,27 @@ export function stripApsisDirectives(markdown: string): { clean: string; nextSte
 }
 
 /**
+ * 剥离基础 Markdown 标记（粗体、斜体、行内代码、链接、标题符号等），用于单行/双行摘要卡片纯文本展示。
+ */
+export function stripMarkdownForPreview(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, "$1")
+    .replace(/(^|\n)\s*>\s?/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * 复制文本到剪贴板：优先使用 Clipboard API，非 HTTPS 局域网（`navigator.clipboard` 不可用）
  * 或权限受限时自动降级为隐藏 `<textarea>` + `document.execCommand("copy")`。
  */

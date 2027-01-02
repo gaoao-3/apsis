@@ -34,6 +34,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { appConfirm } from "./AppDialog";
 import {
   injectApsisArtifactBridge,
   loadArtifactPersistedState,
@@ -1038,7 +1039,7 @@ function FilesInspectorTab({
   }
 
   async function handleDeleteEntry(targetPath: string) {
-    if (!window.confirm(`确认删除「${targetPath}」？此操作不可撤销。`)) return;
+    if (!(await appConfirm(`确认删除「${targetPath}」？此操作不可撤销。`))) return;
     setNotice(null);
     try {
       await api.deleteFileEntry(threadId, targetPath);
@@ -1783,7 +1784,7 @@ function ArtifactsInspectorTab({
     };
 
     const handleDeleteArtifact = async () => {
-      if (busyAction || !window.confirm(`确认删除页面产物「${detail.title || detail.id}」及其全部版本？`)) {
+      if (busyAction || !(await appConfirm(`确认删除页面产物「${detail.title || detail.id}」及其全部版本？`))) {
         return;
       }
       setBusyAction(true);
@@ -2092,7 +2093,7 @@ function RemotePreviewInspectorTab({
               type="text"
               value={addressDraft}
               onChange={(e) => setAddressDraft(e.target.value)}
-              placeholder="localhost:5173 或端口号 (如 3000)"
+              placeholder="localhost:5173 或端口"
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pr-2.5 pl-8 font-mono-tabular text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
             />
           </div>

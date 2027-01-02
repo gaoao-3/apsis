@@ -8,6 +8,7 @@ import {
   formatUsd,
   parsePairingInput,
   stripApsisDirectives,
+  stripMarkdownForPreview,
 } from "./format";
 
 describe("format and pairing helpers", () => {
@@ -50,6 +51,14 @@ describe("format and pairing helpers", () => {
     expect(stripped.nextSteps).toEqual(["继续优化终端体验", "提交到 Git"]);
     expect(stripped.clean).not.toContain("apsis-next");
     expect(stripped.clean).not.toContain("apsis-artifact");
+  });
+
+  it("strips Markdown syntax cleanly for plain-text session previews", () => {
+    const raw = "### 阶段总结\n全部 **57 个改动文件** 已核验，`git status` 干净，查看 [详情](file:///a.ts) 并按功能域拆成 **5 个提交**。";
+    expect(stripMarkdownForPreview(raw)).toBe(
+      "阶段总结 全部 57 个改动文件 已核验，git status 干净，查看 详情 并按功能域拆成 5 个提交。",
+    );
+    expect(stripMarkdownForPreview("")).toBe("");
   });
 
   it("formats tokens, usd, bytes, and elapsed durations", () => {

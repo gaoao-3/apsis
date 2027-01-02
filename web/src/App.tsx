@@ -58,6 +58,7 @@ import type {
 } from "./types/api";
 import type { SwarmBoardOpenIntent } from "./lib/swarm";
 import type { AutomationTab } from "./components/AutomationView";
+import { AppDialogHost } from "./components/AppDialog";
 import { ChatStage } from "./components/ChatStage";
 import { PairingGate } from "./components/PairingGate";
 import { Sidebar } from "./components/Sidebar";
@@ -1191,15 +1192,15 @@ export function App() {
                   setShowHostFleetModal(true);
                 }}
                 mobileFooter={
-                  <div className="space-y-2.5">
-                    <div className="grid grid-cols-3 gap-1">
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-6 gap-0.5">
                       {(
                         [
                           ["chat", "对话", MessageSquareText],
                           ["pulls", "PR", GitPullRequest],
                           ["issues", "Issues", CircleDot],
+                          ["automation", "自动化", CalendarClock],
                           ["usage", "用量", BarChart3],
-                          ["automation", "定时/接力", CalendarClock],
                           ["settings", "设置", Settings],
                         ] as const
                       ).map(([id, label, Icon]) => (
@@ -1210,14 +1211,14 @@ export function App() {
                             setMainView(id);
                             setMobileSidebarOpen(false);
                           }}
-                          className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] font-medium ${
+                          className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium ${
                             mainView === id
                               ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                               : "text-[var(--fg-muted)]"
                           }`}
                         >
                           <Icon className="h-3.5 w-3.5" />
-                          {label}
+                          <span className="truncate">{label}</span>
                         </button>
                       ))}
                     </div>
@@ -1790,6 +1791,8 @@ export function App() {
           </div>
         </div>
       )}
+
+      <AppDialogHost />
 
       {handoffBanner && (
         <div className="fixed bottom-4 left-1/2 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-card)] px-4 py-2.5 text-xs font-medium text-[var(--fg-primary)] shadow-2xl">

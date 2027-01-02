@@ -31,6 +31,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { appConfirm, appPrompt } from "./AppDialog";
 import { formatBytes, formatRelativeTime } from "../lib/format";
 import type {
   AgyCapabilitiesOverview,
@@ -521,7 +522,7 @@ function ChannelsPanel({
                     disabled={isBusy}
                     title="删除渠道"
                     onClick={async () => {
-                      if (!window.confirm(`确认删除渠道「${ch.name}」？`)) return;
+                      if (!(await appConfirm(`确认删除渠道「${ch.name}」？`))) return;
                       setBusyId(ch.id);
                       try {
                         const res = await api.deleteChannel(ch.id);
@@ -985,7 +986,13 @@ function AccountsQuotaPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          const nextLabel = window.prompt("修改账号备注标签：", acc.label ?? "");
+                          const nextLabel = await appPrompt({
+                            title: "修改账号备注标签",
+                            message: acc.email,
+                            defaultValue: acc.label ?? "",
+                            placeholder: "输入备注标签（留空清空）",
+                            confirmLabel: "保存",
+                          });
                           if (nextLabel === null) return;
                           try {
                             const next = await api.updateHubAccountLabel(acc.email, nextLabel.trim() || null);
@@ -1003,7 +1010,7 @@ function AccountsQuotaPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!window.confirm(`确认移除账号 ${acc.email}？`)) return;
+                            if (!(await appConfirm(`确认移除账号 ${acc.email}？`))) return;
                             try {
                               const next = await api.removeHubAccount(acc.email);
                               setHubState(next);
@@ -1203,7 +1210,7 @@ function AccountsQuotaPanel({
                               type="button"
                               disabled={!r.claimable || busyKey === r.resetId}
                               onClick={async () => {
-                                if (!window.confirm(`确认使用重置券「${r.displayLabel}」？`)) return;
+                                if (!(await appConfirm(`确认使用重置券「${r.displayLabel}」？`))) return;
                                 setBusyKey(r.resetId);
                                 try {
                                   await api.claimAgyQuotaReset(r.resetId);
@@ -1951,7 +1958,7 @@ function AntigravityCenterPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        if (!window.confirm(`确认移除 MCP 服务「${srv.name}」？`)) return;
+                        if (!(await appConfirm(`确认移除 MCP 服务「${srv.name}」？`))) return;
                         try {
                           await api.removeAgyMcpServer(srv.name);
                           await load(true);
@@ -2108,7 +2115,7 @@ function AntigravityCenterPanel({
             <button
               type="button"
               onClick={async () => {
-                if (!window.confirm("确认按当前回收策略清理超期旧会话与孤立缓存？")) return;
+                if (!(await appConfirm("确认按当前回收策略清理超期旧会话与孤立缓存？"))) return;
                 try {
                   const res = await api.runAgyStorageReclaim(false);
                   setReclaimPreview(JSON.stringify(res, null, 2));
@@ -2463,7 +2470,7 @@ function SystemHostPanel({
                       type="button"
                       disabled={deviceBusyId === dev.id}
                       onClick={async () => {
-                        if (!window.confirm(`确定撤销设备「${dev.label}」的访问令牌？该设备将立即失去访问权限。`)) {
+                        if (!(await appConfirm(`确定撤销设备「${dev.label}」的访问令牌？该设备将立即失去访问权限。`))) {
                           return;
                         }
                         setDeviceBusyId(dev.id);

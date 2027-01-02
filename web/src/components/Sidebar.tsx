@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { appConfirm } from "./AppDialog";
 import {
   computeFleetSummary,
   displayHostName,
@@ -395,8 +396,8 @@ export function Sidebar({
             <button
               type="button"
               title="删除会话"
-              onClick={() => {
-                if (window.confirm(`确认删除会话「${t.title || "未命名会话"}」？`)) {
+              onClick={async () => {
+                if (await appConfirm(`确认删除会话「${t.title || "未命名会话"}」？`)) {
                   void onDeleteThread(envId, t.id);
                 }
               }}

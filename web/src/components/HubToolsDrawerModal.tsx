@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { appConfirm } from "./AppDialog";
 import { formatRelativeTime } from "../lib/format";
 import type {
   CheckpointDiffSummary,
@@ -333,7 +334,7 @@ function SideQuestionsPane({
   }
 
   async function handleDelete(sideId: string) {
-    if (!window.confirm("确认删除这条侧聊记录？")) return;
+    if (!(await appConfirm("确认删除这条侧聊记录？"))) return;
     try {
       await api.deleteHubSideQuestion(threadId, sideId);
       setItems((prev) => prev.filter((it) => it.sideId !== sideId));
@@ -804,9 +805,9 @@ function CheckpointsPane({
   async function handleRestore(cp: TurnCheckpointRecord) {
     if (restoringId) return;
     if (
-      !window.confirm(
+      !(await appConfirm(
         `确认将当前工作区文件回滚到检查点 #${cp.seq}「${cp.label}」？\n（宿主机在回滚前会自动创建一份安全备份快照）`,
-      )
+      ))
     ) {
       return;
     }

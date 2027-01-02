@@ -287,6 +287,16 @@ export class ApsisApiClient {
     });
   }
 
+  summarizeThreadTitle(
+    threadId: string,
+    input: { dryRun?: boolean; channelId?: string; provider?: string; modelId?: string; mode?: string } = {},
+  ): Promise<{ title: string; fallbackReason?: string | null }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/title/summarize`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
   deleteThread(threadId: string): Promise<{ ok: boolean }> {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" });
   }

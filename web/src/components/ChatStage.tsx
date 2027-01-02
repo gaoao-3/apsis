@@ -83,7 +83,9 @@ import type {
   TodoItem,
   ToolCallRecord,
 } from "../types/api";
+import { ChatThreadInfoModal } from "./ChatThreadInfoModal";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import type { InspectorTab } from "./WorkspaceInspector";
 
 interface ChatStageProps {
   api: ApsisApiClient;
@@ -106,6 +108,8 @@ interface ChatStageProps {
   onDraftInsertConsumed: () => void;
   onOpenMobileMenu?: () => void;
   onToggleInspector: () => void;
+  onOpenInspectorTab?: (tab: InspectorTab) => void;
+  onPatchThread?: (patch: { title?: string; pinned?: boolean; archived?: boolean }) => Promise<void>;
   onOpenArtifact: (artifactId: string) => void;
   onOpenRemotePreview?: (url: string) => void;
   onSelectThread: (threadId: string) => void;
@@ -150,6 +154,8 @@ export function ChatStage({
   onDraftInsertConsumed,
   onOpenMobileMenu,
   onToggleInspector,
+  onOpenInspectorTab,
+  onPatchThread,
   onOpenArtifact,
   onOpenRemotePreview,
   onSelectThread,
@@ -175,6 +181,7 @@ export function ChatStage({
   const [uploading, setUploading] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
   const [liveSubagents, setLiveSubagents] = useState<SubagentSummary[]>([]);
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
@@ -191,6 +198,10 @@ export function ChatStage({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const thread = detail?.thread ?? null;
+  useEffect(() => {
+    setShowThreadInfoModal(false);
+    setShowModelMenu(false);
+  }, [thread?.id]);
   const { visibleMessages, effectiveLiveStream } = useMemo(() => {
     if (!detail) {
       return { visibleMessages: [] as ThreadMessage[], effectiveLiveStream: null as ThreadDetail["liveStream"] };
@@ -917,22 +928,44 @@ export function ChatStage({
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <h1 className="truncate text-[13.5px] font-semibold text-[var(--fg-primary)] sm:text-sm">
-                {thread.title || "未命名会话"}
-              </h1>
-              {thread.worktreePath && (
-                <span className="shrink-0 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--accent)]">
-                  WT
-                </span>
-              )}
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--fg-muted)] sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setShowThreadInfoModal(true)}
+                title="查看会话信息、工作路径、重命名与快捷操作"
+                className="group -mx-1.5 -my-1 flex min-w-0 max-w-full flex-col rounded-xl px-1.5 py-1 text-left transition hover:bg-[var(--bg-card-alt)]/80"
+              >
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <h1 className="truncate text-[13.5px] font-semibold text-[var(--fg-primary)] transition group-hover:text-[var(--accent)] sm:text-sm">
+                    {thread.title || "未命名会话"}
+                  </h1>
+                  {thread.worktreePath && (
+                    <span className="shrink-0 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--accent)]">
+                      WT
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--fg-muted)] sm:gap-2">
+                  {thread.projectName && <span className="max-w-[110px] truncate sm:max-w-none">{thread.projectName}</span>}
+                  {thread.branch && (
+                    <span className="hidden items-center gap-1 font-mono-tabular sm:inline-flex">
+                      <GitBranch className="h-3 w-3" />
+                      {thread.branch}
+                    </span>
+                  )}
+                  <span className="shrink-0 uppercase">{thread.engine}</span>
+                  {detail?.contextStats && (
+                    <span className="hidden font-mono-tabular sm:inline">
+                      上下文 {Math.round(detail.contextStats.contextPercent)}% · 缓存 {Math.round(detail.contextStats.turnCacheHitRate || detail.contextStats.cumulativeCacheHitRate)}%
+                    </span>
+                  )}
+                </div>
+              </button>
               {activeHost && (environments?.length ?? 0) > 1 && (
                 <button
                   type="button"
                   onClick={onOpenManageHosts}
                   title="查看多宿主机在线状态"
-                  className="inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-px text-[10px] font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)]"
+                  className="inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)]"
                 >
                   <span
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -940,19 +973,6 @@ export function ChatStage({
                   />
                   <span className="truncate">{displayHostName(activeHost, hostname)}</span>
                 </button>
-              )}
-              {thread.projectName && <span className="max-w-[110px] truncate sm:max-w-none">{thread.projectName}</span>}
-              {thread.branch && (
-                <span className="hidden items-center gap-1 font-mono-tabular sm:inline-flex">
-                  <GitBranch className="h-3 w-3" />
-                  {thread.branch}
-                </span>
-              )}
-              <span className="shrink-0 uppercase">{thread.engine}</span>
-              {detail?.contextStats && (
-                <span className="hidden font-mono-tabular sm:inline">
-                  上下文 {Math.round(detail.contextStats.contextPercent)}% · 缓存 {Math.round(detail.contextStats.turnCacheHitRate || detail.contextStats.cumulativeCacheHitRate)}%
-                </span>
               )}
             </div>
           </div>
@@ -1052,43 +1072,6 @@ export function ChatStage({
               </span>
             </button>
           )}
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowModelMenu((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] sm:gap-1.5 sm:px-2.5"
-            >
-              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-              <span className="hidden max-w-[108px] truncate sm:inline 2xl:max-w-[148px]">{thread.modelId || "默认模型"}</span>
-              <ChevronDown className="h-3 w-3 shrink-0" />
-            </button>
-
-            {showModelMenu && (
-              <ModelChannelPopover
-                thread={thread}
-                channels={channels}
-                models={availableModels}
-                thinkingLevels={detail?.availableThinkingLevels ?? ["off", "low", "medium", "high"]}
-                onSelectModel={async (provider, modelId) => {
-                  setShowModelMenu(false);
-                  await api.switchModel(thread.id, { provider, modelId });
-                  await onReloadThread();
-                }}
-                onSelectThinking={async (thinkingLevel) => {
-                  setShowModelMenu(false);
-                  await api.switchModel(thread.id, { thinkingLevel });
-                  await onReloadThread();
-                }}
-                onSelectChannel={async (channelId) => {
-                  setShowModelMenu(false);
-                  await api.switchChannel(thread.id, channelId);
-                  await onReloadThread();
-                }}
-                onClose={() => setShowModelMenu(false)}
-              />
-            )}
-          </div>
 
           {onOpenVoiceCall &&
             (thread.channelId === "agy-hub" ||
@@ -1520,6 +1503,47 @@ export function ChatStage({
                   {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
                 </button>
 
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowModelMenu((v) => !v)}
+                    title="切换模型、思考深度与渠道"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]"
+                  >
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="max-w-[120px] truncate sm:max-w-[180px]">
+                      {availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0" />
+                  </button>
+
+                  {showModelMenu && (
+                    <ModelChannelPopover
+                      placement="top"
+                      thread={thread}
+                      channels={channels}
+                      models={availableModels}
+                      thinkingLevels={detail?.availableThinkingLevels ?? ["off", "low", "medium", "high"]}
+                      onSelectModel={async (provider, modelId) => {
+                        setShowModelMenu(false);
+                        await api.switchModel(thread.id, { provider, modelId });
+                        await onReloadThread();
+                      }}
+                      onSelectThinking={async (thinkingLevel) => {
+                        setShowModelMenu(false);
+                        await api.switchModel(thread.id, { thinkingLevel });
+                        await onReloadThread();
+                      }}
+                      onSelectChannel={async (channelId) => {
+                        setShowModelMenu(false);
+                        await api.switchChannel(thread.id, channelId);
+                        await onReloadThread();
+                      }}
+                      onClose={() => setShowModelMenu(false)}
+                    />
+                  )}
+                </div>
+
                 {isRunning && (
                   <div className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
                     <button
@@ -1577,6 +1601,43 @@ export function ChatStage({
           </div>
         </div>
       </div>
+
+      {showThreadInfoModal && (
+        <ChatThreadInfoModal
+          thread={thread}
+          modelLabel={availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+          messages={visibleMessages}
+          contextStats={detail?.contextStats}
+          onRenameTitle={async (nextTitle) => {
+            if (onPatchThread) {
+              await onPatchThread({ title: nextTitle });
+            } else {
+              await api.patchThread(thread.id, { title: nextTitle });
+              await onReloadThread();
+            }
+          }}
+          onAiSummarizeTitle={() => api.summarizeThreadTitle(thread.id, { dryRun: true })}
+          onTogglePin={async () => {
+            const nextPinned = !thread.pinnedAt;
+            if (onPatchThread) {
+              await onPatchThread({ pinned: nextPinned });
+            } else {
+              await api.patchThread(thread.id, { pinned: nextPinned });
+              await onReloadThread();
+            }
+          }}
+          onCompactContext={async () => {
+            await api.compactThread(thread.id);
+          }}
+          onScrollToTop={() => {
+            setStickToBottom(false);
+            scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          onOpenInspectorTab={onOpenInspectorTab}
+          onOpenHandoff={onOpenHandoff ? () => onOpenHandoff(thread) : undefined}
+          onClose={() => setShowThreadInfoModal(false)}
+        />
+      )}
 
       {openSubagentId && (
         <WebSubagentTranscriptModal
@@ -3884,6 +3945,7 @@ function PendingApprovalCard({
 }
 
 function ModelChannelPopover({
+  placement = "bottom",
   thread,
   channels,
   models,
@@ -3893,6 +3955,7 @@ function ModelChannelPopover({
   onSelectChannel,
   onClose,
 }: {
+  placement?: "top" | "bottom";
   thread: ThreadSummary;
   channels: ChannelRecord[];
   models: ModelDescriptor[];
@@ -3902,10 +3965,16 @@ function ModelChannelPopover({
   onSelectChannel: (channelId: string) => Promise<void>;
   onClose: () => void;
 }) {
+  const positionClass =
+    placement === "top"
+      ? "bottom-full left-0 mb-2"
+      : "top-full right-0 mt-2";
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />
-      <div className="luminous-glass animate-bloom absolute top-full right-0 z-40 mt-2 w-[min(320px,calc(100vw-24px))] rounded-2xl p-3 text-xs shadow-2xl">
+      <div
+        className={`luminous-glass animate-bloom absolute ${positionClass} z-40 w-[min(320px,calc(100vw-24px))] rounded-2xl p-3 text-xs shadow-2xl`}
+      >
         <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-[var(--fg-muted)]">
           <span>渠道与引擎</span>
           <span className="uppercase text-[var(--accent)]">{thread.engine}</span>

@@ -1156,6 +1156,18 @@ export function App() {
                 onDraftInsertConsumed={() => setDraftInsertText(null)}
                 onOpenMobileMenu={() => setMobileSidebarOpen(true)}
                 onToggleInspector={() => setInspectorOpen((v) => !v)}
+                onOpenInspectorTab={(tab) => {
+                  setInspectorOpen(true);
+                  setInspectorTab(tab);
+                }}
+                onPatchThread={async (patch) => {
+                  if (!activeEnvId || !activeThreadId) return;
+                  await activeApi.patchThread(activeThreadId, patch);
+                  await Promise.all([
+                    loadThreadDetail(activeEnvId, activeThreadId),
+                    fetchBootstrapForEnv(activeEnvId, Boolean(patch.archived === false)),
+                  ]);
+                }}
                 onOpenArtifact={(artId) => {
                   setInspectorOpen(true);
                   setInspectorTab("artifacts");

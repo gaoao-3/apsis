@@ -1637,7 +1637,7 @@ export function ChatStage({
               <div
                 ref={headerToolsMenuRef}
                 role="menu"
-                className="luminous-glass animate-bloom absolute right-0 top-full z-40 mt-1.5 w-56 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-shell)] p-1.5 text-xs shadow-2xl"
+                className="animate-bloom absolute right-0 top-full z-40 mt-1.5 w-56 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-shell)] p-1.5 text-xs shadow-2xl"
               >
                 {isHubThread && (
                   <>

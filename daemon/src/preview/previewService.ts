@@ -368,10 +368,19 @@ export async function discoverLocalWebServers(opts?: {
     .sort((a, b) => a.port - b.port);
 }
 
-export function extractPreviewRefererPort(refererHeader: string | undefined): number | null {
+export function extractPreviewRefererPort(
+  refererHeader: string | undefined,
+  requestHost?: string | undefined,
+): number | null {
   if (!refererHeader) return null;
   try {
     const u = new URL(refererHeader);
+    if (requestHost) {
+      const normalizedReqHost = requestHost.trim().toLowerCase();
+      if (normalizedReqHost && u.host.toLowerCase() !== normalizedReqHost) {
+        return null;
+      }
+    }
     const match = /^\/api\/preview\/proxy\/(\d+)(?:\/|$)/.exec(u.pathname);
     if (!match?.[1]) return null;
     const port = Number.parseInt(match[1], 10);
@@ -389,10 +398,30 @@ export function extractPreviewCookieToken(cookieHeader: string | undefined): str
     const name = part.slice(0, eq).trim();
     if (name === PREVIEW_COOKIE_NAME) {
       const val = part.slice(eq + 1).trim();
-      return val ? decodeURIComponent(val) : null;
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
+}
+
+function scopeUpstreamSetCookie(rawCookie: string, proxyPrefix: string): string {
+  const parts = rawCookie
+    .split(";")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return rawCookie;
+  const kept = parts.filter((part, idx) => {
+    if (idx === 0) return true;
+    const lower = part.toLowerCase();
+    return !lower.startsWith("domain=") && !lower.startsWith("path=");
+  });
+  kept.push(`Path=${proxyPrefix}/`);
+  return kept.join("; ");
 }
 
 export function stripPreviewCookie(cookieHeader: string): string {
@@ -546,6 +575,8 @@ export async function proxyLoopbackRequest(
   const method = req.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
   const bodyBuf = hasBody ? await req.arrayBuffer().catch(() => undefined) : undefined;
+  const upstreamSignals: AbortSignal[] = [AbortSignal.timeout(30_000)];
+  if (req.signal) upstreamSignals.push(req.signal);
 
   let upstream: Response;
   try {
@@ -554,6 +585,7 @@ export async function proxyLoopbackRequest(
       headers: forwardHeaders,
       body: bodyBuf && bodyBuf.byteLength > 0 ? bodyBuf : undefined,
       redirect: "manual",
+      signal: AbortSignal.any(upstreamSignals),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -572,6 +604,10 @@ export async function proxyLoopbackRequest(
       resHeaders.set("location", rewriteProxyRedirectLocation(value, port, proxyPrefix));
       return;
     }
+    if (lower === "set-cookie") {
+      resHeaders.append("set-cookie", scopeUpstreamSetCookie(value, proxyPrefix));
+      return;
+    }
     resHeaders.append(key, value);
   });
 
@@ -583,7 +619,13 @@ export async function proxyLoopbackRequest(
   }
 
   const contentType = upstream.headers.get("content-type") ?? "";
-  if (contentType.toLowerCase().includes("text/html") && method !== "HEAD") {
+  const contentLengthHeader = Number.parseInt(upstream.headers.get("content-length") ?? "", 10);
+  const MAX_HTML_REWRITE_BYTES = 8 * 1024 * 1024;
+  if (
+    contentType.toLowerCase().includes("text/html") &&
+    method !== "HEAD" &&
+    (!Number.isFinite(contentLengthHeader) || contentLengthHeader <= MAX_HTML_REWRITE_BYTES)
+  ) {
     const rawHtml = await upstream.text();
     const rewritten = rewriteHtmlForProxy(rawHtml, proxyPrefix, opts.previewToken ?? opts.authToken ?? null);
     resHeaders.set("content-type", "text/html; charset=utf-8");
@@ -593,8 +635,7 @@ export async function proxyLoopbackRequest(
     });
   }
 
-  const rawBody = method === "HEAD" ? null : await upstream.arrayBuffer();
-  return new Response(rawBody, {
+  return new Response(method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers: resHeaders,
   });

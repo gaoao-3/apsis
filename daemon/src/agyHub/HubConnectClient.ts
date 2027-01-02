@@ -377,7 +377,7 @@ export class HubConnectClient {
     } = {},
   ): Promise<T> {
     await this.ensureHubRunning();
-    const idempotent = opts.idempotent !== false;
+    const idempotent = opts.idempotent === true;
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     let refreshedAuth = false;
     let rediscovered = false;
@@ -504,7 +504,7 @@ export class HubConnectClient {
   // ---- Typed RPC conveniences ----
 
   startCascade(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.unary("StartCascade", input, { idempotent: true, timeoutMs: 30_000 });
+    return this.unary("StartCascade", input, { idempotent: false, timeoutMs: 30_000 });
   }
 
   sendUserCascadeMessage(
@@ -568,17 +568,21 @@ export class HubConnectClient {
   getConversationMetadata(
     conversationId: string,
   ): Promise<Record<string, unknown>> {
-    return this.unary("GetConversationMetadata", { conversationId });
+    return this.unary("GetConversationMetadata", { conversationId }, { idempotent: true });
   }
 
   getCascadeTrajectory(
     cascadeId: string,
     verbosity = 2,
   ): Promise<Record<string, unknown>> {
-    return this.unary("GetCascadeTrajectory", {
-      cascadeId,
-      trajectoryVerbosity: verbosity,
-    });
+    return this.unary(
+      "GetCascadeTrajectory",
+      {
+        cascadeId,
+        trajectoryVerbosity: verbosity,
+      },
+      { idempotent: true },
+    );
   }
 
   getCascadeTrajectorySteps(
@@ -586,23 +590,27 @@ export class HubConnectClient {
     stepOffset: number,
     verbosity = 2,
   ): Promise<Record<string, unknown>> {
-    return this.unary("GetCascadeTrajectorySteps", {
-      cascadeId,
-      trajectoryVerbosity: verbosity,
-      stepOffset,
-    });
+    return this.unary(
+      "GetCascadeTrajectorySteps",
+      {
+        cascadeId,
+        trajectoryVerbosity: verbosity,
+        stepOffset,
+      },
+      { idempotent: true },
+    );
   }
 
   getCascadeModelConfigData(): Promise<Record<string, unknown>> {
-    return this.unary("GetCascadeModelConfigData", {}, { timeoutMs: 20_000 });
+    return this.unary("GetCascadeModelConfigData", {}, { idempotent: true, timeoutMs: 20_000 });
   }
 
   getAvailableModels(): Promise<Record<string, unknown>> {
-    return this.unary("GetAvailableModels", {}, { timeoutMs: 20_000 });
+    return this.unary("GetAvailableModels", {}, { idempotent: true, timeoutMs: 20_000 });
   }
 
   getPermissionSettings(): Promise<Record<string, unknown>> {
-    return this.unary("GetPermissionSettings", {});
+    return this.unary("GetPermissionSettings", {}, { idempotent: true });
   }
 
   setAgentWorkspacePermissions(

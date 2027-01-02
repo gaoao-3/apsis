@@ -131,11 +131,16 @@ export class WsHub implements DaemonEventBus {
       }
     }
     const encoded = JSON.stringify(effectiveEvent);
-    for (const client of this.clients) {
+    for (const client of [...this.clients]) {
       try {
         client.ws.send(encoded);
       } catch {
-        this.clients.delete(client);
+        this.unregister(client);
+        try {
+          client.ws.close();
+        } catch {
+          // ignore already-closed socket
+        }
       }
     }
   }
@@ -145,12 +150,17 @@ export class WsHub implements DaemonEventBus {
     event: { readonly type: string; readonly payload: unknown },
   ): void {
     const encoded = JSON.stringify(event);
-    for (const client of this.clients) {
+    for (const client of [...this.clients]) {
       if (!client.subscribedThreads.has(threadId)) continue;
       try {
         client.ws.send(encoded);
       } catch {
-        this.clients.delete(client);
+        this.unregister(client);
+        try {
+          client.ws.close();
+        } catch {
+          // ignore already-closed socket
+        }
       }
     }
   }

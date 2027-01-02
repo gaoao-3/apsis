@@ -80,7 +80,8 @@ export function matchesCron(parsed: ParsedCron, date: Date): boolean {
 }
 
 /**
- * 计算严格晚于 `after` 的下一次触发时间（最多向前搜索 366 天）。
+ * 计算严格晚于 `after` 的下一次触发时间（最多向前搜索 4 个闰年周期以覆盖 2 月 29 日，
+ * 并用真实日历时间上限截断，避免 `0 0 31 2 *` 等非法日期空转 52 万次）。
  */
 export function computeNextRunAt(expr: string, after: Date = new Date()): Date | null {
   const parsed = parseCronExpression(expr);
@@ -88,8 +89,9 @@ export function computeNextRunAt(expr: string, after: Date = new Date()): Date |
   cursor.setSeconds(0, 0);
   cursor.setMinutes(cursor.getMinutes() + 1);
 
+  const maxTimeMs = after.getTime() + 4 * 366 * 24 * 60 * 60 * 1000;
   const maxSteps = 366 * 24 * 60;
-  for (let i = 0; i < maxSteps; i += 1) {
+  for (let i = 0; i < maxSteps && cursor.getTime() <= maxTimeMs; i += 1) {
     if (!parsed.months.has(cursor.getMonth() + 1)) {
       cursor.setMonth(cursor.getMonth() + 1, 1);
       cursor.setHours(0, 0, 0, 0);

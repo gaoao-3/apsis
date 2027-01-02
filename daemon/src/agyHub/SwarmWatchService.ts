@@ -188,7 +188,8 @@ export class SwarmWatchService {
       this.ensureDirWatcher(cur);
       const t = this.db.getThreadSummary(threadId);
       if (t && t.engine === "agy") {
-        this.observeThread(t, false);
+        const hadSwarm = Boolean(this.lastObserved.get(t.id)?.summary);
+        this.observeThread(t, false, { bypassCache: hadSwarm || t.status === "running" });
       }
     }, this.threadPollMs);
     entry.pollTimer.unref?.();
@@ -225,7 +226,7 @@ export class SwarmWatchService {
     if (this.disposed) return false;
     const thread = this.db.getThreadSummary(threadId);
     if (!thread || thread.engine !== "agy" || !thread.agySessionId) return false;
-    return this.observeThread(thread, false);
+    return this.observeThread(thread, false, { bypassCache: true });
   }
 
   activeWatchCount(): number {
@@ -267,7 +268,9 @@ export class SwarmWatchService {
       activeIds.add(t.id);
       if (t.engine !== "agy" || !t.agySessionId) continue;
       if (this.watchedThreads.has(t.id)) continue; // already monitored on faster per-thread cycle
-      this.observeThread(t, !this.lastObserved.has(t.id));
+      const prev = this.lastObserved.get(t.id);
+      const shouldBypass = Boolean(prev?.summary && !prev.summary.closed) || t.status === "running";
+      this.observeThread(t, !prev, { bypassCache: shouldBypass });
     }
     for (const cachedTid of [...this.lastObserved.keys()]) {
       if (!activeIds.has(cachedTid) && !this.watchedThreads.has(cachedTid)) {
@@ -284,7 +287,7 @@ export class SwarmWatchService {
 
     const roots = resolveBrainRoots(this.brainRoots);
     if (roots.length === 0) return;
-    const located = locateSwarmDirForConversation(convId, roots);
+    const located = locateSwarmDirForConversation(convId, roots, { skipWorkerScan: true });
     if (!located) return;
     if (entry.watchedDir === located.swarmDir && entry.watcher) return;
 
@@ -328,7 +331,7 @@ export class SwarmWatchService {
       if (this.disposed) return;
       const t = this.db.getThreadSummary(entry.threadId);
       if (t && t.engine === "agy") {
-        this.observeThread(t, false);
+        this.observeThread(t, false, { bypassCache: true });
       }
     }, this.debounceMs);
     entry.debounceTimer.unref?.();
@@ -361,13 +364,17 @@ export class SwarmWatchService {
     entry.watchedDir = null;
   }
 
-  private observeThread(thread: ThreadSummary, seedOnly: boolean): boolean {
+  private observeThread(
+    thread: ThreadSummary,
+    seedOnly: boolean,
+    opts: { readonly bypassCache?: boolean } = {},
+  ): boolean {
     const convId = thread.agySessionId?.trim();
     if (!convId) return false;
 
     const summary = readThreadSwarmSummary(convId, {
       ...(this.brainRoots ? { brainRoots: this.brainRoots } : {}),
-      bypassCache: true,
+      bypassCache: opts.bypassCache ?? Boolean(this.brainRoots),
     });
     const summaryFp = buildSummaryFingerprint(summary);
     const detailFp = buildDetailFingerprint(summary);

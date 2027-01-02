@@ -318,6 +318,14 @@ const ALLOWED_SCREENSHOT_MIME_BY_EXT: Readonly<Record<string, string>> = {
 
 let configuredExtraBrainRoots: string[] = [];
 
+interface CachedBrainRoots {
+  readonly key: string;
+  readonly checkedAtMs: number;
+  readonly roots: readonly string[];
+}
+const BRAIN_ROOTS_CACHE_TTL_MS = 30_000;
+let cachedBrainRoots: CachedBrainRoots | null = null;
+
 /**
  * Registers additional host `<appData>/brain` directories (e.g. custom `APSIS_DATA_DIR` managed
  * profile or legacy shadow account homes) to include in Swarm discovery.
@@ -330,6 +338,7 @@ export function configureExtraSwarmBrainRoots(roots: readonly string[]): void {
     clean.add(path.resolve(trimmed));
   }
   configuredExtraBrainRoots = Array.from(clean);
+  cachedBrainRoots = null;
 }
 
 function asObj(v: unknown): Record<string, unknown> | null {
@@ -410,10 +419,21 @@ export function resolveBrainRoots(explicitBrainRoots?: readonly string[]): strin
     }
     return Array.from(new Set(out));
   }
+
+  const envAppData = process.env.ANTIGRAVITY_SIDECAR_APP_DATA_DIR || process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || "";
+  const envGeminiHome = process.env.GEMINI_HOME?.trim() || "";
+  const cacheKey = `${envAppData}|${envGeminiHome}|${configuredExtraBrainRoots.join(",")}`;
+  const nowMs = Date.now();
+  if (
+    cachedBrainRoots &&
+    cachedBrainRoots.key === cacheKey &&
+    nowMs - cachedBrainRoots.checkedAtMs < BRAIN_ROOTS_CACHE_TTL_MS
+  ) {
+    return [...cachedBrainRoots.roots];
+  }
+
   const candidates = new Set<string>();
-  const envAppData = process.env.ANTIGRAVITY_SIDECAR_APP_DATA_DIR || process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
   if (envAppData) candidates.add(path.join(envAppData, "brain"));
-  const envGeminiHome = process.env.GEMINI_HOME?.trim();
   if (envGeminiHome) {
     candidates.add(path.join(envGeminiHome, "antigravity-cli", "brain"));
     candidates.add(path.join(envGeminiHome, "antigravity-acp", "brain"));
@@ -447,7 +467,9 @@ export function resolveBrainRoots(explicitBrainRoots?: readonly string[]): strin
       // skip
     }
   }
-  return Array.from(new Set(out));
+  const deduped = Array.from(new Set(out));
+  cachedBrainRoots = { key: cacheKey, checkedAtMs: nowMs, roots: deduped };
+  return [...deduped];
 }
 
 /**
@@ -2111,6 +2133,7 @@ function hasSwarmMarkerFiles(swarmDir: string): boolean {
 export function locateSwarmDirForConversation(
   conversationId: string,
   brainRoots: readonly string[],
+  opts: { readonly skipWorkerScan?: boolean } = {},
 ): { readonly brainRoot: string; readonly coordinatorConvId: string; readonly swarmDir: string } | null {
   const clean = conversationId.trim();
   if (!clean) return null;
@@ -2123,6 +2146,9 @@ export function locateSwarmDirForConversation(
     if (hasSwarmMarkerFiles(swarmDir)) {
       return { brainRoot: root, coordinatorConvId: clean, swarmDir };
     }
+  }
+  if (opts.skipWorkerScan) {
+    return null;
   }
   // 2. Worker roster scan across recent brain dirs
   for (const root of brainRoots) {

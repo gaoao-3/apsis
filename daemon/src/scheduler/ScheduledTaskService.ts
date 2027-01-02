@@ -105,8 +105,12 @@ export class ScheduledTaskService {
     if (!name) throw new Error("任务名称不能为空");
     if (!payload) throw new Error("巡检命令或指令不能为空");
     parseCronExpression(input.cronExpr);
+    const computedNext = computeNextRunAt(input.cronExpr);
+    if (!computedNext) {
+      throw new Error("Cron 表达式在未来 4 年内没有有效的触发日期");
+    }
     const enabled = input.enabled !== false;
-    const nextRun = enabled ? computeNextRunAt(input.cronExpr)?.toISOString() ?? null : null;
+    const nextRun = enabled ? computedNext.toISOString() : null;
     const created = this.db.createScheduledTask({
       ...input,
       name,
@@ -127,7 +131,11 @@ export class ScheduledTaskService {
       parseCronExpression(nextCron);
     }
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
-    const nextRunAt = nextEnabled ? computeNextRunAt(nextCron)?.toISOString() ?? null : null;
+    const computedNext = nextEnabled || patch.cronExpr !== undefined ? computeNextRunAt(nextCron) : null;
+    if ((nextEnabled || patch.cronExpr !== undefined) && !computedNext) {
+      throw new Error("Cron 表达式在未来 4 年内没有有效的触发日期");
+    }
+    const nextRunAt = nextEnabled ? computedNext?.toISOString() ?? null : null;
     const updated = this.db.updateScheduledTask(id, {
       ...patch,
       cronExpr: nextCron,
@@ -152,7 +160,12 @@ export class ScheduledTaskService {
       if (!task.enabled || this.inFlight.has(task.id)) continue;
       if (!task.nextRunAt) {
         const next = computeNextRunAt(task.cronExpr, now)?.toISOString() ?? null;
-        this.db.updateScheduledTask(task.id, { nextRunAt: next });
+        if (next) {
+          this.db.updateScheduledTask(task.id, { nextRunAt: next });
+        } else {
+          // 历史库中遗留的永不触发表达式（如 2 月 31 日）：自动停用避免每 30s 重复空转
+          this.db.updateScheduledTask(task.id, { enabled: false, nextRunAt: null });
+        }
         continue;
       }
       const dueMs = Date.parse(task.nextRunAt);

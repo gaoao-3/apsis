@@ -4028,7 +4028,7 @@ export class AgySessionManager {
               if (this.sessions.get(threadId) === managed) {
                 this.sessions.delete(threadId);
               }
-              managed.proc.kill();
+              this.forceKillProcessAndTempDir(managed);
             }
             resolve();
           }, CANCEL_WAIT_TIMEOUT_MS);
@@ -4650,7 +4650,16 @@ export class AgySessionManager {
     if (this.sessions.get(threadId) === managed) {
       this.sessions.delete(threadId);
     }
-    managed.proc.kill();
+    this.forceKillProcessAndTempDir(managed);
+  }
+
+  private forceKillProcessAndTempDir(managed: ManagedAgySession): void {
+    try {
+      managed.proc.kill();
+    } catch {
+      /* already gone */
+    }
+    this.managedRuntime.removeProcessTempDir(managed.processTempDir);
   }
 
   private onNotification(managed: ManagedAgySession, method: string, params: unknown): void {

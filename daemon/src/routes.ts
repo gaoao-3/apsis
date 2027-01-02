@@ -517,7 +517,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       await next();
       return;
     }
-    const refPort = extractPreviewRefererPort(c.req.header("referer"));
+    const refPort = extractPreviewRefererPort(c.req.header("referer"), c.req.header("host"));
     if (refPort !== null) {
       const cookieToken = extractPreviewCookieToken(c.req.header("cookie"));
       if (previewTokens.verify(cookieToken)) {
@@ -3072,7 +3072,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     broadcastProjectsUpdated();
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     return c.json({ ok: true });
   });
@@ -3302,7 +3302,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
 
     const hydratedThread = hydrateThreadSummaryWithSwarm(thread);
@@ -3531,7 +3531,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     if (ctx.sseHub.listenerCount(id) > 0) {
       ctx.sseHub.publish(id, {
@@ -3591,7 +3591,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     if (ctx.sseHub.listenerCount(id) > 0) {
       ctx.sseHub.publish(id, {
@@ -3619,7 +3619,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const updated = hydrateThreadSummaryWithSwarm(ctx.db.getThreadSummary(id)!);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     if (ctx.sseHub.listenerCount(id) > 0) {
       ctx.sseHub.publish(id, {
@@ -3705,7 +3705,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     return c.json({
       ok: true,
@@ -4364,7 +4364,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
       if (ctx.sseHub.listenerCount(id) > 0) {
         ctx.sseHub.publish(id, { type: "thread.updated", payload: { threadId: id, thread } });
@@ -4561,7 +4561,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       }
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
       return c.json(result);
     } catch (err) {
@@ -4776,7 +4776,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const updated = ctx.db.getThreadSummary(id)!;
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
       if (ctx.sseHub.listenerCount(id) > 0) {
         ctx.sseHub.publish(id, {
@@ -4815,7 +4815,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     if (ctx.sseHub.listenerCount(id) > 0) {
       ctx.sseHub.publish(id, {
@@ -4894,7 +4894,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     ctx.db.updateThread(id, { branch: res.branch });
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
-      payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+      payload: { threads: ctx.db.listThreadSummaries(false) },
     });
     return c.json(res);
   });
@@ -5079,7 +5079,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (detachedAny) {
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
     }
     return c.json(res);
@@ -5749,7 +5749,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
       return c.json(result, 201);
     } catch (err) {
@@ -5851,7 +5851,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",
-        payload: { threads: hydrateThreadSummariesWithSwarm(ctx.db.listThreadSummaries(false)) },
+        payload: { threads: ctx.db.listThreadSummaries(false) },
       });
       return c.json(result, 201);
     } catch (err) {

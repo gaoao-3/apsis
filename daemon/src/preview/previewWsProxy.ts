@@ -58,8 +58,14 @@ const PREVIEW_WS_PATH_RE = /^\/api\/preview\/proxy\/(\d+)(\/.*)?$/;
 export function parsePreviewWsTarget(
   rawUrl: string | undefined,
   refererHeader: string | undefined,
+  requestHost?: string | undefined,
 ): ParsedPreviewWsTarget | null {
-  const url = new URL(rawUrl ?? "/", "http://127.0.0.1");
+  let url: URL;
+  try {
+    url = new URL(rawUrl ?? "/", "http://127.0.0.1");
+  } catch {
+    return null;
+  }
   const m = PREVIEW_WS_PATH_RE.exec(url.pathname);
   if (m?.[1]) {
     const port = Number.parseInt(m[1], 10);
@@ -75,7 +81,7 @@ export function parsePreviewWsTarget(
   }
 
   // Fallback for root-relative HMR WS (e.g. `/_next/webpack-hmr` or `/`) opened from a proxied page
-  const refPort = extractPreviewRefererPort(refererHeader);
+  const refPort = extractPreviewRefererPort(refererHeader, requestHost);
   if (refPort !== null) {
     return {
       port: refPort,
@@ -113,7 +119,12 @@ function isAuthorizedPreviewWsUpgrade(
   req: IncomingMessage,
   ctx: Pick<PreviewWsProxyContext, "previewTokens" | "db">,
 ): boolean {
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", "http://127.0.0.1");
+  } catch {
+    return false;
+  }
   const cookieHeader = typeof req.headers.cookie === "string" ? req.headers.cookie : undefined;
   const authHeader =
     typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
@@ -238,7 +249,8 @@ export function tryHandlePreviewWsUpgrade(
   ctx: PreviewWsProxyContext,
 ): boolean {
   const referer = typeof req.headers.referer === "string" ? req.headers.referer : undefined;
-  const target = parsePreviewWsTarget(req.url, referer);
+  const reqHost = typeof req.headers.host === "string" ? req.headers.host : undefined;
+  const target = parsePreviewWsTarget(req.url, referer, reqHost);
   if (!target) {
     return false;
   }
@@ -434,11 +446,15 @@ export function attachWebSocketsWithPreviewProxy<TServer extends { on(event: str
   injectWebSocket(proxyServer as unknown as TServer);
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (tryHandlePreviewWsUpgrade(req, socket, head, ctx)) {
-      return;
-    }
-    for (const listener of honoUpgradeListeners) {
-      listener(req, socket, head);
+    try {
+      if (tryHandlePreviewWsUpgrade(req, socket, head, ctx)) {
+        return;
+      }
+      for (const listener of honoUpgradeListeners) {
+        listener(req, socket, head);
+      }
+    } catch {
+      writeHttpRejection(socket, 400, "Bad Request");
     }
   });
 }

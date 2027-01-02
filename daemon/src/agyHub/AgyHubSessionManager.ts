@@ -205,6 +205,13 @@ export class AgyHubSessionManager {
 
   private readonly subscriptions = new Map<string, SubscriptionState>();
   private readonly interactionMeta = new Map<string, PendingInteractionMeta>();
+  /**
+   * 正在向 Hub 提交或已提交等待流推进的交互请求（`requestId -> submittedAtMs`），
+   * 避免自动放行在每帧状态流重复打 RPC（触发 `input not registered` / `interaction channel is full`），
+   * 也避免手动审批在 RPC RTT 期间被流帧重新弹出已关闭弹窗。
+   */
+  private readonly inFlightInteractionIds = new Map<string, number>();
+  private readonly failedAutoApproveIds = new Set<string>();
   private readonly localQueues = new Map<string, LocalQueueItem[]>();
   private readonly cascadeCreationPromises = new Map<string, Promise<void>>();
 
@@ -368,6 +375,8 @@ export class AgyHubSessionManager {
     }
     this.subscriptions.clear();
     this.interactionMeta.clear();
+    this.inFlightInteractionIds.clear();
+    this.failedAutoApproveIds.clear();
     this.localQueues.clear();
     this.instructionsInjectedCascades.clear();
     this.checkedCodeActionUpgradeThreads.clear();
@@ -381,12 +390,18 @@ export class AgyHubSessionManager {
       sub.threadIds.delete(threadId);
       sub.lastLiveIdByThread.delete(threadId);
       sub.lastStatusByThread.delete(threadId);
+      sub.awaitingTurnSinceByThread.delete(threadId);
       sub.pendingLocalUserTurnByThread.delete(threadId);
       sub.knownMessageIdsByThread.delete(threadId);
       sub.persistedStepEndByThread.delete(threadId);
       sub.initializedByThread.delete(threadId);
       sub.persistedFingerprintByThread.delete(threadId);
       sub.liveStreamByThread.delete(threadId);
+      sub.lastTodosFingerprintByThread.delete(threadId);
+      sub.suppressSettleUntilByThread.delete(threadId);
+      sub.lastProjectedIdsByThread.delete(threadId);
+      sub.localTelemetryPendingByThread.delete(threadId);
+      sub.lastLocalTelemetryStepByThread.delete(threadId);
       const timer = sub.flushTimerByThread.get(threadId);
       if (timer) {
         clearTimeout(timer);
@@ -398,8 +413,15 @@ export class AgyHubSessionManager {
       }
     }
     this.localQueues.delete(threadId);
+    const threadReqPrefix = `hub-req-${threadId}-`;
     for (const [reqId, meta] of this.interactionMeta) {
       if (meta.threadId === threadId) this.interactionMeta.delete(reqId);
+    }
+    for (const reqId of [...this.inFlightInteractionIds.keys()]) {
+      if (reqId.startsWith(threadReqPrefix)) this.inFlightInteractionIds.delete(reqId);
+    }
+    for (const reqId of [...this.failedAutoApproveIds]) {
+      if (reqId.startsWith(threadReqPrefix)) this.failedAutoApproveIds.delete(reqId);
     }
   }
 
@@ -1068,13 +1090,13 @@ export class AgyHubSessionManager {
     if (normalized === "plan") throw new Error("Antigravity 已移除 plan 模式");
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
-    if (normalized === "yolo") {
+    if (normalized === "yolo" || normalized === "auto") {
       this.db.updateThread(threadId, { agyMode: "yolo", agyPermission: "auto" });
     } else if (normalized === "default") {
       this.db.updateThread(threadId, { agyMode: "default", agyPermission: "ask" });
-    } else if (normalized === "accept-edits" || normalized === "auto" || normalized === "auto_edit") {
+    } else if (normalized === "accept-edits" || normalized === "auto_edit") {
       this.db.updateThread(threadId, {
-        agyMode: normalized === "auto_edit" ? "accept-edits" : normalized === "auto" ? "accept-edits" : normalized,
+        agyMode: "accept-edits",
         agyPermission: "follow",
       });
     } else {
@@ -1277,6 +1299,16 @@ export class AgyHubSessionManager {
     return true;
   }
 
+  private isInteractionInFlight(requestId: string, nowMs: number = Date.now()): boolean {
+    const submittedAt = this.inFlightInteractionIds.get(requestId);
+    if (submittedAt === undefined) return false;
+    if (nowMs - submittedAt >= 15_000) {
+      this.inFlightInteractionIds.delete(requestId);
+      return false;
+    }
+    return true;
+  }
+
   private async sendInteractionResponse(
     cascadeId: string,
     trajectoryId: string | null,
@@ -1284,7 +1316,12 @@ export class AgyHubSessionManager {
     innerInteraction: Record<string, unknown>,
     threadId: string,
     requestId: string,
+    opts: { readonly isAutoApprove?: boolean } = {},
   ): Promise<void> {
+    if (opts.isAutoApprove && this.isInteractionInFlight(requestId)) {
+      return;
+    }
+    this.inFlightInteractionIds.set(requestId, Date.now());
     this.db.deletePendingRequest(requestId);
     this.interactionMeta.delete(requestId);
     const remaining = this.db.getLatestPendingRequest(threadId);
@@ -1311,10 +1348,17 @@ export class AgyHubSessionManager {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[AgyHubSessionManager] HandleCascadeUserInteraction failed: ${msg}`);
-      // Re-surface error to thread status if interaction failed to submit.
-      this.db.updateThread(threadId, { status: "error", lastError: msg });
-      this.broadcastShellSnapshot();
+      const isAlreadySettled = /input not registered for step|interaction channel is full/i.test(msg);
+      if (opts.isAutoApprove) {
+        this.failedAutoApproveIds.add(requestId);
+      }
+      if (!isAlreadySettled) {
+        this.inFlightInteractionIds.delete(requestId);
+        console.warn(`[AgyHubSessionManager] HandleCascadeUserInteraction failed: ${msg}`);
+        // Re-surface real submission errors to thread status; ignore benign race when Hub already settled the step.
+        this.db.updateThread(threadId, { status: "error", lastError: msg });
+        this.broadcastShellSnapshot();
+      }
     }
   }
 
@@ -1506,11 +1550,12 @@ export class AgyHubSessionManager {
     const pending = this.db.listPendingRequests(threadId);
     for (const req of pending) {
       if (req.title !== "Antigravity 权限确认") continue;
+      if (this.isInteractionInFlight(req.id) || this.failedAutoApproveIds.has(req.id)) continue;
       const meta = this.interactionMeta.get(req.id) ?? this.rebuildInteractionMeta(threadId, this.db.getThreadSummary(threadId)?.agySessionId ?? "", req.id);
       if (!meta) continue;
       await this.sendInteractionResponse(meta.cascadeId, meta.trajectoryId, meta.stepIndex, {
         permission: { allow: true, scope: "PERMISSION_SCOPE_ONCE" },
-      }, threadId, req.id);
+      }, threadId, req.id, { isAutoApprove: true });
     }
   }
 
@@ -2786,9 +2831,20 @@ export class AgyHubSessionManager {
         cleanedAny = true;
       }
     }
+    const threadReqPrefix = `hub-req-${threadId}-`;
     for (const [reqId, meta] of [...this.interactionMeta.entries()]) {
       if (meta.threadId === threadId && !activeRequestIds.has(reqId)) {
         this.interactionMeta.delete(reqId);
+      }
+    }
+    for (const reqId of [...this.inFlightInteractionIds.keys()]) {
+      if (reqId.startsWith(threadReqPrefix) && !activeRequestIds.has(reqId)) {
+        this.inFlightInteractionIds.delete(reqId);
+      }
+    }
+    for (const reqId of [...this.failedAutoApproveIds]) {
+      if (reqId.startsWith(threadReqPrefix) && !activeRequestIds.has(reqId)) {
+        this.failedAutoApproveIds.delete(reqId);
       }
     }
 
@@ -2803,6 +2859,9 @@ export class AgyHubSessionManager {
 
     for (const p of pendingInteractions) {
       const requestId = `hub-req-${threadId}-${p.index}`;
+      if (this.isInteractionInFlight(requestId)) {
+        continue;
+      }
       const meta =
         this.interactionMeta.get(requestId) ??
         this.buildMetaForInteraction(threadId, sub.cascadeId, p.index, sub.reducer.trajectoryId, p.interaction, requestId);
@@ -2810,7 +2869,7 @@ export class AgyHubSessionManager {
       if (!meta) continue;
       this.interactionMeta.set(requestId, meta);
 
-      if (meta.kind === "permission" && permissionPolicy === "auto") {
+      if (meta.kind === "permission" && permissionPolicy === "auto" && !this.failedAutoApproveIds.has(requestId)) {
         void this.sendInteractionResponse(
           sub.cascadeId,
           meta.trajectoryId,
@@ -2818,6 +2877,7 @@ export class AgyHubSessionManager {
           { permission: { allow: true, scope: "PERMISSION_SCOPE_ONCE" } },
           threadId,
           requestId,
+          { isAutoApprove: true },
         );
         continue;
       }

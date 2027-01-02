@@ -216,6 +216,7 @@ export class AgyAcpProcess {
     } else if (this.buffer.length > MAX_STDOUT_BUFFER_CHARS) {
       this.buffer = "";
       this.fail("agy acp stdout 单行输出超出安全上限");
+      this.reapChildTree(500);
     }
   }
 

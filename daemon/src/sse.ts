@@ -33,7 +33,7 @@ export interface SseSubscriptionHooks {
 }
 
 export class SseHub {
-  private readonly listeners = new Map<string, Set<SseListener>>();
+  private readonly listeners = new Map<string, Map<SseListener, () => void>>();
   private readonly threadSeq = new Map<string, number>();
   private readonly replayBuffer = new Map<string, BufferedSseEvent[]>();
   private subscriptionHooks: SseSubscriptionHooks | null = null;
@@ -47,19 +47,18 @@ export class SseHub {
   }
 
   subscribe(threadId: string, listener: SseListener): () => void {
-    let set = this.listeners.get(threadId);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(threadId, set);
+    let map = this.listeners.get(threadId);
+    if (!map) {
+      map = new Map();
+      this.listeners.set(threadId, map);
     }
-    const added = !set.has(listener);
-    set.add(listener);
-    if (added) {
-      this.subscriptionHooks?.onThreadSubscribed?.(threadId);
+    const existingUnsub = map.get(listener);
+    if (existingUnsub) {
+      return existingUnsub;
     }
 
     let released = false;
-    return () => {
+    const unsubscribe = (): void => {
       if (released) return;
       released = true;
       const cur = this.listeners.get(threadId);
@@ -69,10 +68,12 @@ export class SseHub {
           this.listeners.delete(threadId);
         }
       }
-      if (added) {
-        this.subscriptionHooks?.onThreadUnsubscribed?.(threadId);
-      }
+      this.subscriptionHooks?.onThreadUnsubscribed?.(threadId);
     };
+
+    map.set(listener, unsubscribe);
+    this.subscriptionHooks?.onThreadSubscribed?.(threadId);
+    return unsubscribe;
   }
 
   publish(threadId: string, event: ThreadStreamEvent): number {
@@ -89,13 +90,13 @@ export class SseHub {
       buf.splice(0, buf.length - MAX_REPLAY_PER_THREAD);
     }
 
-    const set = this.listeners.get(threadId);
-    if (!set || set.size === 0) return id;
-    for (const listener of [...set]) {
+    const map = this.listeners.get(threadId);
+    if (!map || map.size === 0) return id;
+    for (const [listener, unsubscribe] of [...map.entries()]) {
       try {
         listener(id, event);
       } catch {
-        set.delete(listener);
+        unsubscribe();
       }
     }
     return id;

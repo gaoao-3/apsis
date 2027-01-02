@@ -315,6 +315,7 @@ interface ThreadRow {
   created_at: string;
   updated_at: string;
   context_json: string | null;
+  todos_json?: string | null;
 }
 
 export class KeyCodeDatabase {
@@ -515,6 +516,8 @@ export class KeyCodeDatabase {
         prefill TEXT,
         created_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_pending_requests_thread
+        ON pending_requests(thread_id, created_at ASC);
 
       CREATE TABLE IF NOT EXISTS attachments (
         id TEXT PRIMARY KEY,
@@ -712,6 +715,9 @@ export class KeyCodeDatabase {
     if (!pendingColumns.has("auto_review_json")) {
       this.sqlite.exec("ALTER TABLE pending_requests ADD COLUMN auto_review_json TEXT");
     }
+    this.sqlite.exec(
+      "CREATE INDEX IF NOT EXISTS idx_pending_requests_thread ON pending_requests(thread_id, created_at ASC);",
+    );
 
     const deviceColumns = new Set(
       (this.sqlite.prepare("PRAGMA table_info(devices)").all() as { name: string }[]).map(
@@ -900,13 +906,24 @@ export class KeyCodeDatabase {
       | { id: string; label: string; created_at: string; last_seen_at: string }
       | undefined;
     if (!row) return null;
-    const now = new Date().toISOString();
-    this.stmt("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(now, row.id);
+    const nowMs = Date.now();
+    const prevMs = Date.parse(row.last_seen_at);
+    // 节流 last_seen_at 写入（每设备每 60s 最多写一次），避免每次只读 GET 请求争抢 SQLite 写锁
+    if (!Number.isFinite(prevMs) || nowMs - prevMs >= 60_000) {
+      const now = new Date(nowMs).toISOString();
+      this.stmt("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(now, row.id);
+      return {
+        id: row.id,
+        label: row.label,
+        createdAt: row.created_at,
+        lastSeenAt: now,
+      };
+    }
     return {
       id: row.id,
       label: row.label,
       createdAt: row.created_at,
-      lastSeenAt: now,
+      lastSeenAt: row.last_seen_at,
     };
   }
 
@@ -1364,42 +1381,52 @@ export class KeyCodeDatabase {
   }
 
   listThreadSummaries(includeArchived = false): ThreadSummary[] {
-    const where = includeArchived ? "" : "WHERE t.archived_at IS NULL";
-    // SAFETY: node:sqlite 的 all() 只给出 unknown[]，列集合由上面的 SELECT 与 ThreadRow 保证一致。
-    const rows = this.sqlite
-      .prepare(
-        `SELECT t.*, p.name AS project_name, c.context_json
+    const sql = includeArchived
+      ? `SELECT t.*, p.name AS project_name, c.context_json, td.todos_json
          FROM threads t
          LEFT JOIN projects p ON t.project_id = p.id
          LEFT JOIN thread_context_stats c ON t.id = c.thread_id
-         ${where}
-         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.updated_at DESC`,
-      )
-      .all() as unknown as ThreadRow[];
-
-    return rows.map((row) => this.hydrateSummary(row));
+         LEFT JOIN thread_todos td ON t.id = td.thread_id
+         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.updated_at DESC`
+      : `SELECT t.*, p.name AS project_name, c.context_json, td.todos_json
+         FROM threads t
+         LEFT JOIN projects p ON t.project_id = p.id
+         LEFT JOIN thread_context_stats c ON t.id = c.thread_id
+         LEFT JOIN thread_todos td ON t.id = td.thread_id
+         WHERE t.archived_at IS NULL
+         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.updated_at DESC`;
+    // SAFETY: node:sqlite 的 all() 只给出 unknown[]，列集合由上面的 SELECT 与 ThreadRow 保证一致。
+    const rows = this.stmt(sql).all() as unknown as ThreadRow[];
+    if (rows.length === 0) return [];
+    const pendingByThread = this.loadEarliestPendingRequestsByThread();
+    return rows.map((row) => this.hydrateSummary(row, pendingByThread.get(row.id) ?? null));
   }
 
   getThreadSummary(id: string): ThreadSummary | null {
     // SAFETY: 同上，单行查询的列集合与 ThreadRow 一一对应。
     const row = this.stmt(
-        `SELECT t.*, p.name AS project_name, c.context_json
+        `SELECT t.*, p.name AS project_name, c.context_json, td.todos_json
          FROM threads t
          LEFT JOIN projects p ON t.project_id = p.id
          LEFT JOIN thread_context_stats c ON t.id = c.thread_id
+         LEFT JOIN thread_todos td ON t.id = td.thread_id
          WHERE t.id = ?`,
       )
       .get(id) as unknown as ThreadRow | undefined;
     return row ? this.hydrateSummary(row) : null;
   }
 
-  private hydrateSummary(row: ThreadRow): ThreadSummary {
-    const todos = this.getTodos(row.id);
+  private hydrateSummary(row: ThreadRow, preloadedPending?: PendingUiRequest | null): ThreadSummary {
+    const todos =
+      row.todos_json !== undefined
+        ? parseJsonSafe<TodoItem[]>(row.todos_json, [])
+        : this.getTodos(row.id);
     const activeTodo = todos.find((t) => t.status === "in_progress") ?? null;
     const completedTodos = todos.filter((t) => t.status === "completed").length;
     const skippedTodos = todos.filter((t) => t.status === "skipped").length;
     const failedTodos = todos.filter((t) => t.status === "failed").length;
-    const pendingRequest = this.getLatestPendingRequest(row.id);
+    const pendingRequest =
+      preloadedPending !== undefined ? preloadedPending : this.getLatestPendingRequest(row.id);
 
     let contextPercent = 0;
     let cacheHitRate = 0;
@@ -2592,13 +2619,52 @@ export class KeyCodeDatabase {
       method: row.method,
       title: row.title,
       message: row.message,
-      options: JSON.parse(row.options_json) as string[],
+      options: parseJsonSafe<string[]>(row.options_json, []),
       ...(fields && fields.length > 0 ? { fields } : {}),
       ...(autoReview ? { autoReview } : {}),
       placeholder: row.placeholder,
       prefill: row.prefill,
       createdAt: row.created_at,
     };
+  }
+
+  private loadEarliestPendingRequestsByThread(): Map<string, PendingUiRequest> {
+    const rows = this.stmt(
+        "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests ORDER BY created_at ASC, rowid ASC",
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string;
+      method: PendingUiRequest["method"];
+      title: string;
+      message: string | null;
+      options_json: string;
+      fields_json: string | null;
+      auto_review_json: string | null;
+      placeholder: string | null;
+      prefill: string | null;
+      created_at: string;
+    }>;
+    const out = new Map<string, PendingUiRequest>();
+    for (const row of rows) {
+      if (out.has(row.thread_id)) continue;
+      const fields = parseJsonSafe<PendingUiFormField[] | undefined>(row.fields_json, undefined);
+      const autoReview = parseJsonSafe<PendingUiAutoReview | null>(row.auto_review_json, null);
+      out.set(row.thread_id, {
+        id: row.id,
+        threadId: row.thread_id,
+        method: row.method,
+        title: row.title,
+        message: row.message,
+        options: parseJsonSafe<string[]>(row.options_json, []),
+        ...(fields && fields.length > 0 ? { fields } : {}),
+        ...(autoReview ? { autoReview } : {}),
+        placeholder: row.placeholder,
+        prefill: row.prefill,
+        createdAt: row.created_at,
+      });
+    }
+    return out;
   }
 
   listPendingRequests(threadId: string): PendingUiRequest[] {
@@ -2627,7 +2693,7 @@ export class KeyCodeDatabase {
         method: row.method,
         title: row.title,
         message: row.message,
-        options: JSON.parse(row.options_json) as string[],
+        options: parseJsonSafe<string[]>(row.options_json, []),
         ...(fields && fields.length > 0 ? { fields } : {}),
         ...(autoReview ? { autoReview } : {}),
         placeholder: row.placeholder,

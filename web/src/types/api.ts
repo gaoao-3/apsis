@@ -1007,6 +1007,66 @@ export interface ProcessReportResponse {
   }>;
 }
 
+export interface DatabaseStorageStats {
+  pageCount: number;
+  pageSize: number;
+  freelistCount: number;
+  dbLogicalBytes: number;
+  messageCount: number;
+  uncompressedToolCallCount: number;
+  uncompressedThinkingCount: number;
+  uncompressedArtifactVersionCount: number;
+  artifactCount: number;
+  softDeletedArtifactCount: number;
+  softDeletedArtifactVersionCount: number;
+  softDeletedArtifactBytes: number;
+  stalePairingTokenCount: number;
+  deviceCount: number;
+  ftsHealthy: boolean;
+  ftsVersion: string;
+}
+
+export interface DatabaseStatsResponse {
+  dbFileBytes: number;
+  walFileBytes: number;
+  shmFileBytes: number;
+  stats: DatabaseStorageStats;
+}
+
+export interface DatabaseCompactionResult {
+  compressedMessages: number;
+  compressedThinking: number;
+  compressedArtifacts: number;
+  purgedArtifacts: number;
+  purgedArtifactVersions: number;
+  purgedPairingTokens: number;
+  purgedStaleRecords: number;
+  ftsRebuilt: boolean;
+  savedBytes: number;
+  pageCountBefore: number;
+  pageCountAfter: number;
+  freelistBefore: number;
+  freelistAfter: number;
+  vacuumed: boolean;
+}
+
+export interface DatabaseCompactRequest {
+  vacuum?: boolean;
+  deletedArtifactRetentionDays?: number;
+  purgePairingTokens?: boolean;
+  purgeStaleRecords?: boolean;
+  rebuildFts?: boolean;
+}
+
+export interface DatabaseCompactResponse {
+  ok: boolean;
+  result: DatabaseCompactionResult;
+  dbFileBytes: number;
+  walFileBytes: number;
+  shmFileBytes: number;
+  stats: DatabaseStorageStats;
+}
+
 // --- Scheduled Tasks & External Session Relay Import ---
 
 export type ExternalSessionSource = "claude" | "codex" | "agy";

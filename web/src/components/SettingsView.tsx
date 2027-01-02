@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  Database,
   ExternalLink,
   FileCode2,
   GitBranch,
@@ -39,6 +40,8 @@ import type {
   AgyQuotaResponse,
   AntigravityRuntimeResponse,
   ChannelRecord,
+  DatabaseCompactResponse,
+  DatabaseStatsResponse,
   DeviceJoinRequest,
   DeviceRecord,
   DoctorReport,
@@ -2217,6 +2220,15 @@ function SystemHostPanel({
   onNotify: (text: string, kind?: "ok" | "err") => void;
 }) {
   const [host, setHost] = useState<HostStatusResponse | null>(null);
+  const [dbStats, setDbStats] = useState<DatabaseStatsResponse | null>(null);
+  const [dbUnavailable, setDbUnavailable] = useState(false);
+  const [dbRetentionDays, setDbRetentionDays] = useState<number>(7);
+  const [dbCompacting, setDbCompacting] = useState<"incremental" | "vacuum" | "fts" | null>(null);
+  const [lastCompactSummary, setLastCompactSummary] = useState<{
+    beforeBytes: number;
+    afterBytes: number;
+    res: DatabaseCompactResponse["result"];
+  } | null>(null);
   const [vcs, setVcs] = useState<VcsProviderStatus[]>([]);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [procs, setProcs] = useState<ProcessReportResponse | null>(null);
@@ -2232,14 +2244,21 @@ function SystemHostPanel({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, v, d, p, dev] = await Promise.all([
+      const [h, dbS, v, d, p, dev] = await Promise.all([
         api.getHostStatus().catch(() => null),
+        api.getDatabaseStats().catch(() => null),
         api.getVcsProviders().catch(() => null),
         api.getDoctorReport().catch(() => null),
         api.getProcessReport().catch(() => null),
         api.listDevices().catch(() => null),
       ]);
       if (h) setHost(h);
+      if (dbS) {
+        setDbStats(dbS);
+        setDbUnavailable(false);
+      } else {
+        setDbUnavailable(true);
+      }
       if (v) {
         setVcs(v.providers);
         const hMap: Record<string, string> = {};
@@ -2348,6 +2367,258 @@ function SystemHostPanel({
           )}
         </div>
       )}
+
+      {/* SQLite Database Health & Compaction */}
+      <div className="luminous-glass space-y-3 rounded-2xl p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Database className="h-4 w-4 text-[var(--accent)]" />
+            <span className="text-sm font-semibold text-[var(--fg-primary)]">SQLite 数据库与存储瘦身</span>
+            {dbStats && (
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono-tabular text-[10.5px] font-medium ${
+                  dbStats.stats.ftsHealthy
+                    ? "bg-[var(--success-soft)] text-[var(--success)]"
+                    : "bg-[var(--warning-soft)] text-[var(--warning)]"
+                }`}
+              >
+                FTS5 {dbStats.stats.ftsVersion} · {dbStats.stats.ftsHealthy ? "正常" : "需重建"}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={dbCompacting !== null}
+            onClick={async () => {
+              try {
+                const fresh = await api.getDatabaseStats();
+                setDbStats(fresh);
+                setDbUnavailable(false);
+              } catch {
+                setDbUnavailable(true);
+                onNotify("读取数据库状态失败（确认 Daemon 已重启升级）", "err");
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] disabled:opacity-50"
+          >
+            <RefreshCw className="h-3 w-3" />
+            刷新
+          </button>
+        </div>
+
+        {dbStats ? (
+          <>
+            {(() => {
+              const s = dbStats.stats;
+              const totalBytes = dbStats.dbFileBytes + dbStats.walFileBytes;
+              const uncompTotal =
+                s.uncompressedToolCallCount + s.uncompressedThinkingCount + s.uncompressedArtifactVersionCount;
+              const pendingOps = uncompTotal + s.stalePairingTokenCount;
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <MiniStat
+                      label="磁盘占用 (DB+WAL)"
+                      value={formatBytes(totalBytes)}
+                      sub={`主库 ${formatBytes(dbStats.dbFileBytes)} · WAL ${formatBytes(dbStats.walFileBytes)}`}
+                    />
+                    <MiniStat
+                      label="消息 / 产物"
+                      value={`${s.messageCount} / ${s.artifactCount}`}
+                      sub={`空闲页 ${s.freelistCount} 页`}
+                    />
+                    <MiniStat
+                      label="可回收软删产物"
+                      value={formatBytes(s.softDeletedArtifactBytes)}
+                      sub={`${s.softDeletedArtifactCount} 个 (${s.softDeletedArtifactVersionCount} 版本)`}
+                    />
+                    <MiniStat
+                      label="待压缩 / 过期令牌"
+                      value={`${pendingOps} 项`}
+                      sub={`未压缩 ${uncompTotal} · 过期配对码 ${s.stalePairingTokenCount}`}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2.5">
+                    <label className="flex items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
+                      <span className="shrink-0">软删产物保留</span>
+                      <select
+                        value={dbRetentionDays}
+                        disabled={dbCompacting !== null}
+                        onChange={(e) => setDbRetentionDays(Number(e.target.value))}
+                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--fg-primary)] outline-none"
+                      >
+                        <option value={7}>保留 7 天（推荐）</option>
+                        <option value={30}>保留 30 天</option>
+                        <option value={0}>立即清空全部软删</option>
+                      </select>
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!s.ftsHealthy && (
+                        <button
+                          type="button"
+                          disabled={dbCompacting !== null}
+                          onClick={async () => {
+                            setDbCompacting("fts");
+                            const beforeBytes = dbStats.dbFileBytes + dbStats.walFileBytes;
+                            try {
+                              const out = await api.compactDatabase({
+                                vacuum: false,
+                                deletedArtifactRetentionDays: dbRetentionDays,
+                                rebuildFts: true,
+                              });
+                              setDbStats({
+                                dbFileBytes: out.dbFileBytes,
+                                walFileBytes: out.walFileBytes,
+                                shmFileBytes: out.shmFileBytes,
+                                stats: out.stats,
+                              });
+                              setLastCompactSummary({
+                                beforeBytes,
+                                afterBytes: out.dbFileBytes + out.walFileBytes,
+                                res: out.result,
+                              });
+                              onNotify("FTS5 索引已重建完成");
+                            } catch (err) {
+                              onNotify(err instanceof Error ? err.message : "重建 FTS5 失败", "err");
+                            } finally {
+                              setDbCompacting(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--warning)] disabled:opacity-50"
+                        >
+                          {dbCompacting === "fts" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          重建 FTS5
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={dbCompacting !== null}
+                        onClick={async () => {
+                          setDbCompacting("incremental");
+                          const beforeBytes = dbStats.dbFileBytes + dbStats.walFileBytes;
+                          try {
+                            const out = await api.compactDatabase({
+                              vacuum: false,
+                              deletedArtifactRetentionDays: dbRetentionDays,
+                              purgePairingTokens: true,
+                              purgeStaleRecords: true,
+                            });
+                            setDbStats({
+                              dbFileBytes: out.dbFileBytes,
+                              walFileBytes: out.walFileBytes,
+                              shmFileBytes: out.shmFileBytes,
+                              stats: out.stats,
+                            });
+                            setLastCompactSummary({
+                              beforeBytes,
+                              afterBytes: out.dbFileBytes + out.walFileBytes,
+                              res: out.result,
+                            });
+                            const freed = Math.max(0, beforeBytes - (out.dbFileBytes + out.walFileBytes));
+                            onNotify(
+                              freed > 0
+                                ? `增量瘦身完成，回收磁盘 ${formatBytes(freed)}`
+                                : "增量瘦身与 WAL 截断已完成",
+                            );
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : "增量瘦身失败", "err");
+                          } finally {
+                            setDbCompacting(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card-alt)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--fg-primary)] hover:border-[var(--accent-border)] disabled:opacity-50"
+                      >
+                        {dbCompacting === "incremental" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                        ) : (
+                          <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        )}
+                        增量瘦身
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dbCompacting !== null}
+                        onClick={async () => {
+                          const ok = await appConfirm(
+                            dbRetentionDays === 0
+                              ? "执行深度 VACUUM 并物理清空全部软删除产物？期间数据库将短暂独占 1 秒左右。"
+                              : `执行深度 VACUUM 并清理 ${dbRetentionDays} 天前的软删除产物？期间数据库将短暂独占 1 秒左右。`,
+                          );
+                          if (!ok) return;
+                          setDbCompacting("vacuum");
+                          const beforeBytes = dbStats.dbFileBytes + dbStats.walFileBytes;
+                          try {
+                            const out = await api.compactDatabase({
+                              vacuum: true,
+                              deletedArtifactRetentionDays: dbRetentionDays,
+                              purgePairingTokens: true,
+                              purgeStaleRecords: true,
+                            });
+                            setDbStats({
+                              dbFileBytes: out.dbFileBytes,
+                              walFileBytes: out.walFileBytes,
+                              shmFileBytes: out.shmFileBytes,
+                              stats: out.stats,
+                            });
+                            setLastCompactSummary({
+                              beforeBytes,
+                              afterBytes: out.dbFileBytes + out.walFileBytes,
+                              res: out.result,
+                            });
+                            const freed = Math.max(0, beforeBytes - (out.dbFileBytes + out.walFileBytes));
+                            onNotify(
+                              freed > 0
+                                ? `深度 VACUUM 完成，共回收 ${formatBytes(freed)}`
+                                : "深度 VACUUM 与 FTS5 重建已完成",
+                            );
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : "深度 VACUUM 失败", "err");
+                          } finally {
+                            setDbCompacting(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-medium text-white disabled:opacity-50"
+                      >
+                        {dbCompacting === "vacuum" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <HardDrive className="h-3.5 w-3.5" />
+                        )}
+                        深度 VACUUM
+                      </button>
+                    </div>
+                  </div>
+
+                  {lastCompactSummary && (
+                    <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/35 px-3 py-2 font-mono-tabular text-[11px] text-[var(--fg-secondary)]">
+                      上次瘦身：{formatBytes(lastCompactSummary.beforeBytes)} → {formatBytes(lastCompactSummary.afterBytes)} · 压缩{" "}
+                      {lastCompactSummary.res.compressedMessages +
+                        lastCompactSummary.res.compressedThinking +
+                        lastCompactSummary.res.compressedArtifacts}{" "}
+                      条 · 清理软删产物 {lastCompactSummary.res.purgedArtifacts} 个 / 过期配对码{" "}
+                      {lastCompactSummary.res.purgedPairingTokens} 条
+                      {lastCompactSummary.res.vacuumed ? " · 已 VACUUM" : ""}
+                      {lastCompactSummary.res.ftsRebuilt ? " · FTS5 已重建" : ""}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </>
+        ) : (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2.5 text-[11.5px] text-[var(--fg-muted)]">
+            {dbUnavailable
+              ? "当前运行中的宿主机 Daemon 尚未启用数据库统计接口（重启 keycode.service 后即可在此查看体积与一键瘦身）。"
+              : "正在读取 SQLite 存储统计…"}
+          </div>
+        )}
+      </div>
 
       {/* Trusted Devices & Join Approvals (Milestone 3) */}
       <div className="luminous-glass space-y-3 rounded-2xl p-4 text-xs">
@@ -2633,6 +2904,11 @@ function SystemHostPanel({
                     )}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--fg-secondary)]">{chk.summary}</div>
+                  {chk.detail && (
+                    <div className="mt-0.5 break-all font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                      {chk.detail}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

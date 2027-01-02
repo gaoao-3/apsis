@@ -11,6 +11,9 @@ import type {
   ChannelRecord,
   CheckpointDiffSummary,
   CodeSearchMatch,
+  DatabaseCompactRequest,
+  DatabaseCompactResponse,
+  DatabaseStatsResponse,
   DeviceJoinCreateResponse,
   DeviceJoinPollResponse,
   DeviceJoinRequest,
@@ -1138,6 +1141,18 @@ export class ApsisApiClient {
     return this.request("/api/processes/recycle", {
       method: "POST",
       body: JSON.stringify({}),
+    });
+  }
+
+  getDatabaseStats(): Promise<DatabaseStatsResponse> {
+    return this.request("/api/system/database/stats");
+  }
+
+  compactDatabase(input?: DatabaseCompactRequest): Promise<DatabaseCompactResponse> {
+    return this.request("/api/system/database/compact", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+      timeoutMs: 60_000,
     });
   }
 

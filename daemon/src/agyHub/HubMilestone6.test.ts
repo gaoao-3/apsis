@@ -7,6 +7,7 @@ import {
   SwarmAssetError,
   extractBoardMentions,
   extractChannelMentions,
+  extractPostTags,
   extractSeqRefs,
   hydrateThreadSummariesWithSwarm,
   listRecentSwarms,
@@ -1152,6 +1153,96 @@ describe("Milestone 6 — Swarm Reader & Terminal Bridge", () => {
     } finally {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores markdown code spans & prose citations for tags/mentions and expands full member transcripts beyond 200 steps", () => {
+    // Prose/code span immunity
+    assert.deepEqual(
+      extractPostTags("@coordinator [stall] #34 (crash-auditor's [done] at 23:41) is unanswered"),
+      ["stall"],
+    );
+    assert.deepEqual(
+      extractPostTags("@coordinator [done] Supports `[done]`/`[stall]`/`[quota]`/`[blocked]` and `@#channel`.\n```kotlin\n@Immutable\nval x = \"[blocked]\"\n```"),
+      ["done"],
+    );
+    assert.deepEqual(
+      extractBoardMentions("@coordinator fixed `@Immutable` and `@mention` inside `code`"),
+      ["coordinator"],
+    );
+    assert.deepEqual(
+      extractChannelMentions("check `@#channel` vs real @#ui"),
+      ["ui"],
+    );
+
+    const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-swarm-bugfix-"));
+    try {
+      const coordId = "33333333-3333-4333-8333-333333333333";
+      const workerId = "44444444-4444-4444-8444-444444444444";
+      const swarmDir = path.join(tmpBrain, coordId, ".system_generated", "swarm");
+      const logsDir = path.join(tmpBrain, workerId, ".system_generated", "logs");
+      fs.mkdirSync(swarmDir, { recursive: true });
+      fs.mkdirSync(logsDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(swarmDir, "members.json"),
+        JSON.stringify({
+          title: "Parsing & Full Transcript Fix",
+          members: {
+            coordinator: { conversation_id: coordId, role: "coordinator" },
+            "android-swarm": { conversation_id: workerId, role: "worker" },
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(swarmDir, "board.jsonl"),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: "android-swarm",
+            text: "@coordinator [done] Added @Immutable model and discussed @#channel and [stall]/[quota]/[blocked] in prose.",
+            time: "2027-01-01T14:00:00Z",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      // Snapshot filters mentions/channelMentions to known swarm entities
+      const snap = readSwarmSnapshotForConversation(coordId, { brainRoots: [tmpBrain] });
+      assert.equal(snap.posts.length, 1);
+      assert.deepEqual(snap.posts[0]!.tags, ["done"]);
+      assert.deepEqual(snap.posts[0]!.mentions, ["coordinator"]);
+      assert.deepEqual(snap.posts[0]!.channelMentions, []);
+
+      // Full transcript expands > 200 steps without inserting an omitted placeholder
+      const transcriptLines: string[] = [];
+      for (let i = 0; i < 260; i += 1) {
+        transcriptLines.push(
+          JSON.stringify({
+            step_index: i,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-4-neon-xhigh",
+            content: `Step output #${i}`,
+          }),
+        );
+      }
+      fs.writeFileSync(path.join(logsDir, "transcript.jsonl"), transcriptLines.join("\n") + "\n");
+
+      const compactTx = readSwarmMemberTranscriptFromDisk(coordId, "android-swarm", {
+        brainRoots: [tmpBrain],
+        full: false,
+      });
+      assert.equal(compactTx.steps.length, 200);
+      assert.match(compactTx.steps[1]?.text ?? "", /省略 \d+ 步/u);
+
+      const fullTx = readSwarmMemberTranscriptFromDisk(coordId, "android-swarm", {
+        brainRoots: [tmpBrain],
+        full: true,
+      });
+      assert.equal(fullTx.steps.length, 260);
+      assert.equal(fullTx.steps.some((s) => s.text.includes("省略")), false);
+    } finally {
+      fs.rmSync(tmpBrain, { recursive: true, force: true });
     }
   });
 });

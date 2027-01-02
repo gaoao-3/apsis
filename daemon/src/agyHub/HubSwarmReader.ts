@@ -485,11 +485,20 @@ export function resolveSafeConvDir(brainRoot: string, convId: string): string | 
   return null;
 }
 
+/** Strip fenced code blocks and inline code spans so prose/code examples aren't misparsed as Swarm mentions/tags. */
+export function stripMarkdownCodeSpans(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/~~~[\s\S]*?~~~/g, " ")
+    .replace(/`[^`\r\n]+`/g, " ");
+}
+
 export function extractBoardMentions(text: string): string[] {
+  const cleaned = stripMarkdownCodeSpans(text);
   const mentions = new Set<string>();
   const regex = /(^|[^\p{L}\p{N}_-])@([\p{L}\p{N}_-]+)/gu;
   let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
+  while ((m = regex.exec(cleaned)) !== null) {
     const token = m[2]?.trim().toLowerCase();
     if (token && token.length <= 32) mentions.add(token);
   }
@@ -497,10 +506,11 @@ export function extractBoardMentions(text: string): string[] {
 }
 
 export function extractChannelMentions(text: string): string[] {
+  const cleaned = stripMarkdownCodeSpans(text);
   const channels = new Set<string>();
   const regex = /(^|[^\p{L}\p{N}_-])@#([a-z][a-z0-9-]{0,23})(?![\p{L}\p{N}_-])/giu;
   let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
+  while ((m = regex.exec(cleaned)) !== null) {
     const ch = m[2]?.trim().toLowerCase();
     if (ch && !RESERVED_CHANNEL_NAMES.has(ch)) channels.add(ch);
   }
@@ -508,10 +518,11 @@ export function extractChannelMentions(text: string): string[] {
 }
 
 export function extractSeqRefs(text: string, maxSeq?: number): number[] {
+  const cleaned = stripMarkdownCodeSpans(text);
   const refs = new Set<number>();
   const regex = /(^|[^\p{L}\p{N}_&#/-])#([1-9]\d{0,8})(?![\p{L}\p{N}_-])/gu;
   let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
+  while ((m = regex.exec(cleaned)) !== null) {
     const n = Number(m[2]);
     if (!Number.isInteger(n) || n <= 0) continue;
     if (maxSeq !== undefined && maxSeq > 0 && n > maxSeq) continue;
@@ -521,11 +532,27 @@ export function extractSeqRefs(text: string, maxSeq?: number): number[] {
 }
 
 export function extractPostTags(text: string): string[] {
+  const cleaned = stripMarkdownCodeSpans(text);
+  const found = new Set<string>();
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // Only recognize protocol status tags at line/post header prefix (after optional leading @mentions / @#channels),
+    // preventing false badges from prose/parenthetical references such as "(crash-auditor's [done] at 23:41)".
+    const afterMentions = trimmed.replace(/^(?:@(?:#?[\p{L}\p{N}_-]+)\s*[,:]?\s*)+/iu, "");
+    const prefixMatch = /^((?:\[(?:done|stall|quota|blocked)\]\s*)+)/i.exec(afterMentions);
+    if (!prefixMatch?.[1]) continue;
+    const tagRe = /\[(done|stall|quota|blocked)\]/gi;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(prefixMatch[1])) !== null) {
+      const tag = m[1]?.toLowerCase();
+      if (tag) found.add(tag);
+    }
+  }
   const tags: string[] = [];
-  if (/\[done\]/i.test(text)) tags.push("done");
-  if (/\[stall\]/i.test(text)) tags.push("stall");
-  if (/\[quota\]/i.test(text)) tags.push("quota");
-  if (/\[blocked\]/i.test(text)) tags.push("blocked");
+  for (const canonical of ["done", "stall", "quota", "blocked"]) {
+    if (found.has(canonical)) tags.push(canonical);
+  }
   return tags;
 }
 
@@ -1781,9 +1808,16 @@ function makeScreenshotId(realPath: string): string {
   return `ss_${crypto.createHash("sha256").update(realPath).digest("hex").slice(0, 16)}`;
 }
 
-function buildScreenshotAssetUrl(threadId: string | null | undefined, screenshotId: string): string {
+function buildScreenshotAssetUrl(
+  threadId: string | null | undefined,
+  coordinatorConvId: string | null | undefined,
+  screenshotId: string,
+): string {
   if (threadId?.trim()) {
     return `/api/threads/${encodeURIComponent(threadId.trim())}/hub/swarm/screenshots/${encodeURIComponent(screenshotId)}`;
+  }
+  if (coordinatorConvId?.trim()) {
+    return `/api/antigravity/hub/swarms/${encodeURIComponent(coordinatorConvId.trim())}/screenshots/${encodeURIComponent(screenshotId)}`;
   }
   return `screenshots/${encodeURIComponent(screenshotId)}`;
 }
@@ -1791,6 +1825,7 @@ function buildScreenshotAssetUrl(threadId: string | null | undefined, screenshot
 function collectVerifiedScreenshots(input: {
   readonly brainRoot: string;
   readonly threadId?: string | null;
+  readonly coordinatorConvId?: string | null;
   readonly allPosts: readonly RawParsedBoardPost[];
   readonly memberRoleByName: ReadonlyMap<string, string>;
   readonly reelFrames: ReadonlyArray<{ readonly path: string; readonly seq: number; readonly caption: string }>;
@@ -1822,7 +1857,7 @@ function collectVerifiedScreenshots(input: {
       time: matchingPost?.time ?? null,
       fileName: verified.fileName,
       mimeType: verified.mimeType,
-      assetUrl: buildScreenshotAssetUrl(input.threadId, id),
+      assetUrl: buildScreenshotAssetUrl(input.threadId, input.coordinatorConvId, id),
       source: "reel",
     };
     byRealPath.set(verified.realPath, { item, realPath: verified.realPath });
@@ -1857,7 +1892,7 @@ function collectVerifiedScreenshots(input: {
         time: p.time,
         fileName: verified.fileName,
         mimeType: verified.mimeType,
-        assetUrl: buildScreenshotAssetUrl(input.threadId, id),
+        assetUrl: buildScreenshotAssetUrl(input.threadId, input.coordinatorConvId, id),
         source: "post",
       };
       const list = bySeq.get(p.seq);
@@ -2440,6 +2475,7 @@ function computeFullSwarmState(
   const screenshotData = collectVerifiedScreenshots({
     brainRoot,
     threadId: opts.threadId,
+    coordinatorConvId,
     allPosts,
     memberRoleByName,
     reelFrames: parsedView?.reelFrames ?? [],
@@ -2583,14 +2619,32 @@ export function readSwarmSnapshotForConversation(
       ? filtered.slice(0, limit)
       : filtered.slice(-limit);
 
+  // Constrain mentions/channelMentions to real Swarm members/channels when known,
+  // avoiding false chips from code annotations (e.g. @Immutable) or doc examples (@#channel).
+  const knownMentionTargets = new Set<string>(["all"]);
+  for (const m of state.members) {
+    const lower = m.name.trim().toLowerCase();
+    if (!lower) continue;
+    knownMentionTargets.add(lower);
+    const groupMatch = /^(.+)-\d+$/.exec(lower);
+    if (groupMatch?.[1]) knownMentionTargets.add(groupMatch[1]);
+  }
+  for (const p of state.allPosts) {
+    const author = p.agent.trim().toLowerCase();
+    if (author) knownMentionTargets.add(author);
+  }
+  const hasKnownMembers = state.members.length > 0;
+  const knownChannels = new Set<string>(state.channels.map((ch) => ch.name.trim().toLowerCase()).filter(Boolean));
+  const hasKnownChannels = knownChannels.size > 0;
+
   const posts: SwarmBoardPost[] = pagedRaw.map((p) => ({
     seq: p.seq,
     agent: p.agent,
     text: p.text,
     time: p.time,
     timeMs: p.timeMs,
-    mentions: p.mentions,
-    channelMentions: p.channelMentions,
+    mentions: hasKnownMembers ? p.mentions.filter((m) => knownMentionTargets.has(m)) : p.mentions,
+    channelMentions: hasKnownChannels ? p.channelMentions.filter((ch) => knownChannels.has(ch)) : p.channelMentions,
     seqRefs: p.control ? [] : extractSeqRefs(p.text, state.headSeq),
     tags: p.tags,
     kind: p.kind,
@@ -2818,10 +2872,13 @@ export function readSwarmMemberTranscriptFromDisk(
 
   const { brainRoot, coordinatorConvId, member } = resolved;
   const subStatus = mapSwarmStatusToSubagentStatus(member.status);
+  const wantFull = opts.full === true;
+  const maxStepLimit = wantFull ? 2000 : 800;
+  const defaultStepLimit = wantFull ? 2000 : 200;
   const stepLimit =
     typeof opts.stepLimit === "number" && Number.isFinite(opts.stepLimit) && opts.stepLimit > 0
-      ? Math.min(800, Math.trunc(opts.stepLimit))
-      : 200;
+      ? Math.min(maxStepLimit, Math.trunc(opts.stepLimit))
+      : defaultStepLimit;
 
   if (!member.conversationId) {
     return {
@@ -2855,7 +2912,6 @@ export function readSwarmMemberTranscriptFromDisk(
   }
 
   const logsDir = path.join(convDir, ".system_generated", "logs");
-  const wantFull = opts.full === true;
   const fullFile = path.join(logsDir, "transcript_full.jsonl");
   const compactFile = path.join(logsDir, "transcript.jsonl");
   const useFullFile = wantFull && fs.existsSync(fullFile);

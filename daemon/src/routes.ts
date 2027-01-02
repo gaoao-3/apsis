@@ -1470,6 +1470,109 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(ctx.engines.resolveSidecarSwarmUri(uri));
   });
 
+  app.get("/api/antigravity/hub/swarms/:swarmId", (c) => {
+    const swarmId = c.req.param("swarmId")?.trim() ?? "";
+    if (!swarmId || !/^[A-Za-z0-9._-]+$/.test(swarmId)) {
+      return c.json({ error: "无效的蜂群 ID" }, 400);
+    }
+    const channel = c.req.query("channel")?.trim() || null;
+    const sinceRaw = c.req.query("since")?.trim();
+    const beforeRaw = c.req.query("before")?.trim();
+    const limitRaw = c.req.query("limit")?.trim();
+    const since = sinceRaw ? Number.parseInt(sinceRaw, 10) : null;
+    const before = beforeRaw ? Number.parseInt(beforeRaw, 10) : null;
+    const limit = limitRaw ? Number.parseInt(limitRaw, 10) : null;
+    return c.json(
+      ctx.engines.getHubSwarmSnapshotByConvId(swarmId, {
+        channel,
+        since: since !== null && Number.isFinite(since) ? since : null,
+        before: before !== null && Number.isFinite(before) ? before : null,
+        limit: limit !== null && Number.isFinite(limit) ? limit : null,
+      }),
+    );
+  });
+
+  app.get("/api/antigravity/hub/swarms/:swarmId/members/:memberKey/transcript", (c) => {
+    const swarmId = c.req.param("swarmId")?.trim() ?? "";
+    const memberKey = c.req.param("memberKey")?.trim() ?? "";
+    if (!swarmId || !/^[A-Za-z0-9._-]+$/.test(swarmId)) {
+      return c.json({ error: "无效的蜂群 ID" }, 400);
+    }
+    const full = c.req.query("full") === "1" || c.req.query("full") === "true";
+    const limitRaw = c.req.query("limit")?.trim();
+    const defaultLimit = full ? 2000 : 200;
+    const maxLimit = full ? 2000 : 800;
+    const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : defaultLimit;
+    const stepLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(maxLimit, parsedLimit) : defaultLimit;
+    try {
+      const transcript = ctx.engines.readSwarmMemberTranscriptByConvId(swarmId, memberKey, {
+        full,
+        stepLimit,
+      });
+      return c.json(transcript);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status =
+          err.code === "NOT_FOUND"
+            ? 404
+            : err.code === "FORBIDDEN"
+              ? 403
+              : err.code === "TOO_LARGE"
+                ? 413
+                : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取蜂群成员轨迹失败" }, 500);
+    }
+  });
+
+  app.get("/api/antigravity/hub/swarms/:swarmId/screenshots/:screenshotId", (c) => {
+    const swarmId = c.req.param("swarmId")?.trim() ?? "";
+    const screenshotId = c.req.param("screenshotId")?.trim() ?? "";
+    if (!swarmId || !/^[A-Za-z0-9._-]+$/.test(swarmId)) {
+      return c.json({ error: "无效的蜂群 ID" }, 400);
+    }
+    const fallbackPath = c.req.query("path")?.trim() || null;
+    try {
+      const asset = ctx.engines.readSwarmScreenshotByConvId(swarmId, screenshotId, fallbackPath);
+      const ifNoneMatch = c.req.header("if-none-match")?.trim();
+      if (ifNoneMatch && ifNoneMatch === asset.etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: asset.etag,
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      return new Response(new Uint8Array(asset.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.byteLength),
+          "Content-Disposition": `inline; filename="${asset.fileName.replace(/["\\;\r\n]/g, "_")}"`,
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+          ETag: asset.etag,
+        },
+      });
+    } catch (err) {
+      if (err instanceof SwarmAssetError || err instanceof AgySubagentError) {
+        const status =
+          err.code === "NOT_FOUND"
+            ? 404
+            : err.code === "FORBIDDEN"
+              ? 403
+              : err.code === "TOO_LARGE"
+                ? 413
+                : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取蜂群截图失败" }, 500);
+    }
+  });
+
   app.post("/api/hub/terminals/:tid/input", async (c) => {
     const tid = c.req.param("tid");
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -4030,8 +4133,10 @@ export function createApiRouter(ctx: AppContext): Hono {
     const memberKey = c.req.param("memberKey");
     const full = c.req.query("full") === "1" || c.req.query("full") === "true";
     const limitRaw = c.req.query("limit")?.trim();
-    const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : 200;
-    const stepLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 200;
+    const defaultLimit = full ? 2000 : 200;
+    const maxLimit = full ? 2000 : 800;
+    const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : defaultLimit;
+    const stepLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(maxLimit, parsedLimit) : defaultLimit;
     try {
       const transcript = await ctx.engines.readSwarmMemberTranscript(id, memberKey, {
         full,

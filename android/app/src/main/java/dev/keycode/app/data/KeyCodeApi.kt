@@ -3744,6 +3744,30 @@ class KeyCodeApi {
         )
     }
 
+    suspend fun fetchHubSwarmSnapshotByConvId(
+        creds: ConnectionCredentials,
+        coordinatorConvId: String,
+        channel: String? = null,
+        since: Int? = null,
+        before: Int? = null,
+        limit: Int? = null,
+    ): SwarmSnapshot {
+        val qs = buildList {
+            if (!channel.isNullOrBlank()) add("channel=${enc(channel)}")
+            if (since != null && since >= 0) add("since=$since")
+            if (before != null && before > 0) add("before=$before")
+            if (limit != null && limit > 0) add("limit=$limit")
+        }.joinToString("&")
+        val path = "/api/antigravity/hub/swarms/${enc(coordinatorConvId)}" + if (qs.isNotEmpty()) "?$qs" else ""
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            path,
+            fastRead = true,
+        )
+    }
+
     suspend fun downloadHubSwarmScreenshotBytes(
         creds: ConnectionCredentials,
         threadId: String,
@@ -3779,7 +3803,7 @@ class KeyCodeApi {
     ): AgySubagentTranscript {
         val path =
             "/api/threads/${enc(threadId)}/hub/swarm/members/${enc(memberKey)}/transcript" +
-                "?full=${if (full) 1 else 0}&limit=${limit.coerceIn(1, 500)}"
+                "?full=${if (full) 1 else 0}&limit=${limit.coerceIn(1, 2000)}"
         return try {
             val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path, fastRead = true)
             KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
@@ -3793,6 +3817,20 @@ class KeyCodeApi {
                 throw err
             }
         }
+    }
+
+    suspend fun fetchHubSwarmMemberTranscriptByConvId(
+        creds: ConnectionCredentials,
+        coordinatorConvId: String,
+        memberKey: String,
+        full: Boolean = false,
+        limit: Int = 200,
+    ): AgySubagentTranscript {
+        val path =
+            "/api/antigravity/hub/swarms/${enc(coordinatorConvId)}/members/${enc(memberKey)}/transcript" +
+                "?full=${if (full) 1 else 0}&limit=${limit.coerceIn(1, 2000)}"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path, fastRead = true)
+        return KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
     }
 
     suspend fun sendHubSwarmMessage(

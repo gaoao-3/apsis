@@ -3978,7 +3978,12 @@ export class AgyHubSessionManager {
     }
     const { member } = resolved;
     const full = opts.full === true;
-    const stepLimit = opts.stepLimit ?? 200;
+    const defaultStepLimit = full ? 2000 : 200;
+    const maxStepLimit = full ? 2000 : 800;
+    const stepLimit =
+      typeof opts.stepLimit === "number" && Number.isFinite(opts.stepLimit) && opts.stepLimit > 0
+        ? Math.min(maxStepLimit, Math.trunc(opts.stepLimit))
+        : defaultStepLimit;
 
     // Prefer live Hub trajectory for active Hub threads, falling back seamlessly to disk transcript.jsonl.
     if (member.conversationId && this.isHubChannelId(summary.channelId)) {

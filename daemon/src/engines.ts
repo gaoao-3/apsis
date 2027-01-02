@@ -1175,6 +1175,47 @@ export class EngineRouter {
     return listRecentSwarms({ limit });
   }
 
+  /** 按 coordinator conversationId 只读直查宿主机任意历史 Swarm 快照（支持尚未入库为 Apsis 线程的 CLI Swarm）。 */
+  getHubSwarmSnapshotByConvId(
+    coordinatorConvId: string,
+    opts: {
+      readonly channel?: string | null;
+      readonly since?: number | null;
+      readonly before?: number | null;
+      readonly limit?: number | null;
+    } = {},
+  ) {
+    const clean = coordinatorConvId.trim();
+    if (!clean) return buildEmptySwarmSnapshot();
+    return readSwarmSnapshotForConversation(clean, opts);
+  }
+
+  /** 按 coordinator conversationId 只读读取宿主机历史 Swarm 成员轨迹。 */
+  readSwarmMemberTranscriptByConvId(
+    coordinatorConvId: string,
+    memberKey: string,
+    opts: { readonly full?: boolean; readonly stepLimit?: number } = {},
+  ): SwarmMemberTranscriptResult {
+    const clean = coordinatorConvId.trim();
+    if (!clean) {
+      throw new AgySubagentError("INVALID_ID", "缺少蜂群会话 ID");
+    }
+    return readSwarmMemberTranscriptFromDisk(clean, memberKey, opts);
+  }
+
+  /** 按 coordinator conversationId 安全读取宿主机历史 Swarm 白名单截图。 */
+  readSwarmScreenshotByConvId(
+    coordinatorConvId: string,
+    screenshotId: string,
+    fallbackPath?: string | null,
+  ): SwarmScreenshotAsset {
+    const clean = coordinatorConvId.trim();
+    if (!clean) {
+      throw new AgySubagentError("INVALID_ID", "缺少蜂群会话 ID");
+    }
+    return readSwarmScreenshotAsset(clean, screenshotId, { fallbackPath });
+  }
+
   /** 安全读取当前会话 Swarm 时间轴中的允许清单截图。 */
   readSwarmScreenshot(
     threadId: string,

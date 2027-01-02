@@ -2444,7 +2444,7 @@ fun ChatScreen(
                 swarmSheetTarget = null
             },
             onSelectRecentSwarm = { sw ->
-                val matched = state.threads.firstOrNull {
+                val matched = (state.threads + state.archivedThreads).firstOrNull {
                     it.agySessionId.equals(sw.coordinatorConvId, ignoreCase = true) ||
                         it.id.equals(sw.coordinatorConvId, ignoreCase = true)
                 }
@@ -2457,8 +2457,9 @@ fun ChatScreen(
                         store.requestOpenThreadInShell(matched.id)
                         onBack()
                     }
+                    true
                 } else {
-                    Toast.makeText(context, "未在当前会话列表中找到「${sw.title}」", Toast.LENGTH_SHORT).show()
+                    false
                 }
             },
             onDismiss = {

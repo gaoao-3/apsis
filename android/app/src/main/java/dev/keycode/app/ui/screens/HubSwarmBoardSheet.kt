@@ -107,6 +107,7 @@ import dev.keycode.app.ui.components.SwarmBoardDeepLink
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -114,10 +115,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private val SWARM_FENCED_CODE_RE = Regex("""```[\s\S]*?```|~~~[\s\S]*?~~~""")
+private val SWARM_INLINE_CODE_RE = Regex("""`[^`\r\n]+`""")
+private val SWARM_LINE_LEADING_MENTIONS_RE = Regex("""^(?:@(?:#?[\p{L}\p{N}_-]+)\s*[,:]?\s*)+""", RegexOption.IGNORE_CASE)
+private val SWARM_LINE_TAG_PREFIX_RE = Regex("""^((?:\[(?:done|stall|quota|blocked)\]\s*)+)""", RegexOption.IGNORE_CASE)
 private val SWARM_TAG_FALLBACK_RE = Regex("""\[(done|stall|quota|blocked)\]""", RegexOption.IGNORE_CASE)
 private val SWARM_SEQ_REF_FALLBACK_RE = Regex("""(?:^|[^\p{L}\p{N}_&#/-])#([1-9]\d{0,7})(?![\p{L}\p{N}_-])""")
 private val SWARM_CHANNEL_MENTION_FALLBACK_RE = Regex("""(?:^|[^\p{L}\p{N}_-])@#([a-z][a-z0-9-]{0,23})(?![\p{L}\p{N}_-])""", RegexOption.IGNORE_CASE)
 private val SWARM_SCREENSHOT_LINE_RE = Regex("""^\s*Screenshot:\s*(.+?)\s*\|\s*(.+?)\s*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+
+internal fun stripSwarmMarkdownCodeSpans(text: String): String =
+    SWARM_INLINE_CODE_RE.replace(SWARM_FENCED_CODE_RE.replace(text, " "), " ")
 
 private val SwarmScreenshotBitmapCache = LruCache<String, ImageBitmap>(24)
 
@@ -186,15 +194,24 @@ internal fun formatSwarmControlSummary(post: SwarmBoardPost): String? {
 
 internal fun resolvePostTags(post: SwarmBoardPost): List<String> {
     if (post.tags.isNotEmpty()) return post.tags.map { it.lowercase(Locale.ROOT) }.distinct()
-    return SWARM_TAG_FALLBACK_RE.findAll(post.text)
-        .map { it.groupValues[1].lowercase(Locale.ROOT) }
-        .distinct()
-        .toList()
+    val cleaned = stripSwarmMarkdownCodeSpans(post.text)
+    val found = LinkedHashSet<String>()
+    for (rawLine in cleaned.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) continue
+        val afterMentions = SWARM_LINE_LEADING_MENTIONS_RE.replace(trimmed, "")
+        val prefix = SWARM_LINE_TAG_PREFIX_RE.find(afterMentions)?.groupValues?.getOrNull(1) ?: continue
+        SWARM_TAG_FALLBACK_RE.findAll(prefix).forEach { m ->
+            found.add(m.groupValues[1].lowercase(Locale.ROOT))
+        }
+    }
+    return listOf("done", "stall", "quota", "blocked").filter { it in found }
 }
 
 internal fun resolvePostSeqRefs(post: SwarmBoardPost): List<Int> {
     if (post.seqRefs.isNotEmpty()) return post.seqRefs.filter { it > 0 && it != post.seq }.distinct()
-    return SWARM_SEQ_REF_FALLBACK_RE.findAll(post.text)
+    val cleaned = stripSwarmMarkdownCodeSpans(post.text)
+    return SWARM_SEQ_REF_FALLBACK_RE.findAll(cleaned)
         .mapNotNull { it.groupValues[1].toIntOrNull() }
         .filter { it > 0 && it != post.seq }
         .distinct()
@@ -203,10 +220,99 @@ internal fun resolvePostSeqRefs(post: SwarmBoardPost): List<Int> {
 
 internal fun resolvePostChannelMentions(post: SwarmBoardPost): List<String> {
     if (post.channelMentions.isNotEmpty()) return post.channelMentions.map { it.trimStart('#').lowercase(Locale.ROOT) }.distinct()
-    return SWARM_CHANNEL_MENTION_FALLBACK_RE.findAll(post.text)
+    val cleaned = stripSwarmMarkdownCodeSpans(post.text)
+    return SWARM_CHANNEL_MENTION_FALLBACK_RE.findAll(cleaned)
         .map { it.groupValues[1].lowercase(Locale.ROOT) }
         .distinct()
         .toList()
+}
+
+internal fun buildSwarmMentionFilterOptions(
+    snapshot: SwarmSnapshot?,
+    resolvedChannels: List<SwarmChannelInfo>,
+): List<String> {
+    val posts = snapshot?.posts.orEmpty()
+    if (posts.isEmpty()) return emptyList()
+    val knownMembers = LinkedHashSet<String>().apply {
+        add("all")
+        snapshot?.members.orEmpty().forEach { m ->
+            val lower = m.name.trim().lowercase(Locale.ROOT)
+            if (lower.isNotEmpty()) {
+                add(lower)
+                val dashIdx = lower.lastIndexOf('-')
+                if (dashIdx > 0 && lower.substring(dashIdx + 1).all { it.isDigit() }) {
+                    add(lower.substring(0, dashIdx))
+                }
+            }
+        }
+        posts.forEach { p ->
+            val author = p.agent.trim().lowercase(Locale.ROOT)
+            if (author.isNotEmpty()) add(author)
+        }
+    }
+    val hasKnownMembers = snapshot?.members.orEmpty().isNotEmpty()
+    val knownChannels = resolvedChannels
+        .map { it.name.trim().trimStart('#').lowercase(Locale.ROOT) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val hasKnownChannels = knownChannels.isNotEmpty()
+
+    val set = LinkedHashSet<String>()
+    for (p in posts) {
+        if (p.control != null) continue
+        for (m in p.mentions) {
+            val lower = m.trim().lowercase(Locale.ROOT)
+            if (lower.isEmpty()) continue
+            if (!hasKnownMembers || lower in knownMembers) set.add(lower)
+        }
+        for (ch in resolvePostChannelMentions(p)) {
+            if (ch.isEmpty()) continue
+            if (!hasKnownChannels || ch in knownChannels) set.add("#$ch")
+        }
+    }
+    return set.toList().sorted()
+}
+
+internal fun formatSwarmSheetHeaderSubtitle(
+    snapshot: SwarmSnapshot,
+    liveWorkerTotal: Int = resolveSwarmLiveWorkerTotal(snapshot),
+): String =
+    buildList {
+        if (liveWorkerTotal > 0) {
+            add("${snapshot.workingCount}/$liveWorkerTotal 运行中")
+            if (snapshot.waitingCount > 0) add("${snapshot.waitingCount} 待命")
+        } else {
+            val totalMembers = snapshot.members.size
+            if (totalMembers > 0) {
+                add("共 $totalMembers 成员")
+            }
+            val standbyCount = snapshot.members.count { !it.killed && it.status.equals("waiting", ignoreCase = true) }
+            if (!snapshot.closed && standbyCount > 0) {
+                add("$standbyCount 待命")
+            }
+        }
+        if (snapshot.stoppedCount > 0) add("${snapshot.stoppedCount} 暂停")
+        val alertCount = snapshot.errorCount + snapshot.stuckCount + snapshot.quotaCount
+        if (alertCount > 0) add("$alertCount 告警")
+        add("公告 #${snapshot.headSeq}")
+    }.joinToString(" · ")
+
+internal fun resolveSwarmToolExpandableDetail(
+    step: AgySubagentStep,
+    parsed: ParsedSubagentToolStep,
+): String? {
+    val parts = mutableListOf<String>()
+    val rawArgs = step.toolArgs?.trim().orEmpty()
+    val badge = parsed.argBadge?.trim().orEmpty()
+    val headline = parsed.headline.trim()
+    val detail = parsed.cleanDetail?.trim().orEmpty()
+    if (rawArgs.isNotEmpty() && rawArgs != headline && (rawArgs != badge || detail.isEmpty())) {
+        parts += "参数：$rawArgs"
+    }
+    if (detail.isNotEmpty()) {
+        parts += detail
+    }
+    return parts.joinToString("\n\n").takeIf { it.isNotBlank() }
 }
 
 internal fun resolveSwarmLiveWorkerTotal(snapshot: SwarmSnapshot): Int {
@@ -342,7 +448,7 @@ fun HubSwarmBoardSheet(
     initialTarget: SwarmBoardDeepLink? = null,
     onOpenMemberTranscript: (SwarmMemberInfo) -> Unit = {},
     onInsertSwarmPrompt: ((String) -> Unit)? = null,
-    onSelectRecentSwarm: ((SwarmSummaryBrief) -> Unit)? = null,
+    onSelectRecentSwarm: ((SwarmSummaryBrief) -> Boolean)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -350,6 +456,7 @@ fun HubSwarmBoardSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var previewSwarmConvId by remember(threadId) { mutableStateOf<String?>(null) }
     var snapshot by remember(threadId) { mutableStateOf<SwarmSnapshot?>(null) }
     var recentSwarms by remember(threadId) { mutableStateOf<List<SwarmSummaryBrief>>(emptyList()) }
     var loading by remember(threadId) { mutableStateOf(true) }
@@ -362,6 +469,7 @@ fun HubSwarmBoardSheet(
     var newestFirst by remember(threadId) { mutableStateOf(true) }
     var highlightSeq by remember(threadId) { mutableStateOf<Int?>(initialTarget?.seq) }
     var pendingScrollToSeq by remember(threadId) { mutableStateOf<Int?>(initialTarget?.seq) }
+    var scrollJumpNonce by remember(threadId) { mutableIntStateOf(0) }
     var inspectingMemberKey by remember(threadId) { mutableStateOf<String?>(initialTarget?.member) }
     var lightboxIndex by remember(threadId) { mutableStateOf<Int?>(null) }
 
@@ -410,14 +518,21 @@ fun HubSwarmBoardSheet(
     }
 
     // Resilient snapshot loader with WS-triggered + gentle fallback polling
-    LaunchedEffect(threadId, reloadNonce) {
+    LaunchedEffect(threadId, previewSwarmConvId, reloadNonce) {
         val creds = store.currentCreds() ?: run {
             fetchError = "未连接到宿主机"
             loading = false
             return@LaunchedEffect
         }
+        val activePreviewId = previewSwarmConvId
         while (isActive) {
-            runCatching { store.api.fetchHubSwarmSnapshot(creds, threadId) }
+            runCatching {
+                if (!activePreviewId.isNullOrBlank()) {
+                    store.api.fetchHubSwarmSnapshotByConvId(creds, activePreviewId)
+                } else {
+                    store.api.fetchHubSwarmSnapshot(creds, threadId)
+                }
+            }
                 .onSuccess { snap ->
                     val prevHead = lastSeenHeadSeq
                     if (prevHead > 0 && snap.headSeq > prevHead && activeTab == "board" && isBoardScrolledAway) {
@@ -428,7 +543,7 @@ fun HubSwarmBoardSheet(
                     lastSeenHeadSeq = snap.headSeq
                     snapshot = snap
                     fetchError = null
-                    if (!snap.found) {
+                    if (!snap.found && activePreviewId.isNullOrBlank()) {
                         recentSwarms = runCatching { store.api.fetchHubRecentSwarms(creds, 8) }.getOrDefault(emptyList())
                     }
                 }
@@ -472,14 +587,8 @@ fun HubSwarmBoardSheet(
     val timelineScreenshots = remember(snap?.screenshots, snap?.posts) {
         snap?.let { resolveSwarmTimelineScreenshots(it) }.orEmpty()
     }
-    val mentionFilterOptions = remember(snap?.posts) {
-        val set = LinkedHashSet<String>()
-        for (p in snap?.posts.orEmpty()) {
-            if (p.control != null) continue
-            for (m in p.mentions) set.add(m.lowercase(Locale.ROOT))
-            for (ch in resolvePostChannelMentions(p)) set.add("#$ch")
-        }
-        set.toList().sorted()
+    val mentionFilterOptions = remember(snap?.posts, snap?.members, resolvedChannels) {
+        buildSwarmMentionFilterOptions(snap, resolvedChannels)
     }
     val filteredPosts = remember(snap?.posts, selectedChannel, mentionFilter, newestFirst) {
         val base = snap?.posts.orEmpty()
@@ -512,6 +621,7 @@ fun HubSwarmBoardSheet(
         mentionFilter = null
         highlightSeq = seq
         pendingScrollToSeq = seq
+        scrollJumpNonce++
         activeTab = "board"
     }
 
@@ -524,14 +634,38 @@ fun HubSwarmBoardSheet(
         }
     }
 
-    // Perform jump-and-scroll once filteredPosts contains pendingScrollToSeq
-    LaunchedEffect(activeTab, pendingScrollToSeq, filteredPosts.size) {
+    // Scroll back to top whenever sort order or channel/mention filters change (without racing jumpToSeq)
+    var lastBoardFilterKey by remember(threadId, previewSwarmConvId) {
+        mutableStateOf(Triple(newestFirst, selectedChannel, mentionFilter))
+    }
+    LaunchedEffect(activeTab, newestFirst, selectedChannel, mentionFilter) {
+        val currentKey = Triple(newestFirst, selectedChannel, mentionFilter)
+        if (currentKey != lastBoardFilterKey) {
+            lastBoardFilterKey = currentKey
+            if (activeTab == "board" && pendingScrollToSeq == null) {
+                unreadNewPostsCount = 0
+                boardListState.scrollToItem(0)
+            }
+        }
+    }
+
+    // Perform jump-and-scroll once filteredPosts contains pendingScrollToSeq; clear pendingScrollToSeq AFTER scroll finishes
+    // so changing the state key doesn't cancel animateScrollToItem on the next frame.
+    LaunchedEffect(activeTab, pendingScrollToSeq, scrollJumpNonce, filteredPosts.size) {
         val target = pendingScrollToSeq ?: return@LaunchedEffect
         if (activeTab != "board") return@LaunchedEffect
         val idx = filteredPosts.indexOfFirst { it.seq == target }
         if (idx >= 0) {
-            pendingScrollToSeq = null
-            runCatching { boardListState.animateScrollToItem(idx) }
+            try {
+                boardListState.animateScrollToItem(idx)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                boardListState.scrollToItem(idx)
+            }
+            if (pendingScrollToSeq == target) {
+                pendingScrollToSeq = null
+            }
         }
     }
 
@@ -556,6 +690,7 @@ fun HubSwarmBoardSheet(
                 SwarmWorkerDrillDownPane(
                     store = store,
                     threadId = threadId,
+                    previewSwarmConvId = previewSwarmConvId,
                     memberKey = inspectingMemberKey!!,
                     member = inspectingMember,
                     allMembers = snap.members,
@@ -585,12 +720,39 @@ fun HubSwarmBoardSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            Icons.Rounded.Groups,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        if (previewSwarmConvId != null) {
+                            IconButton(
+                                onClick = {
+                                    previewSwarmConvId = null
+                                    snapshot = null
+                                    loading = true
+                                    fetchError = null
+                                    inspectingMemberKey = null
+                                    selectedChannel = null
+                                    mentionFilter = null
+                                    highlightSeq = null
+                                    pendingScrollToSeq = null
+                                    activeTab = "overview"
+                                    lastSeenHeadSeq = 0
+                                    unreadNewPostsCount = 0
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回近期记录",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                Icons.Rounded.Groups,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -604,6 +766,9 @@ fun HubSwarmBoardSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
+                                if (previewSwarmConvId != null) {
+                                    SwarmMicroPill("只读", palette.secondaryText)
+                                }
                                 if (snap?.found == true) {
                                     when {
                                         snap.closed -> SwarmMicroPill("已收官", palette.success)
@@ -613,14 +778,7 @@ fun HubSwarmBoardSheet(
                                 }
                             }
                             val sub = snap?.takeIf { it.found }?.let { s ->
-                                buildList {
-                                    add("${s.workingCount}/$liveWorkerTotal 运行中")
-                                    if (s.waitingCount > 0) add("${s.waitingCount} 待命")
-                                    if (s.stoppedCount > 0) add("${s.stoppedCount} 暂停")
-                                    val alertCount = s.errorCount + s.stuckCount + s.quotaCount
-                                    if (alertCount > 0) add("$alertCount 告警")
-                                    add("公告 #${s.headSeq}")
-                                }.joinToString(" · ")
+                                formatSwarmSheetHeaderSubtitle(s, liveWorkerTotal)
                             } ?: "零 Sidecar 直读本机 Swarm 状态"
                             Text(
                                 text = sub,
@@ -804,8 +962,22 @@ fun HubSwarmBoardSheet(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(palette.card)
                                         .border(0.75.dp, palette.hairline, RoundedCornerShape(12.dp))
-                                        .clickable(enabled = onSelectRecentSwarm != null) {
-                                            onSelectRecentSwarm?.invoke(sw)
+                                        .clickable {
+                                            val navigated = onSelectRecentSwarm?.invoke(sw) == true
+                                            if (!navigated && sw.coordinatorConvId.isNotBlank()) {
+                                                previewSwarmConvId = sw.coordinatorConvId
+                                                snapshot = null
+                                                loading = true
+                                                fetchError = null
+                                                activeTab = "overview"
+                                                selectedChannel = null
+                                                mentionFilter = null
+                                                highlightSeq = null
+                                                pendingScrollToSeq = null
+                                                inspectingMemberKey = null
+                                                lastSeenHeadSeq = 0
+                                                unreadNewPostsCount = 0
+                                            }
                                         }
                                         .padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1167,7 +1339,7 @@ fun HubSwarmBoardSheet(
                                                             )
                                                             if (!ownerTask.isNullOrBlank()) {
                                                                 Text(
-                                                                    text = "— ${ownerTask.take(26)}",
+                                                                    text = "— $ownerTask",
                                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                                     color = palette.mutedText,
                                                                     maxLines = 1,
@@ -1785,7 +1957,8 @@ fun HubSwarmBoardSheet(
                                     }
                                 }
 
-                                // Safe message / steer bar routed via Coordinator
+                                // Safe message / steer bar routed via Coordinator (hidden in read-only host Swarm preview)
+                                if (previewSwarmConvId == null) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1841,6 +2014,7 @@ fun HubSwarmBoardSheet(
                                             )
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -1978,6 +2152,7 @@ fun HubSwarmBoardSheet(
 private fun SwarmWorkerDrillDownPane(
     store: KeyCodeStore,
     threadId: String,
+    previewSwarmConvId: String? = null,
     memberKey: String,
     member: SwarmMemberInfo?,
     allMembers: List<SwarmMemberInfo>,
@@ -1991,37 +2166,49 @@ private fun SwarmWorkerDrillDownPane(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var transcript by remember(threadId, memberKey) { mutableStateOf<AgySubagentTranscript?>(null) }
-    var loading by remember(threadId, memberKey) { mutableStateOf(true) }
-    var error by remember(threadId, memberKey) { mutableStateOf<String?>(null) }
-    var loadFull by remember(threadId, memberKey) { mutableStateOf(false) }
-    var refreshNonce by remember(threadId, memberKey) { mutableIntStateOf(0) }
-    var steerDraft by remember(threadId, memberKey) { mutableStateOf("") }
-    var sending by remember(threadId, memberKey) { mutableStateOf(false) }
+    var transcript by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf<AgySubagentTranscript?>(null) }
+    var loading by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf(true) }
+    var error by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf<String?>(null) }
+    var loadFull by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf(false) }
+    var refreshNonce by remember(threadId, previewSwarmConvId, memberKey) { mutableIntStateOf(0) }
+    var steerDraft by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf("") }
+    var sending by remember(threadId, previewSwarmConvId, memberKey) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(threadId, memberKey) {
+    LaunchedEffect(threadId, previewSwarmConvId, memberKey) {
+        if (previewSwarmConvId != null) return@LaunchedEffect
         store.swarmUpdates.collect { ev ->
             if (ev.threadId == threadId) refreshNonce++
         }
     }
 
-    LaunchedEffect(threadId, memberKey, loadFull, refreshNonce) {
+    LaunchedEffect(threadId, previewSwarmConvId, memberKey, loadFull, refreshNonce) {
         val creds = store.currentCreds() ?: run {
             error = "未连接到宿主机"
             loading = false
             return@LaunchedEffect
         }
+        val stepLimit = if (loadFull) 2000 else 120
         while (isActive) {
             runCatching {
-                store.api.fetchHubSwarmMemberTranscript(
-                    creds = creds,
-                    threadId = threadId,
-                    memberKey = memberKey,
-                    full = loadFull,
-                    limit = 200,
-                    fallbackConversationId = member?.conversationId?.takeIf { it.isNotBlank() },
-                )
+                if (!previewSwarmConvId.isNullOrBlank()) {
+                    store.api.fetchHubSwarmMemberTranscriptByConvId(
+                        creds = creds,
+                        coordinatorConvId = previewSwarmConvId,
+                        memberKey = memberKey,
+                        full = loadFull,
+                        limit = stepLimit,
+                    )
+                } else {
+                    store.api.fetchHubSwarmMemberTranscript(
+                        creds = creds,
+                        threadId = threadId,
+                        memberKey = memberKey,
+                        full = loadFull,
+                        limit = stepLimit,
+                        fallbackConversationId = member?.conversationId?.takeIf { it.isNotBlank() },
+                    )
+                }
             }.onSuccess { res ->
                 transcript = res
                 error = null
@@ -2043,7 +2230,7 @@ private fun SwarmWorkerDrillDownPane(
     val assignedTask = resolvedMember?.task?.takeIf { it.isNotBlank() } ?: planTasks[displayName]
     val telemetryLine = remember(transcript?.telemetry) { formatSubagentTelemetryLine(transcript?.telemetry) }
     val steps = transcript?.steps.orEmpty()
-    val canDirectMessage = resolvedMember != null && !resolvedMember.killed && !resolvedMember.isRoleWorker
+    val canDirectMessage = previewSwarmConvId == null && resolvedMember != null && !resolvedMember.killed && !resolvedMember.isRoleWorker
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -2286,21 +2473,36 @@ private fun SwarmWorkerStepCard(
     var expanded by remember(step) { mutableStateOf(false) }
     when (step.kind) {
         "user" -> {
+            val isLong = step.text.length > 360
+            val shownText = if (expanded || !isLong) step.text.take(4000) else "${step.text.take(360).trimEnd()}…"
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.accentSoft.copy(alpha = 0.35f))
                     .border(0.6.dp, palette.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .clickable(enabled = isLong) { expanded = !expanded }
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text("任务指令", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("任务指令", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
+                    if (isLong) {
+                        Text(
+                            text = if (expanded) "收起" else "展开全文",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = palette.accent,
+                        )
+                    }
+                }
                 Text(
-                    text = step.text.take(if (expanded) 4000 else 360),
+                    text = shownText,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.foreground,
-                    modifier = Modifier.clickable { expanded = !expanded },
                 )
             }
         }
@@ -2326,6 +2528,8 @@ private fun SwarmWorkerStepCard(
         }
         "tool" -> {
             val parsed = remember(step) { parseSubagentToolStep(step) }
+            val expandableDetail = remember(step, parsed) { resolveSwarmToolExpandableDetail(step, parsed) }
+            val canExpand = !expandableDetail.isNullOrBlank()
             val tone = when (step.status) {
                 "error" -> palette.danger
                 "running" -> palette.accent
@@ -2337,7 +2541,7 @@ private fun SwarmWorkerStepCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.card)
                     .border(0.6.dp, palette.hairline, RoundedCornerShape(10.dp))
-                    .clickable(enabled = !parsed.cleanDetail.isNullOrBlank() || !step.toolArgs.isNullOrBlank()) { expanded = !expanded }
+                    .clickable(enabled = canExpand) { expanded = !expanded }
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -2346,17 +2550,50 @@ private fun SwarmWorkerStepCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = parsed.actionTitle,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = tone,
-                    )
-                    parsed.durationMs?.let { ms ->
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
-                            text = formatTreeDuration(ms),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = codeFont),
-                            color = palette.mutedText,
+                            text = parsed.actionTitle,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tone,
+                            maxLines = 1,
                         )
+                        if (!parsed.argBadge.isNullOrBlank() && !parsed.isReportBack && parsed.argBadge != parsed.headline) {
+                            Text(
+                                text = parsed.argBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontFamily = codeFont),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.well)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        parsed.durationMs?.let { ms ->
+                            Text(
+                                text = formatTreeDuration(ms),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = codeFont),
+                                color = palette.mutedText,
+                            )
+                        }
+                        if (canExpand) {
+                            Text(
+                                text = if (expanded) "收起" else "详情",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = palette.accent,
+                            )
+                        }
                     }
                 }
                 Text(
@@ -2366,10 +2603,10 @@ private fun SwarmWorkerStepCard(
                     maxLines = if (expanded) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (expanded && !parsed.cleanDetail.isNullOrBlank()) {
+                if (expanded && !expandableDetail.isNullOrBlank()) {
                     HorizontalDivider(color = palette.hairline, thickness = 0.5.dp)
                     Text(
-                        text = parsed.cleanDetail.take(3000),
+                        text = expandableDetail.take(3000),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
                         color = palette.mutedText,
                     )

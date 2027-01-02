@@ -201,4 +201,61 @@ class HubMilestone6HelpersTest {
             ),
         )
     }
+
+    @Test
+    fun `swarm subtitle avoids 0_0 running when closed and parser ignores code spans and prose tags`() {
+        val closedSnap = SwarmSnapshot(
+            found = true,
+            headSeq = 38,
+            workingCount = 0,
+            waitingCount = 0,
+            totalWorkers = 0,
+            closed = true,
+            members = listOf(
+                SwarmMemberInfo(name = "coordinator", role = "coordinator", status = "waiting"),
+                SwarmMemberInfo(name = "monitor", role = "monitor", isRoleWorker = true, status = "waiting"),
+                SwarmMemberInfo(name = "android-swarm", role = "worker", status = "killed", killed = true),
+            ),
+        )
+        assertEquals("共 3 成员 · 公告 #38", formatSwarmSheetHeaderSubtitle(closedSnap, 0))
+
+        val activeSnap = closedSnap.copy(workingCount = 1, waitingCount = 1, totalWorkers = 2, closed = false)
+        assertEquals("1/2 运行中 · 1 待命 · 公告 #38", formatSwarmSheetHeaderSubtitle(activeSnap, 2))
+
+        val stallPost = SwarmBoardPost(
+            seq = 35,
+            agent = "monitor",
+            text = "@coordinator [stall] #34 (crash-auditor's [done] at 23:41) is unanswered; check `[blocked]` and `@#channel`.",
+        )
+        assertEquals(listOf("stall"), resolvePostTags(stallPost))
+        assertEquals(emptyList<String>(), resolvePostChannelMentions(stallPost))
+        assertEquals(listOf(34), resolvePostSeqRefs(stallPost))
+
+        val noisySnap = closedSnap.copy(
+            posts = listOf(
+                SwarmBoardPost(
+                    seq = 20,
+                    agent = "android-swarm",
+                    text = "@coordinator [done] Fixed `@Immutable` and `@#channel`.",
+                    mentions = listOf("coordinator", "immutable", "mention"),
+                    channelMentions = listOf("channel"),
+                ),
+            ),
+        )
+        val filterOpts = buildSwarmMentionFilterOptions(noisySnap, resolveSwarmChannelList(noisySnap))
+        assertEquals(listOf("coordinator"), filterOpts)
+
+        val readStep = dev.keycode.app.data.AgySubagentStep(
+            kind = "tool",
+            toolName = "read_file",
+            toolArgs = "/home/hina/projects/keycode/HubSwarmBoardSheet.kt",
+            text = "954-1119 行",
+            status = "done",
+        )
+        val parsedTool = parseSubagentToolStep(readStep)
+        assertEquals("…/keycode/HubSwarmBoardSheet.kt", parsedTool.argBadge)
+        val detail = resolveSwarmToolExpandableDetail(readStep, parsedTool)
+        assertNotNull(detail)
+        assertTrue(detail!!.contains("HubSwarmBoardSheet.kt"))
+    }
 }

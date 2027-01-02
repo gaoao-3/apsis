@@ -174,7 +174,12 @@ export function HubSwarmBoardModal({
   const [coordMsgStatus, setCoordMsgStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // Scroll preservation state for Board feed
+  const [previewSwarmConvId, setPreviewSwarmConvId] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const newestFirstRef = useRef(newestFirst);
+  newestFirstRef.current = newestFirst;
   const prevHeadSeqRef = useRef<number>(initialSnapshot?.headSeq ?? 0);
   const pendingScrollCompensationRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
   const [unseenNewCount, setUnseenNewCount] = useState(0);
@@ -183,24 +188,26 @@ export function HubSwarmBoardModal({
     async (manual = false) => {
       if (manual) setRefreshing(true);
       try {
-        const snap = await api.getThreadHubSwarm(threadId);
+        const snap = previewSwarmConvId
+          ? await api.getHubSwarmById(previewSwarmConvId)
+          : await api.getThreadHubSwarm(threadId);
         // Capture scroll geometry before prepending new posts in newestFirst mode
         const sc = scrollContainerRef.current;
         if (
           sc &&
-          activeTab === "board" &&
+          activeTabRef.current === "board" &&
           snap.found &&
           snap.headSeq > prevHeadSeqRef.current &&
           prevHeadSeqRef.current > 0
         ) {
           const delta = snap.headSeq - prevHeadSeqRef.current;
-          if (newestFirst && sc.scrollTop > 48) {
+          if (newestFirstRef.current && sc.scrollTop > 48) {
             pendingScrollCompensationRef.current = {
               prevScrollHeight: sc.scrollHeight,
               prevScrollTop: sc.scrollTop,
             };
             setUnseenNewCount((n) => n + delta);
-          } else if (!newestFirst && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 64) {
+          } else if (!newestFirstRef.current && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 64) {
             setUnseenNewCount((n) => n + delta);
           }
         }
@@ -219,7 +226,7 @@ export function HubSwarmBoardModal({
         setRefreshing(false);
       }
     },
-    [api, threadId, activeTab, newestFirst],
+    [api, threadId, previewSwarmConvId],
   );
 
   // Restore scroll position after prepending new posts in newestFirst mode
@@ -424,6 +431,7 @@ export function HubSwarmBoardModal({
   useEffect(() => {
     setOlderPosts([]);
     setHasMoreOlder(null);
+    setPreviewSwarmConvId(null);
   }, [threadId]);
 
   const allPosts: SwarmBoardPost[] = useMemo(() => {
@@ -446,7 +454,9 @@ export function HubSwarmBoardModal({
     }
     setLoadingOlder(true);
     try {
-      const older = await api.getThreadHubSwarm(threadId, { before: oldestSeq, limit: 100 });
+      const older = previewSwarmConvId
+        ? await api.getHubSwarmById(previewSwarmConvId, { before: oldestSeq, limit: 100 })
+        : await api.getThreadHubSwarm(threadId, { before: oldestSeq, limit: 100 });
       if (older.posts.length > 0) {
         setOlderPosts((prev) => {
           const map = new Map<number, SwarmBoardPost>();
@@ -456,8 +466,8 @@ export function HubSwarmBoardModal({
         });
       }
       setHasMoreOlder(Boolean(older.hasMorePosts) && older.posts.length > 0);
-    } catch {
-      // keep existing posts intact
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载更早公告失败");
     } finally {
       setLoadingOlder(false);
     }
@@ -519,7 +529,7 @@ export function HubSwarmBoardModal({
 
   const jumpToSeq = useCallback(
     (seq: number) => {
-      const targetPost = snapshot?.posts.find((p) => p.seq === seq);
+      const targetPost = allPosts.find((p) => p.seq === seq);
       if (targetPost) {
         const targetCh = normalizePostChannel(targetPost.channel);
         if (channelFilter !== "all" && channelFilter !== targetCh) {
@@ -535,7 +545,7 @@ export function HubSwarmBoardModal({
       setActiveTab("board");
       setUnseenNewCount(0);
     },
-    [snapshot?.posts, channelFilter],
+    [allPosts, channelFilter],
   );
 
   const openMemberDrillDown = useCallback((name: string) => {
@@ -766,18 +776,21 @@ export function HubSwarmBoardModal({
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {recentSwarms.map((sw) => {
-                      const clickable = Boolean(onSelectRecentSwarm);
                       return (
                         <button
                           key={sw.coordinatorConvId}
                           type="button"
-                          disabled={!clickable}
                           onClick={() => {
-                            onSelectRecentSwarm?.(sw.coordinatorConvId);
+                            const switched = onSelectRecentSwarm?.(sw.coordinatorConvId);
+                            if (!switched) {
+                              setLoading(true);
+                              setOlderPosts([]);
+                              setHasMoreOlder(null);
+                              prevHeadSeqRef.current = 0;
+                              setPreviewSwarmConvId(sw.coordinatorConvId);
+                            }
                           }}
-                          className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-left text-xs transition ${
-                            clickable ? "hover:border-[var(--accent-border)]" : "cursor-default"
-                          }`}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-left text-xs transition hover:border-[var(--accent-border)]"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate font-semibold text-[var(--fg-primary)]">{sw.title}</span>
@@ -820,7 +833,7 @@ export function HubSwarmBoardModal({
                     [
                       ["overview", "总览", Layers, allAttention.length],
                       ["members", `成员 (${snapshot.members.length})`, Users, counts ? counts.errorCount + counts.stuckCount : 0],
-                      ["board", `公告板 (${snapshot.posts.filter((p) => !p.control).length})`, MessageSquare, 0],
+                      ["board", `公告板 (${allPosts.filter((p) => !p.control).length})`, MessageSquare, 0],
                       ["timeline", `截图 (${screenshots.length})`, ImageIcon, 0],
                     ] as const
                   ).map(([id, label, Icon, badge]) => {
@@ -1447,7 +1460,7 @@ export function HubSwarmBoardModal({
                         >
                           <span>全部频道</span>
                           <span className="font-mono-tabular opacity-75">
-                            {snapshot.posts.filter((p) => !p.control).length}
+                            {allPosts.filter((p) => !p.control).length}
                           </span>
                         </button>
                         {channels.map((ch) => {

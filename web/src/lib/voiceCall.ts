@@ -515,13 +515,31 @@ export class WebHubVoiceCallController {
     }
   }
 
+  clearTranscriptIfDifferentThread(threadId: string): void {
+    if (this.snapshot.isLive) return;
+    if (this.snapshot.activeThreadId && this.snapshot.activeThreadId !== threadId && this.snapshot.lines.length > 0) {
+      this.update((prev) => ({
+        ...prev,
+        activeThreadId: null,
+        activeThreadTitle: "",
+        lines: [],
+        errorMessage: null,
+      }));
+    }
+  }
+
   sendTextTranscript(text: string): void {
     const clean = text.trim();
     if (!clean || !this.snapshot.isLive) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.update({ errorMessage: "语音通道连接中，请接通后再发送文字指令" });
+      return;
+    }
     this.sendJson({ type: "user_transcript", text: clean, isFinal: true });
     this.syntheticSeq -= 1;
     this.update((prev) => ({
       ...prev,
+      errorMessage: null,
       lines: upsertWebVoiceTranscript(prev.lines, "user", this.syntheticSeq, clean, false),
     }));
   }
@@ -689,10 +707,11 @@ export class WebHubVoiceCallController {
         ? `正在连接 Hub 语音 (Opus 24k${this.snapshot.dspEnabled ? " · Rust DSP" : ""})…`
         : `正在连接 Hub 语音 (${Math.round(captureSampleRate / 100) / 10}kHz${this.snapshot.dspEnabled ? " · Rust DSP" : ""})…`);
 
+    const preserveMuted = params.resetElapsed === false ? this.snapshot.muted : false;
     this.update({
       captureSampleRate,
       hasMicAccess,
-      muted: !hasMicAccess,
+      muted: !hasMicAccess || preserveMuted,
       statusMessage: connectingStatus,
     });
 

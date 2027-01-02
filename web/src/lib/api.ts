@@ -1197,6 +1197,19 @@ export class ApsisApiClient {
     return this.request(`/api/antigravity/hub/swarms?limit=${Math.max(1, Math.min(20, Math.trunc(limit)))}`);
   }
 
+  getHubSwarmById(
+    swarmId: string,
+    opts?: { channel?: string; since?: number; before?: number; limit?: number },
+  ): Promise<SwarmSnapshot> {
+    const qs = new URLSearchParams();
+    if (opts?.channel && opts.channel !== "all") qs.set("channel", opts.channel);
+    if (typeof opts?.since === "number" && Number.isFinite(opts.since)) qs.set("since", String(Math.trunc(opts.since)));
+    if (typeof opts?.before === "number" && Number.isFinite(opts.before)) qs.set("before", String(Math.trunc(opts.before)));
+    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit)) qs.set("limit", String(Math.trunc(opts.limit)));
+    const q = qs.toString();
+    return this.request(`/api/antigravity/hub/swarms/${encodeURIComponent(swarmId)}${q ? `?${q}` : ""}`);
+  }
+
   // --- Authenticated Binary / Media Blob Fetch ---
   private async requestBlob(
     path: string,

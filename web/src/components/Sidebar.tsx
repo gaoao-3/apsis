@@ -843,16 +843,18 @@ function NewThreadModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const projectIdsSig = projects.map((p) => p.id).join(",");
+  const channelIdsSig = channels.map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.isDefault ? 1 : 0}`).join(",");
+
   useEffect(() => {
-    const nextProjects = runtimeByEnv[targetEnvId]?.bootstrap?.projects ?? [];
-    setProjectId((prev) => (nextProjects.some((p) => p.id === prev) ? prev : nextProjects[0]?.id || ""));
-    const nextChannels = runtimeByEnv[targetEnvId]?.bootstrap?.channels ?? [];
+    setProjectId((prev) => (projects.some((p) => p.id === prev) ? prev : projects[0]?.id || ""));
     const nextDefault =
-      nextChannels.find((c) => c.enabled && c.isDefault) ||
-      nextChannels.find((c) => c.enabled) ||
-      nextChannels[0];
-    setChannelId(nextDefault?.id || "");
-  }, [targetEnvId, runtimeByEnv]);
+      channels.find((c) => c.enabled && c.isDefault) ||
+      channels.find((c) => c.enabled) ||
+      channels[0];
+    setChannelId((prev) => (prev && channels.some((c) => c.id === prev) ? prev : nextDefault?.id || ""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetEnvId, projectIdsSig, channelIdsSig]);
 
   useEffect(() => {
     if (!projectId || !targetApi) {

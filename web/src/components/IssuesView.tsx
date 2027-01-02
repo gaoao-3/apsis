@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -28,19 +28,32 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<IssueInboxItem | null>(null);
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("");
   const [busy, setBusy] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [newProjectId, setNewProjectId] = useState(projects[0]?.id || "");
   const [newTitle, setNewTitle] = useState("");
   const [newBody, setNewBody] = useState("");
+  const detailReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!newProjectId && projects.length > 0) {
+      setNewProjectId(projects[0].id);
+    }
+  }, [projects, newProjectId]);
 
   async function loadList(force = false) {
     setLoading(true);
     try {
       const res = await api.listIssues(stateFilter, force);
       setIssues(res.issues);
-      if (res.issues.length > 0 && !selected) setSelected(res.issues[0]);
+      if (res.issues.length > 0 && !selected && (typeof window === "undefined" || window.innerWidth >= 768)) {
+        setSelected(res.issues[0]);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "加载 Issues 列表失败");
     } finally {
       setLoading(false);
     }
@@ -51,34 +64,73 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
   }, [stateFilter]);
 
   useEffect(() => {
-    if (!selected) {
+    if (!selected || !selected.projectId) {
       setDetail(null);
+      setLoadingDetail(false);
       return;
     }
+    const reqId = ++detailReqSeqRef.current;
+    setLoadingDetail(true);
+    setNotice(null);
     api
       .getIssueDetail(selected.projectId, selected.number)
-      .then(setDetail)
-      .catch(() => setDetail(null));
+      .then((res) => {
+        if (detailReqSeqRef.current === reqId) setDetail(res);
+      })
+      .catch((err) => {
+        if (detailReqSeqRef.current === reqId) {
+          setDetail(null);
+          setNotice(err instanceof Error ? err.message : "加载 Issue 详情失败");
+        }
+      })
+      .finally(() => {
+        if (detailReqSeqRef.current === reqId) setLoadingDetail(false);
+      });
   }, [api, selected?.projectId, selected?.number]);
 
   async function submitComment() {
-    if (!selected || !commentText.trim()) return;
+    if (!selected || !commentText.trim() || busy) return;
     setBusy(true);
+    setNotice(null);
     try {
       await api.commentIssue(selected.projectId, selected.number, commentText.trim());
       setCommentText("");
       const updated = await api.getIssueDetail(selected.projectId, selected.number);
       setDetail(updated);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "提交评论失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleIssueState() {
+    if (!detail || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const nextState = detail.issue.state.toLowerCase() === "open" ? "closed" : "open";
+      await api.updateIssueState(detail.projectId, detail.issue.number, nextState);
+      const [updated] = await Promise.all([
+        api.getIssueDetail(detail.projectId, detail.issue.number),
+        loadList(true),
+      ]);
+      setDetail(updated);
+      setNotice(nextState === "closed" ? "已关闭 Issue" : "已重新打开 Issue");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "更新 Issue 状态失败");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleCreateIssue() {
-    if (!newProjectId || !newTitle.trim()) return;
+    const targetProjectId = newProjectId || projects[0]?.id || "";
+    if (!targetProjectId || !newTitle.trim() || busy) return;
     setBusy(true);
+    setNotice(null);
     try {
-      const res = await api.createIssue(newProjectId, {
+      const res = await api.createIssue(targetProjectId, {
         title: newTitle.trim(),
         body: newBody.trim() || undefined,
       });
@@ -86,7 +138,12 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
       setNewTitle("");
       setNewBody("");
       await loadList(true);
-      setSelected(res.issue);
+      setSelected({
+        ...res.issue,
+        projectId: res.issue.projectId || targetProjectId,
+      });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "创建 Issue 失败");
     } finally {
       setBusy(false);
     }
@@ -187,7 +244,16 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
       </div>
 
       <div className={`${selected ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col overflow-hidden`}>
-        {!detail ? (
+        {notice && (
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-1.5 text-xs text-[var(--accent)]">
+            {notice}
+          </div>
+        )}
+        {loadingDetail ? (
+          <div className="flex flex-1 items-center justify-center text-sm text-[var(--fg-muted)]">
+            正在加载 Issue 详情…
+          </div>
+        ) : !detail ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[var(--fg-muted)]">
             选择左侧 Issue 查看详情与评论
           </div>
@@ -238,11 +304,9 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const nextState = detail.issue.state.toLowerCase() === "open" ? "closed" : "open";
-                    void api.updateIssueState(detail.projectId, detail.issue.number, nextState).then(() => loadList(true));
-                  }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  disabled={busy}
+                  onClick={() => void handleToggleIssueState()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] disabled:opacity-45"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {detail.issue.state.toLowerCase() === "open" ? "关闭" : "重开"}

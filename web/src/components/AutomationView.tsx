@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Bell,
@@ -198,6 +198,8 @@ function ScheduledTasksPanel({
     void loadTasks();
   }, [loadTasks]);
 
+  const [mutatingTaskId, setMutatingTaskId] = useState<string | null>(null);
+
   async function toggleRuns(taskId: string) {
     if (expandedRunsTaskId === taskId) {
       setExpandedRunsTaskId(null);
@@ -208,6 +210,8 @@ function ScheduledTasksPanel({
     try {
       const res = await api.listScheduledTaskRuns(taskId, 12);
       setRunsByTask((prev) => ({ ...prev, [taskId]: res.runs }));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "加载执行日志失败", "err");
     } finally {
       setLoadingRunsId(null);
     }
@@ -247,6 +251,7 @@ function ScheduledTasksPanel({
 
       {editingTask && (
         <TaskEditorCard
+          key={editingTask === "new" ? "new" : editingTask.id}
           api={api}
           projects={projects}
           homeDir={homeDir}
@@ -406,16 +411,21 @@ function ScheduledTasksPanel({
 
                     <button
                       type="button"
+                      disabled={mutatingTaskId === task.id}
                       onClick={async () => {
+                        if (mutatingTaskId === task.id) return;
+                        setMutatingTaskId(task.id);
                         try {
                           await api.updateScheduledTask(task.id, { enabled: !task.enabled });
                           await loadTasks();
                           onNotify(task.enabled ? `已暂停「${task.name}」` : `已启用「${task.name}」`);
                         } catch (err) {
                           onNotify(err instanceof Error ? err.message : "切换状态失败", "err");
+                        } finally {
+                          setMutatingTaskId(null);
                         }
                       }}
-                      className={`rounded-xl border px-2.5 py-1.5 font-medium ${
+                      className={`rounded-xl border px-2.5 py-1.5 font-medium disabled:opacity-45 ${
                         task.enabled
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-muted)]"
@@ -436,17 +446,25 @@ function ScheduledTasksPanel({
                     <button
                       type="button"
                       title="删除任务"
+                      disabled={mutatingTaskId === task.id}
                       onClick={async () => {
+                        if (mutatingTaskId === task.id) return;
                         if (!window.confirm(`确认删除定时任务「${task.name}」？`)) return;
+                        setMutatingTaskId(task.id);
                         try {
                           await api.deleteScheduledTask(task.id);
+                          if (editingTask && editingTask !== "new" && editingTask.id === task.id) {
+                            setEditingTask(null);
+                          }
                           await loadTasks();
                           onNotify(`已删除任务「${task.name}」`);
                         } catch (err) {
                           onNotify(err instanceof Error ? err.message : "删除失败", "err");
+                        } finally {
+                          setMutatingTaskId(null);
                         }
                       }}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-muted)] hover:text-[var(--danger)]"
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-muted)] hover:text-[var(--danger)] disabled:opacity-45"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -746,16 +764,24 @@ function ExternalSessionsPanel({
   const [sessions, setSessions] = useState<ExternalSessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [importingId, setImportingId] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await api.listExternalSessions(source, 60);
-      setSessions(res.sessions);
+      if (loadSeqRef.current === seq) {
+        setSessions(res.sessions);
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "扫描外部会话失败", "err");
+      if (loadSeqRef.current === seq) {
+        onNotify(err instanceof Error ? err.message : "扫描外部会话失败", "err");
+      }
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [api, source, onNotify]);
 

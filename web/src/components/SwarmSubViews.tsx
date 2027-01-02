@@ -364,8 +364,11 @@ export function SwarmScreenshotLightbox({
   const [zoom, setZoom] = useState(1);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
 
+  const shotAssetUrl = shot?.assetUrl ?? null;
+  const shotMimeType = shot?.mimeType ?? "image/png";
+
   useEffect(() => {
-    if (!shot) return;
+    if (!shotAssetUrl) return;
     const controller = new AbortController();
     let created: string | null = null;
     setLoading(true);
@@ -374,13 +377,13 @@ export function SwarmScreenshotLightbox({
     setDims(null);
 
     void api
-      .fetchSwarmScreenshotBlob(shot.assetUrl, controller.signal)
+      .fetchSwarmScreenshotBlob(shotAssetUrl, controller.signal)
       .then(({ blob, contentType }) => {
         if (controller.signal.aborted) return;
         const mime =
           contentType && !contentType.startsWith("application/octet-stream")
             ? contentType
-            : shot.mimeType || "image/png";
+            : shotMimeType;
         const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
         created = URL.createObjectURL(typed);
         setBlobUrl(created);
@@ -398,7 +401,7 @@ export function SwarmScreenshotLightbox({
       controller.abort();
       if (created) URL.revokeObjectURL(created);
     };
-  }, [api, shot]);
+  }, [api, shotAssetUrl, shotMimeType]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -617,9 +620,11 @@ export function SwarmWorkerDetailPane({
   const memberKey = member.name || member.conversationId;
   const effectiveMember = transcript?.member ?? member;
   const tone = swarmMemberStatusTone(effectiveMember.status);
+  const transcriptReqSeqRef = useRef(0);
 
   const fetchTranscript = useCallback(
     async (manual = false) => {
+      const seq = ++transcriptReqSeqRef.current;
       if (manual) setRefreshing(true);
       try {
         const data = await api.getSwarmMemberTranscript(threadId, memberKey, {
@@ -627,13 +632,17 @@ export function SwarmWorkerDetailPane({
           limit: loadFull ? 400 : 120,
           fallbackConversationId: member.conversationId || null,
         });
+        if (transcriptReqSeqRef.current !== seq) return;
         setTranscript(data);
         setError(null);
       } catch (err) {
+        if (transcriptReqSeqRef.current !== seq) return;
         setError(err instanceof Error ? err.message : "读取成员实时轨迹失败");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (transcriptReqSeqRef.current === seq) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [api, threadId, memberKey, member.conversationId, loadFull],

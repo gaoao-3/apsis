@@ -11,6 +11,7 @@ import {
   smoothVoiceBitrateKbps,
   smoothVoiceEnergy,
   upsertWebVoiceTranscript,
+  WebHubVoiceCallController,
 } from "./voiceCall";
 
 describe("web voiceCall helpers", () => {
@@ -140,5 +141,33 @@ describe("web voiceCall helpers", () => {
     expect(formatVoiceBitrateKbps(24.16)).toBe("24.2");
     expect(formatVoiceBitrateKbps(384.4)).toBe("384");
     expect(formatVoiceBitrateKbps(768.2)).toBe("768");
+  });
+
+  it("clears stale idle transcript when switching threads and guards text send before WS opens", () => {
+    const ctrl = new WebHubVoiceCallController();
+    // Seed an idle snapshot with a finished thread transcript via internal update for unit coverage
+    (ctrl as unknown as { update: (patch: Record<string, unknown>) => void }).update({
+      phase: "ended",
+      activeThreadId: "th-old",
+      activeThreadTitle: "Old thread",
+      lines: [{ id: "user:1", speaker: "user", seq: 1, text: "hello", interim: false }],
+    });
+
+    // Opening on the same thread preserves transcript
+    ctrl.clearTranscriptIfDifferentThread("th-old");
+    expect(ctrl.getSnapshot().lines).toHaveLength(1);
+
+    // Opening on a different thread clears stale transcript
+    ctrl.clearTranscriptIfDifferentThread("th-new");
+    expect(ctrl.getSnapshot().lines).toHaveLength(0);
+    expect(ctrl.getSnapshot().activeThreadId).toBeNull();
+
+    // Sending text while connecting (no open WS) sets errorMessage instead of silently dropping
+    (ctrl as unknown as { update: (patch: Record<string, unknown>) => void }).update({
+      phase: "connecting",
+    });
+    ctrl.sendTextTranscript("测试文字指令");
+    expect(ctrl.getSnapshot().lines).toHaveLength(0);
+    expect(ctrl.getSnapshot().errorMessage).toContain("连接中");
   });
 });

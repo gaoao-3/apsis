@@ -603,6 +603,23 @@ export function App() {
           for (const cb of swarmUpdatedListeners.current) cb(evPayload);
           break;
         }
+        case "thread.error": {
+          const tid = typeof p.threadId === "string" ? p.threadId : null;
+          const message =
+            typeof p.error === "string"
+              ? p.error
+              : typeof p.message === "string"
+                ? p.message
+                : null;
+          if (isActiveEnv && tid && curTid === tid && message) {
+            setThreadDetail((prev) =>
+              prev && prev.thread.id === tid
+                ? { ...prev, thread: { ...prev.thread, lastError: message } }
+                : prev,
+            );
+          }
+          break;
+        }
       }
     },
     [fetchBootstrapForEnv, loadThreadDetail],
@@ -633,13 +650,22 @@ export function App() {
         baseUrl: host.baseUrl,
         token: host.token,
         onEvent: (ev) => handleWsEventForEnv(host.id, ev),
-        onStatus: (status) => {
+        onStatus: (status, meta) => {
           setRuntimeByEnv((prev) => {
             const cur = prev[host.id] ?? createEmptyRuntimeState(host.id);
-            return { ...prev, [host.id]: { ...cur, wsStatus: status } };
+            const nextAuthFailed =
+              meta?.authFailed === true
+                ? true
+                : status === "connected"
+                  ? false
+                  : cur.authFailed;
+            return { ...prev, [host.id]: { ...cur, wsStatus: status, authFailed: nextAuthFailed } };
           });
-          if (status === "connected") {
+          if (status === "connected" && meta?.isReconnect) {
             void fetchBootstrapForEnv(host.id, false);
+            if (activeEnvIdRef.current === host.id && activeThreadIdRef.current) {
+              void loadThreadDetail(host.id, activeThreadIdRef.current);
+            }
           }
         },
       });
@@ -1240,14 +1266,15 @@ export function App() {
                 onOpenManageHosts={() => setShowHostFleetModal(true)}
                 onOpenHandoff={(t) => setHandoffTarget({ envId: activeEnvId, thread: t })}
                 voiceCallSnapshot={voiceSnapshot}
-                onOpenVoiceCall={(t) =>
+                onOpenVoiceCall={(t) => {
+                  voiceControllerRef.current?.clearTranscriptIfDifferentThread(t.id);
                   setVoiceModalTarget({
                     envId: activeEnvId,
                     threadId: t.id,
                     threadTitle: t.title,
                     hostLabel: activeHostLabel,
-                  })
-                }
+                  });
+                }}
                 onOpenSwarmBoard={(t, snap, intent) =>
                   setSwarmModalTarget({
                     envId: activeEnvId,
@@ -1570,7 +1597,7 @@ export function App() {
             }
             snapshot={voiceSnapshot}
             voices={voiceHealth?.voices ?? DEFAULT_HUB_VOICE_PRESETS}
-            hubVoiceReady={voiceHealth ? voiceHealth.ready : true}
+            hubVoiceReady={voiceHealthLoading ? true : Boolean(voiceHealth?.ready)}
             serverSupportsOpus={serverSupportsOpus}
             healthLoading={voiceHealthLoading}
             onSelectVoice={(voiceName) => voiceControllerRef.current?.selectVoice(voiceName)}
@@ -1627,6 +1654,7 @@ export function App() {
         if (!targetApi) return null;
         return (
           <HubSwarmBoardModal
+            key={`${swarmModalTarget.envId}:${swarmModalTarget.threadId}`}
             api={targetApi}
             threadId={swarmModalTarget.threadId}
             threadTitle={swarmModalTarget.threadTitle}
@@ -1642,7 +1670,11 @@ export function App() {
             }}
             onSelectRecentSwarm={(coordinatorConvId) => {
               const targetRuntime = runtimeByEnv[swarmModalTarget.envId];
-              const matched = targetRuntime?.bootstrap?.threads.find(
+              const allEnvThreads = [
+                ...(targetRuntime?.bootstrap?.threads ?? []),
+                ...(targetRuntime?.archivedThreads ?? []),
+              ];
+              const matched = allEnvThreads.find(
                 (t) =>
                   t.agySessionId === coordinatorConvId ||
                   t.swarmSummary?.coordinatorConvId === coordinatorConvId,

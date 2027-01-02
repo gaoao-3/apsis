@@ -100,8 +100,16 @@ export function TerminalPane({
       }
     });
 
+    let attaching = true;
+    const pendingChunks: Array<{ seq: number; chunk: string }> = [];
+
     const unsubOut = subscribeTerminalOutput((ev) => {
       if (ev.threadId !== threadId) return;
+      if (attaching) {
+        pendingChunks.push({ seq: ev.seq, chunk: ev.chunk });
+        if (pendingChunks.length > 500) pendingChunks.shift();
+        return;
+      }
       if (ev.seq > lastSeqRef.current) {
         lastSeqRef.current = ev.seq;
         term.write(ev.chunk);
@@ -116,6 +124,8 @@ export function TerminalPane({
 
     let active = true;
     const openShell = async (restart = false) => {
+      attaching = true;
+      pendingChunks.length = 0;
       setError(null);
       try {
         const snap = await api.openTerminal(threadId, {
@@ -131,7 +141,17 @@ export function TerminalPane({
         if (snap.buffer) {
           term.write(snap.buffer);
         }
+        attaching = false;
+        for (const item of pendingChunks) {
+          if (item.seq > lastSeqRef.current) {
+            lastSeqRef.current = item.seq;
+            term.write(item.chunk);
+          }
+        }
+        pendingChunks.length = 0;
       } catch (err) {
+        attaching = false;
+        pendingChunks.length = 0;
         if (active) setError(err instanceof Error ? err.message : "启动 PTY 终端失败");
       }
     };

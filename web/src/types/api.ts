@@ -499,6 +499,7 @@ export interface PullRequestFilesDetailResponse {
     additions: number;
     deletions: number;
     patch?: string | null;
+    blobSha?: string | null;
     viewed: boolean;
     staleSinceViewed: boolean;
   }>;
@@ -859,18 +860,31 @@ export interface AntigravityRuntimeResponse {
     installed?: boolean;
     source?: string;
     version?: string | null;
+    activeVersion?: string | null;
+    managedVersion?: string | null;
     latestVersion?: string | null;
     updateAvailable?: boolean;
     binaryPath?: string | null;
+    executablePath?: string | null;
+    signedInEmail?: string | null;
     installing?: boolean;
     installStage?: string | null;
     installProgress?: number | null;
     installError?: string | null;
+    install?: {
+      phase?: string | null;
+      percent?: number | null;
+      error?: string | null;
+      message?: string | null;
+    } | null;
   };
   auth?: {
     loggedIn?: boolean;
+    signedIn?: boolean;
     email?: string | null;
     method?: string | null;
+    authMethod?: string | null;
+    phase?: string | null;
   };
 }
 
@@ -943,6 +957,9 @@ export interface VcsProviderStatus {
 
 export interface ProcessReportResponse {
   totalActiveSessions?: number;
+  totalSessions?: number;
+  totalProcesses?: number;
+  totalRssBytes?: number;
   idleSessions?: number;
   sessions?: Array<{
     threadId: string;

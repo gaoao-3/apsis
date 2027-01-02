@@ -538,36 +538,42 @@ export function HubVoiceCallModal({
           </div>
 
           {/* Optional Quick Text-into-Call Bar */}
-          {showTextInput && (
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(ev) => {
-                ev.preventDefault();
-                handleSubmitText();
-              }}
-            >
-              <input
-                type="text"
-                value={textDraft}
-                onChange={(ev) => setTextDraft(ev.target.value)}
-                disabled={!snapshot.isLive}
-                placeholder={
-                  snapshot.isLive
-                    ? "向通话中的 AI 发送文字指令…"
-                    : "接通语音后可在此发送文字指令"
-                }
-                className="min-w-0 flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:border-[var(--accent-border)] focus:outline-none disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={!snapshot.isLive || !textDraft.trim()}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
-                aria-label="发送文字指令"
+          {showTextInput && (() => {
+            const canSendText =
+              snapshot.isLive && snapshot.phase !== "connecting" && snapshot.phase !== "retrying";
+            return (
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  if (canSendText) handleSubmitText();
+                }}
               >
-                <Send className="h-4 w-4" />
-              </button>
-            </form>
-          )}
+                <input
+                  type="text"
+                  value={textDraft}
+                  onChange={(ev) => setTextDraft(ev.target.value)}
+                  disabled={!canSendText}
+                  placeholder={
+                    canSendText
+                      ? "向通话中的 AI 发送文字指令…"
+                      : snapshot.isLive
+                        ? "语音通道连接中，请稍候…"
+                        : "接通语音后可在此发送文字指令"
+                  }
+                  className="min-w-0 flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:border-[var(--accent-border)] focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!canSendText || !textDraft.trim()}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                  aria-label="发送文字指令"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              </form>
+            );
+          })()}
         </div>
 
         {/* Bottom 4-Button Tactile Control Dock */}

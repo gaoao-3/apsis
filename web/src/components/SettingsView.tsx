@@ -648,7 +648,11 @@ function AccountsQuotaPanel({
   const [legacyAccounts, setLegacyAccounts] = useState<
     Array<{ id: string; email?: string | null; label?: string | null; enabled?: boolean; isDefault?: boolean }>
   >([]);
-  const [managedAuth, setManagedAuth] = useState<{ loggedIn?: boolean; email?: string | null; method?: string | null } | null>(null);
+  const [managedAuth, setManagedAuth] = useState<{
+    signedIn: boolean;
+    email?: string | null;
+    method?: string | null;
+  } | null>(null);
   const [quotaData, setQuotaData] = useState<AgyQuotaResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshingQuota, setRefreshingQuota] = useState(false);
@@ -683,7 +687,12 @@ function AccountsQuotaPanel({
         setLegacyAccounts(merged);
       }
       if (rtRes.status === "fulfilled" && rtRes.value.auth) {
-        setManagedAuth(rtRes.value.auth);
+        const a = rtRes.value.auth;
+        setManagedAuth({
+          signedIn: Boolean(a.signedIn ?? a.loggedIn),
+          email: a.email ?? rtRes.value.runtime?.signedInEmail ?? null,
+          method: a.authMethod ?? a.method ?? null,
+        });
       }
     } finally {
       setLoading(false);
@@ -774,7 +783,7 @@ function AccountsQuotaPanel({
 
             {hubUnavailable && (
               <div className="space-y-2.5 text-xs">
-                {managedAuth?.loggedIn && (
+                {managedAuth?.signedIn && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -848,7 +857,7 @@ function AccountsQuotaPanel({
                   </div>
                 )}
 
-                {!managedAuth?.loggedIn && legacyAccounts.length === 0 && (
+                {!managedAuth?.signedIn && legacyAccounts.length === 0 && (
                   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-[var(--fg-muted)]">
                     当前运行中的 Daemon 尚未启用 `/api/hub/accounts` 多账号热切接口（使用本分支启动 Daemon 即可解锁）；下方实时额度仍正常可用。
                   </div>
@@ -1568,7 +1577,7 @@ function PermissionsControlPanel({
                 className="w-full bg-transparent text-xs font-medium text-[var(--fg-primary)] outline-none"
               >
                 <option value="queue">排队等待本轮结束 (Queue)</option>
-                <option value="interrupt">立即中断插话 (Interrupt)</option>
+                <option value="steer">立即插话引导 (Steer)</option>
               </select>
             </label>
           </div>
@@ -1627,6 +1636,22 @@ function AntigravityCenterPanel({
     void load(false);
   }, [load]);
 
+  const installPhase = runtime?.runtime.install?.phase ?? runtime?.runtime.installStage ?? null;
+  const isInstallingRuntime = Boolean(
+    runtime?.runtime.installing ||
+      (installPhase && !["idle", "done", "completed", "error", "failed", "cancelled"].includes(installPhase)),
+  );
+  useEffect(() => {
+    if (!isInstallingRuntime) return;
+    const timer = window.setInterval(() => {
+      void api
+        .getAgyRuntime()
+        .then((res) => setRuntime(res))
+        .catch(() => null);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [api, isInstallingRuntime]);
+
   if (loading && !caps && !runtime) {
     return <LoadingBlock text="正在扫描 Antigravity 运行时、MCP、插件与规则…" />;
   }
@@ -1663,11 +1688,21 @@ function AntigravityCenterPanel({
               }`}
             />
             <span className="text-sm font-semibold text-[var(--fg-primary)]">
-              Antigravity CLI {caps?.cliVersion || runtime?.runtime.version || "未检测到版本"}
+              Antigravity CLI{" "}
+              {caps?.cliVersion ||
+                runtime?.runtime.activeVersion ||
+                runtime?.runtime.managedVersion ||
+                runtime?.runtime.version ||
+                "未检测到版本"}
             </span>
             <span className="rounded-md bg-[var(--bg-card-alt)] px-2 py-0.5 text-[10.5px] text-[var(--fg-secondary)]">
               {caps?.hubConnected ? "Hub 控制面在线" : "离线扫描模式"}
             </span>
+            {isInstallingRuntime && (
+              <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--accent)]">
+                安装中 {runtime?.runtime.install?.percent ?? runtime?.runtime.installProgress ?? 0}%
+              </span>
+            )}
             {runtime?.runtime.updateAvailable && runtime.runtime.latestVersion && (
               <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--accent)]">
                 可更新 → {runtime.runtime.latestVersion}
@@ -1675,7 +1710,7 @@ function AntigravityCenterPanel({
             )}
           </div>
           <div className="font-mono-tabular text-[11px] text-[var(--fg-muted)]">
-            {runtime?.runtime.binaryPath || caps?.homePath}
+            {runtime?.runtime.executablePath || runtime?.runtime.binaryPath || caps?.homePath}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -1702,21 +1737,22 @@ function AntigravityCenterPanel({
           >
             检查更新
           </button>
-          {runtime?.runtime.updateAvailable && (
+          {(runtime?.runtime.updateAvailable || runtime?.runtime.installed === false) && (
             <button
               type="button"
+              disabled={isInstallingRuntime}
               onClick={async () => {
                 try {
-                  const res = await api.installAgyRuntime(true);
+                  const res = await api.installAgyRuntime(Boolean(runtime?.runtime.installed));
                   setRuntime(res);
-                  onNotify("已启动后台下载与更新任务");
+                  onNotify(runtime?.runtime.installed ? "已启动后台更新任务" : "已启动后台安装任务");
                 } catch (err) {
-                  onNotify(err instanceof Error ? err.message : "启动更新失败", "err");
+                  onNotify(err instanceof Error ? err.message : "启动安装/更新失败", "err");
                 }
               }}
-              className="rounded-xl bg-[var(--accent)] px-3 py-1.5 font-medium text-white"
+              className="rounded-xl bg-[var(--accent)] px-3 py-1.5 font-medium text-white disabled:opacity-50"
             >
-              立即更新
+              {isInstallingRuntime ? "安装中…" : runtime?.runtime.installed ? "立即更新" : "一键安装"}
             </button>
           )}
         </div>
@@ -2097,8 +2133,13 @@ function AntigravityCenterPanel({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {editingCust.truncated && (
+              <div className="mb-2 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-3 py-1.5 text-[11.5px] text-[var(--warning)]">
+                文件超过 256 KB，当前内容已截断；为防止覆盖丢失原文件，已自动锁定为只读，请在宿主机编辑器中修改。
+              </div>
+            )}
             <textarea
-              readOnly={!editingCust.editable}
+              readOnly={!editingCust.editable || editingCust.truncated}
               value={editDraft}
               onChange={(e) => setEditDraft(e.target.value)}
               rows={16}
@@ -2106,9 +2147,13 @@ function AntigravityCenterPanel({
             />
             <div className="mt-3 flex items-center justify-between text-xs">
               <span className="text-[var(--fg-muted)]">
-                {editingCust.editable ? "可编辑文件" : "只读（插件或内置定义）"}
+                {editingCust.truncated
+                  ? "已截断（只读保护）"
+                  : editingCust.editable
+                    ? "可编辑文件"
+                    : "只读（插件或内置定义）"}
               </span>
-              {editingCust.editable && (
+              {editingCust.editable && !editingCust.truncated && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -2243,7 +2288,14 @@ function SystemHostPanel({
             <MiniStat label="CPU 核心" value={`${host.cpuCount} 核`} />
             <MiniStat label="内存占用" value={`${memPct}%`} sub={formatBytes(host.memory.usedBytes)} />
             <MiniStat label="活跃项目 / 会话" value={`${host.projectsCount} / ${host.threadsCount}`} />
-            <MiniStat label="已配对设备" value={`${host.devicesCount} 台`} sub={procs?.totalActiveSessions != null ? `进程 ${procs.totalActiveSessions}` : undefined} />
+            <MiniStat
+              label="已配对设备"
+              value={`${host.devicesCount} 台`}
+              sub={(() => {
+                const count = procs?.totalSessions ?? procs?.totalActiveSessions ?? procs?.totalProcesses;
+                return count != null ? `进程会话 ${count}` : undefined;
+              })()}
+            />
           </div>
 
           <div className="space-y-1">

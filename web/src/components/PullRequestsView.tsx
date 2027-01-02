@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -33,13 +33,14 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
   const [reviewBody, setReviewBody] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const detailReqSeqRef = useRef(0);
 
   async function loadList(force = false) {
     setLoading(true);
     try {
       const res = await api.listPullRequests(stateFilter, force);
       setPulls(res.pulls);
-      if (res.pulls.length > 0 && !selected) {
+      if (res.pulls.length > 0 && !selected && typeof window !== "undefined" && window.innerWidth >= 768) {
         setSelected(res.pulls[0]);
       }
     } catch (err) {
@@ -54,8 +55,10 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
   }, [stateFilter]);
 
   useEffect(() => {
+    const reqSeq = ++detailReqSeqRef.current;
     if (!selected) {
       setDetail(null);
+      setLoadingDetail(false);
       return;
     }
     setLoadingDetail(true);
@@ -63,26 +66,46 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
     api
       .getPullRequestFiles(selected.projectId, selected.number)
       .then((res) => {
+        if (detailReqSeqRef.current !== reqSeq) return;
         setDetail(res);
         setSelectedFile(res.files[0]?.path ?? null);
       })
-      .catch((err) => setNotice(err instanceof Error ? err.message : "加载 PR 详情失败"))
-      .finally(() => setLoadingDetail(false));
+      .catch((err) => {
+        if (detailReqSeqRef.current !== reqSeq) return;
+        setDetail(null);
+        setNotice(err instanceof Error ? err.message : "加载 PR 详情失败");
+      })
+      .finally(() => {
+        if (detailReqSeqRef.current === reqSeq) {
+          setLoadingDetail(false);
+        }
+      });
   }, [api, selected?.projectId, selected?.number]);
 
   const activeFile = detail?.files.find((f) => f.path === selectedFile) ?? detail?.files[0] ?? null;
 
   async function toggleViewed(filePath: string, current: boolean) {
     if (!detail || !selected) return;
-    await api.setPullRequestFileViewed(selected.projectId, selected.number, {
-      repo: detail.repo.nameWithOwner,
-      viewed: !current,
-      files: [{ filePath, headSha: detail.headSha }],
-    });
-    setDetail({
-      ...detail,
-      files: detail.files.map((f) => (f.path === filePath ? { ...f, viewed: !current } : f)),
-    });
+    const targetFile = detail.files.find((f) => f.path === filePath);
+    try {
+      await api.setPullRequestFileViewed(selected.projectId, selected.number, {
+        repo: detail.repo.nameWithOwner,
+        viewed: !current,
+        files: [{ filePath, headSha: targetFile?.blobSha || detail.headSha }],
+      });
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              files: prev.files.map((f) =>
+                f.path === filePath ? { ...f, viewed: !current, staleSinceViewed: false } : f,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "更新文件已阅状态失败");
+    }
   }
 
   async function submitReview(event: "APPROVE" | "COMMENT" | "REQUEST_CHANGES") {
@@ -109,6 +132,12 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
     try {
       await api.mergePullRequest(selected.projectId, selected.number, "squash");
       setNotice(`PR #${selected.number} 已合并`);
+      try {
+        const refreshed = await api.getPullRequestFiles(selected.projectId, selected.number);
+        setDetail(refreshed);
+      } catch {
+        setDetail((prev) => (prev ? { ...prev, pr: { ...prev.pr, state: "merged" } } : prev));
+      }
       await loadList(true);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "合并失败");
@@ -153,6 +182,12 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
             </button>
           </div>
         </div>
+
+        {notice && !selected && (
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-1.5 text-xs text-[var(--accent)] md:hidden">
+            {notice}
+          </div>
+        )}
 
         <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
           {loading && pulls.length === 0 && (
@@ -208,6 +243,11 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
 
       {/* Right PR Review Detail */}
       <div className={`${selected ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col overflow-hidden`}>
+        {notice && (
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-1.5 text-xs text-[var(--accent)] sm:px-5">
+            {notice}
+          </div>
+        )}
         {!selected ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[var(--fg-muted)]">
             选择左侧 PR 开始审阅
@@ -284,12 +324,6 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
                 )}
               </div>
             </header>
-
-            {notice && (
-              <div className="border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-5 py-1.5 text-xs text-[var(--accent)]">
-                {notice}
-              </div>
-            )}
 
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
               {/* File Tree */}
@@ -399,7 +433,18 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
               </div>
             </div>
           </>
-        ) : null}
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--fg-muted)]">
+            <span>未能加载 PR #{selected.number} 的详情</span>
+            <button
+              type="button"
+              onClick={() => setSelected(null)}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] md:hidden"
+            >
+              返回列表
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

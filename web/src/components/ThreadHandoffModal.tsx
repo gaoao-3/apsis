@@ -130,6 +130,8 @@ export function ThreadHandoffModal({
     () => (targetBootstrap?.channels ?? []).filter((c) => c.enabled),
     [targetBootstrap],
   );
+  const targetChannelIdsSig = targetChannels.map((c) => c.id).join(",");
+  const bundleMatchKey = `${bundle?.git.remoteOriginUrl ?? ""}|${bundle?.git.repoFingerprint ?? ""}|${bundle?.source.projectName ?? thread.projectName ?? ""}`;
 
   useEffect(() => {
     if (!targetEnvId) return;
@@ -137,8 +139,11 @@ export function ThreadHandoffModal({
       targetChannels.find((c) => c.driver === thread.engine) ||
       targetChannels.find((c) => c.isDefault) ||
       targetChannels[0];
-    setTargetChannelId(preferred?.id || "");
-  }, [targetEnvId, targetChannels, thread.engine]);
+    setTargetChannelId((prev) =>
+      prev && targetChannels.some((c) => c.id === prev) ? prev : preferred?.id || "",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetEnvId, targetChannelIdsSig, thread.engine]);
 
   useEffect(() => {
     if (!targetEnvId) {
@@ -150,7 +155,9 @@ export function ThreadHandoffModal({
     const fallbackProjects = runtimeByEnv[targetEnvId]?.bootstrap?.projects ?? [];
     if (!targetApi) {
       setCandidates([]);
-      setTargetProjectId(fallbackProjects[0]?.id ?? "");
+      setTargetProjectId((prev) =>
+        prev && fallbackProjects.some((p) => p.id === prev) ? prev : fallbackProjects[0]?.id ?? "",
+      );
       return;
     }
     let cancelled = false;
@@ -165,7 +172,9 @@ export function ThreadHandoffModal({
         if (cancelled) return;
         setCandidates(res.candidates);
         const rec = res.candidates.find((c) => c.recommended) ?? res.candidates[0];
-        setTargetProjectId(rec?.projectId ?? "");
+        setTargetProjectId((prev) =>
+          prev && res.candidates.some((c) => c.projectId === prev) ? prev : rec?.projectId ?? "",
+        );
       })
       .catch(() => {
         if (cancelled) return;
@@ -186,7 +195,10 @@ export function ThreadHandoffModal({
           ),
         }));
         setCandidates(fallback);
-        setTargetProjectId(fallback.find((c) => c.recommended)?.projectId ?? fallback[0]?.projectId ?? "");
+        const fallbackRec = fallback.find((c) => c.recommended)?.projectId ?? fallback[0]?.projectId ?? "";
+        setTargetProjectId((prev) =>
+          prev && fallback.some((c) => c.projectId === prev) ? prev : fallbackRec,
+        );
       })
       .finally(() => {
         if (!cancelled) setMatchingProjects(false);
@@ -194,7 +206,8 @@ export function ThreadHandoffModal({
     return () => {
       cancelled = true;
     };
-  }, [targetEnvId, bundle, thread.projectName, apiByEnv, runtimeByEnv]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetEnvId, bundleMatchKey]);
 
   const selectedTargetHost = otherHosts.find((h) => h.id === targetEnvId) ?? null;
   const selectedTargetRuntime = targetEnvId ? runtimeByEnv[targetEnvId] : undefined;
@@ -213,19 +226,19 @@ export function ThreadHandoffModal({
     setSubmitError(null);
     try {
       setPhase("exporting");
+      const effectiveMode = canTransferGit ? workspaceMode : "context_only";
       const freshExport = await sourceApi.exportThreadHandoff(thread.id, {
-        includeGit: workspaceMode !== "context_only",
-        includeUncommitted: workspaceMode !== "context_only",
+        includeGit: effectiveMode !== "context_only",
+        includeUncommitted: effectiveMode !== "context_only",
       });
-      setBundle(freshExport.bundle);
 
       setPhase("importing");
       const imported = await targetApi.importThreadHandoff({
         bundle: freshExport.bundle,
         targetProjectId: targetProjectId || null,
-        workspaceMode: canTransferGit ? workspaceMode : "context_only",
+        workspaceMode: effectiveMode,
         channelId: targetChannelId || null,
-        applyGitChanges: workspaceMode !== "context_only",
+        applyGitChanges: effectiveMode !== "context_only",
       });
 
       if (archiveSource) {
@@ -254,7 +267,9 @@ export function ThreadHandoffModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={() => {
+        if (phase === "idle") onClose();
+      }}
     >
       <div
         className="luminous-glass animate-bloom my-auto flex max-h-[88dvh] w-full max-w-xl flex-col rounded-3xl p-5 shadow-2xl"
@@ -275,8 +290,9 @@ export function ThreadHandoffModal({
           </div>
           <button
             type="button"
+            disabled={phase !== "idle"}
             onClick={onClose}
-            className="rounded-xl p-1.5 text-[var(--fg-muted)] transition hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+            className="rounded-xl p-1.5 text-[var(--fg-muted)] transition hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>

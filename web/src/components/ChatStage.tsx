@@ -90,6 +90,7 @@ import {
   parseSwarmToolCallMeta,
   type SwarmBoardOpenIntent,
 } from "../lib/swarm";
+import { formatFriendlyModelName } from "../lib/threadInfo";
 import { reconcileVisibleMessagesAndLiveStream } from "../lib/timeline";
 import { formatWebVoiceDuration, type WebVoiceCallSnapshot } from "../lib/voiceCall";
 import type {
@@ -116,6 +117,8 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { HubToolsTab } from "./HubToolsDrawerModal";
 import type { TurnDiffFallbackFile } from "./HubTurnDiffModal";
 import type { InspectorTab } from "./WorkspaceInspector";
+
+const agyModelsCache = new WeakMap<ApsisApiClient, ModelDescriptor[]>();
 
 const ChatThreadInfoModal = lazy(() =>
   import("./ChatThreadInfoModal").then((m) => ({ default: m.ChatThreadInfoModal })),
@@ -275,7 +278,7 @@ export function ChatStage({
   const [draggingFile, setDraggingFile] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [showHeaderToolsMenu, setShowHeaderToolsMenu] = useState(false);
-  const [agyModels, setAgyModels] = useState<ModelDescriptor[]>([]);
+  const [agyModels, setAgyModels] = useState<ModelDescriptor[]>(() => agyModelsCache.get(api) ?? []);
   const [agyModelsLoading, setAgyModelsLoading] = useState(false);
   const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
   const [hubToolsTab, setHubToolsTab] = useState<HubToolsTab | null>(null);
@@ -688,11 +691,15 @@ export function ChatStage({
     setActiveSuggestIdx(0);
   }, [slashSuggestions.length, atMatches.length, input]);
 
-  // Load Antigravity / Hub model catalog for agy threads so Battle Mode & model switcher never fall back to Pi models
+  // Sync cached Antigravity models immediately on host switch & refresh in background
   useEffect(() => {
+    const cached = agyModelsCache.get(api);
+    if (cached && cached.length > 0) {
+      setAgyModels(cached);
+    }
     if (thread?.engine !== "agy") return;
     let alive = true;
-    setAgyModelsLoading(true);
+    setAgyModelsLoading(!(cached && cached.length > 0));
     api
       .listAntigravityModels(false)
       .then(async (res) => {
@@ -702,13 +709,14 @@ export function ChatStage({
           .map((m) => ({
             provider: "agy",
             id: m.modelId.trim(),
-            name: m.name?.trim() || m.modelId.trim(),
+            name: m.name?.trim() || formatFriendlyModelName(m.modelId.trim()),
             reasoning: true,
             supportsImage: true,
             contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 0,
             maxTokens: 0,
           }));
         if (list.length > 0) {
+          agyModelsCache.set(api, list);
           setAgyModels(list);
           return;
         }
@@ -718,17 +726,17 @@ export function ChatStage({
             if (!alive) return;
             const ids = Array.isArray(hub.availableModels) ? hub.availableModels : [];
             if (ids.length > 0) {
-              setAgyModels(
-                ids.map((id) => ({
-                  provider: "agy",
-                  id,
-                  name: id,
-                  reasoning: true,
-                  supportsImage: true,
-                  contextWindow: 0,
-                  maxTokens: 0,
-                })),
-              );
+              const fallbackList = ids.map((id) => ({
+                provider: "agy",
+                id,
+                name: formatFriendlyModelName(id),
+                reasoning: true,
+                supportsImage: true,
+                contextWindow: 0,
+                maxTokens: 0,
+              }));
+              agyModelsCache.set(api, fallbackList);
+              setAgyModels(fallbackList);
             }
           } catch {
             // optional fallback
@@ -779,7 +787,7 @@ export function ChatStage({
           {
             provider: "agy",
             id: thread.modelId,
-            name: thread.modelId,
+            name: formatFriendlyModelName(thread.modelId),
             reasoning: true,
             supportsImage: true,
             contextWindow: 0,
@@ -2288,7 +2296,7 @@ export function ChatStage({
                 >
                   <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                   <span className="max-w-[112px] truncate sm:max-w-[180px]">
-                    {availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+                    {formatFriendlyModelName(thread.modelId, availableModels)}
                   </span>
                   <ChevronDown className="h-3 w-3 shrink-0" />
                 </button>
@@ -2394,8 +2402,9 @@ export function ChatStage({
         <Suspense fallback={null}>
           <ChatThreadInfoModal
             thread={thread}
-            modelLabel={availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+            modelLabel={formatFriendlyModelName(thread.modelId, availableModels)}
             messages={visibleMessages}
+            totalMessages={detail?.totalMessages}
             contextStats={detail?.contextStats}
             isHubThread={isHubThread}
             onRenameTitle={async (nextTitle) => {

@@ -593,7 +593,11 @@ export function App() {
               msg.role === "assistant" && prev.liveStream?.activeMessageId === msg.id
                 ? null
                 : sanitizeLiveStreamForMessages(nextMsgs, prev.liveStream);
-            return { ...prev, messages: nextMsgs, liveStream: nextLive };
+            const nextTotal =
+              typeof prev.totalMessages === "number"
+                ? Math.max(nextMsgs.length, prev.totalMessages + (exists ? 0 : 1))
+                : prev.totalMessages;
+            return { ...prev, messages: nextMsgs, totalMessages: nextTotal, liveStream: nextLive };
           });
           break;
         }

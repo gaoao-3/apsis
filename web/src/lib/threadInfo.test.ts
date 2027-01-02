@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildThreadMarkdownExport,
+  formatFriendlyModelName,
   formatThreadStatsLine,
+  resolveEffectiveMessageCount,
   resolveThreadEngineLabel,
   resolveThreadPrimaryPath,
   resolveThreadSessionId,
@@ -68,5 +70,21 @@ describe("threadInfo helpers", () => {
     expect(md).toContain("路径：`/wt/1`");
     expect(md).toContain("## 用户\n\n你好");
     expect(md).toContain("## 助手\n\n你好！已完成。");
+  });
+
+  it("formats friendly model names before catalog arrives and prefers totalMessages over paged length", () => {
+    expect(formatFriendlyModelName("gemini-4-neon", [])).toBe("Gemini Neon");
+    expect(formatFriendlyModelName("gemini-4-neon-xhigh", [])).toBe("Gemini Neon");
+    expect(formatFriendlyModelName("claude-opus-5-5", [{ id: "claude-opus-5-5", name: "claude-opus-5-5" }])).toBe(
+      "Claude Opus 5.5",
+    );
+    expect(
+      formatFriendlyModelName("custom-model", [{ id: "custom-model", name: "Custom Super" }]),
+    ).toBe("Custom Super");
+    expect(formatFriendlyModelName(null, [])).toBe("默认模型");
+
+    expect(resolveEffectiveMessageCount(80, 169)).toBe(169);
+    expect(resolveEffectiveMessageCount(81, 80)).toBe(81);
+    expect(resolveEffectiveMessageCount(12, undefined)).toBe(12);
   });
 });

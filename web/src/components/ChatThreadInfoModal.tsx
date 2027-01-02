@@ -24,6 +24,7 @@ import { copyTextToClipboard } from "../lib/format";
 import {
   buildThreadMarkdownExport,
   formatThreadStatsLine,
+  resolveEffectiveMessageCount,
   resolveThreadEngineLabel,
   resolveThreadPrimaryPath,
   resolveThreadSessionId,
@@ -38,6 +39,7 @@ interface ChatThreadInfoModalProps {
   thread: ThreadSummary;
   modelLabel: string;
   messages: ThreadMessage[];
+  totalMessages?: number;
   contextStats?: ContextStats | null;
   isHubThread?: boolean;
   onRenameTitle: (title: string) => Promise<void>;
@@ -56,6 +58,7 @@ export function ChatThreadInfoModal({
   thread,
   modelLabel,
   messages,
+  totalMessages,
   contextStats,
   isHubThread = false,
   onRenameTitle,
@@ -104,7 +107,8 @@ export function ChatThreadInfoModal({
   const engineLabel = resolveThreadEngineLabel(thread);
   const thinkingLabel = resolveThreadThinkingLabel(thread.thinkingLevel);
   const sessionId = resolveThreadSessionId(thread);
-  const statsLine = formatThreadStatsLine(messages.length, contextStats, thread);
+  const totalMessageCount = resolveEffectiveMessageCount(messages.length, totalMessages);
+  const statsLine = formatThreadStatsLine(totalMessageCount, contextStats, thread);
 
   const statusBadgeClass =
     statusMeta.tone === "running"

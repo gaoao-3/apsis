@@ -16,6 +16,7 @@ import {
   Pencil,
   Pin,
   Sparkles,
+  Swords,
   Terminal,
   X,
 } from "lucide-react";
@@ -46,6 +47,7 @@ interface ChatThreadInfoModalProps {
   onScrollToTop: () => void;
   onOpenInspectorTab?: (tab: InspectorTab) => void;
   onOpenHubTools?: (tab: HubToolsTab) => void;
+  onOpenBattle?: () => void;
   onOpenHandoff?: () => void;
   onClose: () => void;
 }
@@ -63,6 +65,7 @@ export function ChatThreadInfoModal({
   onScrollToTop,
   onOpenInspectorTab,
   onOpenHubTools,
+  onOpenBattle,
   onOpenHandoff,
   onClose,
 }: ChatThreadInfoModalProps) {
@@ -442,6 +445,16 @@ export function ChatThreadInfoModal({
                   onClick={() => {
                     onClose();
                     onOpenHubTools("side");
+                  }}
+                />
+              )}
+              {onOpenBattle && isHubThread && (
+                <ActionTile
+                  icon={<Swords className="h-4 w-4" />}
+                  label="多模型对比"
+                  onClick={() => {
+                    onClose();
+                    onOpenBattle();
                   }}
                 />
               )}

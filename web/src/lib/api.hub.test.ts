@@ -112,4 +112,85 @@ describe("ApsisApiClient Hub advanced endpoints", () => {
       body: { messageId: "m1", conversationOnly: true },
     });
   });
+
+  it("calls Hub turn-diff, code-action-diff, discard-files, and battle endpoints with exact contracts", async () => {
+    const api = new ApsisApiClient({ baseUrl: "http://127.0.0.1:3888", token: "kc_test" });
+
+    const codeDiffCalls = stubJsonFetch({ stepIndex: 7, endLine: 20, additions: 3, deletions: 1, lines: [] });
+    await api.getHubCodeActionDiff("th-1", 7.9);
+    expect(codeDiffCalls[0].url).toBe(
+      "http://127.0.0.1:3888/api/threads/th-1/hub/code-action-diff?stepIndex=7",
+    );
+
+    const turnDiffCalls = stubJsonFetch({
+      stepIndex: 12,
+      turnEndIndexExclusive: 15,
+      totalAdditions: 5,
+      totalDeletions: 2,
+      files: [],
+    });
+    await api.getHubTurnDiff("th-1", 12, true);
+    expect(turnDiffCalls[0].url).toBe(
+      "http://127.0.0.1:3888/api/threads/th-1/hub/turn-diff?stepIndex=12&statsOnly=1",
+    );
+
+    const discardCalls = stubJsonFetch({ ok: true, discarded: 2 });
+    await api.discardHubFileChanges("th-1", ["src/a.ts", "src/b.ts"]);
+    expect(discardCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/discard-files",
+      method: "POST",
+      body: { paths: ["src/a.ts", "src/b.ts"] },
+    });
+
+    const startBattleCalls = stubJsonFetch({ active: true, battleId: "bt_1", arms: [] });
+    await api.startHubBattle("th-1", {
+      prompt: "重构路由并补齐测试",
+      models: ["gemini-2.5-pro", "claude-sonnet-4"],
+      cloneStrategy: "overlay",
+    });
+    expect(startBattleCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/battle/start",
+      method: "POST",
+      body: {
+        prompt: "重构路由并补齐测试",
+        models: ["gemini-2.5-pro", "claude-sonnet-4"],
+        cloneStrategy: "overlay",
+      },
+    });
+
+    const stateCalls = stubJsonFetch({ active: true, battleId: "bt_1", arms: [] });
+    await api.getHubBattleState("th-1");
+    expect(stateCalls[0].url).toBe("http://127.0.0.1:3888/api/threads/th-1/hub/battle");
+
+    const armDiffCalls = stubJsonFetch({ armId: "arm/1", totalAdditions: 4, totalDeletions: 1, files: [] });
+    await api.getHubBattleArmDiff("th-1", "arm/1");
+    expect(armDiffCalls[0].url).toBe(
+      "http://127.0.0.1:3888/api/threads/th-1/hub/battle/arm%2F1/diff",
+    );
+
+    const elimCalls = stubJsonFetch({ active: true, battleId: "bt_1", arms: [] });
+    await api.eliminateHubBattleArm("th-1", "arm/1");
+    expect(elimCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/battle/arm%2F1/eliminate",
+      method: "POST",
+    });
+
+    const endCalls = stubJsonFetch({ ok: true, mainConversationId: "c1", winningModel: "m1", state: { active: false } });
+    await api.endHubBattle("th-1", {
+      winnerConversationId: "arm_2",
+      endType: "winner",
+      mergeStrategy: "safe_merge",
+      forceStopRunning: true,
+    });
+    expect(endCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/battle/end",
+      method: "POST",
+      body: {
+        winnerConversationId: "arm_2",
+        endType: "winner",
+        mergeStrategy: "safe_merge",
+        forceStopRunning: true,
+      },
+    });
+  });
 });

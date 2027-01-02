@@ -28,6 +28,7 @@ import {
   ChevronUp,
   Circle,
   Clock,
+  Columns2,
   Copy,
   Cpu,
   Download,
@@ -55,6 +56,7 @@ import {
   Server,
   ShieldAlert,
   Square,
+  Swords,
   Trash2,
   Users,
   Wrench,
@@ -73,6 +75,7 @@ import {
   type SavedEnvironmentHost,
 } from "../lib/environments";
 import { copyTextToClipboard, formatBytes, formatRelativeTime, formatTokens, formatUsd } from "../lib/format";
+import { extractHubStepIndexFromMessageId } from "../lib/lineDiff";
 import { applyAtMentionReplacement, extractAtMentionAtCursor } from "../lib/markdownHelpers";
 import { computeFixedPopoverLayout, type ComputedPopoverStyle } from "../lib/popover";
 import {
@@ -109,6 +112,7 @@ import type {
 } from "../types/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { HubToolsTab } from "./HubToolsDrawerModal";
+import type { TurnDiffFallbackFile } from "./HubTurnDiffModal";
 import type { InspectorTab } from "./WorkspaceInspector";
 
 const ChatThreadInfoModal = lazy(() =>
@@ -119,6 +123,12 @@ const HubToolsDrawerModal = lazy(() =>
 );
 const HubRevertModal = lazy(() =>
   import("./HubRevertModal").then((m) => ({ default: m.HubRevertModal })),
+);
+const HubTurnDiffModal = lazy(() =>
+  import("./HubTurnDiffModal").then((m) => ({ default: m.HubTurnDiffModal })),
+);
+const HubBattleModal = lazy(() =>
+  import("./HubBattleModal").then((m) => ({ default: m.HubBattleModal })),
 );
 
 const DRAFTS_STORAGE_KEY = "apsis.web.drafts.v1";
@@ -264,6 +274,12 @@ export function ChatStage({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
   const [hubToolsTab, setHubToolsTab] = useState<HubToolsTab | null>(null);
+  const [showBattleModal, setShowBattleModal] = useState(false);
+  const [turnDiffIntent, setTurnDiffIntent] = useState<{
+    stepIndex: number | null;
+    fallbackFiles: TurnDiffFallbackFile[];
+    focusPath?: string | null;
+  } | null>(null);
   const [revertMessageId, setRevertMessageId] = useState<string | null>(null);
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const [showTodos, setShowTodos] = useState(false);
@@ -321,6 +337,8 @@ export function ChatStage({
     setShowThreadInfoModal(false);
     setShowModelMenu(false);
     setHubToolsTab(null);
+    setShowBattleModal(false);
+    setTurnDiffIntent(null);
     setRevertMessageId(null);
     setFlashMessageId(null);
     setOpenSubagentId(null);
@@ -840,6 +858,12 @@ export function ChatStage({
   const stableOpenRevert = useCallback((messageId: string) => {
     setRevertMessageId(messageId);
   }, []);
+  const stableOpenTurnDiff = useCallback(
+    (stepIndex: number | null, fallbackFiles: TurnDiffFallbackFile[], focusPath?: string | null) => {
+      setTurnDiffIntent({ stepIndex, fallbackFiles, focusPath: focusPath ?? null });
+    },
+    [],
+  );
   const jumpToMessageById = useCallback((messageId: string): boolean => {
     const container = scrollRef.current;
     if (!container) return false;
@@ -1522,6 +1546,18 @@ export function ChatStage({
             </button>
           )}
 
+          {isHubThread && (
+            <button
+              type="button"
+              title="多模型隔离对比 (Battle Mode)"
+              onClick={() => setShowBattleModal(true)}
+              className="hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] md:inline-flex"
+            >
+              <Swords className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">多模型对比</span>
+            </button>
+          )}
+
           <button
             type="button"
             title="对话章节目录"
@@ -1719,6 +1755,7 @@ export function ChatStage({
               onResendMessage={stableResendMessage}
               onForkMessage={onForkThread ? stableForkFromMessage : undefined}
               onRevertMessage={isHubThread ? stableOpenRevert : undefined}
+              onOpenTurnDiff={stableOpenTurnDiff}
             />
           ))}
 
@@ -2178,6 +2215,7 @@ export function ChatStage({
             }}
             onOpenInspectorTab={onOpenInspectorTab}
             onOpenHubTools={(tab) => setHubToolsTab(tab)}
+            onOpenBattle={isHubThread ? () => setShowBattleModal(true) : undefined}
             onOpenHandoff={onOpenHandoff ? () => onOpenHandoff(thread) : undefined}
             onClose={() => setShowThreadInfoModal(false)}
           />
@@ -2223,6 +2261,46 @@ export function ChatStage({
               );
             }}
             onClose={() => setRevertMessageId(null)}
+          />
+        </Suspense>
+      )}
+
+      {turnDiffIntent && (
+        <Suspense fallback={null}>
+          <HubTurnDiffModal
+            api={api}
+            threadId={thread.id}
+            isHubThread={isHubThread}
+            stepIndex={turnDiffIntent.stepIndex}
+            fallbackFiles={turnDiffIntent.fallbackFiles}
+            initialFocusPath={turnDiffIntent.focusPath}
+            onInsertReference={(refText) => {
+              setInput((prev) => (prev.trim() ? `${prev}\n${refText}` : refText));
+              window.setTimeout(() => textareaRef.current?.focus(), 20);
+            }}
+            onDiscarded={async () => {
+              await onReloadThread();
+            }}
+            onShowToast={onShowToast}
+            onClose={() => setTurnDiffIntent(null)}
+          />
+        </Suspense>
+      )}
+
+      {showBattleModal && isHubThread && (
+        <Suspense fallback={null}>
+          <HubBattleModal
+            api={api}
+            threadId={thread.id}
+            threadTitle={thread.title}
+            models={availableModels}
+            currentModelId={thread.modelId}
+            initialPrompt={input.trim() ? input : ""}
+            onBattleEnded={async () => {
+              await onReloadThread();
+            }}
+            onShowToast={onShowToast}
+            onClose={() => setShowBattleModal(false)}
           />
         </Suspense>
       )}
@@ -2579,6 +2657,7 @@ const MessageBubble = memo(function MessageBubble({
   onResendMessage,
   onForkMessage,
   onRevertMessage,
+  onOpenTurnDiff,
 }: {
   api: ApsisApiClient;
   message: ThreadMessage;
@@ -2599,6 +2678,11 @@ const MessageBubble = memo(function MessageBubble({
   onResendMessage?: (msg: ThreadMessage) => void;
   onForkMessage?: (messageId: string) => Promise<void>;
   onRevertMessage?: (messageId: string) => void;
+  onOpenTurnDiff?: (
+    stepIndex: number | null,
+    fallbackFiles: TurnDiffFallbackFile[],
+    focusPath?: string | null,
+  ) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
@@ -2607,6 +2691,15 @@ const MessageBubble = memo(function MessageBubble({
     () => (isAssistant ? extractWebChangedFiles(message.toolCalls) : []),
     [isAssistant, message.toolCalls],
   );
+  const turnStepIndex = useMemo(() => {
+    let maxStep: number | null = null;
+    for (const f of changedFiles) {
+      if (typeof f.stepIndex === "number" && (maxStep === null || f.stepIndex > maxStep)) {
+        maxStep = f.stepIndex;
+      }
+    }
+    return maxStep ?? extractHubStepIndexFromMessageId(message.id);
+  }, [changedFiles, message.id]);
   const subagentRefs = useMemo(
     () => (isAssistant ? extractWebSubagentRefs(message.toolCalls, liveSubagents) : []),
     [isAssistant, message.toolCalls, liveSubagents],
@@ -2802,7 +2895,16 @@ const MessageBubble = memo(function MessageBubble({
           onSelectNextStep={isLast ? onSelectNextStep : undefined}
         />
       )}
-      {changedFiles.length > 0 && <WebChangedFilesCard files={changedFiles} />}
+      {changedFiles.length > 0 && (
+        <WebChangedFilesCard
+          files={changedFiles}
+          onOpenReview={
+            onOpenTurnDiff
+              ? (focusPath) => onOpenTurnDiff(turnStepIndex, changedFiles, focusPath)
+              : undefined
+          }
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--fg-muted)]">
         <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
           {message.createdAt && <span title={message.createdAt}>{formatRelativeTime(message.createdAt)}</span>}
@@ -3037,6 +3139,7 @@ interface WebCodeActionMeta {
   action: "edit" | "create" | "delete";
   additions: number;
   deletions: number;
+  stepIndex: number | null;
   diffLines: WebDiffLine[];
 }
 
@@ -3902,10 +4005,14 @@ function parseWebCodeAction(tc: ToolCallRecord): WebCodeActionMeta | null {
     typeof obj?.deletions === "number"
       ? obj.deletions
       : diffLines.filter((l) => l.type === "delete").length;
+  const stepIndex =
+    typeof obj?.stepIndex === "number" && Number.isFinite(obj.stepIndex) && obj.stepIndex >= 0
+      ? Math.floor(obj.stepIndex)
+      : null;
   const slashIdx = rawPath.lastIndexOf("/");
   const fileName = slashIdx >= 0 ? rawPath.slice(slashIdx + 1) || rawPath : rawPath;
   const parentDir = slashIdx > 0 ? rawPath.slice(0, slashIdx) : "";
-  return { path: rawPath, fileName, parentDir, action, additions, deletions, diffLines };
+  return { path: rawPath, fileName, parentDir, action, additions, deletions, stepIndex, diffLines };
 }
 
 function extractWebChangedFiles(toolCalls: ToolCallRecord[]): WebCodeActionMeta[] {
@@ -3918,11 +4025,18 @@ function extractWebChangedFiles(toolCalls: ToolCallRecord[]): WebCodeActionMeta[
     if (!prev) {
       byPath.set(meta.path, { ...meta, diffLines: [...meta.diffLines] });
     } else {
+      const mergedStep =
+        prev.stepIndex === null
+          ? meta.stepIndex
+          : meta.stepIndex === null
+            ? prev.stepIndex
+            : Math.max(prev.stepIndex, meta.stepIndex);
       byPath.set(meta.path, {
         ...prev,
         action: meta.action === "delete" ? "delete" : prev.action === "create" ? "create" : "edit",
         additions: prev.additions + meta.additions,
         deletions: prev.deletions + meta.deletions,
+        stepIndex: mergedStep,
         diffLines: [...prev.diffLines, ...meta.diffLines].slice(0, 180),
       });
     }
@@ -3955,7 +4069,13 @@ function WebDiffLinesPreview({ lines }: { lines: WebDiffLine[] }) {
   );
 }
 
-function WebChangedFilesCard({ files }: { files: WebCodeActionMeta[] }) {
+function WebChangedFilesCard({
+  files,
+  onOpenReview,
+}: {
+  files: WebCodeActionMeta[];
+  onOpenReview?: (focusPath?: string | null) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
   const totalAdd = files.reduce((acc, f) => acc + f.additions, 0);
@@ -3963,36 +4083,65 @@ function WebChangedFilesCard({ files }: { files: WebCodeActionMeta[] }) {
 
   return (
     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-      >
-        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-        <span className="font-medium">已更改 {files.length} 个文件</span>
-        <span className="font-mono-tabular text-emerald-500">+{totalAdd}</span>
-        <span className="font-mono-tabular text-rose-500">-{totalDel}</span>
-        <span className="ml-auto">
-          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        </span>
-      </button>
+      <div className="flex items-center gap-1.5 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+        >
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span className="truncate font-medium">已更改 {files.length} 个文件</span>
+          <span className="shrink-0 font-mono-tabular text-[var(--success)]">+{totalAdd}</span>
+          <span className="shrink-0 font-mono-tabular text-[var(--danger)]">-{totalDel}</span>
+          <span className="ml-auto shrink-0">
+            {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </span>
+        </button>
+        {onOpenReview && (
+          <button
+            type="button"
+            onClick={() => onOpenReview(null)}
+            title="打开全屏 Unified / Split 代码变更审阅面板"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-shell)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+          >
+            <Columns2 className="h-3 w-3" />
+            <span>审阅 Diff</span>
+          </button>
+        )}
+      </div>
       {open && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
           {files.map((f) => {
             const isExp = expandedPath === f.path;
             return (
               <div key={f.path} className="px-3 py-2">
-                <button
-                  type="button"
-                  onClick={() => setExpandedPath(isExp ? null : f.path)}
-                  className="flex w-full items-center gap-2 text-left"
-                >
-                  <span className="font-medium text-[var(--fg-primary)]">{f.fileName}</span>
-                  {f.parentDir && <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--fg-muted)]">{f.parentDir}</span>}
-                  {!f.parentDir && <span className="flex-1" />}
-                  <span className="shrink-0 font-mono-tabular text-[11px] text-emerald-500">+{f.additions}</span>
-                  <span className="shrink-0 font-mono-tabular text-[11px] text-rose-500">-{f.deletions}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedPath(isExp ? null : f.path)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <span className="truncate font-medium text-[var(--fg-primary)]">{f.fileName}</span>
+                    {f.parentDir && (
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--fg-muted)]">
+                        {f.parentDir}
+                      </span>
+                    )}
+                    {!f.parentDir && <span className="flex-1" />}
+                    <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--success)]">+{f.additions}</span>
+                    <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--danger)]">-{f.deletions}</span>
+                  </button>
+                  {onOpenReview && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReview(f.path)}
+                      title={`在 Diff 面板中审阅 ${f.fileName}`}
+                      className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    >
+                      审阅
+                    </button>
+                  )}
+                </div>
                 {isExp && f.diffLines.length > 0 && (
                   <div className="mt-2">
                     <WebDiffLinesPreview lines={f.diffLines} />

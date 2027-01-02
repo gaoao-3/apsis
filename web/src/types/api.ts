@@ -1556,3 +1556,99 @@ export interface ThreadRevertResultResponse {
   conversationOnly: boolean;
   stepIndex: number;
 }
+
+// --- Hub Turn Diff, Code Action Diff & Battle Mode (Best-of-N) ---
+
+export interface HubCodeActionDiffResponse {
+  stepIndex: number;
+  endLine: number | null;
+  additions: number;
+  deletions: number;
+  lines: Array<{ text: string; type: "unchanged" | "insert" | "delete" }>;
+}
+
+export interface HubTurnDiffFile {
+  uri: string;
+  path: string;
+  additions: number;
+  deletions: number;
+  originalContents: string | null;
+  modifiedContents: string | null;
+}
+
+export interface HubTurnDiffResponse {
+  stepIndex: number;
+  turnEndIndexExclusive: number | null;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: HubTurnDiffFile[];
+}
+
+export type HubBattleArmStatus = "pending" | "running" | "idle" | "error" | "eliminated";
+
+export interface HubBattleArmToolItem {
+  toolName: string;
+  summary: string;
+  status: "running" | "done" | "error";
+}
+
+export interface HubBattleArmState {
+  conversationId: string;
+  index: number;
+  model: string;
+  modelLabel: string;
+  status: HubBattleArmStatus;
+  eliminated: boolean;
+  armWorkspaceUri: string | null;
+  assistantText: string;
+  thinkingText: string | null;
+  recentTools: HubBattleArmToolItem[];
+  toolCount: number;
+  stepCount: number;
+  durationMs: number;
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+  error: string | null;
+}
+
+export interface HubBattleState {
+  active: boolean;
+  battleId: string | null;
+  sourceConversationId: string;
+  parentWorkspaceUri: string;
+  startStepIndex: number;
+  endType: string;
+  winningConversationId: string | null;
+  prompt: string | null;
+  arms: HubBattleArmState[];
+}
+
+export interface HubBattleDiffFile {
+  uri: string;
+  path: string;
+  operation: string;
+  additions: number;
+  deletions: number;
+  originalContents: string | null;
+  modifiedContents: string | null;
+}
+
+export interface HubBattleWorktreeDiffResult {
+  stepIndex: number;
+  turnEndIndexExclusive: number | null;
+  armId: string;
+  armWorkspaceUri: string;
+  parentWorkspaceUri: string;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: HubBattleDiffFile[];
+}
+
+export interface HubBattleEndResult {
+  ok: true;
+  mainConversationId: string;
+  winningModel: string | null;
+  winningModelLabel: string | null;
+  state: HubBattleState;
+}

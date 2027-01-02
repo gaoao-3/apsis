@@ -32,11 +32,16 @@ import type {
   HandoffWorkspaceMode,
   HostStatusResponse,
   HubAccountsStateResponse,
+  HubBattleEndResult,
+  HubBattleState,
+  HubBattleWorktreeDiffResult,
   HubChaptersResponse,
+  HubCodeActionDiffResponse,
   HubControlPlaneState,
   HubPermissionsState,
   HubSideQuestionDetailResponse,
   HubSideQuestionsListResponse,
+  HubTurnDiffResponse,
   HubVoiceHealthResponse,
   IssueDetailResponse,
   IssueInboxItem,
@@ -1521,6 +1526,75 @@ export class ApsisApiClient {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/revert`, {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  }
+
+  // --- Hub Turn Diff, Code Action Diff & Discard Files ---
+  getHubCodeActionDiff(threadId: string, stepIndex: number): Promise<HubCodeActionDiffResponse> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/code-action-diff?stepIndex=${Math.floor(stepIndex)}`,
+    );
+  }
+
+  getHubTurnDiff(threadId: string, stepIndex: number, statsOnly = false): Promise<HubTurnDiffResponse> {
+    const qs = `stepIndex=${Math.floor(stepIndex)}${statsOnly ? "&statsOnly=1" : ""}`;
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/turn-diff?${qs}`);
+  }
+
+  discardHubFileChanges(threadId: string, paths: string[]): Promise<{ ok?: boolean; discarded?: number }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/discard-files`, {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    });
+  }
+
+  // --- Hub Battle Mode (Best-of-N Multi-Model Isolated Worktree Arena) ---
+  startHubBattle(
+    threadId: string,
+    input: {
+      prompt: string;
+      models: string[];
+      cloneStrategy?: "overlay" | "clone";
+      forkAtStepIndex?: number;
+    },
+  ): Promise<HubBattleState> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/battle/start`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      timeoutMs: 60_000,
+    });
+  }
+
+  getHubBattleState(threadId: string): Promise<HubBattleState> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/battle`);
+  }
+
+  getHubBattleArmDiff(threadId: string, armId: string): Promise<HubBattleWorktreeDiffResult> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/battle/${encodeURIComponent(armId)}/diff`,
+    );
+  }
+
+  eliminateHubBattleArm(threadId: string, armId: string): Promise<HubBattleState> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/battle/${encodeURIComponent(armId)}/eliminate`,
+      { method: "POST" },
+    );
+  }
+
+  endHubBattle(
+    threadId: string,
+    input: {
+      winnerConversationId?: string | null;
+      endType: "winner" | "tie" | "kill" | "skip";
+      mergeStrategy?: "safe_merge" | "overwrite" | "merge_with_conflicts" | "discard";
+      forceStopRunning?: boolean;
+    },
+  ): Promise<HubBattleEndResult> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/battle/end`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      timeoutMs: 60_000,
     });
   }
 

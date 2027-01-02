@@ -337,6 +337,17 @@ internal fun resolveSwarmMentionFilterChipIndex(
     return if (matchedIdx >= 0) matchedIdx + 1 else 0
 }
 
+internal fun resolveSwarmMemberSwitcherIndex(
+    memberKey: String,
+    members: List<SwarmMemberInfo>,
+): Int {
+    val target = memberKey.trim().takeIf(String::isNotBlank) ?: return -1
+    return members.indexOfFirst { m ->
+        val key = m.name.ifBlank { m.conversationId }
+        key.equals(target, ignoreCase = true) || m.conversationId.equals(target, ignoreCase = true)
+    }
+}
+
 internal fun resolveSwarmChannelList(snapshot: SwarmSnapshot): List<SwarmChannelInfo> {
     if (snapshot.channels.isNotEmpty()) return snapshot.channels
     val byChannel = LinkedHashMap<String, MutableList<SwarmBoardPost>>()
@@ -2314,21 +2325,38 @@ private fun SwarmWorkerDrillDownPane(
 
         // Sibling Swarm Member Switcher
         if (allMembers.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            val initialSelectedIdx = resolveSwarmMemberSwitcherIndex(memberKey, allMembers)
+            val memberSwitcherListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = initialSelectedIdx.coerceAtLeast(0),
+            )
+            LaunchedEffect(memberKey, allMembers) {
+                val targetIdx = resolveSwarmMemberSwitcherIndex(memberKey, allMembers)
+                if (targetIdx >= 0) {
+                    runCatching { memberSwitcherListState.animateScrollToItem(targetIdx) }
+                }
+            }
+            LazyRow(
+                state = memberSwitcherListState,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                allMembers.forEach { m ->
+                itemsIndexed(
+                    items = allMembers,
+                    key = { idx, m -> "drilldown-member:${m.conversationId.ifBlank { m.name }}:$idx" },
+                ) { _, m ->
                     val k = m.name.ifBlank { m.conversationId }
                     val selected = k.equals(memberKey, ignoreCase = true) || m.conversationId.equals(memberKey, ignoreCase = true)
                     val tone = memberStatusColor(m.status, palette)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) palette.selected else palette.well)
-                            .border(0.75.dp, if (selected) palette.border else palette.hairline, RoundedCornerShape(9.dp))
+                            .background(if (selected) palette.accentSoft else palette.well)
+                            .border(
+                                0.75.dp,
+                                if (selected) palette.accent.copy(alpha = 0.50f) else palette.hairline,
+                                RoundedCornerShape(9.dp),
+                            )
                             .clickable(enabled = !selected) { onSwitchMember(k) }
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,

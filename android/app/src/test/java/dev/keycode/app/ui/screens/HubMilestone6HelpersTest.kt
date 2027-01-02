@@ -264,5 +264,15 @@ class HubMilestone6HelpersTest {
         assertEquals(3, resolveSwarmMentionFilterChipIndex("Crash-Auditor", mentionOptions))
         assertEquals(4, resolveSwarmMentionFilterChipIndex("#ops", mentionOptions))
         assertEquals(0, resolveSwarmMentionFilterChipIndex("unknown", mentionOptions))
+
+        val switcherMembers = listOf(
+            SwarmMemberInfo(name = "coordinator", role = "coordinator", status = "waiting", conversationId = "conv-coord"),
+            SwarmMemberInfo(name = "monitor", role = "worker", status = "waiting", conversationId = "conv-mon"),
+            SwarmMemberInfo(name = "web-swarm", role = "worker", status = "killed", conversationId = "conv-web"),
+        )
+        assertEquals(0, resolveSwarmMemberSwitcherIndex("coordinator", switcherMembers))
+        assertEquals(2, resolveSwarmMemberSwitcherIndex("Web-Swarm", switcherMembers))
+        assertEquals(2, resolveSwarmMemberSwitcherIndex("conv-web", switcherMembers))
+        assertEquals(-1, resolveSwarmMemberSwitcherIndex("ghost", switcherMembers))
     }
 }

@@ -3,6 +3,7 @@ import {
   computeSideBySidePairs,
   computeUnifiedDiffRows,
   extractHubStepIndexFromMessageId,
+  stripWorkspacePathPrefix,
 } from "./lineDiff";
 
 describe("lineDiff engine", () => {
@@ -82,5 +83,21 @@ describe("lineDiff engine", () => {
     expect(extractHubStepIndexFromMessageId("conv-123:hub-u:0")).toBe(0);
     expect(extractHubStepIndexFromMessageId("local-msg-123")).toBeNull();
     expect(extractHubStepIndexFromMessageId("conv-123:hub-x:5")).toBeNull();
+  });
+
+  it("strips workspace root or file:// URI prefix for compact relative path display", () => {
+    expect(
+      stripWorkspacePathPrefix(
+        "/home/hina/.keycode/worktrees/keycode-3af7441f/web/src/lib/api.ts",
+        "/home/hina/.keycode/worktrees/keycode-3af7441f/",
+      ),
+    ).toBe("web/src/lib/api.ts");
+    expect(
+      stripWorkspacePathPrefix(
+        "file:///repo/worktree/src/index.ts",
+        "file:///repo/worktree",
+      ),
+    ).toBe("src/index.ts");
+    expect(stripWorkspacePathPrefix("/other/path.ts", "/repo/root")).toBe("/other/path.ts");
   });
 });

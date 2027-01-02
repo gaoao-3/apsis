@@ -75,8 +75,23 @@ export function parseLocalhostUrl(
 const MARKDOWN_LOCALHOST_RE =
   /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?:\/[^\s<>()"'`\u3002\uff0c\uff1b\uff1a\u3001]*)?/gi;
 
-export function extractLocalhostUrlsFromMarkdown(markdown: string, limit = 6): ParsedLocalhostTarget[] {
+function detectCurrentAppPort(): number | null {
+  if (typeof window === "undefined") return null;
+  const port = Number.parseInt(window.location.port, 10);
+  return Number.isInteger(port) && port > 0 ? port : null;
+}
+
+export function extractLocalhostUrlsFromMarkdown(
+  markdown: string,
+  limit = 6,
+  opts?: { excludePorts?: Iterable<number> },
+): ParsedLocalhostTarget[] {
   if (!markdown) return [];
+  const excluded = new Set<number>(opts?.excludePorts ?? []);
+  if (!opts?.excludePorts) {
+    const selfPort = detectCurrentAppPort();
+    if (selfPort !== null) excluded.add(selfPort);
+  }
   const seen = new Set<string>();
   const results: ParsedLocalhostTarget[] = [];
   let match: RegExpExecArray | null;
@@ -85,6 +100,7 @@ export function extractLocalhostUrlsFromMarkdown(markdown: string, limit = 6): P
   while ((match = MARKDOWN_LOCALHOST_RE.exec(markdown)) !== null) {
     const parsed = parseLocalhostUrl(match[0]);
     if (!parsed) continue;
+    if (excluded.has(parsed.port)) continue;
     const key = `${parsed.port}|${parsed.pathWithQuery}`;
     if (seen.has(key)) continue;
     seen.add(key);

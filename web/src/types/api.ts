@@ -1559,6 +1559,12 @@ export interface ThreadRevertResultResponse {
 
 // --- Hub Turn Diff, Code Action Diff & Battle Mode (Best-of-N) ---
 
+export interface AntigravityModelInfo {
+  modelId: string;
+  name: string;
+  contextWindow?: number;
+}
+
 export interface HubCodeActionDiffResponse {
   stepIndex: number;
   endLine: number | null;

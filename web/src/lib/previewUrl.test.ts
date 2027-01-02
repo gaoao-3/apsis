@@ -46,6 +46,14 @@ describe("previewUrl helpers", () => {
     expect(found[0]?.displayUrl).toBe("http://localhost:5173");
     expect(found[1]?.port).toBe(8080);
     expect(found[1]?.pathWithQuery).toBe("/docs?v=2");
+
+    const filtered = extractLocalhostUrlsFromMarkdown(
+      "宿主机 http://127.0.0.1:3888/ 与前端 http://localhost:5173/",
+      6,
+      { excludePorts: [3888] },
+    );
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.port).toBe(5173);
   });
 
   it("builds scoped remote preview proxy URL preserving query params and hash", () => {

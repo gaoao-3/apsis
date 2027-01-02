@@ -2,6 +2,7 @@ import type {
   AgyCapabilitiesOverview,
   AgyCustomizationContent,
   AgyQuotaResponse,
+  AntigravityModelInfo,
   AntigravityRuntimeResponse,
   ArtifactDetail,
   ArtifactSummary,
@@ -1527,6 +1528,11 @@ export class ApsisApiClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  // --- Antigravity / Hub Model Catalog ---
+  listAntigravityModels(force = false): Promise<{ models: AntigravityModelInfo[] }> {
+    return this.request(`/api/antigravity/models${force ? "?force=1" : ""}`);
   }
 
   // --- Hub Turn Diff, Code Action Diff & Discard Files ---

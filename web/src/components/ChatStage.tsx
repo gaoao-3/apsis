@@ -43,6 +43,7 @@ import {
   MessageSquarePlus,
   Minimize2,
   Moon,
+  MoreHorizontal,
   PanelRight,
   Paperclip,
   PauseCircle,
@@ -55,6 +56,7 @@ import {
   Send,
   Server,
   ShieldAlert,
+  Sparkles,
   Square,
   Swords,
   Trash2,
@@ -272,6 +274,9 @@ export function ChatStage({
   const [uploading, setUploading] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const [showHeaderToolsMenu, setShowHeaderToolsMenu] = useState(false);
+  const [agyModels, setAgyModels] = useState<ModelDescriptor[]>([]);
+  const [agyModelsLoading, setAgyModelsLoading] = useState(false);
   const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
   const [hubToolsTab, setHubToolsTab] = useState<HubToolsTab | null>(null);
   const [showBattleModal, setShowBattleModal] = useState(false);
@@ -303,6 +308,8 @@ export function ChatStage({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const headerToolsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const headerToolsMenuRef = useRef<HTMLDivElement | null>(null);
   const sendingRef = useRef(false);
   const dragDepthRef = useRef(0);
   const draftsRef = useRef<Record<string, string>>(loadSavedDrafts());
@@ -336,6 +343,7 @@ export function ChatStage({
     }
     setShowThreadInfoModal(false);
     setShowModelMenu(false);
+    setShowHeaderToolsMenu(false);
     setHubToolsTab(null);
     setShowBattleModal(false);
     setTurnDiffIntent(null);
@@ -680,13 +688,112 @@ export function ChatStage({
     setActiveSuggestIdx(0);
   }, [slashSuggestions.length, atMatches.length, input]);
 
-  const availableModels = useMemo(() => {
+  // Load Antigravity / Hub model catalog for agy threads so Battle Mode & model switcher never fall back to Pi models
+  useEffect(() => {
+    if (thread?.engine !== "agy") return;
+    let alive = true;
+    setAgyModelsLoading(true);
+    api
+      .listAntigravityModels(false)
+      .then(async (res) => {
+        if (!alive) return;
+        const list: ModelDescriptor[] = (res.models ?? [])
+          .filter((m) => typeof m.modelId === "string" && m.modelId.trim().length > 0)
+          .map((m) => ({
+            provider: "agy",
+            id: m.modelId.trim(),
+            name: m.name?.trim() || m.modelId.trim(),
+            reasoning: true,
+            supportsImage: true,
+            contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 0,
+            maxTokens: 0,
+          }));
+        if (list.length > 0) {
+          setAgyModels(list);
+          return;
+        }
+        if (isHubThread) {
+          try {
+            const hub = await api.getHubAccounts();
+            if (!alive) return;
+            const ids = Array.isArray(hub.availableModels) ? hub.availableModels : [];
+            if (ids.length > 0) {
+              setAgyModels(
+                ids.map((id) => ({
+                  provider: "agy",
+                  id,
+                  name: id,
+                  reasoning: true,
+                  supportsImage: true,
+                  contextWindow: 0,
+                  maxTokens: 0,
+                })),
+              );
+            }
+          } catch {
+            // optional fallback
+          }
+        }
+      })
+      .catch(() => {
+        // retain previous cached agyModels on transient error
+      })
+      .finally(() => {
+        if (alive) setAgyModelsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, thread?.engine, isHubThread]);
+
+  // Close header tools dropdown on outside click or Escape
+  useEffect(() => {
+    if (!showHeaderToolsMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        headerToolsMenuRef.current?.contains(target) ||
+        headerToolsBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowHeaderToolsMenu(false);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setShowHeaderToolsMenu(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showHeaderToolsMenu]);
+
+  const availableModels = useMemo((): ModelDescriptor[] => {
     if (!thread) return models;
+    if (thread.engine === "agy") {
+      if (agyModels.length > 0) return agyModels;
+      if (thread.modelId) {
+        return [
+          {
+            provider: "agy",
+            id: thread.modelId,
+            name: thread.modelId,
+            reasoning: true,
+            supportsImage: true,
+            contextWindow: 0,
+            maxTokens: 0,
+          },
+        ];
+      }
+      return [];
+    }
     if (thread.engine !== "pi" && harnessModels?.[thread.engine]?.length) {
       return harnessModels[thread.engine];
     }
     return models;
-  }, [thread, models, harnessModels]);
+  }, [thread, models, harnessModels, agyModels]);
 
   const historicalTodos = useMemo(
     () => extractHistoricalWebTodos(detail?.messages ?? []),
@@ -1345,7 +1452,7 @@ export function ChatStage({
                 title="查看会话信息、工作路径、重命名与快捷操作"
                 className="group -mx-1.5 -my-1 flex min-w-0 max-w-full flex-col rounded-xl px-1.5 py-1 text-left transition hover:bg-[var(--bg-card-alt)]/80"
               >
-                <div className="flex items-center gap-1.5 sm:gap-2">
+                <div className="flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2">
                   <h1 className="truncate text-[13.5px] font-semibold text-[var(--fg-primary)] transition group-hover:text-[var(--accent)] sm:text-sm">
                     {thread.title || "未命名会话"}
                   </h1>
@@ -1461,7 +1568,7 @@ export function ChatStage({
               type="button"
               onClick={() => setOpenSubagentId(mergedSubagents[0].childId)}
               title="查看子代理执行详情"
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)] sm:gap-1.5 sm:px-2.5"
+              className="hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)] lg:inline-flex lg:gap-1.5 lg:px-2.5"
             >
               <Bot className={`h-3.5 w-3.5 ${mergedSubagents.some((s) => s.status === "running") ? "text-[var(--accent)] living-dot" : ""}`} />
               <span className="font-mono-tabular">{mergedSubagents.length}</span>
@@ -1471,7 +1578,8 @@ export function ChatStage({
             <button
               type="button"
               onClick={() => setShowTodos((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:gap-1.5 sm:px-2.5 ${
+              title="查看当前任务步骤进度"
+              className={`hidden items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition lg:inline-flex lg:gap-1.5 lg:px-2.5 ${
                 showTodos
                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
@@ -1485,96 +1593,207 @@ export function ChatStage({
           )}
 
           {onOpenVoiceCall &&
-            (thread.channelId === "agy-hub" ||
-              channels.some(
-                (c) =>
-                  c.id === thread.channelId &&
-                  c.driver === "agy" &&
-                  c.config.transport === "hub",
-              )) && (() => {
-              const callActiveHere =
-                Boolean(voiceCallSnapshot?.isLive) &&
-                voiceCallSnapshot?.activeThreadId === thread.id;
-              return (
+            isHubThread &&
+            Boolean(voiceCallSnapshot?.isLive) &&
+            voiceCallSnapshot?.activeThreadId === thread.id && (
+              <button
+                type="button"
+                title="展开当前实时语音通话面板"
+                onClick={() => onOpenVoiceCall(thread)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--success)]/45 bg-[var(--success-soft)] px-2 py-1.5 text-xs font-medium text-[var(--success)] transition"
+              >
+                <Phone className="h-3.5 w-3.5 animate-pulse" />
+                <span className="font-mono-tabular">
+                  {formatWebVoiceDuration(voiceCallSnapshot?.elapsedSeconds ?? 0)}
+                </span>
+              </button>
+            )}
+
+          {/* Consolidated Hub & Thread Tools Dropdown (prevents header crowding on 1440px & 390px) */}
+          <div className="relative">
+            <button
+              ref={headerToolsBtnRef}
+              type="button"
+              aria-expanded={showHeaderToolsMenu}
+              aria-haspopup="menu"
+              title={isHubThread ? "Hub 高阶工具与会话操作（侧聊 / 多模型对比 / 章节 / 检查点 / 语音 / 移交）" : "更多会话工具"}
+              onClick={() => setShowHeaderToolsMenu((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
+                showHeaderToolsMenu
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+              }`}
+            >
+              {isHubThread ? (
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+              ) : (
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden xl:inline">{isHubThread ? "工具" : "更多"}</span>
+              <ChevronDown className="hidden h-3 w-3 opacity-70 sm:inline" />
+            </button>
+
+            {showHeaderToolsMenu && (
+              <div
+                ref={headerToolsMenuRef}
+                role="menu"
+                className="luminous-glass animate-bloom absolute right-0 top-full z-40 mt-1.5 w-56 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-shell)] p-1.5 text-xs shadow-2xl"
+              >
+                {isHubThread && (
+                  <>
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                      Antigravity Hub
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderToolsMenu(false);
+                        setShowBattleModal(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                    >
+                      <Swords className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <span className="min-w-0 flex-1 truncate font-medium">多模型对比 (Battle)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderToolsMenu(false);
+                        setHubToolsTab("side");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <span className="min-w-0 flex-1 truncate">侧聊追问</span>
+                    </button>
+                    {onOpenVoiceCall && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowHeaderToolsMenu(false);
+                          onOpenVoiceCall(thread);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                      >
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                        <span className="min-w-0 flex-1 truncate">Hub 实时语音通话</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  </>
+                )}
+
                 <button
                   type="button"
-                  title={
-                    callActiveHere
-                      ? "展开当前实时语音通话面板"
-                      : "开启浏览器端 Hub 实时语音通话（48kHz 自动重采样 + Rust DSP）"
-                  }
-                  onClick={() => onOpenVoiceCall(thread)}
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium transition ${
-                    callActiveHere
-                      ? "border-[var(--success)]/45 bg-[var(--success-soft)] text-[var(--success)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-                  }`}
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderToolsMenu(false);
+                    setHubToolsTab("chapters");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
                 >
-                  <Phone className={`h-3.5 w-3.5 ${callActiveHere ? "animate-pulse" : ""}`} />
-                  {callActiveHere ? (
-                    <span className="font-mono-tabular">
-                      {formatWebVoiceDuration(voiceCallSnapshot?.elapsedSeconds ?? 0)}
-                    </span>
-                  ) : (
-                    <span className="hidden 2xl:inline">语音通话</span>
-                  )}
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">对话章节目录</span>
                 </button>
-              );
-            })()}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderToolsMenu(false);
+                    setHubToolsTab("checkpoints");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                >
+                  <History className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">代码检查点与回滚</span>
+                </button>
 
-          {onOpenHandoff && (
-            <button
-              type="button"
-              title="跨宿主机移交代码与会话（Linked Environments）"
-              onClick={() => onOpenHandoff(thread)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              <span className="hidden 2xl:inline">移交</span>
-            </button>
-          )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderToolsMenu(false);
+                    setSearchOpen(true);
+                    window.setTimeout(() => searchInputRef.current?.focus(), 20);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)] sm:hidden"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">会话内搜索</span>
+                </button>
 
-          {isHubThread && (
-            <button
-              type="button"
-              title="侧聊追问（继承当前上下文的独立旁白问答）"
-              onClick={() => setHubToolsTab("side")}
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              <span className="hidden 2xl:inline">侧聊</span>
-            </button>
-          )}
+                {todos.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderToolsMenu(false);
+                      setShowTodos((v) => !v);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)] lg:hidden"
+                  >
+                    <ListTodo className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                    <span className="min-w-0 flex-1 truncate">任务进度</span>
+                    <span className="font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+                      {completedTodos}/{todos.length}
+                    </span>
+                  </button>
+                )}
 
-          {isHubThread && (
-            <button
-              type="button"
-              title="多模型隔离对比 (Battle Mode)"
-              onClick={() => setShowBattleModal(true)}
-              className="hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] md:inline-flex"
-            >
-              <Swords className="h-3.5 w-3.5" />
-              <span className="hidden 2xl:inline">多模型对比</span>
-            </button>
-          )}
+                {mergedSubagents.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderToolsMenu(false);
+                      setOpenSubagentId(mergedSubagents[0].childId);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)] lg:hidden"
+                  >
+                    <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                    <span className="min-w-0 flex-1 truncate">子代理执行详情</span>
+                    <span className="font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+                      {mergedSubagents.length}
+                    </span>
+                  </button>
+                )}
 
-          <button
-            type="button"
-            title="对话章节目录"
-            onClick={() => setHubToolsTab("chapters")}
-            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] sm:inline-flex"
-          >
-            <BookOpen className="h-4 w-4" />
-          </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
 
-          <button
-            type="button"
-            title="代码检查点与回滚"
-            onClick={() => setHubToolsTab("checkpoints")}
-            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] sm:inline-flex"
-          >
-            <History className="h-4 w-4" />
-          </button>
+                {onOpenHandoff && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderToolsMenu(false);
+                      onOpenHandoff(thread);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                  >
+                    <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                    <span className="min-w-0 flex-1 truncate">跨宿主机移交</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderToolsMenu(false);
+                    void api.compactThread(thread.id);
+                    onShowToast?.("已触发上下文压缩");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--fg-primary)] transition hover:bg-[var(--bg-card-alt)]"
+                >
+                  <Minimize2 className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">压缩上下文</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -1590,7 +1809,7 @@ export function ChatStage({
                 return next;
               });
             }}
-            className={`inline-flex items-center justify-center rounded-xl border p-1.5 text-xs transition ${
+            className={`hidden items-center justify-center rounded-xl border p-1.5 text-xs transition sm:inline-flex ${
               searchOpen
                 ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
@@ -1601,18 +1820,9 @@ export function ChatStage({
 
           <button
             type="button"
-            title="压缩上下文"
-            onClick={() => void api.compactThread(thread.id)}
-            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] sm:inline-flex"
-          >
-            <Minimize2 className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
             title={inspectorOpen ? "收起右侧工作区检查器" : "展开右侧工作区检查器"}
             onClick={onToggleInspector}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
               inspectorOpen
                 ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
@@ -2155,7 +2365,7 @@ export function ChatStage({
               </div>
 
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                {isRunning && (
+                {isRunning && Boolean(thread.pendingRequest) && (
                   <button
                     type="button"
                     onClick={() => void api.abortThread(thread.id)}
@@ -2270,6 +2480,7 @@ export function ChatStage({
           <HubTurnDiffModal
             api={api}
             threadId={thread.id}
+            workspaceCwd={thread.worktreePath || thread.cwd}
             isHubThread={isHubThread}
             stepIndex={turnDiffIntent.stepIndex}
             fallbackFiles={turnDiffIntent.fallbackFiles}
@@ -2294,6 +2505,7 @@ export function ChatStage({
             threadId={thread.id}
             threadTitle={thread.title}
             models={availableModels}
+            modelsLoading={agyModelsLoading}
             currentModelId={thread.modelId}
             initialPrompt={input.trim() ? input : ""}
             onBattleEnded={async () => {

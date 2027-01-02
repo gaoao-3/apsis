@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Rows3,
+  Search,
   Swords,
   Trophy,
   WrapText,
@@ -24,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
+import { stripWorkspacePathPrefix } from "../lib/lineDiff";
 import type {
   HubBattleArmState,
   HubBattleDiffFile,
@@ -43,6 +45,7 @@ interface HubBattleModalProps {
   threadId: string;
   threadTitle: string;
   models: ModelDescriptor[];
+  modelsLoading?: boolean;
   currentModelId?: string | null;
   initialPrompt?: string;
   onBattleEnded: (result: HubBattleEndResult) => Promise<void> | void;
@@ -77,6 +80,13 @@ function splitPath(rawPath: string): { fileName: string; parentDir: string } {
   };
 }
 
+function formatArmRelPath(rawPath: string, armDiff: HubBattleWorktreeDiffResult | null): string {
+  if (!armDiff) return stripWorkspacePathPrefix(rawPath, null);
+  const strippedArm = stripWorkspacePathPrefix(rawPath, armDiff.armWorkspaceUri);
+  if (strippedArm !== rawPath.replace(/^file:\/\//i, "").replace(/\\/g, "/")) return strippedArm;
+  return stripWorkspacePathPrefix(rawPath, armDiff.parentWorkspaceUri);
+}
+
 function statusMeta(arm: HubBattleArmState): { label: string; cls: string } {
   if (arm.eliminated || arm.status === "eliminated") {
     return { label: "已淘汰", cls: "bg-[var(--bg-card-alt)] text-[var(--fg-muted)] line-through" };
@@ -93,11 +103,27 @@ function statusMeta(arm: HubBattleArmState): { label: string; cls: string } {
   }
 }
 
+function pickDefaultModels(
+  catalog: readonly ModelDescriptor[],
+  currentModelId?: string | null,
+): string[] {
+  const initial: string[] = [];
+  if (currentModelId && catalog.some((m) => m.id === currentModelId)) {
+    initial.push(currentModelId);
+  }
+  for (const m of catalog) {
+    if (initial.length >= 2) break;
+    if (!initial.includes(m.id)) initial.push(m.id);
+  }
+  return initial;
+}
+
 export function HubBattleModal({
   api,
   threadId,
   threadTitle,
   models,
+  modelsLoading = false,
   currentModelId,
   initialPrompt = "",
   onBattleEnded,
@@ -111,6 +137,7 @@ export function HubBattleModal({
   // Launcher states
   const [prompt, setPrompt] = useState(initialPrompt);
   const [cloneStrategy, setCloneStrategy] = useState<CloneStrategy>("overlay");
+  const [modelSearch, setModelSearch] = useState("");
   const [customModelInput, setCustomModelInput] = useState("");
   const [starting, setStarting] = useState(false);
 
@@ -126,17 +153,32 @@ export function HubBattleModal({
     return out;
   }, [models]);
 
-  const [selectedModels, setSelectedModels] = useState<string[]>(() => {
-    const initial: string[] = [];
-    if (currentModelId && uniqueCatalogModels.some((m) => m.id === currentModelId)) {
-      initial.push(currentModelId);
-    }
-    for (const m of uniqueCatalogModels) {
-      if (initial.length >= 2) break;
-      if (!initial.includes(m.id)) initial.push(m.id);
-    }
-    return initial;
-  });
+  const userEditedModelsRef = useRef(false);
+  const [selectedModels, setSelectedModels] = useState<string[]>(() =>
+    pickDefaultModels(uniqueCatalogModels, currentModelId),
+  );
+
+  // When async Antigravity models arrive, auto-populate default 2 models unless user already edited selection
+  useEffect(() => {
+    if (userEditedModelsRef.current) return;
+    if (uniqueCatalogModels.length === 0) return;
+    setSelectedModels((prev) => {
+      const stillValid = prev.filter((id) => uniqueCatalogModels.some((m) => m.id === id));
+      if (stillValid.length >= 2) return stillValid;
+      return pickDefaultModels(uniqueCatalogModels, currentModelId);
+    });
+  }, [uniqueCatalogModels, currentModelId]);
+
+  const filteredCatalogModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return uniqueCatalogModels;
+    return uniqueCatalogModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.name || "").toLowerCase().includes(q) ||
+        (m.provider || "").toLowerCase().includes(q),
+    );
+  }, [uniqueCatalogModels, modelSearch]);
 
   // Arena states
   const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy>("safe_merge");
@@ -197,7 +239,6 @@ export function HubBattleModal({
     );
   }, [battle]);
 
-  // Poll every 2s while Battle has pending/running arms
   useEffect(() => {
     if (!battle?.active || !hasActiveRunningArms) return;
     const timer = window.setInterval(() => {
@@ -206,7 +247,6 @@ export function HubBattleModal({
     return () => window.clearInterval(timer);
   }, [battle?.active, hasActiveRunningArms, fetchBattleState]);
 
-  // Escape key closes Diff overlay first, then confirm states, then modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || actionBusy || starting) return;
@@ -251,6 +291,7 @@ export function HubBattleModal({
   );
 
   function toggleModel(modelId: string) {
+    userEditedModelsRef.current = true;
     setSelectedModels((prev) => {
       if (prev.includes(modelId)) {
         return prev.filter((id) => id !== modelId);
@@ -270,6 +311,7 @@ export function HubBattleModal({
       onShowToast?.("最多支持同时对比 4 路模型");
       return;
     }
+    userEditedModelsRef.current = true;
     setSelectedModels((prev) => [...prev, trimmed]);
     setCustomModelInput("");
   }
@@ -383,9 +425,9 @@ export function HubBattleModal({
         onClick={(e) => e.stopPropagation()}
         className="luminous-glass animate-bloom safe-bottom relative flex h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-t-3xl border border-[var(--border-strong)] bg-[var(--bg-shell)] shadow-2xl sm:h-[89dvh] sm:rounded-3xl"
       >
-        {/* Top Header */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
-          <div className="min-w-0">
+        {/* Top Header: strictly flex-nowrap so close button stays pinned top-right on 390px mobile */}
+        <header className="flex shrink-0 flex-nowrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <Swords className="h-4 w-4 shrink-0 text-[var(--accent)]" />
               <h2 className="truncate text-sm font-semibold text-[var(--fg-primary)]">
@@ -396,23 +438,23 @@ export function HubBattleModal({
                   {runningCount > 0 ? (
                     <>
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                      进行中 ({runningCount}/{liveArms.length})
+                      {runningCount}/{liveArms.length}
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="h-2.5 w-2.5 text-[var(--success)]" />
-                      全部就绪
+                      已就绪
                     </>
                   )}
                 </span>
               )}
             </div>
             <div className="mt-0.5 truncate text-[11px] text-[var(--fg-muted)]">
-              {threadTitle || "当前 Hub 会话"} · 每路模型在独立隔离 Worktree 中并行执行，对比代码后再决定合并
+              {threadTitle || "当前 Hub 会话"} · 独立隔离 Worktree 并行对比代码后再合并
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {battle?.active && (
               <button
                 type="button"
@@ -450,218 +492,255 @@ export function HubBattleModal({
             正在检查当前会话的 Battle 状态…
           </div>
         ) : !battle?.active ? (
-          /* Launcher View */
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-            <div className="mx-auto max-w-3xl space-y-5">
-              {battle && battle.arms.length > 0 && battle.winningConversationId && (
-                <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-xs text-[var(--fg-secondary)]">
-                  <Trophy className="h-4 w-4 shrink-0 text-[var(--warning)]" />
-                  <span>
-                    上次对比已结束，胜出模型：
-                    <strong className="ml-1 text-[var(--fg-primary)]">
-                      {battle.arms.find((a) => a.conversationId === battle.winningConversationId)?.modelLabel ||
-                        battle.winningConversationId.slice(0, 8)}
-                    </strong>
-                  </span>
-                </div>
-              )}
-
-              {/* Prompt Input */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="battle-prompt-input" className="text-xs font-semibold text-[var(--fg-primary)]">
-                    对比任务指令 (Prompt)
-                  </label>
-                  <span className="text-[11px] text-[var(--fg-muted)]">
-                    ⌘/Ctrl + Enter 快速发起
-                  </span>
-                </div>
-                <textarea
-                  id="battle-prompt-input"
-                  rows={4}
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                      e.preventDefault();
-                      void handleStartBattle();
-                    }
-                  }}
-                  placeholder="输入要让多路模型同时完成的编码或重构任务，例如：将鉴权中间件改为支持 refresh token 轮换并补齐单测…"
-                  className="w-full resize-y rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none transition focus:border-[var(--accent-border)]"
-                />
-              </div>
-
-              {/* Model Picker (2-4 models) */}
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-[var(--fg-primary)]">
-                      选择参赛模型（2~4 路）
-                    </div>
-                    <div className="text-[11px] text-[var(--fg-muted)]">
-                      已选 {selectedModels.length} 路 · 至少选择 2 路模型即可并行开赛
-                    </div>
-                  </div>
-                  {selectedModels.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedModels([])}
-                      className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
-                    >
-                      清空已选
-                    </button>
-                  )}
-                </div>
-
-                {/* Selected slots preview */}
-                {selectedModels.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedModels.map((id, idx) => {
-                      const label = uniqueCatalogModels.find((m) => m.id === id)?.name || id;
-                      return (
-                        <span
-                          key={`${id}-${idx}`}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)]"
-                        >
-                          <span className="font-mono-tabular text-[10.5px] opacity-80">#{idx + 1}</span>
-                          <span className="max-w-[200px] truncate">{label}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedModels((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="rounded-full p-0.5 hover:bg-black/10"
-                            aria-label={`移除 ${label}`}
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      );
-                    })}
+          /* Launcher View with bounded model scroll + Sticky CTA Footer */
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+              <div className="mx-auto max-w-3xl space-y-4">
+                {battle && battle.arms.length > 0 && battle.winningConversationId && (
+                  <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
+                    <Trophy className="h-4 w-4 shrink-0 text-[var(--warning)]" />
+                    <span className="truncate">
+                      上次对比已结束，胜出模型：
+                      <strong className="ml-1 text-[var(--fg-primary)]">
+                        {battle.arms.find((a) => a.conversationId === battle.winningConversationId)?.modelLabel ||
+                          battle.winningConversationId.slice(0, 8)}
+                      </strong>
+                    </span>
                   </div>
                 )}
 
-                {uniqueCatalogModels.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {uniqueCatalogModels.map((m) => {
-                      const slotIndex = selectedModels.indexOf(m.id);
-                      const isSelected = slotIndex >= 0;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => toggleModel(m.id)}
-                          className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left transition ${
-                            isSelected
-                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[var(--fg-primary)]">
-                              {m.name || m.id}
-                            </div>
-                            <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
-                              {m.provider ? `${m.provider} · ` : ""}
-                              {m.id}
-                            </div>
-                          </div>
-                          <span
-                            className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 font-mono-tabular text-[11px] font-semibold ${
-                              isSelected
-                                ? "bg-[var(--accent)] text-white"
-                                : "border border-[var(--border-subtle)] text-[var(--fg-muted)]"
-                            }`}
-                          >
-                            {isSelected ? `#${slotIndex + 1}` : "+"}
-                          </span>
-                        </button>
-                      );
-                    })}
+                {/* Prompt Input */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="battle-prompt-input" className="text-xs font-semibold text-[var(--fg-primary)]">
+                      对比任务指令 (Prompt)
+                    </label>
+                    <span className="hidden text-[11px] text-[var(--fg-muted)] sm:inline">
+                      ⌘/Ctrl + Enter 快速发起
+                    </span>
                   </div>
-                ) : (
-                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-xs text-[var(--fg-muted)]">
-                    暂未获取到 Hub 模型列表，可在下方手动添加 2~4 个模型 ID。
-                  </div>
-                )}
-
-                {/* Custom / Duplicate Model ID Adder */}
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={customModelInput}
-                    onChange={(e) => setCustomModelInput(e.target.value)}
+                  <textarea
+                    id="battle-prompt-input"
+                    rows={3}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                         e.preventDefault();
-                        handleAddCustomModel();
+                        void handleStartBattle();
                       }
                     }}
-                    placeholder="添加自定义模型 ID（或重复添加同一模型进行 Best-of-N 采样）…"
-                    className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none focus:border-[var(--accent-border)]"
+                    placeholder="输入要让多路模型同时完成的编码或重构任务，例如：将鉴权中间件改为支持 refresh token 轮换并补齐单测…"
+                    className="w-full resize-y rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none transition focus:border-[var(--accent-border)]"
                   />
-                  <button
-                    type="button"
-                    disabled={!customModelInput.trim() || selectedModels.length >= 4}
-                    onClick={handleAddCustomModel}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-45"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    添加
-                  </button>
+                </div>
+
+                {/* Model Picker (2-4 models) with Search & Bounded Scroll */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[var(--fg-primary)]">
+                        <span>选择参赛模型（2~4 路）</span>
+                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                          Antigravity Hub
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--fg-muted)]">
+                        已选 {selectedModels.length} 路 · 至少选择 2 路模型即可并行开赛
+                      </div>
+                    </div>
+                    {selectedModels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userEditedModelsRef.current = true;
+                          setSelectedModels([]);
+                        }}
+                        className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+                      >
+                        清空已选
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Selected slots preview */}
+                  {selectedModels.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedModels.map((id, idx) => {
+                        const label = uniqueCatalogModels.find((m) => m.id === id)?.name || id;
+                        return (
+                          <span
+                            key={`${id}-${idx}`}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent)]"
+                          >
+                            <span className="font-mono-tabular text-[10.5px] opacity-80">#{idx + 1}</span>
+                            <span className="max-w-[180px] truncate">{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                userEditedModelsRef.current = true;
+                                setSelectedModels((prev) => prev.filter((_, i) => i !== idx));
+                              }}
+                              className="rounded-full p-0.5 hover:bg-black/10"
+                              aria-label={`移除 ${label}`}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Search filter when catalog has > 4 models */}
+                  {uniqueCatalogModels.length > 4 && (
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
+                      <input
+                        type="search"
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder={`搜索 ${uniqueCatalogModels.length} 个可用模型…`}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pl-8 pr-3 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none focus:border-[var(--accent-border)]"
+                      />
+                    </div>
+                  )}
+
+                  {modelsLoading && uniqueCatalogModels.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 text-xs text-[var(--fg-muted)]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                      正在获取 Antigravity Hub 可用模型列表…
+                    </div>
+                  ) : filteredCatalogModels.length > 0 ? (
+                    <div className="max-h-[220px] overflow-y-auto pr-0.5 sm:max-h-[250px]">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {filteredCatalogModels.map((m) => {
+                          const slotIndex = selectedModels.indexOf(m.id);
+                          const isSelected = slotIndex >= 0;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => toggleModel(m.id)}
+                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-left transition ${
+                                isSelected
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold text-[var(--fg-primary)]">
+                                  {m.name || m.id}
+                                </div>
+                                <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                                  {m.id}
+                                </div>
+                              </div>
+                              <span
+                                className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 font-mono-tabular text-[11px] font-semibold ${
+                                  isSelected
+                                    ? "bg-[var(--accent)] text-white"
+                                    : "border border-[var(--border-subtle)] text-[var(--fg-muted)]"
+                                }`}
+                              >
+                                {isSelected ? `#${slotIndex + 1}` : "+"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-xs text-[var(--fg-muted)]">
+                      {modelSearch.trim()
+                        ? `未找到匹配「${modelSearch.trim()}」的模型`
+                        : "暂未获取到 Hub 模型列表，可在下方手动添加 2~4 个模型 ID。"}
+                    </div>
+                  )}
+
+                  {/* Custom / Duplicate Model ID Adder */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={customModelInput}
+                      onChange={(e) => setCustomModelInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddCustomModel();
+                        }
+                      }}
+                      placeholder="添加自定义模型 ID（或重复添加同一模型做 Best-of-N）…"
+                      className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none focus:border-[var(--accent-border)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!customModelInput.trim() || selectedModels.length >= 4}
+                      onClick={handleAddCustomModel}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-45"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+
+                {/* Worktree Isolation Strategy */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-[var(--fg-primary)]">
+                    工作区隔离策略
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setCloneStrategy("overlay")}
+                      className={`rounded-2xl border p-2.5 text-left transition ${
+                        cloneStrategy === "overlay"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
+                        <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Overlay 写时复制（推荐）</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--fg-muted)]">
+                        秒级派生轻量隔离工作区，磁盘占用低
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCloneStrategy("clone")}
+                      className={`rounded-2xl border p-2.5 text-left transition ${
+                        cloneStrategy === "clone"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
+                        <Layers className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+                        <span>Clone 完整独立克隆</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--fg-muted)]">
+                        每路创建完整目录副本，彻底隔离构建产物
+                      </p>
+                    </button>
+                  </div>
                 </div>
               </div>
+            </div>
 
-              {/* Worktree Isolation Strategy */}
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-[var(--fg-primary)]">
-                  工作区隔离策略
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => setCloneStrategy("overlay")}
-                    className={`rounded-2xl border p-3 text-left transition ${
-                      cloneStrategy === "overlay"
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
-                      <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      <span>Overlay 写时复制（推荐）</span>
-                    </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--fg-muted)]">
-                      秒级派生轻量隔离工作区，磁盘占用低，适合绝大多数对比任务
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCloneStrategy("clone")}
-                    className={`rounded-2xl border p-3 text-left transition ${
-                      cloneStrategy === "clone"
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
-                      <Layers className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                      <span>Clone 完整独立克隆</span>
-                    </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--fg-muted)]">
-                      为每路模型创建完整独立目录副本，彻底隔离依赖构建产物
-                    </p>
-                  </button>
-                </div>
+            {/* Sticky Bottom CTA Footer — ALWAYS visible without scrolling */}
+            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/95 px-4 py-3 backdrop-blur-xs sm:px-6">
+              <div className="text-[11px] text-[var(--fg-muted)]">
+                已选 <strong className="text-[var(--fg-primary)]">{selectedModels.length}</strong>/4 路 ·{" "}
+                {cloneStrategy === "overlay" ? "Overlay 隔离" : "Clone 克隆"}
               </div>
-
-              {/* Start CTA */}
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
                 >
                   取消
                 </button>
@@ -676,10 +755,10 @@ export function HubBattleModal({
                   ) : (
                     <Play className="h-3.5 w-3.5" />
                   )}
-                  {starting ? "正在创建隔离 Worktree…" : `启动 ${selectedModels.length} 路并行对比`}
+                  {starting ? "创建隔离 Worktree…" : `启动 ${selectedModels.length} 路并行对比`}
                 </button>
               </div>
-            </div>
+            </footer>
           </div>
         ) : (
           /* Active Battle Arena View */
@@ -841,8 +920,8 @@ export function HubBattleModal({
         {/* Per-Arm Worktree Diff Drawer Overlay */}
         {diffArm && (
           <div className="absolute inset-0 z-20 flex flex-col bg-[var(--bg-shell)]">
-            <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
-              <div className="flex min-w-0 items-center gap-2">
+            <header className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -850,10 +929,10 @@ export function HubBattleModal({
                     setArmDiff(null);
                     setArmDiffError(null);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>返回对比</span>
+                  <span className="hidden sm:inline">返回对比</span>
                 </button>
                 <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-[var(--accent)]">
                   #{diffArm.index + 1}
@@ -862,84 +941,80 @@ export function HubBattleModal({
                   {diffArm.modelLabel || diffArm.model}
                 </span>
                 {armDiff && (
-                  <>
-                    <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
-                      {armDiff.files.length} 文件
-                    </span>
-                    <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--success)]">
-                      +{armDiff.totalAdditions}
-                    </span>
-                    <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--danger)]">
-                      -{armDiff.totalDeletions}
-                    </span>
-                  </>
+                  <span className="hidden shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] sm:inline-flex">
+                    <span className="text-[var(--fg-muted)]">{armDiff.files.length} 文件</span>
+                    <span className="text-[var(--success)]">+{armDiff.totalAdditions}</span>
+                    <span className="text-[var(--danger)]">-{armDiff.totalDeletions}</span>
+                  </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="hidden items-center gap-1.5 sm:flex">
+                  <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setDiffMode("unified")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
+                        diffMode === "unified"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                      }`}
+                    >
+                      <Rows3 className="h-3 w-3" />
+                      <span>Unified</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiffMode("split")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
+                        diffMode === "split"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                      }`}
+                    >
+                      <Columns2 className="h-3 w-3" />
+                      <span>Split</span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setDiffMode("unified")}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
-                      diffMode === "unified"
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                    onClick={() => setWrapDiffLines((v) => !v)}
+                    title={wrapDiffLines ? "关闭自动换行" : "开启自动换行"}
+                    className={`rounded-xl border p-1.5 transition ${
+                      wrapDiffLines
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
                     }`}
                   >
-                    <Rows3 className="h-3 w-3" />
-                    <span>Unified</span>
+                    <WrapText className="h-3.5 w-3.5" />
                   </button>
+
                   <button
                     type="button"
-                    onClick={() => setDiffMode("split")}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
-                      diffMode === "split"
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-                    }`}
+                    disabled={armDiffLoading}
+                    onClick={() => void openArmDiff(diffArm)}
+                    title="刷新该路 Worktree Diff"
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] disabled:opacity-45"
                   >
-                    <Columns2 className="h-3 w-3" />
-                    <span>Split</span>
+                    <RefreshCw className={`h-3.5 w-3.5 ${armDiffLoading ? "animate-spin" : ""}`} />
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setWrapDiffLines((v) => !v)}
-                  title={wrapDiffLines ? "关闭自动换行" : "开启自动换行"}
-                  className={`rounded-xl border p-1.5 transition ${
-                    wrapDiffLines
-                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-                  }`}
-                >
-                  <WrapText className="h-3.5 w-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  disabled={armDiffLoading}
-                  onClick={() => void openArmDiff(diffArm)}
-                  title="刷新该路 Worktree Diff"
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)] disabled:opacity-45"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${armDiffLoading ? "animate-spin" : ""}`} />
-                </button>
 
                 {!diffArm.eliminated && (
                   <button
                     type="button"
                     disabled={actionBusy}
                     onClick={() => void handleAdoptWinner(diffArm)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-45 sm:px-3"
                   >
                     {actionBusy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Trophy className="h-3.5 w-3.5" />
                     )}
-                    <span>采纳此方案</span>
+                    <span>采纳</span>
                   </button>
                 )}
               </div>
@@ -961,16 +1036,71 @@ export function HubBattleModal({
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-                {/* Mobile file dropdown */}
-                <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/60 px-3 py-2 md:hidden">
+                {/* Mobile view controls + file dropdown */}
+                <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/60 px-3 py-2 md:hidden">
+                  <div className="flex items-center justify-between gap-2 sm:hidden">
+                    <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-shell)] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setDiffMode("unified")}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium ${
+                          diffMode === "unified"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "text-[var(--fg-secondary)]"
+                        }`}
+                      >
+                        <Rows3 className="h-3 w-3" />
+                        Unified
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDiffMode("split")}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium ${
+                          diffMode === "split"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "text-[var(--fg-secondary)]"
+                        }`}
+                      >
+                        <Columns2 className="h-3 w-3" />
+                        Split
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setWrapDiffLines((v) => !v)}
+                        className={`rounded-lg border p-1.5 ${
+                          wrapDiffLines
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-shell)] text-[var(--fg-secondary)]"
+                        }`}
+                      >
+                        <WrapText className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openArmDiff(diffArm)}
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-shell)] p-1.5 text-[var(--fg-secondary)]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setMobileDiffListOpen((v) => !v)}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-shell)] px-3 py-1.5 text-left text-xs"
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-shell)] px-2.5 py-1.5 text-left text-xs"
                   >
-                    <span className="min-w-0 flex-1 truncate font-medium text-[var(--fg-primary)]">
-                      {activeDiffFile ? splitPath(activeDiffFile.path).fileName : "选择文件"}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--fg-primary)]">
+                        {activeDiffFile ? splitPath(formatArmRelPath(activeDiffFile.path, armDiff)).fileName : "选择文件"}
+                      </div>
+                      {activeDiffFile && splitPath(formatArmRelPath(activeDiffFile.path, armDiff)).parentDir && (
+                        <div className="truncate font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
+                          {splitPath(formatArmRelPath(activeDiffFile.path, armDiff)).parentDir}
+                        </div>
+                      )}
+                    </div>
                     {activeDiffFile && (
                       <span className="shrink-0 font-mono-tabular text-[11px]">
                         <span className="text-[var(--success)]">+{activeDiffFile.additions}</span>{" "}
@@ -982,26 +1112,37 @@ export function HubBattleModal({
                     />
                   </button>
                   {mobileDiffListOpen && (
-                    <div className="mt-1.5 max-h-44 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-shell)] p-1.5">
-                      {armDiff.files.map((f) => (
-                        <button
-                          key={f.path}
-                          type="button"
-                          onClick={() => {
-                            setSelectedDiffFilePath(f.path);
-                            setMobileDiffListOpen(false);
-                          }}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                            activeDiffFile?.path === f.path
-                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                              : "text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)]"
-                          }`}
-                        >
-                          <span className="min-w-0 flex-1 truncate">{splitPath(f.path).fileName}</span>
-                          <span className="font-mono-tabular text-[10.5px] text-[var(--success)]">+{f.additions}</span>
-                          <span className="font-mono-tabular text-[10.5px] text-[var(--danger)]">-{f.deletions}</span>
-                        </button>
-                      ))}
+                    <div className="mt-1 max-h-44 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-shell)] p-1.5">
+                      {armDiff.files.map((f) => {
+                        const rel = formatArmRelPath(f.path, armDiff);
+                        const sp = splitPath(rel);
+                        return (
+                          <button
+                            key={f.path}
+                            type="button"
+                            onClick={() => {
+                              setSelectedDiffFilePath(f.path);
+                              setMobileDiffListOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                              activeDiffFile?.path === f.path
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "text-[var(--fg-secondary)] hover:bg-[var(--bg-card-alt)]"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium">{sp.fileName}</div>
+                              {sp.parentDir && (
+                                <div className="truncate font-mono-tabular text-[10px] opacity-75">
+                                  {sp.parentDir}
+                                </div>
+                              )}
+                            </div>
+                            <span className="font-mono-tabular text-[10.5px] text-[var(--success)]">+{f.additions}</span>
+                            <span className="font-mono-tabular text-[10.5px] text-[var(--danger)]">-{f.deletions}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1009,19 +1150,22 @@ export function HubBattleModal({
                 {/* Desktop file sidebar */}
                 <aside className="hidden w-64 shrink-0 space-y-1 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-card)]/45 p-2 md:block lg:w-72">
                   {armDiff.files.map((f) => {
-                    const { fileName, parentDir } = splitPath(f.path);
+                    const rel = formatArmRelPath(f.path, armDiff);
+                    const { fileName, parentDir } = splitPath(rel);
                     const active = activeDiffFile?.path === f.path;
                     const op = f.operation.toLowerCase();
-                    const badge = op.includes("create") || op.includes("add")
-                      ? { label: "A", cls: "bg-[var(--success-soft)] text-[var(--success)]" }
-                      : op.includes("del") || op.includes("rem")
-                        ? { label: "D", cls: "bg-[var(--danger-soft)] text-[var(--danger)]" }
-                        : { label: "M", cls: "bg-[var(--accent-soft)] text-[var(--accent)]" };
+                    const badge =
+                      op.includes("create") || op.includes("add")
+                        ? { label: "A", cls: "bg-[var(--success-soft)] text-[var(--success)]" }
+                        : op.includes("del") || op.includes("rem")
+                          ? { label: "D", cls: "bg-[var(--danger-soft)] text-[var(--danger)]" }
+                          : { label: "M", cls: "bg-[var(--accent-soft)] text-[var(--accent)]" };
                     return (
                       <button
                         key={f.path}
                         type="button"
                         onClick={() => setSelectedDiffFilePath(f.path)}
+                        title={rel}
                         className={`flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
                           active
                             ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
@@ -1038,7 +1182,7 @@ export function HubBattleModal({
                             {fileName}
                           </div>
                           {parentDir && (
-                            <div className="truncate text-[10.5px] text-[var(--fg-muted)]">
+                            <div className="truncate font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
                               {parentDir}
                             </div>
                           )}
@@ -1056,9 +1200,12 @@ export function HubBattleModal({
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                   {activeDiffFile && (
                     <>
-                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/60 px-3.5 py-2 font-mono-tabular text-xs">
-                        <span className="truncate font-medium text-[var(--fg-primary)]" title={activeDiffFile.path}>
-                          {activeDiffFile.path}
+                      <div className="hidden shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/60 px-3.5 py-2 font-mono-tabular text-xs sm:flex">
+                        <span
+                          className="truncate font-medium text-[var(--fg-primary)]"
+                          title={activeDiffFile.path}
+                        >
+                          {formatArmRelPath(activeDiffFile.path, armDiff)}
                         </span>
                         <span className="shrink-0 text-[11px]">
                           <span className="text-[var(--success)]">+{activeDiffFile.additions}</span>{" "}

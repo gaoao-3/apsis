@@ -240,3 +240,21 @@ export function extractHubStepIndexFromMessageId(messageId: string): number | nu
   const n = Number.parseInt(m[1], 10);
   return Number.isInteger(n) && n >= 0 ? n : null;
 }
+
+/**
+ * Strips a workspace root path or `file://` URI prefix from an absolute file path for compact UI display.
+ */
+export function stripWorkspacePathPrefix(rawPath: string, workspaceRoot?: string | null): string {
+  const cleanPath = rawPath.replace(/^file:\/\//i, "").replace(/\\/g, "/");
+  if (!workspaceRoot) return cleanPath;
+  const cleanRoot = workspaceRoot
+    .replace(/^file:\/\//i, "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+  if (!cleanRoot) return cleanPath;
+  if (cleanPath === cleanRoot) return "";
+  if (cleanPath.startsWith(`${cleanRoot}/`)) {
+    return cleanPath.slice(cleanRoot.length + 1);
+  }
+  return cleanPath;
+}

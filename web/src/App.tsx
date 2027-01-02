@@ -164,6 +164,19 @@ export function App() {
   } | null>(null);
   const [showAddHostModal, setShowAddHostModal] = useState(false);
   const [showHostFleetModal, setShowHostFleetModal] = useState(false);
+  const [pendingDisconnectHost, setPendingDisconnectHost] = useState<{
+    envId: string;
+    label: string;
+    isMultiHost: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!pendingDisconnectHost) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPendingDisconnectHost(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingDisconnectHost]);
   const [handoffTarget, setHandoffTarget] = useState<{ envId: string; thread: ThreadSummary } | null>(null);
   const [handoffBanner, setHandoffBanner] = useState<string | null>(null);
   const voiceControllerRef = useRef<WebHubVoiceCallController | null>(null);
@@ -1096,17 +1109,13 @@ export function App() {
           <button
             type="button"
             title={isMultiHost ? `移除当前宿主机（${activeHostLabel}）` : "退出当前宿主机连接"}
-            onClick={() => {
-              if (
-                window.confirm(
-                  isMultiHost
-                    ? `确认移除当前宿主机「${activeHostLabel}」？（其余宿主机仍保持在线）`
-                    : `确认退出宿主机「${activeHostLabel}」连接？`,
-                )
-              ) {
-                handleRemoveHost(activeEnvId);
-              }
-            }}
+            onClick={() =>
+              setPendingDisconnectHost({
+                envId: activeEnvId,
+                label: activeHostLabel,
+                isMultiHost,
+              })
+            }
             className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--fg-muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
           >
             <LogOut className="h-4 w-4" />
@@ -1275,11 +1284,13 @@ export function App() {
                         <button
                           type="button"
                           title="移除当前宿主机"
-                          onClick={() => {
-                            if (window.confirm(`确认退出宿主机「${activeHostLabel}」连接？`)) {
-                              handleRemoveHost(activeEnvId);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingDisconnectHost({
+                              envId: activeEnvId,
+                              label: activeHostLabel,
+                              isMultiHost,
+                            })
+                          }
                           className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--danger)]"
                         >
                           <LogOut className="h-3.5 w-3.5" />
@@ -1712,6 +1723,71 @@ export function App() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {pendingDisconnectHost && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="退出宿主机连接确认"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setPendingDisconnectHost(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="luminous-glass animate-bloom w-full max-w-sm rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-shell)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--danger)]">
+                  <LogOut className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--fg-primary)]">
+                    {pendingDisconnectHost.isMultiHost ? "移除宿主机连接" : "退出宿主机连接"}
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
+                    {pendingDisconnectHost.label}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDisconnectHost(null)}
+                aria-label="关闭"
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-[var(--fg-secondary)]">
+              {pendingDisconnectHost.isMultiHost
+                ? `确认移除当前宿主机「${pendingDisconnectHost.label}」的连接凭证？（其余已配对宿主机仍保持在线）`
+                : `确认退出宿主机「${pendingDisconnectHost.label}」？退出后需重新输入配对码或令牌接入。`}
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDisconnectHost(null)}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingDisconnectHost.envId;
+                  setPendingDisconnectHost(null);
+                  handleRemoveHost(target);
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--danger)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {pendingDisconnectHost.isMultiHost ? "确认移除" : "确认退出"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

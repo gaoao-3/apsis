@@ -122,6 +122,12 @@ describe("ApsisApiClient Hub advanced endpoints", () => {
       "http://127.0.0.1:3888/api/threads/th-1/hub/code-action-diff?stepIndex=7",
     );
 
+    const agyModelsCalls = stubJsonFetch({
+      models: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1000000 }],
+    });
+    await api.listAntigravityModels(true);
+    expect(agyModelsCalls[0].url).toBe("http://127.0.0.1:3888/api/antigravity/models?force=1");
+
     const turnDiffCalls = stubJsonFetch({
       stepIndex: 12,
       turnEndIndexExclusive: 15,

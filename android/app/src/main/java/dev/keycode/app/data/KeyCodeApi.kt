@@ -2165,6 +2165,36 @@ class KeyCodeApi {
     suspend fun runDoctorReport(creds: ConnectionCredentials): DoctorReport =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/doctor")
 
+    // --- Wave 3: SQLite 数据库存储统计与一键瘦身 ---
+
+    suspend fun getDatabaseStats(creds: ConnectionCredentials): DatabaseStatsResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/system/database/stats", fastRead = true)
+
+    suspend fun compactDatabase(
+        creds: ConnectionCredentials,
+        vacuum: Boolean = false,
+        deletedArtifactRetentionDays: Int = 7,
+        purgePairingTokens: Boolean = true,
+        purgeStaleRecords: Boolean = true,
+        rebuildFts: Boolean = false,
+    ): DatabaseCompactResponse {
+        val body = buildJsonObject {
+            put("vacuum", JsonPrimitive(vacuum))
+            put("deletedArtifactRetentionDays", JsonPrimitive(deletedArtifactRetentionDays.coerceIn(0, 365)))
+            put("purgePairingTokens", JsonPrimitive(purgePairingTokens))
+            put("purgeStaleRecords", JsonPrimitive(purgeStaleRecords))
+            if (rebuildFts) put("rebuildFts", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/system/database/compact",
+            body.toString(),
+            longOp = vacuum,
+        )
+    }
+
     // --- P2-4: 项目脚本发现 & Git 分支/同步/Stash/单文件撤销 ---
 
     suspend fun listProjectActions(

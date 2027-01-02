@@ -38,10 +38,12 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -79,6 +81,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.DatabaseCompactionResultDto
+import dev.keycode.app.data.DatabaseStatsResponse
 import dev.keycode.app.data.DeviceJoinRequestDto
 import dev.keycode.app.data.DeviceRecordDto
 import dev.keycode.app.data.KeyCodeStore
@@ -92,6 +96,7 @@ import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.TsnetTunnelCard
 import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.components.ambientCanvas
+import dev.keycode.app.ui.components.formatBytesCompact
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
@@ -263,6 +268,22 @@ internal fun HostTab(
     var deviceActionBusyId by remember { mutableStateOf<String?>(null) }
     var revokingDevice by remember { mutableStateOf<DeviceRecordDto?>(null) }
 
+    var dbStats by remember(creds?.environmentId) { mutableStateOf<DatabaseStatsResponse?>(null) }
+    var dbStatsUnavailable by remember(creds?.environmentId) { mutableStateOf(false) }
+    var dbRefreshTick by remember { mutableIntStateOf(0) }
+    var dbRetentionIndex by remember { mutableIntStateOf(0) } // 0=7天, 1=30天, 2=立即清空(0天)
+    var dbCompactingMode by remember { mutableStateOf<String?>(null) } // "incremental" | "vacuum" | "fts"
+    var showVacuumConfirmDialog by remember { mutableStateOf(false) }
+    var lastDbCompactBeforeBytes by remember { mutableStateOf<Long?>(null) }
+    var lastDbCompactAfterBytes by remember { mutableStateOf<Long?>(null) }
+    var lastDbCompactResult by remember { mutableStateOf<DatabaseCompactionResultDto?>(null) }
+
+    val dbRetentionDays = when (dbRetentionIndex) {
+        1 -> 30
+        2 -> 0
+        else -> 7
+    }
+
     LaunchedEffect(creds?.baseUrl, creds?.accessToken, state.pendingJoinRequests.size, devicesRefreshTick) {
         val activeCreds = creds ?: return@LaunchedEffect
         runCatching { store.api.listDevices(activeCreds) }
@@ -270,6 +291,19 @@ internal fun HostTab(
                 currentDeviceId = res.currentDeviceId
                 trustedDevices = res.devices
                 hostPendingJoins = res.pendingRequests
+            }
+    }
+
+    LaunchedEffect(creds?.baseUrl, creds?.accessToken, dbRefreshTick) {
+        val activeCreds = creds ?: return@LaunchedEffect
+        runCatching { store.api.getDatabaseStats(activeCreds) }
+            .onSuccess { res ->
+                dbStats = res
+                dbStatsUnavailable = false
+            }
+            .onFailure {
+                dbStats = null
+                dbStatsUnavailable = true
             }
     }
 
@@ -391,6 +425,260 @@ internal fun HostTab(
                                     },
                                     label = { Text(url.removePrefix("https://").removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2.2: SQLite 数据库与存储瘦身 (Wave 3)
+        if (creds != null) {
+            val activeDbStats = dbStats
+            val ftsBadgeLabel = activeDbStats?.stats?.let { st ->
+                "FTS5 ${st.ftsVersion} · ${if (st.ftsHealthy) "正常" else "需重建"}"
+            }
+            SectionCard("SQLite 数据库与存储瘦身", trailingLabel = ftsBadgeLabel) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (activeDbStats != null) {
+                        val s = activeDbStats.stats
+                        val totalBytes = activeDbStats.dbFileBytes + activeDbStats.walFileBytes
+                        val uncompTotal =
+                            s.uncompressedToolCallCount + s.uncompressedThinkingCount + s.uncompressedArtifactVersionCount
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Storage,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (s.ftsHealthy) palette.success.copy(alpha = 0.14f)
+                                            else palette.warning.copy(alpha = 0.16f),
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = if (s.ftsHealthy) "FTS5 索引健康" else "FTS5 索引需重建",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (s.ftsHealthy) palette.success else palette.warning,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                enabled = dbCompactingMode == null,
+                                onClick = { dbRefreshTick += 1 },
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("刷新", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        HostSpecRow(
+                            "磁盘占用 (DB+WAL)",
+                            "${formatBytesCompact(totalBytes)}（主库 ${formatBytesCompact(activeDbStats.dbFileBytes)} · WAL ${formatBytesCompact(activeDbStats.walFileBytes)}）",
+                        )
+                        HostSpecRow(
+                            "消息 / 产物",
+                            "${s.messageCount} 条 · ${s.artifactCount} 个（空闲页 ${s.freelistCount}）",
+                        )
+                        HostSpecRow(
+                            "可回收软删产物",
+                            "${formatBytesCompact(s.softDeletedArtifactBytes)}（${s.softDeletedArtifactCount} 个 / ${s.softDeletedArtifactVersionCount} 版本）",
+                        )
+                        HostSpecRow(
+                            "待压缩 / 过期配对码",
+                            "未压缩 $uncompTotal 项 · 过期 ${s.stalePairingTokenCount} 条",
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "软删产物保留策略",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                            )
+                            SettingsSegmentedBar(
+                                items = listOf("保留 7 天", "保留 30 天", "清空软删"),
+                                selectedIndex = dbRetentionIndex,
+                                onSelect = { idx ->
+                                    if (dbCompactingMode == null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dbRetentionIndex = idx
+                                    }
+                                },
+                            )
+                        }
+
+                        if (!s.ftsHealthy) {
+                            OutlinedButton(
+                                enabled = dbCompactingMode == null,
+                                onClick = {
+                                    dbCompactingMode = "fts"
+                                    val beforeBytes = totalBytes
+                                    scope.launch {
+                                        runCatching {
+                                            store.api.compactDatabase(
+                                                creds = creds,
+                                                vacuum = false,
+                                                deletedArtifactRetentionDays = dbRetentionDays,
+                                                rebuildFts = true,
+                                            )
+                                        }.onSuccess { out ->
+                                            dbStats = DatabaseStatsResponse(
+                                                dbFileBytes = out.dbFileBytes,
+                                                walFileBytes = out.walFileBytes,
+                                                shmFileBytes = out.shmFileBytes,
+                                                stats = out.stats,
+                                            )
+                                            lastDbCompactBeforeBytes = beforeBytes
+                                            lastDbCompactAfterBytes = out.dbFileBytes + out.walFileBytes
+                                            lastDbCompactResult = out.result
+                                            Toast.makeText(context, "FTS5 索引已重建完成", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "重建 FTS5 失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        dbCompactingMode = null
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                if (dbCompactingMode == "fts") {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text("重建 FTS5 全文索引")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = dbCompactingMode == null,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dbCompactingMode = "incremental"
+                                    val beforeBytes = totalBytes
+                                    scope.launch {
+                                        runCatching {
+                                            store.api.compactDatabase(
+                                                creds = creds,
+                                                vacuum = false,
+                                                deletedArtifactRetentionDays = dbRetentionDays,
+                                            )
+                                        }.onSuccess { out ->
+                                            val afterBytes = out.dbFileBytes + out.walFileBytes
+                                            dbStats = DatabaseStatsResponse(
+                                                dbFileBytes = out.dbFileBytes,
+                                                walFileBytes = out.walFileBytes,
+                                                shmFileBytes = out.shmFileBytes,
+                                                stats = out.stats,
+                                            )
+                                            lastDbCompactBeforeBytes = beforeBytes
+                                            lastDbCompactAfterBytes = afterBytes
+                                            lastDbCompactResult = out.result
+                                            val freed = (beforeBytes - afterBytes).coerceAtLeast(0L)
+                                            val msg = if (freed > 0L) {
+                                                "增量瘦身完成，回收 ${formatBytesCompact(freed)}"
+                                            } else {
+                                                "增量瘦身与 WAL 截断已完成"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "增量瘦身失败", Toast.LENGTH_LONG).show()
+                                        }
+                                        dbCompactingMode = null
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (dbCompactingMode == "incremental") {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text("增量瘦身", maxLines = 1)
+                            }
+                            Button(
+                                enabled = dbCompactingMode == null,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showVacuumConfirmDialog = true
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (dbCompactingMode == "vacuum") {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = palette.onAccent,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text("深度 VACUUM", maxLines = 1)
+                            }
+                        }
+
+                        val compactRes = lastDbCompactResult
+                        val compactBefore = lastDbCompactBeforeBytes
+                        val compactAfter = lastDbCompactAfterBytes
+                        if (compactRes != null && compactBefore != null && compactAfter != null) {
+                            val totalCompressed =
+                                compactRes.compressedMessages + compactRes.compressedThinking + compactRes.compressedArtifacts
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("上次瘦身：${formatBytesCompact(compactBefore)} → ${formatBytesCompact(compactAfter)}")
+                                        append(" · 压缩 $totalCompressed 条")
+                                        append(" · 清理软删 ${compactRes.purgedArtifacts} 个 / 过期令牌 ${compactRes.purgedPairingTokens} 条")
+                                        if (compactRes.vacuumed) append(" · 已 VACUUM")
+                                        if (compactRes.ftsRebuilt) append(" · FTS5 已重建")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.onAccentSoft,
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (dbStatsUnavailable) {
+                                    "当前宿主机 Daemon 尚未启用数据库统计接口（重启 keycode.service 后生效）"
+                                } else {
+                                    "正在读取 SQLite 数据库状态…"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { dbRefreshTick += 1 }) {
+                                Text("刷新")
                             }
                         }
                     }
@@ -696,6 +984,65 @@ internal fun HostTab(
                 supportingContent = { Text("${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})") },
             )
         }
+    }
+
+    if (showVacuumConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showVacuumConfirmDialog = false },
+            title = { Text("执行深度 VACUUM？") },
+            text = {
+                Text(
+                    if (dbRetentionDays == 0) {
+                        "将物理清空全部已软删除产物、重组数据库文件并重建 FTS5 索引，期间数据库短暂独占约 1 秒。"
+                    } else {
+                        "将清理 $dbRetentionDays 天前的软删除产物、重组数据库文件并重建 FTS5 索引，期间数据库短暂独占约 1 秒。"
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val activeCreds = creds ?: return@Button
+                        showVacuumConfirmDialog = false
+                        dbCompactingMode = "vacuum"
+                        val beforeBytes = (dbStats?.dbFileBytes ?: 0L) + (dbStats?.walFileBytes ?: 0L)
+                        scope.launch {
+                            runCatching {
+                                store.api.compactDatabase(
+                                    creds = activeCreds,
+                                    vacuum = true,
+                                    deletedArtifactRetentionDays = dbRetentionDays,
+                                )
+                            }.onSuccess { out ->
+                                val afterBytes = out.dbFileBytes + out.walFileBytes
+                                dbStats = DatabaseStatsResponse(
+                                    dbFileBytes = out.dbFileBytes,
+                                    walFileBytes = out.walFileBytes,
+                                    shmFileBytes = out.shmFileBytes,
+                                    stats = out.stats,
+                                )
+                                lastDbCompactBeforeBytes = beforeBytes
+                                lastDbCompactAfterBytes = afterBytes
+                                lastDbCompactResult = out.result
+                                val freed = (beforeBytes - afterBytes).coerceAtLeast(0L)
+                                val msg = if (freed > 0L) {
+                                    "深度 VACUUM 完成，共回收 ${formatBytesCompact(freed)}"
+                                } else {
+                                    "深度 VACUUM 与 FTS5 重建已完成"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "深度 VACUUM 失败", Toast.LENGTH_LONG).show()
+                            }
+                            dbCompactingMode = null
+                        }
+                    },
+                ) { Text("确认执行") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVacuumConfirmDialog = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showAddHostDialog) {

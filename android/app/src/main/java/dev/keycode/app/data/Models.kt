@@ -1553,6 +1553,68 @@ data class DoctorReport(
     val checks: List<DoctorCheckItem> = emptyList(),
 )
 
+// --- Wave 3: SQLite Storage Health & On-Demand Compaction ---
+
+@Immutable
+@Serializable
+data class DatabaseStorageStatsDto(
+    val pageCount: Long = 0L,
+    val pageSize: Long = 4096L,
+    val freelistCount: Long = 0L,
+    val dbLogicalBytes: Long = 0L,
+    val messageCount: Int = 0,
+    val uncompressedToolCallCount: Int = 0,
+    val uncompressedThinkingCount: Int = 0,
+    val uncompressedArtifactVersionCount: Int = 0,
+    val artifactCount: Int = 0,
+    val softDeletedArtifactCount: Int = 0,
+    val softDeletedArtifactVersionCount: Int = 0,
+    val softDeletedArtifactBytes: Long = 0L,
+    val stalePairingTokenCount: Int = 0,
+    val deviceCount: Int = 0,
+    val ftsHealthy: Boolean = true,
+    val ftsVersion: String = "ext-v2",
+)
+
+@Immutable
+@Serializable
+data class DatabaseStatsResponse(
+    val dbFileBytes: Long = 0L,
+    val walFileBytes: Long = 0L,
+    val shmFileBytes: Long = 0L,
+    val stats: DatabaseStorageStatsDto = DatabaseStorageStatsDto(),
+)
+
+@Immutable
+@Serializable
+data class DatabaseCompactionResultDto(
+    val compressedMessages: Int = 0,
+    val compressedThinking: Int = 0,
+    val compressedArtifacts: Int = 0,
+    val purgedArtifacts: Int = 0,
+    val purgedArtifactVersions: Int = 0,
+    val purgedPairingTokens: Int = 0,
+    val purgedStaleRecords: Int = 0,
+    val ftsRebuilt: Boolean = false,
+    val savedBytes: Long = 0L,
+    val pageCountBefore: Long = 0L,
+    val pageCountAfter: Long = 0L,
+    val freelistBefore: Long = 0L,
+    val freelistAfter: Long = 0L,
+    val vacuumed: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class DatabaseCompactResponse(
+    val ok: Boolean = true,
+    val result: DatabaseCompactionResultDto = DatabaseCompactionResultDto(),
+    val dbFileBytes: Long = 0L,
+    val walFileBytes: Long = 0L,
+    val shmFileBytes: Long = 0L,
+    val stats: DatabaseStorageStatsDto = DatabaseStorageStatsDto(),
+)
+
 // --- P2-4: Project Script Actions & Git Branch/Sync/Stash/Discard ---
 
 @Immutable

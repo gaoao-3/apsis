@@ -32,6 +32,11 @@ import type { WorkspaceChangedEvent } from "./WorkspaceInspector";
 
 type GitSubTab = "changes" | "branches" | "stashes" | "log" | "worktrees";
 
+function isRemoteTrackingBranch(branch: string): boolean {
+  const b = branch.trim();
+  return /^(?:origin|upstream|remotes\/)\//i.test(b) || b.includes(" -> ");
+}
+
 function DiffPatchLines({ patch }: { patch: string }) {
   return (
     <div className="overflow-x-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[11.5px] leading-relaxed">
@@ -466,6 +471,7 @@ export function GitInspectorTab({
           <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
             {branches.map((b) => {
               const isCurrent = status?.branch === b;
+              const isRemote = isRemoteTrackingBranch(b);
               return (
                 <div
                   key={b}
@@ -481,6 +487,11 @@ export function GitInspectorTab({
                     {isCurrent && (
                       <span className="shrink-0 rounded-full bg-[var(--accent)]/20 px-1.5 py-px text-[10px] font-medium text-[var(--accent)]">
                         当前
+                      </span>
+                    )}
+                    {!isCurrent && isRemote && (
+                      <span className="shrink-0 rounded-full bg-[var(--bg-card-alt)] px-1.5 py-px text-[10px] font-medium text-[var(--fg-muted)]">
+                        远端
                       </span>
                     )}
                   </div>
@@ -500,30 +511,32 @@ export function GitInspectorTab({
                       >
                         切换
                       </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(busyMsg)}
-                        title="删除本地分支"
-                        onClick={() => {
-                          if (!window.confirm(`确认删除本地分支「${b}」？`)) return;
-                          void runBusy("删除分支…", async () => {
-                            try {
-                              await api.deleteGitBranch(threadId, b, false);
-                            } catch {
-                              if (window.confirm(`分支「${b}」尚未合并，是否强制删除 (-D)？`)) {
-                                await api.deleteGitBranch(threadId, b, true);
-                              } else {
-                                return;
+                      {!isRemote && (
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMsg)}
+                          title="删除本地分支"
+                          onClick={() => {
+                            if (!window.confirm(`确认删除本地分支「${b}」？`)) return;
+                            void runBusy("删除分支…", async () => {
+                              try {
+                                await api.deleteGitBranch(threadId, b, false);
+                              } catch {
+                                if (window.confirm(`分支「${b}」尚未合并，是否强制删除 (-D)？`)) {
+                                  await api.deleteGitBranch(threadId, b, true);
+                                } else {
+                                  return;
+                                }
                               }
-                            }
-                            showToast(`已删除分支 ${b}`);
-                            await Promise.all([refresh(), refreshWorktrees()]);
-                          });
-                        }}
-                        className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                              showToast(`已删除分支 ${b}`);
+                              await Promise.all([refresh(), refreshWorktrees()]);
+                            });
+                          }}
+                          className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

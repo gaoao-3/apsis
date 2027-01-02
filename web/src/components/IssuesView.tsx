@@ -29,6 +29,7 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
   const [selected, setSelected] = useState<IssueInboxItem | null>(null);
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -71,6 +72,7 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
     }
     const reqId = ++detailReqSeqRef.current;
     setLoadingDetail(true);
+    setDetail(null);
     setNotice(null);
     api
       .getIssueDetail(selected.projectId, selected.number)
@@ -86,7 +88,7 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
       .finally(() => {
         if (detailReqSeqRef.current === reqId) setLoadingDetail(false);
       });
-  }, [api, selected?.projectId, selected?.number]);
+  }, [api, selected?.projectId, selected?.number, detailRetryNonce]);
 
   async function submitComment() {
     if (!selected || !commentText.trim() || busy) return;
@@ -249,14 +251,66 @@ export function IssuesView({ api, projects, onHandoffIssue }: IssuesViewProps) {
             {notice}
           </div>
         )}
-        {loadingDetail ? (
-          <div className="flex flex-1 items-center justify-center text-sm text-[var(--fg-muted)]">
-            正在加载 Issue 详情…
-          </div>
-        ) : !detail ? (
+        {!selected ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[var(--fg-muted)]">
             选择左侧 Issue 查看详情与评论
           </div>
+        ) : loadingDetail ? (
+          <>
+            <header className="luminous-glass safe-top flex items-center gap-2 border-x-0 border-t-0 px-3.5 py-2.5 md:hidden">
+              <button
+                type="button"
+                aria-label="返回 Issues 列表"
+                onClick={() => setSelected(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <span className="truncate text-sm font-semibold text-[var(--fg-primary)]">
+                #{selected.number} {selected.title}
+              </span>
+            </header>
+            <div className="flex flex-1 items-center justify-center text-xs text-[var(--fg-muted)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              正在加载 Issue 详情…
+            </div>
+          </>
+        ) : !detail ? (
+          <>
+            <header className="luminous-glass safe-top flex items-center gap-2 border-x-0 border-t-0 px-3.5 py-2.5 md:hidden">
+              <button
+                type="button"
+                aria-label="返回 Issues 列表"
+                onClick={() => setSelected(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <span className="truncate text-sm font-semibold text-[var(--fg-primary)]">
+                #{selected.number} {selected.title}
+              </span>
+            </header>
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-[var(--fg-muted)]">
+              <div>{notice || "未能加载 Issue 详情"}</div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--fg-secondary)] md:hidden"
+                >
+                  返回列表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重新加载
+                </button>
+              </div>
+            </div>
+          </>
         ) : (
           <>
             <header className="luminous-glass safe-top flex flex-wrap items-center justify-between gap-2.5 border-x-0 border-t-0 px-3.5 py-2.5 sm:px-5 sm:py-3">

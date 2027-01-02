@@ -136,7 +136,7 @@ export function SettingsView({
           <Settings className="h-4 w-4 text-[var(--accent)]" />
           <h1 className="text-sm font-semibold text-[var(--fg-primary)]">控制中心与设置</h1>
         </div>
-        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+        <div className="grid grid-cols-5 gap-1 pb-0.5">
           {SECTIONS.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -145,14 +145,14 @@ export function SettingsView({
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex min-w-0 items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 text-[11px] font-medium transition ${
                   active
                     ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
                     : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                {item.shortLabel}
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{item.shortLabel}</span>
               </button>
             );
           })}
@@ -748,13 +748,13 @@ function AccountsQuotaPanel({
                 </p>
               </div>
               {!hubState?.pendingLogin?.active && !hubUnavailable && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex w-full items-center gap-1.5 sm:w-auto">
                   <input
                     type="text"
                     value={loginLabel}
                     onChange={(e) => setLoginLabel(e.target.value)}
                     placeholder="备注标签（可选）"
-                    className="w-32 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] outline-none sm:w-40"
+                    className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)] sm:w-44 sm:flex-initial"
                   />
                   <button
                     type="button"
@@ -772,7 +772,7 @@ function AccountsQuotaPanel({
                         setBusyKey(null);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent)]"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent)]"
                   >
                     <UserPlus className="h-3.5 w-3.5" />
                     添加账号
@@ -1045,7 +1045,7 @@ function AccountsQuotaPanel({
                         onNotify(err instanceof Error ? err.message : "更新周期失败", "err");
                       }
                     }}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-xs text-[var(--fg-primary)] outline-none"
+                    className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 text-xs leading-tight text-[var(--fg-primary)] outline-none"
                   >
                     <option value={0}>仅手动</option>
                     <option value={15}>15 分钟</option>
@@ -1061,12 +1061,30 @@ function AccountsQuotaPanel({
                   暂无额度快照，点击右上角「强制刷新额度」拉取实时数据
                 </div>
               ) : (
-                quotaData.quotas.map((q) => (
+                quotaData.quotas.map((q) => {
+                  const matchedLegacy = legacyAccounts.find((a) => a.id === q.accountId);
+                  const matchedHub = hubState?.accounts.find(
+                    (a) => a.email === q.accountId || a.label === q.accountId,
+                  );
+                  const activeHubAcc = hubState?.accounts.find((a) => a.isActive);
+                  const displayAccountTitle =
+                    matchedLegacy?.email ||
+                    matchedHub?.email ||
+                    (q.source === "hub" && quotaData.quotas.length === 1 && activeHubAcc?.email
+                      ? activeHubAcc.email
+                      : null) ||
+                    (quotaData.quotas.length === 1 && managedAuth?.email ? managedAuth.email : null) ||
+                    matchedLegacy?.label ||
+                    q.accountId;
+                  return (
                   <div key={q.accountId} className="luminous-glass space-y-4 rounded-2xl p-4 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono-tabular text-sm font-semibold text-[var(--fg-primary)]">
-                          {q.accountId}
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span
+                          className="truncate text-sm font-semibold text-[var(--fg-primary)]"
+                          title={displayAccountTitle !== q.accountId ? `${displayAccountTitle} (${q.accountId})` : q.accountId}
+                        >
+                          {displayAccountTitle}
                         </span>
                         {(q.planName || q.planTier) && (
                           <span className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
@@ -1207,7 +1225,8 @@ function AccountsQuotaPanel({
                       </div>
                     )}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1338,7 +1357,7 @@ function PermissionsControlPanel({
           {perms.availableArtifactReviewModes && perms.availableArtifactReviewModes.length > 0 && (
             <div className="luminous-glass space-y-2.5 rounded-2xl p-4 text-xs">
               <h3 className="text-sm font-semibold text-[var(--fg-primary)]">计划 / 产物审阅模式</h3>
-              <div className="flex flex-wrap gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {perms.availableArtifactReviewModes.map((mode) => {
                   const active = perms.artifactReviewMode === mode.id;
                   return (
@@ -1358,7 +1377,7 @@ function PermissionsControlPanel({
                           setSaving(false);
                         }
                       }}
-                      className={`rounded-xl border px-3 py-2 text-left transition ${
+                      className={`w-full rounded-xl border px-3 py-2 text-left transition ${
                         active
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"

@@ -29,6 +29,7 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
   const [selected, setSelected] = useState<PullRequestInboxItem | null>(null);
   const [detail, setDetail] = useState<PullRequestFilesDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [reviewBody, setReviewBody] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
@@ -62,6 +63,7 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
       return;
     }
     setLoadingDetail(true);
+    setDetail(null);
     setSelectedFile(null);
     api
       .getPullRequestFiles(selected.projectId, selected.number)
@@ -80,7 +82,7 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
           setLoadingDetail(false);
         }
       });
-  }, [api, selected?.projectId, selected?.number]);
+  }, [api, selected?.projectId, selected?.number, detailRetryNonce]);
 
   const activeFile = detail?.files.find((f) => f.path === selectedFile) ?? detail?.files[0] ?? null;
 
@@ -253,10 +255,25 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
             选择左侧 PR 开始审阅
           </div>
         ) : loadingDetail ? (
-          <div className="flex flex-1 items-center justify-center text-xs text-[var(--fg-muted)]">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            正在读取变更文件与评审记录…
-          </div>
+          <>
+            <header className="luminous-glass safe-top flex items-center gap-2 border-x-0 border-t-0 px-3.5 py-2.5 md:hidden">
+              <button
+                type="button"
+                aria-label="返回 PR 列表"
+                onClick={() => setSelected(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <span className="truncate text-sm font-semibold text-[var(--fg-primary)]">
+                #{selected.number} {selected.title}
+              </span>
+            </header>
+            <div className="flex flex-1 items-center justify-center text-xs text-[var(--fg-muted)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              正在读取变更文件与评审记录…
+            </div>
+          </>
         ) : detail ? (
           <>
             <header className="luminous-glass safe-top flex flex-wrap items-center justify-between gap-2.5 border-x-0 border-t-0 px-3.5 py-2.5 sm:px-5 sm:py-3">
@@ -434,16 +451,41 @@ export function PullRequestsView({ api, onHandoffToAgent }: PullRequestsViewProp
             </div>
           </>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--fg-muted)]">
-            <span>未能加载 PR #{selected.number} 的详情</span>
-            <button
-              type="button"
-              onClick={() => setSelected(null)}
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] md:hidden"
-            >
-              返回列表
-            </button>
-          </div>
+          <>
+            <header className="luminous-glass safe-top flex items-center gap-2 border-x-0 border-t-0 px-3.5 py-2.5 md:hidden">
+              <button
+                type="button"
+                aria-label="返回 PR 列表"
+                onClick={() => setSelected(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <span className="truncate text-sm font-semibold text-[var(--fg-primary)]">
+                #{selected.number} {selected.title}
+              </span>
+            </header>
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-[var(--fg-muted)]">
+              <span>{notice || `未能加载 PR #${selected.number} 的详情`}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] md:hidden"
+                >
+                  返回列表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 font-medium text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重新加载
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </div>
     </div>

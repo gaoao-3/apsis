@@ -80,6 +80,11 @@ export function TerminalPane({
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [actions, setActions] = useState<ProjectActionItem[]>([]);
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [fontSize, setFontSize] = useState<number>(() =>
+    typeof window !== "undefined" && window.innerWidth < 640 ? 11 : 12.5,
+  );
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +109,31 @@ export function TerminalPane({
     if (!term) return;
     term.options.theme = buildXtermTheme(theme);
   }, [theme]);
+
+  // Update xterm fontSize IN-PLACE and refit PTY cols/rows cleanly
+  useEffect(() => {
+    const term = termRef.current;
+    const fit = fitRef.current;
+    const container = hostRef.current;
+    if (!term || !fit || !container) return;
+    term.options.fontSize = fontSize;
+    if (container.clientWidth === 0 || container.clientHeight === 0) return;
+    const timer = window.setTimeout(() => {
+      try {
+        fit.fit();
+        const cols = term.cols;
+        const rows = term.rows;
+        const prev = lastSentSizeRef.current;
+        if (!prev || prev.cols !== cols || prev.rows !== rows) {
+          lastSentSizeRef.current = { cols, rows };
+          void api.resizeTerminal(threadId, cols, rows).catch(() => null);
+        }
+      } catch {
+        // ignore
+      }
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [fontSize, api, threadId]);
 
   // Refit & refocus cleanly when switching back to this keep-alive tab
   useEffect(() => {
@@ -136,8 +166,8 @@ export function TerminalPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 12.5,
-      lineHeight: 1.35,
+      fontSize: fontSizeRef.current,
+      lineHeight: 1.32,
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
       theme: buildXtermTheme(themeRef.current),
     });
@@ -384,6 +414,27 @@ export function TerminalPane({
         </div>
 
         <div className="flex items-center gap-1">
+          <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[10.5px] font-medium text-[var(--fg-secondary)]">
+            <button
+              type="button"
+              title="缩小终端字号（显示更多列）"
+              disabled={fontSize <= 9}
+              onClick={() => setFontSize((s) => Math.max(9, Math.round((s - 1) * 2) / 2))}
+              className="px-1.5 py-1 hover:text-[var(--fg-primary)] disabled:opacity-35"
+            >
+              A-
+            </button>
+            <span className="h-3 w-px bg-[var(--border-subtle)]" />
+            <button
+              type="button"
+              title="放大终端字号"
+              disabled={fontSize >= 16}
+              onClick={() => setFontSize((s) => Math.min(16, Math.round((s + 1) * 2) / 2))}
+              className="px-1.5 py-1 hover:text-[var(--fg-primary)] disabled:opacity-35"
+            >
+              A+
+            </button>
+          </div>
           <button
             type="button"
             title="发送 Ctrl+C"
@@ -498,40 +549,43 @@ export function TerminalPane({
         )}
       </div>
 
-      {/* Touch & Mobile Virtual Key Bar */}
+      {/* Touch & Mobile Virtual Key Bar with horizontal scroll fade hint */}
       {!closedPty && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--bg-shell)] px-2 py-1.5 [scrollbar-width:none]">
-          <button
-            type="button"
-            title="组合键 Ctrl（点亮后再按字母键发送 Ctrl+X）"
-            onClick={() => {
-              const next = !ctrlArmedRef.current;
-              ctrlArmedRef.current = next;
-              setCtrlArmed(next);
-              termRef.current?.focus();
-            }}
-            className={`shrink-0 rounded-lg border px-2 py-1 font-mono-tabular text-[11px] font-medium transition ${
-              ctrlArmed
-                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-            }`}
-          >
-            Ctrl
-          </button>
-          {VIRTUAL_KEYS.map((vk) => (
+        <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]">
+          <div className="flex items-center gap-1 overflow-x-auto px-2 py-1.5 pr-7 [scrollbar-width:none]">
             <button
-              key={vk.label}
               type="button"
-              title={vk.title}
+              title="组合键 Ctrl（点亮后再按字母键发送 Ctrl+X）"
               onClick={() => {
-                sendRawInput(vk.seq);
+                const next = !ctrlArmedRef.current;
+                ctrlArmedRef.current = next;
+                setCtrlArmed(next);
                 termRef.current?.focus();
               }}
-              className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+              className={`shrink-0 rounded-lg border px-2 py-1 font-mono-tabular text-[11px] font-medium transition ${
+                ctrlArmed
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              }`}
             >
-              {vk.label}
+              Ctrl
             </button>
-          ))}
+            {VIRTUAL_KEYS.map((vk) => (
+              <button
+                key={vk.label}
+                type="button"
+                title={vk.title}
+                onClick={() => {
+                  sendRawInput(vk.seq);
+                  termRef.current?.focus();
+                }}
+                className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 font-mono-tabular text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--fg-primary)]"
+              >
+                {vk.label}
+              </button>
+            ))}
+          </div>
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--bg-shell)] to-transparent" />
         </div>
       )}
     </div>

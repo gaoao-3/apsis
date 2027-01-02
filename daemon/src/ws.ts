@@ -73,6 +73,32 @@ export class WsHub implements DaemonEventBus {
     return false;
   }
 
+  disconnectDevice(deviceId: string): number {
+    let closed = 0;
+    for (const client of [...this.clients]) {
+      if (client.deviceId !== deviceId) continue;
+      this.unregister(client);
+      try {
+        client.ws.close(4001, "Device revoked");
+      } catch {
+        // ignore closed socket
+      }
+      closed += 1;
+    }
+    return closed;
+  }
+
+  disconnectAll(): void {
+    for (const client of [...this.clients]) {
+      this.unregister(client);
+      try {
+        client.ws.close(1001, "Server shutting down");
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   recordSettledAlert(record: SettledAlertRecord): void {
     this.pruneSettled(record.occurredAtMs);
     this.recentSettled.push(record);

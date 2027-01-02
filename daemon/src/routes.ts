@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { streamSSE } from "hono/streaming";
 import crypto from "node:crypto";
@@ -320,32 +321,90 @@ export function createApiRouter(ctx: AppContext): Hono {
   const previewTokens = ctx.previewTokens ?? new PreviewTokenStore();
   const deviceJoin = ctx.deviceJoin ?? new DeviceJoinService();
   const authedDevices = new WeakMap<Request, { readonly id: string; readonly label: string }>();
+
+  app.onError((err, c) => {
+    console.warn(`[routes] unhandled error on ${c.req.method} ${c.req.path}:`, err instanceof Error ? err.message : err);
+    return c.json({ error: "服务器内部处理失败" }, 500);
+  });
+
+  const isPrivateOrLocalOrigin = (origin: string, reqHost?: string): boolean => {
+    const clean = origin.trim();
+    if (!clean) return false;
+    const extraAllow = (process.env.APSIS_CORS_ORIGINS ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (extraAllow.includes(clean.toLowerCase())) return true;
+    if (/^(?:capacitor|ionic|app|tauri|file):\/\//i.test(clean)) return true;
+    try {
+      const u = new URL(clean);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+      if (reqHost && u.host.toLowerCase() === reqHost.trim().toLowerCase()) return true;
+      const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (h === "localhost" || h === "::1" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".ts.net")) {
+        return true;
+      }
+      if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+      const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+      if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+      const m100 = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+      if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   // Milestone 1 Multi-Host CORS: allow Apsis Web hosted on Host A to connect directly to
-  // Host B/C over LAN / Tailscale / HTTPS using Bearer tokens (plus Chrome Private Network Access).
+  // Host B/C over LAN / Tailscale / loopback / configured origins, while rejecting arbitrary
+  // public websites from abusing Chrome Private Network Access (PNA) against localhost pairing.
   app.use("*", async (c, next) => {
     const reqOrigin = c.req.header("origin")?.trim();
-    const allowOrigin = reqOrigin || "*";
+    const reqHost = c.req.header("host")?.trim();
+    const originAllowed = !reqOrigin || isPrivateOrLocalOrigin(reqOrigin, reqHost);
     const applyCorsHeaders = () => {
-      c.header("Access-Control-Allow-Origin", allowOrigin);
       c.header("Vary", "Origin");
+      if (!originAllowed) return;
+      c.header("Access-Control-Allow-Origin", reqOrigin || "*");
       c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       c.header(
         "Access-Control-Allow-Headers",
         "Authorization, Content-Type, X-Requested-With, Last-Event-ID",
       );
       c.header("Access-Control-Max-Age", "86400");
-      if (c.req.header("access-control-request-private-network") === "true") {
+      if (reqOrigin && c.req.header("access-control-request-private-network") === "true") {
         c.header("Access-Control-Allow-Private-Network", "true");
       }
     };
 
     if (c.req.method === "OPTIONS") {
       applyCorsHeaders();
-      return c.body(null, 204);
+      return c.body(null, originAllowed ? 204 : 403);
     }
 
     await next();
     applyCorsHeaders();
+  });
+
+  // 全局请求体体积分级上限，在 JSON/multipart 解析前拦截超大包防 OOM
+  const rejectOversizedBody = (c: { json: (body: unknown, status: 413) => Response }) =>
+    c.json({ error: "请求体体积超出上限" }, 413);
+  app.use("/api/pair/*", bodyLimit({ maxSize: 64 * 1024, onError: rejectOversizedBody }));
+  app.use("/api/attachments", bodyLimit({ maxSize: 36 * 1024 * 1024, onError: rejectOversizedBody }));
+  app.use("/api/themes/upload", bodyLimit({ maxSize: 36 * 1024 * 1024, onError: rejectOversizedBody }));
+  app.use("/api/*", async (c, next) => {
+    if (
+      c.req.path.startsWith("/api/pair/") ||
+      c.req.path === "/api/attachments" ||
+      c.req.path === "/api/themes/upload" ||
+      c.req.path.startsWith("/api/preview/proxy/")
+    ) {
+      await next();
+      return;
+    }
+    return bodyLimit({ maxSize: 6 * 1024 * 1024, onError: rejectOversizedBody })(c, next);
   });
 
   // 大响应（会话历史单次可能几 MB）统一 gzip。SSE 路由带 Cache-Control: no-transform，
@@ -443,19 +502,46 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
-  // Milestone 3: Passwordless Trusted-Device Join Request (unauthenticated, rate-limited)
+  // Milestone 3: Passwordless Trusted-Device Join Request (unauthenticated, rate-limited & bounded)
   const joinReqRateMap = new Map<string, { count: number; resetAt: number }>();
+  const joinPollRateMap = new Map<string, { count: number; resetAt: number }>();
+  const checkBoundedRateLimit = (
+    bucketMap: Map<string, { count: number; resetAt: number }>,
+    key: string,
+    maxCount: number,
+    now: number,
+  ): boolean => {
+    if (bucketMap.size >= MAX_RATE_LIMIT_BUCKETS) {
+      for (const [k, v] of bucketMap) {
+        if (now >= v.resetAt) bucketMap.delete(k);
+      }
+      if (bucketMap.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldestKey = bucketMap.keys().next().value;
+        if (oldestKey) bucketMap.delete(oldestKey);
+      }
+    }
+    const entry = bucketMap.get(key);
+    if (entry && now < entry.resetAt) {
+      if (entry.count >= maxCount) return false;
+      entry.count += 1;
+      return true;
+    }
+    bucketMap.set(key, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+    return true;
+  };
+
   app.use("/api/pair/request", async (c, next) => {
     const ip = resolveClientIp(c);
-    const now = Date.now();
-    const entry = joinReqRateMap.get(ip);
-    if (entry && now < entry.resetAt) {
-      if (entry.count >= 6) {
-        return c.json({ error: "入网请求过于频繁，请 5 分钟后再试" }, 429);
-      }
-      entry.count += 1;
-    } else {
-      joinReqRateMap.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+    if (!checkBoundedRateLimit(joinReqRateMap, ip, 6, Date.now())) {
+      return c.json({ error: "入网请求过于频繁，请 5 分钟后再试" }, 429);
+    }
+    await next();
+  });
+
+  app.use("/api/pair/request/:id/poll", async (c, next) => {
+    const ip = resolveClientIp(c);
+    if (!checkBoundedRateLimit(joinPollRateMap, ip, 180, Date.now())) {
+      return c.json({ error: "轮询过于频繁，请稍后再试" }, 429);
     }
     await next();
   });
@@ -482,7 +568,7 @@ export function createApiRouter(ctx: AppContext): Hono {
           request: created.request,
           pollSecret: created.pollSecret,
           environmentId: ctx.environmentId,
-          hostname: os.hostname(),
+          hostname: "",
         },
         201,
       );
@@ -597,6 +683,10 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!deleted) {
       return c.json({ error: "设备不存在或已被撤销" }, 404);
     }
+    // 立即切断被吊销设备的全部实时连接并作废其签发的预览令牌
+    ctx.wsHub.disconnectDevice?.(targetId);
+    ctx.sseHub?.disconnectDevice?.(targetId);
+    previewTokens.revokeByDevice(targetId);
     return c.json({ ok: true, devices: ctx.db.listDevices() });
   });
 
@@ -2806,7 +2896,8 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   // 为内置浏览器签发短期受限预览令牌（pv_...），避免主设备 kc_... 令牌进入 WebView URL 或 Cookie
   app.post("/api/preview/session", (c) => {
-    const issued = previewTokens.mint();
+    const cur = authedDevices.get(c.req.raw);
+    const issued = previewTokens.mint(Date.now(), { deviceId: cur?.id ?? null });
     return c.json({ previewToken: issued.token, expiresAt: issued.expiresAt });
   });
 
@@ -2849,9 +2940,10 @@ export function createApiRouter(ctx: AppContext): Hono {
       (hadApsisQueryToken ? queryToken : null) ??
       existingCookie;
     // 始终仅向浏览器下发短期受限 pv_... 预览令牌，绝不把主设备 kc_... 写入 Cookie
+    const authedCur = authedDevices.get(c.req.raw);
     const scopedCookieToken = previewTokens.verify(incomingToken)
       ? incomingToken!
-      : previewTokens.mint().token;
+      : previewTokens.mint(Date.now(), { deviceId: authedCur?.id ?? null }).token;
 
     // GET 请求若 URL 含 Apsis ?token=：
     // - 若是主设备 kc_... 令牌或顶层导航，立刻 302 剥离查询串并写入 HttpOnly SameSite=Lax Cookie；
@@ -3035,6 +3127,8 @@ export function createApiRouter(ctx: AppContext): Hono {
       headers: {
         "Content-Type": favicon.mimeType,
         "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
         ETag: favicon.etag,
       },
     });
@@ -3332,7 +3426,10 @@ export function createApiRouter(ctx: AppContext): Hono {
       before && beforeId
         ? ctx.db.listMessagesBefore(id, { createdAt: before, id: beforeId }, limit)
         : ctx.db.listMessagesTail(id, limit);
-    const hasMoreHistory = before && beforeId ? totalMessages > 0 && messages.length === limit : false;
+    const hasMoreHistory =
+      before && beforeId
+        ? totalMessages > 0 && messages.length === limit
+        : totalMessages > messages.length;
 
     return c.json({ messages, hasMoreHistory, totalMessages });
   });
@@ -3342,14 +3439,17 @@ export function createApiRouter(ctx: AppContext): Hono {
     const thread = ctx.db.getThreadSummary(id);
     if (!thread) return c.json({ error: "会话不存在" }, 404);
 
+    const authedCur = authedDevices.get(c.req.raw);
     const lastEventRaw = c.req.header("last-event-id") ?? c.req.query("lastEventId");
-    const lastEventId = lastEventRaw ? Number(lastEventRaw) : 0;
+    const lastEventId = ctx.sseHub.parseEventId(lastEventRaw);
 
     c.header("Cache-Control", "no-cache, no-transform");
     c.header("X-Accel-Buffering", "no");
 
     return streamSSE(c, async (stream) => {
       let closed = false;
+      let pendingWrites = 0;
+      const MAX_SSE_PENDING_WRITES = 128;
       let writeQueue = Promise.resolve();
       let unsubscribe = () => {};
       let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -3367,8 +3467,15 @@ export function createApiRouter(ctx: AppContext): Hono {
       };
 
       const enqueue = (fn: () => Promise<void>) => {
+        if (closed) return;
+        pendingWrites += 1;
+        if (pendingWrites > MAX_SSE_PENDING_WRITES) {
+          cleanup();
+          return;
+        }
         writeQueue = writeQueue
           .then(async () => {
+            pendingWrites = Math.max(0, pendingWrites - 1);
             if (!closed && !stream.aborted && !stream.closed) {
               await fn();
             }
@@ -3384,7 +3491,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const sendEvent = (seq: number, ev: ThreadStreamEvent) => {
         enqueue(() =>
           stream.writeSSE({
-            id: String(seq),
+            id: ctx.sseHub.formatEventId(seq),
             event: ev.type,
             data: JSON.stringify(ev.payload),
             retry: 1500,
@@ -3396,18 +3503,25 @@ export function createApiRouter(ctx: AppContext): Hono {
       let initialized = false;
       let minDeliveredSeq = 0;
 
-      unsubscribe = ctx.sseHub.subscribe(id, (seq, event) => {
-        if (!initialized) {
-          pendingLive.push({ seq, event });
-          return;
-        }
-        if (seq <= minDeliveredSeq) return;
-        minDeliveredSeq = seq;
-        sendEvent(seq, event);
-      });
+      unsubscribe = ctx.sseHub.subscribe(
+        id,
+        (seq, event) => {
+          if (!initialized) {
+            pendingLive.push({ seq, event });
+            return;
+          }
+          if (seq <= minDeliveredSeq) return;
+          minDeliveredSeq = seq;
+          sendEvent(seq, event);
+        },
+        { deviceId: authedCur?.id ?? null, onRevoked: cleanup },
+      );
 
-      if (lastEventId > 0 && Number.isFinite(lastEventId)) {
-        const replay = ctx.sseHub.getEventsSince(id, lastEventId);
+      if (lastEventId !== 0 && Number.isFinite(lastEventId)) {
+        const replay =
+          lastEventId > 0
+            ? ctx.sseHub.getEventsSince(id, lastEventId)
+            : { canReplay: false, currentSeq: ctx.sseHub.currentSeq(id), events: [] };
         if (replay.canReplay) {
           if (replay.events.length === 0) {
             minDeliveredSeq = replay.currentSeq;
@@ -3469,6 +3583,7 @@ export function createApiRouter(ctx: AppContext): Hono {
           }),
         );
       }, 15_000);
+      heartbeat.unref?.();
 
       await new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -3515,11 +3630,12 @@ export function createApiRouter(ctx: AppContext): Hono {
         : {}),
     });
     if (body.archived === true) {
-      // 归档会话时清空挂起交互并同步回收其常驻代理与子代理进程树，避免状态卡死或后台占内存
+      // 归档会话时清空挂起交互并同步回收其常驻代理、子代理与 PTY 终端进程树，避免状态卡死或后台占内存
       if (wasActive) {
         ctx.db.clearPendingRequestsForThread(id);
       }
       ctx.engines.disposeSession(id);
+      ctx.terminal?.close(id);
     }
     if (body.title !== undefined || body.pinned !== undefined || body.archived !== undefined) {
       void ctx.engines.syncHubThreadAnnotations(id, {
@@ -3667,6 +3783,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
     ctx.engines.disposeSession(id);
     ctx.engines.revokeAgyTools(id);
+    ctx.terminal?.close(id);
     if (existing?.agySessionId) {
       ctx.db.ignoreHubCascade(existing.agySessionId, "deleted", existing.id);
     }
@@ -4212,7 +4329,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     try {
       return c.json(await ctx.engines.getHubSideQuestionDetail(id, sideId));
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "读取追问详情失败" }, 502);
+      const msg = err instanceof Error ? err.message : "读取追问详情失败";
+      const status = msg.includes("不存在或不属于") || msg.includes("侧聊会话不存在") ? 404 : 502;
+      return c.json({ error: msg }, status);
     }
   });
 
@@ -4223,7 +4342,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     try {
       return c.json(await ctx.engines.sendHubSideQuestionMessage(id, sideId, body.text ?? ""));
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "发送追问消息失败" }, 400);
+      const msg = err instanceof Error ? err.message : "发送追问消息失败";
+      const status = msg.includes("不存在或不属于") || msg.includes("侧聊会话不存在") ? 404 : 400;
+      return c.json({ error: msg }, status);
     }
   });
 
@@ -4233,7 +4354,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     try {
       return c.json(await ctx.engines.deleteHubSideQuestion(id, sideId));
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "删除侧边追问失败" }, 400);
+      const msg = err instanceof Error ? err.message : "删除侧边追问失败";
+      const status = msg.includes("不存在或不属于") || msg.includes("侧聊会话不存在") ? 404 : 400;
+      return c.json({ error: msg }, status);
     }
   });
 
@@ -4437,12 +4560,17 @@ export function createApiRouter(ctx: AppContext): Hono {
       restart?: boolean;
     };
     const cwd = thread.worktreePath?.trim() || thread.cwd;
-    const snap = ctx.terminal.openOrAttach(id, cwd, {
-      cols: body.cols,
-      rows: body.rows,
-      restart: body.restart === true,
-    });
-    return c.json(snap);
+    try {
+      const snap = ctx.terminal.openOrAttach(id, cwd, {
+        cols: body.cols,
+        rows: body.rows,
+        restart: body.restart === true,
+      });
+      return c.json(snap);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "打开 PTY 终端失败";
+      return c.json({ error: msg }, msg.includes("上限") ? 429 : 400);
+    }
   });
 
   app.get("/api/threads/:id/terminal", (c) => {
@@ -5345,13 +5473,28 @@ export function createApiRouter(ctx: AppContext): Hono {
       }
     };
 
+    const inferredMime = inferAttachmentContentType(att.mimeType, realPath).toLowerCase();
+    const safeInlineMime =
+      inferredMime === "image/png" ||
+      inferredMime === "image/jpeg" ||
+      inferredMime === "image/webp" ||
+      inferredMime === "image/gif" ||
+      inferredMime === "image/bmp" ||
+      inferredMime === "image/avif" ||
+      inferredMime === "application/pdf" ||
+      inferredMime.startsWith("audio/") ||
+      inferredMime.startsWith("video/");
+    const safeFileName = (att.name || path.basename(realPath)).replace(/["\r\n\\]/g, "_");
+
     const bytes = fs.readFileSync(realPath);
     return new Response(bytes, {
       status: 200,
       headers: {
-        "Content-Type": inferAttachmentContentType(att.mimeType, realPath),
+        "Content-Type": safeInlineMime ? inferredMime : "application/octet-stream",
+        ...(safeInlineMime ? {} : { "Content-Disposition": `attachment; filename="${safeFileName}"` }),
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
       },
     });
   });

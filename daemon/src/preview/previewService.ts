@@ -35,7 +35,7 @@ export const PREVIEW_WS_TOKEN_PARAM = "__apsis_pt";
  * - 使用常量时间比对并按 TTL 自动淘汰，杜绝主设备 `kc_...` 长期凭证暴露给被代理网页。
  */
 export class PreviewTokenStore {
-  private readonly tokens = new Map<string, number>();
+  private readonly tokens = new Map<string, { readonly expiresAtMs: number; readonly deviceId: string | null }>();
   private readonly ttlMs: number;
   private readonly maxTokens: number;
 
@@ -44,11 +44,14 @@ export class PreviewTokenStore {
     this.maxTokens = opts?.maxTokens ?? 128;
   }
 
-  mint(nowMs: number = Date.now()): { readonly token: string; readonly expiresAt: string } {
+  mint(
+    nowMs: number = Date.now(),
+    opts?: { readonly deviceId?: string | null },
+  ): { readonly token: string; readonly expiresAt: string } {
     this.prune(nowMs);
     const token = `pv_${crypto.randomBytes(24).toString("hex")}`;
     const expiresAtMs = nowMs + this.ttlMs;
-    this.tokens.set(token, expiresAtMs);
+    this.tokens.set(token, { expiresAtMs, deviceId: opts?.deviceId ?? null });
     while (this.tokens.size > this.maxTokens) {
       const oldest = this.tokens.keys().next().value;
       if (!oldest) break;
@@ -62,8 +65,8 @@ export class PreviewTokenStore {
     this.prune(nowMs);
     const candBuf = Buffer.from(candidate, "utf8");
     let matched = false;
-    for (const [stored, exp] of this.tokens) {
-      if (exp <= nowMs) continue;
+    for (const [stored, meta] of this.tokens) {
+      if (meta.expiresAtMs <= nowMs) continue;
       const storedBuf = Buffer.from(stored, "utf8");
       if (storedBuf.length === candBuf.length && crypto.timingSafeEqual(storedBuf, candBuf)) {
         matched = true;
@@ -72,9 +75,21 @@ export class PreviewTokenStore {
     return matched;
   }
 
+  revokeByDevice(deviceId: string): number {
+    if (!deviceId) return 0;
+    let removed = 0;
+    for (const [tok, meta] of [...this.tokens.entries()]) {
+      if (meta.deviceId === deviceId) {
+        this.tokens.delete(tok);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   private prune(nowMs: number): void {
-    for (const [tok, exp] of this.tokens) {
-      if (exp <= nowMs) this.tokens.delete(tok);
+    for (const [tok, meta] of this.tokens) {
+      if (meta.expiresAtMs <= nowMs) this.tokens.delete(tok);
     }
   }
 }

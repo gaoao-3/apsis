@@ -50,6 +50,7 @@ interface InternalJoinRecord {
 const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DECIDED_RETENTION_MS = 10 * 60 * 1000; // keep denied/approved metadata briefly for polling
 const MAX_PENDING_REQUESTS = 8;
+const MAX_PENDING_PER_IP = 2;
 
 function timingSafeHexEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -108,13 +109,24 @@ export class DeviceJoinService {
     if (pendingCount >= this.maxPending) {
       throw new Error("当前待审批设备请求过多，请先在已连接设备上处理后再试");
     }
+    const remoteIp = (input.remoteIp ?? "").trim().slice(0, 64) || "unknown";
+    if (remoteIp !== "unknown") {
+      let sameIpPending = 0;
+      for (const rec of this.records.values()) {
+        if (rec.status === "pending" && rec.expiresAtMs > nowMs && rec.remoteIp === remoteIp) {
+          sameIpPending += 1;
+        }
+      }
+      if (sameIpPending >= MAX_PENDING_PER_IP) {
+        throw new Error("当前 IP 待审批入网请求已达上限，请等待已发起请求审批或过期");
+      }
+    }
 
     const id = `djr_${crypto.randomBytes(8).toString("hex")}`;
     const pollSecret = crypto.randomBytes(32).toString("hex");
     const verificationCode = formatVerificationCode();
     const deviceLabel = (input.deviceLabel ?? "").trim().slice(0, 64) || "新设备";
     const clientPlatform = (input.clientPlatform ?? "").trim().slice(0, 80) || "Apsis Client";
-    const remoteIp = (input.remoteIp ?? "").trim().slice(0, 64) || "unknown";
     const expiresAtMs = nowMs + this.ttlMs;
 
     const record: InternalJoinRecord = {

@@ -615,9 +615,20 @@ function main(): void {
     nativePreviewWsDisposeAll();
     nativeVoiceDisposeAll();
     agyLogSync.stop();
+    wsHub.disconnectAll();
     engines.shutdown();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000);
+    const finalizeDbAndExit = () => {
+      try {
+        db.sqlite.close();
+      } catch {
+        // ignore double-close
+      }
+      process.exit(0);
+    };
+    server.close(finalizeDbAndExit);
+    (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+    const forceTimer = setTimeout(finalizeDbAndExit, 2000);
+    forceTimer.unref?.();
   };
   process.on("SIGINT", gracefulStop);
   process.on("SIGTERM", gracefulStop);

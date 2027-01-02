@@ -69,6 +69,7 @@ export class PiSessionManager {
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly ensureInFlight = new Map<string, Promise<ManagedSession>>();
   private readonly subagentsByThread = new Map<string, Map<string, PiSubagentTrackedRecord>>();
   private readonly startingThreads = new Set<string>();
   private readonly runtime: PiEventRuntime;
@@ -479,6 +480,18 @@ export class PiSessionManager {
   }
 
   async ensureSession(threadId: string): Promise<ManagedSession> {
+    const inflight = this.ensureInFlight.get(threadId);
+    if (inflight) return inflight;
+    const promise = this.ensureSessionInternal(threadId).finally(() => {
+      if (this.ensureInFlight.get(threadId) === promise) {
+        this.ensureInFlight.delete(threadId);
+      }
+    });
+    this.ensureInFlight.set(threadId, promise);
+    return promise;
+  }
+
+  private async ensureSessionInternal(threadId: string): Promise<ManagedSession> {
     const existing = this.sessions.get(threadId);
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) {
@@ -538,6 +551,13 @@ export class PiSessionManager {
       }
       if (this.sessions.get(threadId) === managed) {
         this.sessions.delete(threadId);
+      }
+      if (managed.activeTurn) {
+        managed.activeTurn = null;
+        this.bus.broadcastThread(threadId, {
+          type: "stream.delta",
+          payload: { threadId, liveStream: null },
+        });
       }
       const cur = this.db.getThreadSummary(threadId);
       if (cur && (cur.status === "running" || cur.status === "waiting")) {
@@ -768,6 +788,7 @@ export class PiSessionManager {
   }
 
   disposeSession(threadId: string, immediate = false): void {
+    this.subagentsByThread.delete(threadId);
     const managed = this.sessions.get(threadId);
     if (!managed) return;
     managed.heldPrompts.length = 0;
@@ -869,6 +890,9 @@ export class PiSessionManager {
         this.broadcastShellSnapshot();
         return { disposition: "queued_compacting", message: userMsg };
       }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.db.updateThread(input.threadId, { status: "error", lastError: errMsg });
+      this.broadcastShellSnapshot();
       throw err;
     }
   }

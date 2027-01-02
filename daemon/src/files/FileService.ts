@@ -186,9 +186,18 @@ export function resolveInsideRoot(root: string, relPath = ""): string | null {
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
     return null;
   }
-  // 校验真实路径防止工作区内软链接逃逸到敏感系统目录
+  // 校验真实路径（含最近既有祖先与悬空软链检测），防止工作区内软链接逃逸到敏感系统目录
   try {
     const realRoot = fs.realpathSync(resolvedRoot);
+    try {
+      const lstat = fs.lstatSync(target);
+      if (lstat.isSymbolicLink() && !fs.existsSync(target)) {
+        // 拒绝悬空符号链接（防止写文件经悬空软链在工作区外建文件）
+        return null;
+      }
+    } catch {
+      // 目标尚不存在：继续校验最近既有祖先
+    }
     if (fs.existsSync(target)) {
       const realTarget = fs.realpathSync(target);
       const realRel = path.relative(realRoot, realTarget);
@@ -197,10 +206,24 @@ export function resolveInsideRoot(root: string, relPath = ""): string | null {
       }
       return realTarget;
     }
+    // 目标尚不存在：向上回溯至最近已存在的目录并用 realpathSync 验证仍在 realRoot 内
+    let ancestor = path.dirname(target);
+    const trailingSegments: string[] = [path.basename(target)];
+    while (!fs.existsSync(ancestor)) {
+      trailingSegments.unshift(path.basename(ancestor));
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return null;
+      ancestor = parent;
+    }
+    const realAncestor = fs.realpathSync(ancestor);
+    const ancRel = path.relative(realRoot, realAncestor);
+    if (ancRel.startsWith("..") || path.isAbsolute(ancRel)) {
+      return null;
+    }
+    return path.join(realAncestor, ...trailingSegments);
   } catch {
     return null;
   }
-  return target;
 }
 
 export function browseHostFolders(dirPath?: string): {
@@ -280,6 +303,8 @@ export function listWorkspaceDirectory(root: string, relPath = ""): FileEntry[] 
 }
 
 export function readWorkspaceFilePreview(root: string, relPath: string): FilePreview | null {
+  const cleanSegments = relPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  if (cleanSegments.includes(".git")) return null;
   const target = resolveInsideRoot(root, relPath);
   if (!target || !fs.existsSync(target)) return null;
   const stat = fs.statSync(target);
@@ -303,8 +328,16 @@ export function readWorkspaceFilePreview(root: string, relPath: string): FilePre
       ? crypto.createHash("sha256").update(buf).digest("hex")
       : null;
 
+  const canonicalRoot = (() => {
+    try {
+      return fs.realpathSync(path.resolve(root));
+    } catch {
+      return path.resolve(root);
+    }
+  })();
+
   return {
-    relativePath: path.relative(path.resolve(root), target).replace(/\\/g, "/"),
+    relativePath: path.relative(canonicalRoot, target).replace(/\\/g, "/"),
     name: path.basename(target),
     isBinary,
     truncated,
@@ -342,9 +375,17 @@ export function writeWorkspaceFile(input: {
     return { ok: false, error: "文件路径越界或命中非法软链接" };
   }
 
-  // 若目标尚不存在，也校验父目录真实路径仍在工作区内
+  const canonicalRoot = (() => {
+    try {
+      return fs.realpathSync(path.resolve(input.root));
+    } catch {
+      return path.resolve(input.root);
+    }
+  })();
+
+  // 若目标尚不存在，也校验父目录真实路径仍在工作区内（兼容软链根目录如 /tmp -> /private/tmp）
   const parentDir = path.dirname(target);
-  const resolvedParent = resolveInsideRoot(input.root, path.relative(path.resolve(input.root), parentDir));
+  const resolvedParent = resolveInsideRoot(canonicalRoot, path.relative(canonicalRoot, parentDir));
   if (!resolvedParent) {
     return { ok: false, error: "父目录路径越界或命中非法软链接" };
   }
@@ -390,7 +431,7 @@ export function writeWorkspaceFile(input: {
   const nextHash = crypto.createHash("sha256").update(buf).digest("hex");
   return {
     ok: true,
-    relativePath: path.relative(path.resolve(input.root), target).replace(/\\/g, "/"),
+    relativePath: path.relative(canonicalRoot, target).replace(/\\/g, "/"),
     sizeBytes: buf.length,
     sha256: nextHash,
   };
@@ -437,6 +478,10 @@ export function createWorkspaceEntry(input: {
   if (input.kind === "file" && content.includes("\u0000")) {
     return { ok: false, error: "不支持写入包含二进制空字节的内容" };
   }
+  const MAX_CREATE_BYTES = 512 * 1024;
+  if (input.kind === "file" && Buffer.byteLength(content, "utf8") > MAX_CREATE_BYTES) {
+    return { ok: false, error: "初始文件内容超过 512 KB 上限" };
+  }
   const target = resolveInsideRoot(input.root, cleanRel);
   if (!target) {
     return { ok: false, error: "目标路径越界或命中非法软链接" };
@@ -444,22 +489,42 @@ export function createWorkspaceEntry(input: {
   if (!resolveNearestExistingAncestorInsideRoot(input.root, target)) {
     return { ok: false, error: "父目录路径越界或命中非法软链接" };
   }
-  if (fs.existsSync(target)) {
+  try {
+    fs.lstatSync(target);
     return { ok: false, error: "同名文件或目录已存在" };
+  } catch {
+    // target does not exist (not even as a dangling symlink)
   }
   try {
     if (input.kind === "directory") {
       fs.mkdirSync(target, { recursive: true });
     } else {
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, "utf8");
+      const flags =
+        fs.constants.O_WRONLY |
+        fs.constants.O_CREAT |
+        fs.constants.O_EXCL |
+        (typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0);
+      const fd = fs.openSync(target, flags, 0o644);
+      try {
+        fs.writeFileSync(fd, content, "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "创建失败" };
   }
+  const canonicalRoot = (() => {
+    try {
+      return fs.realpathSync(path.resolve(input.root));
+    } catch {
+      return path.resolve(input.root);
+    }
+  })();
   return {
     ok: true,
-    relativePath: path.relative(path.resolve(input.root), target).replace(/\\/g, "/"),
+    relativePath: path.relative(canonicalRoot, target).replace(/\\/g, "/"),
     kind: input.kind,
   };
 }

@@ -216,6 +216,8 @@ export interface HarnessTurnAccumulator {
   thinking: string;
   sawStreamTextDelta: boolean;
   sawStreamThinkingDelta: boolean;
+  readonly codexTextItems?: Map<string, string>;
+  readonly codexReasoningItems?: Map<string, string>;
   readonly toolCalls: Map<string, ToolCallRecord>;
   readonly toolStartedAt: Map<string, number>;
   todos: TodoItem[] | null;
@@ -309,10 +311,19 @@ export function applyClaudeStreamEvent(
 
   if (type === "stream_event") {
     const inner = ev.event as Record<string, unknown> | undefined;
+    if (inner?.type === "message_start") {
+      // 多步工具回合中每步 assistant message 开始时重置本步流式标记，避免漏吞后续步骤正文
+      acc.sawStreamTextDelta = false;
+      acc.sawStreamThinkingDelta = false;
+      return { changed: false, todosUpdated: false };
+    }
     if (inner?.type === "content_block_delta") {
       const delta = inner.delta as Record<string, unknown> | undefined;
       if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text.length > 0) {
         if (acc.firstTokenAt === null) acc.firstTokenAt = Date.now();
+        if (!acc.sawStreamTextDelta && acc.text.length > 0 && !acc.text.endsWith("\n")) {
+          acc.text += "\n\n";
+        }
         acc.sawStreamTextDelta = true;
         acc.text += delta.text;
         changed = true;
@@ -321,6 +332,9 @@ export function applyClaudeStreamEvent(
         typeof delta.thinking === "string" &&
         delta.thinking.length > 0
       ) {
+        if (!acc.sawStreamThinkingDelta && acc.thinking.length > 0 && !acc.thinking.endsWith("\n")) {
+          acc.thinking += "\n";
+        }
         acc.sawStreamThinkingDelta = true;
         acc.thinking += delta.thinking;
         changed = true;
@@ -457,10 +471,20 @@ export function applyCodexStreamEvent(
 
     if (itemType === "agent_message" && typeof item.text === "string" && item.text.length > 0) {
       if (acc.firstTokenAt === null) acc.firstTokenAt = Date.now();
-      acc.text = item.text;
+      if (acc.codexTextItems) {
+        acc.codexTextItems.set(itemId, item.text);
+        acc.text = Array.from(acc.codexTextItems.values()).join("\n\n");
+      } else {
+        acc.text = item.text;
+      }
       changed = true;
     } else if (itemType === "reasoning" && typeof item.text === "string" && item.text.length > 0) {
-      acc.thinking = item.text;
+      if (acc.codexReasoningItems) {
+        acc.codexReasoningItems.set(itemId, item.text);
+        acc.thinking = Array.from(acc.codexReasoningItems.values()).join("\n");
+      } else {
+        acc.thinking = item.text;
+      }
       changed = true;
     } else if (itemType === "command_execution") {
       if (!acc.toolStartedAt.has(itemId)) acc.toolStartedAt.set(itemId, Date.now());
@@ -914,10 +938,6 @@ export class CliHarnessSessionManager {
       ...artifactEnv,
     };
 
-    if (contextSeed) {
-      this.db.clearContextSeed(threadId);
-    }
-
     this.db.updateThread(threadId, { status: "running", lastError: null });
     this.broadcastShellSnapshot();
 
@@ -931,6 +951,10 @@ export class CliHarnessSessionManager {
       ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }) as ChildProcessWithoutNullStreams;
 
+    if (contextSeed && child.pid) {
+      this.db.clearContextSeed(threadId);
+    }
+
     const acc: HarnessTurnAccumulator = {
       messageId: crypto.randomUUID(),
       startedAt: Date.now(),
@@ -941,6 +965,8 @@ export class CliHarnessSessionManager {
       thinking: "",
       sawStreamTextDelta: false,
       sawStreamThinkingDelta: false,
+      codexTextItems: new Map(),
+      codexReasoningItems: new Map(),
       toolCalls: new Map(),
       toolStartedAt: new Map(),
       todos: null,
@@ -959,6 +985,7 @@ export class CliHarnessSessionManager {
     };
     this.activeRuns.set(threadId, run);
 
+    const MAX_HARNESS_STDOUT_BUFFER_CHARS = 32 * 1024 * 1024;
     let stdoutBuf = "";
     let stderrBuf = "";
     child.stdout.setEncoding("utf8");
@@ -974,7 +1001,16 @@ export class CliHarnessSessionManager {
         if (!line) continue;
         this.handleStreamLine(run, line);
       }
-      if (start > 0) stdoutBuf = stdoutBuf.slice(start);
+      if (start > 0) {
+        stdoutBuf = stdoutBuf.slice(start);
+      } else if (stdoutBuf.length > MAX_HARNESS_STDOUT_BUFFER_CHARS) {
+        stdoutBuf = "";
+        run.acc.errorText = `${driver} stdout 单行输出超出 32 MiB 安全上限`;
+        if (!run.treeReaped) {
+          run.treeReaped = true;
+          terminateProcessTree(child.pid, { detached: process.platform !== "win32", graceMs: 500 });
+        }
+      }
     });
 
     child.stderr.on("data", (chunk: string) => {
@@ -1021,9 +1057,11 @@ export class CliHarnessSessionManager {
 
       this.commitTurn(run, errMsg, errMsg ? "error" : "idle");
 
-      const next = this.queues.get(threadId)?.shift();
-      if (next && !errMsg) {
-        this.startTurn(threadId, driver, next.text, next.attachments);
+      if (!errMsg) {
+        const next = this.queues.get(threadId)?.shift();
+        if (next) {
+          this.startTurn(threadId, driver, next.text, next.attachments);
+        }
       }
     };
 
@@ -1165,8 +1203,10 @@ export class CliHarnessSessionManager {
       const totalInput = prevStats.totalInputTokens + u.inputTokens;
       const totalCached = prevStats.totalCachedTokens + u.cachedTokens;
       const totalOutput = prevStats.totalOutputTokens + u.outputTokens;
-      const turnCacheHit = u.inputTokens > 0 ? Math.min(1, u.cachedTokens / u.inputTokens) : 0;
-      const cumCacheHit = totalInput > 0 ? Math.min(1, totalCached / totalInput) : 0;
+      const turnCacheHit =
+        u.inputTokens > 0 ? Math.min(100, Math.round((u.cachedTokens / u.inputTokens) * 1000) / 10) : 0;
+      const cumCacheHit =
+        totalInput > 0 ? Math.min(100, Math.round((totalCached / totalInput) * 1000) / 10) : 0;
       const cacheAnchorIso = resolvePromptCacheAnchorIso({
         turnStartedAtMs: run.acc.startedAt,
         finishedAtMs: Date.now(),

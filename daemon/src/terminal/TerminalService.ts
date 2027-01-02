@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { DaemonEventBus } from "../pi/runtime.ts";
 import { nativeOpenPty, type NativePtyHandle } from "../native/nativeBridge.ts";
 import { resolveInteractiveShell } from "../platform.ts";
@@ -38,11 +39,15 @@ interface ActivePtySession {
   proc: ChildProcess | null;
   pendingChunk: string;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  lastActivityAt: number;
 }
 
 const MAX_BUFFER_CHARS = 64 * 1024;
+const MAX_PENDING_CHUNK_CHARS = 32 * 1024;
 const OUTPUT_FLUSH_MS = 45;
 const MAX_ACTIVE_TERMINAL_SESSIONS = 8;
+const IDLE_PTY_TTL_MS = 45 * 60 * 1000;
+const IDLE_PTY_SWEEP_MS = 5 * 60 * 1000;
 
 /**
  * 轻量 Python3 PTY 桥接脚本：
@@ -216,12 +221,27 @@ export class TerminalService {
   private readonly sessions = new Map<string, ActivePtySession>();
   private readonly eventBus?: DaemonEventBus;
   private readonly cacheDir: string;
+  private readonly idleTimer: ReturnType<typeof setInterval>;
 
   constructor(eventBus?: DaemonEventBus, options?: { readonly dataDir?: string }) {
     this.eventBus = eventBus;
     this.cacheDir = options?.dataDir
       ? path.join(options.dataDir, "bin")
       : path.join(os.tmpdir(), "apsis-conpty-bin");
+    this.idleTimer = setInterval(() => this.reapIdleSessions(), IDLE_PTY_SWEEP_MS);
+    this.idleTimer.unref?.();
+  }
+
+  reapIdleSessions(nowMs: number = Date.now(), ttlMs: number = IDLE_PTY_TTL_MS): number {
+    let reaped = 0;
+    for (const [tid, session] of [...this.sessions.entries()]) {
+      if (!session.running || nowMs - session.lastActivityAt >= ttlMs) {
+        this.terminateSession(session);
+        this.sessions.delete(tid);
+        reaped += 1;
+      }
+    }
+    return reaped;
   }
 
   openOrAttach(
@@ -231,6 +251,7 @@ export class TerminalService {
   ): TerminalSnapshot {
     const existing = this.sessions.get(threadId);
     if (existing && existing.running && !opts?.restart) {
+      existing.lastActivityAt = Date.now();
       if (opts?.cols !== undefined || opts?.rows !== undefined) {
         this.resize(threadId, opts.cols ?? existing.cols, opts.rows ?? existing.rows);
       }
@@ -275,14 +296,18 @@ export class TerminalService {
       proc: null,
       pendingChunk: "",
       flushTimer: null,
+      lastActivityAt: Date.now(),
     };
 
     const onTextData = (text: string) => {
       if (!text) return;
+      session.lastActivityAt = Date.now();
       session.buffer = appendRingBuffer(session.buffer, text);
       session.seq += text.length;
       session.pendingChunk += text;
-      if (!session.flushTimer) {
+      if (session.pendingChunk.length >= MAX_PENDING_CHUNK_CHARS) {
+        this.flushOutput(session);
+      } else if (!session.flushTimer) {
         session.flushTimer = setTimeout(() => this.flushOutput(session), OUTPUT_FLUSH_MS);
       }
     };
@@ -343,6 +368,7 @@ export class TerminalService {
             const shell = resolveShell();
             return spawn("python3", ["-u", "-c", PTY_BRIDGE_SCRIPT, shell, String(cols), String(rows)], {
               cwd: safeCwd,
+              detached: true,
               stdio: ["pipe", "pipe", "pipe"],
               env,
             });
@@ -351,12 +377,16 @@ export class TerminalService {
     session.proc = proc;
     this.sessions.set(threadId, session);
 
-    const onData = (raw: Buffer) => onTextData(raw.toString("utf8"));
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
+    proc.stdout?.on("data", (raw: Buffer) => onTextData(stdoutDecoder.write(raw)));
+    proc.stderr?.on("data", (raw: Buffer) => onTextData(stderrDecoder.write(raw)));
 
-    proc.stdout?.on("data", onData);
-    proc.stderr?.on("data", onData);
-
-    proc.on("close", (code) => onExit(code));
+    proc.on("close", (code) => {
+      const tail = stdoutDecoder.end() + stderrDecoder.end();
+      if (tail) onTextData(tail);
+      onExit(code);
+    });
 
     proc.on("error", (err) => {
       const msg = `\r\n\u001b[31m[PTY 启动失败] ${err.message}\u001b[0m\r\n`;
@@ -417,6 +447,7 @@ export class TerminalService {
   writeInput(threadId: string, data: string): boolean {
     const session = this.sessions.get(threadId);
     if (!session || !session.running) return false;
+    session.lastActivityAt = Date.now();
     if (session.nativePty) {
       return session.nativePty.write(data);
     }
@@ -441,6 +472,7 @@ export class TerminalService {
   resize(threadId: string, cols: number, rows: number): boolean {
     const session = this.sessions.get(threadId);
     if (!session || !session.running) return false;
+    session.lastActivityAt = Date.now();
     session.cols = clampCols(cols);
     session.rows = clampRows(rows);
     if (session.nativePty) {
@@ -468,6 +500,7 @@ export class TerminalService {
   }
 
   disposeAll(): void {
+    clearInterval(this.idleTimer);
     for (const session of this.sessions.values()) {
       this.terminateSession(session);
     }
@@ -520,8 +553,11 @@ export class TerminalService {
       } catch {
         // ignore
       }
-      if (process.platform === "win32" && proc.pid) {
-        terminateProcessTree(proc.pid, { graceMs: 0 });
+      if (proc.pid) {
+        terminateProcessTree(proc.pid, {
+          detached: process.platform !== "win32",
+          graceMs: process.platform === "win32" ? 0 : 1200,
+        });
       } else {
         try {
           proc.kill("SIGTERM");

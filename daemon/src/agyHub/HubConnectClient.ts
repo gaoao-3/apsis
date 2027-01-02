@@ -268,6 +268,8 @@ export class HubConnectClient {
       const body = (await res.json()) as { status?: string };
       return body.status === "ok";
     } catch {
+      // 外部重启 Hub 更换端口/CSRF descriptor 时立即失效旧缓存，避免下次健康检查一直打旧端口
+      this.invalidateConnection();
       return false;
     }
   }
@@ -444,18 +446,26 @@ export class HubConnectClient {
       framed.writeUInt32BE(inner.length, 1);
       inner.copy(framed, 5);
 
-      const res = await fetch(`${ep.baseUrl}${SERVICE_PREFIX}${method}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/connect+json",
-          Accept: "application/connect+json",
-          "Connect-Protocol-Version": "1",
-          "Connect-Accept-Encoding": "identity",
-          "x-antigravity-csrf-token": ep.csrfToken,
-        },
-        body: framed,
-        signal: opts.signal ?? AbortSignal.timeout(STREAM_TIMEOUT_MS || 2_147_000_000),
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${ep.baseUrl}${SERVICE_PREFIX}${method}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/connect+json",
+            Accept: "application/connect+json",
+            "Connect-Protocol-Version": "1",
+            "Connect-Accept-Encoding": "identity",
+            "x-antigravity-csrf-token": ep.csrfToken,
+          },
+          body: framed,
+          signal: opts.signal ?? AbortSignal.timeout(STREAM_TIMEOUT_MS || 2_147_000_000),
+        });
+      } catch (err) {
+        if (isFetchNetworkError(err)) {
+          this.invalidateConnection();
+        }
+        throw err;
+      }
 
       if (res.status === 401 && authAttempt === 0) {
         await res.body?.cancel().catch(() => undefined);

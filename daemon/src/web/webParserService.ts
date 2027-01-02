@@ -129,27 +129,48 @@ function effectivePort(u: URL): number {
   return u.protocol === "https:" ? 443 : 80;
 }
 
+function decodeIpv4MappedIpv6(h: string): string | null {
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
+  if (dotted?.[1]) return dotted[1];
+  // Node WHATWG URL normalizes ::ffff:169.254.169.254 into hex form ::ffff:a9fe:a9fe
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (!hex) return null;
+  const hi = Number.parseInt(hex[1]!, 16);
+  const lo = Number.parseInt(hex[2]!, 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".localhost");
+  if (h === "localhost" || h === "::1" || h === "::" || h.endsWith(".localhost")) {
+    return true;
+  }
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const mappedV4 = decodeIpv4MappedIpv6(h);
+  if (mappedV4 && /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(mappedV4)) return true;
+  return false;
 }
 
 function isBlockedMetadataHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const checkV4 = (ip: string): boolean =>
+    ip === "0.0.0.0" ||
+    ip === "169.254.169.254" ||
+    ip === "169.254.170.2" ||
+    ip.startsWith("169.254.") ||
+    ip === "100.100.100.200";
   if (
-    h === "0.0.0.0" ||
-    h === "169.254.169.254" ||
-    h === "169.254.170.2" ||
-    h.startsWith("169.254.") ||
-    h === "100.100.100.200" ||
+    checkV4(h) ||
     h === "metadata.google.internal" ||
     h === "metadata.goog" ||
-    h === "fd00:ec2::254"
+    h === "fd00:ec2::254" ||
+    h === "::" ||
+    /^fe[89ab][0-9a-f]:/.test(h)
   ) {
     return true;
   }
-  // IPv4-mapped IPv6 link-local / zero
-  if (h.startsWith("::ffff:169.254.") || h === "::ffff:0.0.0.0") {
+  const mappedV4 = decodeIpv4MappedIpv6(h);
+  if (mappedV4 && checkV4(mappedV4)) {
     return true;
   }
   return false;
@@ -1176,6 +1197,21 @@ export async function parseWebPage(input: {
 
     const contentTypeHeader = res.headers.get("content-type");
     const mime = (contentTypeHeader?.split(";")[0]?.trim().toLowerCase() ?? "");
+    const clearlySupportedMime =
+      !mime ||
+      mime === "text/html" ||
+      mime === "application/xhtml+xml" ||
+      mime === "application/json" ||
+      mime.endsWith("+json") ||
+      mime === "text/markdown" ||
+      mime === "text/plain" ||
+      mime === "text/csv" ||
+      mime === "application/xml" ||
+      mime === "text/xml";
+    if (!clearlySupportedMime) {
+      await res.body?.cancel().catch(() => {});
+      throw new WebParseError(415, `暂不支持解析该内容类型：${mime}`);
+    }
     const rawBytes = await readResponseWithLimit(res, maxBytes);
     const decoded = decodeBodyBytes(rawBytes, contentTypeHeader);
 

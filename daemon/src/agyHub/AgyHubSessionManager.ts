@@ -212,8 +212,10 @@ export class AgyHubSessionManager {
    */
   private readonly inFlightInteractionIds = new Map<string, number>();
   private readonly failedAutoApproveIds = new Set<string>();
+  private readonly dispatchInFlight = new Set<string>();
   private readonly localQueues = new Map<string, LocalQueueItem[]>();
   private readonly cascadeCreationPromises = new Map<string, Promise<void>>();
+  private idleReaperTimer: ReturnType<typeof setInterval> | null = null;
 
   private summaryAbort: AbortController | null = null;
   private summarySyncStarted = false;
@@ -274,6 +276,57 @@ export class AgyHubSessionManager {
         })
       : null;
     this.battleManager = new HubBattleManager(this.client, this.translator);
+    this.idleReaperTimer = setInterval(() => this.reapIdleSubscriptions(), 5 * 60 * 1000);
+    this.idleReaperTimer.unref?.();
+  }
+
+  private capMap<K, V>(map: Map<K, V>, maxSize: number): void {
+    while (map.size > maxSize) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private capSet<T>(set: Set<T>, maxSize: number): void {
+    while (set.size > maxSize) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
+
+  reapIdleSubscriptions(nowMs: number = Date.now(), idleTtlMs: number = 30 * 60 * 1000): number {
+    const MAX_IDLE_SUBS = 20;
+    const candidates: SubscriptionState[] = [];
+    for (const sub of this.subscriptions.values()) {
+      if (this.isCascadeBusy(sub)) continue;
+      let hasActiveWork = false;
+      for (const tid of sub.threadIds) {
+        const awaiting = sub.awaitingTurnSinceByThread.get(tid);
+        if (
+          this.dispatchInFlight.has(tid) ||
+          (awaiting !== undefined && nowMs - awaiting.atMs < 20_000) ||
+          (this.localQueues.get(tid)?.length ?? 0) > 0
+        ) {
+          hasActiveWork = true;
+          break;
+        }
+      }
+      if (hasActiveWork) continue;
+      candidates.push(sub);
+    }
+    candidates.sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+    let reaped = 0;
+    for (const sub of candidates) {
+      const expired = nowMs - sub.lastActivityAt >= idleTtlMs;
+      const overCap = this.subscriptions.size > MAX_IDLE_SUBS;
+      if (!expired && !overCap) break;
+      this.disposeSubscription(sub);
+      this.subscriptions.delete(sub.cascadeId);
+      reaped += 1;
+    }
+    return reaped;
   }
 
   getClient(): HubConnectClient {
@@ -374,10 +427,18 @@ export class AgyHubSessionManager {
       this.disposeSubscription(sub);
     }
     this.subscriptions.clear();
+    if (this.idleReaperTimer) {
+      clearInterval(this.idleReaperTimer);
+      this.idleReaperTimer = null;
+    }
     this.interactionMeta.clear();
     this.inFlightInteractionIds.clear();
     this.failedAutoApproveIds.clear();
+    this.dispatchInFlight.clear();
     this.localQueues.clear();
+    this.clientAttachmentByMessageId.clear();
+    this.feedPostCache.clear();
+    this.lastSyncedHubTitles.clear();
     this.instructionsInjectedCascades.clear();
     this.checkedCodeActionUpgradeThreads.clear();
   }
@@ -413,6 +474,8 @@ export class AgyHubSessionManager {
       }
     }
     this.localQueues.delete(threadId);
+    this.dispatchInFlight.delete(threadId);
+    this.lastSyncedHubTitles.delete(threadId);
     const threadReqPrefix = `hub-req-${threadId}-`;
     for (const [reqId, meta] of this.interactionMeta) {
       if (meta.threadId === threadId) this.interactionMeta.delete(reqId);
@@ -669,54 +732,70 @@ export class AgyHubSessionManager {
     // Attach attachments on hub UserInput if supported: pass attachments separately in `attachments` field
     // of our in-memory map so projection attaches them to the matching user step via clientMessageId.
     this.clientAttachmentByMessageId.set(userMsg.id, attachments);
+    this.capMap(this.clientAttachmentByMessageId, 512);
 
     const sub = this.getOrCreateSubscription(cascadeId, threadId);
     sub.threadIds.add(threadId);
-    await this.ensureCascadeStarted(cascadeId, summary, trimmedText);
-    this.ensureSubscribed(sub);
-    await this.refreshModelCatalog(false);
-    summary = this.db.getThreadSummary(threadId) ?? summary;
+    sub.lastActivityAt = Date.now();
 
-    const isBusy = this.isCascadeBusy(sub);
-    this.db.appendMessage(userMsg);
-    if (!sub.knownMessageIdsByThread.has(threadId)) {
-      sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
-    }
-    const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
-    knownIds.add(userMsg.id);
-    // Never leave a stale/colliding liveStream behind a newly committed user message.
-    const curLive = sub.liveStreamByThread.get(threadId) ?? null;
-    if (curLive && (!isBusy || this.sanitizeLiveStream(threadId, curLive, knownIds) === null)) {
-      sub.liveStreamByThread.set(threadId, null);
-      this.flushStreamNow(sub, threadId);
-    }
-    this.bus.broadcastThread(threadId, {
-      type: "message.committed",
-      payload: { threadId, message: userMsg },
-    });
-
-    if (isBusy && input.mode === "follow_up") {
-      const q = this.localQueues.get(threadId) ?? [];
-      q.push({ messageId: userMsg.id, text: input.text, attachments });
-      this.localQueues.set(threadId, q);
-      return { disposition: "queued", message: userMsg };
+    // 并发保护：若同线程已有上一条 sendMessage 正在建流/派发中，直接按忙态入队避免双发碰撞
+    const wasDispatching = this.dispatchInFlight.has(threadId);
+    const isBusy = wasDispatching || this.isCascadeBusy(sub);
+    if (!isBusy) {
+      this.dispatchInFlight.add(threadId);
     }
 
-    if (isBusy && input.mode === "auto") {
-      const cpSettings = loadHubControlPlaneSettings(this.db);
-      if (cpSettings.queuedMessageDeliveryStrategy !== "steer") {
-        // Queue follow-up locally so turns never collide in hub; flushed when idle.
+    try {
+      await this.ensureCascadeStarted(cascadeId, summary, trimmedText);
+      this.ensureSubscribed(sub);
+      await this.refreshModelCatalog(false);
+      summary = this.db.getThreadSummary(threadId) ?? summary;
+
+      const busyNow = isBusy || this.isCascadeBusy(sub);
+      this.db.appendMessage(userMsg);
+      if (!sub.knownMessageIdsByThread.has(threadId)) {
+        sub.knownMessageIdsByThread.set(threadId, new Set(this.db.listMessages(threadId).map((m) => m.id)));
+      }
+      const knownIds = sub.knownMessageIdsByThread.get(threadId)!;
+      knownIds.add(userMsg.id);
+      // Never leave a stale/colliding liveStream behind a newly committed user message.
+      const curLive = sub.liveStreamByThread.get(threadId) ?? null;
+      if (curLive && (!busyNow || this.sanitizeLiveStream(threadId, curLive, knownIds) === null)) {
+        sub.liveStreamByThread.set(threadId, null);
+        this.flushStreamNow(sub, threadId);
+      }
+      this.bus.broadcastThread(threadId, {
+        type: "message.committed",
+        payload: { threadId, message: userMsg },
+      });
+
+      if (busyNow && input.mode === "follow_up") {
         const q = this.localQueues.get(threadId) ?? [];
         q.push({ messageId: userMsg.id, text: input.text, attachments });
         this.localQueues.set(threadId, q);
         return { disposition: "queued", message: userMsg };
       }
-      // Strategy === "steer": fall through and dispatch directly to Hub as steering turn.
-    }
 
-    // For mode === "steer" while busy (or idle "started"), dispatch directly to hub.
-    await this.dispatchToHub(sub, threadId, trimmedText, attachments, userMsg.id);
-    return { disposition: isBusy ? "steered" : "started", message: userMsg };
+      if (busyNow && input.mode === "auto") {
+        const cpSettings = loadHubControlPlaneSettings(this.db);
+        if (cpSettings.queuedMessageDeliveryStrategy !== "steer") {
+          // Queue follow-up locally so turns never collide in hub; flushed when idle.
+          const q = this.localQueues.get(threadId) ?? [];
+          q.push({ messageId: userMsg.id, text: input.text, attachments });
+          this.localQueues.set(threadId, q);
+          return { disposition: "queued", message: userMsg };
+        }
+        // Strategy === "steer": fall through and dispatch directly to Hub as steering turn.
+      }
+
+      // For mode === "steer" while busy (or idle "started"), dispatch directly to hub.
+      await this.dispatchToHub(sub, threadId, trimmedText, attachments, userMsg.id);
+      return { disposition: busyNow ? "steered" : "started", message: userMsg };
+    } finally {
+      if (!isBusy) {
+        this.dispatchInFlight.delete(threadId);
+      }
+    }
   }
 
   private readonly clientAttachmentByMessageId = new Map<string, readonly AttachmentRef[]>();
@@ -870,6 +949,7 @@ export class AgyHubSessionManager {
       });
       if (injectedApsisContext) {
         this.instructionsInjectedCascades.add(cascadeId);
+        this.capSet(this.instructionsInjectedCascades, 512);
       }
       void res;
     } catch (err) {
@@ -2233,6 +2313,7 @@ export class AgyHubSessionManager {
       let needsCodeActionUpgrade = false;
       if (!this.subscriptions.has(cascadeId) && !this.checkedCodeActionUpgradeThreads.has(thread.id)) {
         this.checkedCodeActionUpgradeThreads.add(thread.id);
+        this.capSet(this.checkedCodeActionUpgradeThreads, 512);
         needsCodeActionUpgrade = this.db.threadHasCodeActionToolCall(thread.id);
       }
       if (
@@ -3668,6 +3749,7 @@ export class AgyHubSessionManager {
         atMs: now,
         post: parsed,
       });
+      this.capMap(this.feedPostCache, 128);
       return parsed;
     } catch {
       return cached?.post ?? null;
@@ -4416,6 +4498,18 @@ export class AgyHubSessionManager {
     });
   }
 
+  private requireOwnedSideQuestion(threadId: string, sideId: string): string {
+    const cleanSideId = sideId.trim();
+    if (!cleanSideId) {
+      throw new Error("侧聊会话不存在");
+    }
+    const owned = this.db.listHubSideQuestions(threadId).some((sq) => sq.sideId === cleanSideId);
+    if (!owned) {
+      throw new Error("侧聊会话不存在或不属于当前主会话");
+    }
+    return cleanSideId;
+  }
+
   async sendHubSideQuestionMessage(
     threadId: string,
     sideId: string,
@@ -4432,10 +4526,11 @@ export class AgyHubSessionManager {
     }>;
   }> {
     const summary = this.requireHubSummary(threadId);
+    const ownedSideId = this.requireOwnedSideQuestion(threadId, sideId);
     const trimmed = text.trim();
     if (!trimmed) throw new Error("请输入追问内容");
-    await this.dispatchSideQuestionMessage(summary, sideId, trimmed);
-    const raw = await this.client.getCascadeTrajectory(sideId).catch((): Record<string, unknown> => ({}));
+    await this.dispatchSideQuestionMessage(summary, ownedSideId, trimmed);
+    const raw = await this.client.getCascadeTrajectory(ownedSideId).catch((): Record<string, unknown> => ({}));
     const parsed = this.extractSideQuestionTurns(raw);
     const hasRecentMatchingUser = parsed.messages
       .slice(-2)
@@ -4471,31 +4566,33 @@ export class AgyHubSessionManager {
     }>;
   }> {
     this.requireHubSummary(threadId);
-    const raw = await this.client.getCascadeTrajectory(sideId);
+    const ownedSideId = this.requireOwnedSideQuestion(threadId, sideId);
+    const raw = await this.client.getCascadeTrajectory(ownedSideId);
     const parsed = this.extractSideQuestionTurns(raw);
-    return { sideId, status: parsed.status, messages: parsed.messages };
+    return { sideId: ownedSideId, status: parsed.status, messages: parsed.messages };
   }
 
   async deleteHubSideQuestion(threadId: string, sideId: string): Promise<{ readonly ok: true }> {
     const summary = this.requireHubSummary(threadId);
-    this.db.deleteHubSideQuestion(threadId, sideId);
-    this.db.ignoreHubCascade(sideId, "side_question", threadId);
+    const ownedSideId = this.requireOwnedSideQuestion(threadId, sideId);
+    this.db.deleteHubSideQuestion(threadId, ownedSideId);
+    this.db.ignoreHubCascade(ownedSideId, "side_question", threadId);
     await this.client
       .updateConversationAnnotations({
         cascadeId: summary.agySessionId,
         cascadeIds: [summary.agySessionId],
-        annotations: { removeSideQuestionCascadeId: sideId },
+        annotations: { removeSideQuestionCascadeId: ownedSideId },
         mergeAnnotations: true,
       })
       .catch((err) => {
         console.warn(
-          `[AgyHubSessionManager] 删除侧聊 annotation 失败 side=${sideId.slice(0, 8)}:`,
+          `[AgyHubSessionManager] 删除侧聊 annotation 失败 side=${ownedSideId.slice(0, 8)}:`,
           err instanceof Error ? err.message : err,
         );
       });
-    await this.client.deleteCascadeTrajectory(sideId).catch((err) => {
+    await this.client.deleteCascadeTrajectory(ownedSideId).catch((err) => {
       console.warn(
-        `[AgyHubSessionManager] 删除侧聊轨迹失败 side=${sideId.slice(0, 8)}:`,
+        `[AgyHubSessionManager] 删除侧聊轨迹失败 side=${ownedSideId.slice(0, 8)}:`,
         err instanceof Error ? err.message : err,
       );
     });

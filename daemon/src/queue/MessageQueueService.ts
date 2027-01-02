@@ -182,16 +182,20 @@ export class MessageQueueService {
     if (!thread || thread.status === "running" || thread.pendingRequest) {
       return false;
     }
-    const next = this.db.dequeueNextMessage(threadId);
+    const pendingList = this.db.listQueuedMessages(threadId);
+    const next = pendingList[0];
     if (!next) return false;
 
     this.draining.add(threadId);
-    this.broadcastQueue(threadId);
     try {
       await this.dispatchItem(next);
+      // 仅在真正派发成功后才从 SQLite 出队删除，杜绝瞬时发送失败时静默丢失用户排队消息
+      this.db.deleteQueuedMessage(threadId, next.id);
+      this.broadcastQueue(threadId);
       return true;
     } catch (err) {
-      // 出队派发失败时不丢弃用户消息，发出错误事件提示
+      // 出队派发失败时保留队列原条目，并发出错误事件提示
+      this.broadcastQueue(threadId);
       this.eventBus.broadcastThread(threadId, {
         type: "thread.error",
         payload: {

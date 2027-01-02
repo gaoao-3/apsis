@@ -1084,6 +1084,7 @@ function GitInspectorTab({
   }, [threadId, subscribeWorkspaceChanged, refresh]);
 
   const activeDiff = diffs.find((d) => d.path === selectedPath) ?? diffs[0] ?? null;
+  const stagedCount = status?.files.filter((f) => f.staged).length ?? 0;
 
   async function handleGenerateMsg() {
     setBusyMsg("AI 生成中…");
@@ -1099,11 +1100,12 @@ function GitInspectorTab({
 
   async function handleCommit() {
     if (!commitMsg.trim()) return;
+    const useStagedOnly = stagedCount > 0;
     setBusyMsg("提交中…");
     try {
-      await api.commitGit(threadId, commitMsg.trim());
+      await api.commitGit(threadId, commitMsg.trim(), { stagedOnly: useStagedOnly });
       setCommitMsg("");
-      setToast("提交成功");
+      setToast(useStagedOnly ? `已提交 ${stagedCount} 个暂存文件` : "提交成功");
       await refresh();
     } catch (err) {
       setToast(err instanceof Error ? err.message : "提交失败");
@@ -1201,10 +1203,15 @@ function GitInspectorTab({
                   type="button"
                   disabled={Boolean(busyMsg) || !commitMsg.trim()}
                   onClick={() => void handleCommit()}
+                  title={
+                    stagedCount > 0
+                      ? `仅提交已暂存的 ${stagedCount} 个文件`
+                      : "未单独暂存文件，将暂存并提交当前全部变更"
+                  }
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-white disabled:opacity-45"
                 >
                   <Check className="h-3 w-3" />
-                  {busyMsg || "提交"}
+                  {busyMsg || (stagedCount > 0 ? `提交已暂存 (${stagedCount})` : "全量提交")}
                 </button>
               </div>
             </div>
@@ -1395,8 +1402,10 @@ function ArtifactsInspectorTab({
                 const a = document.createElement("a");
                 a.href = url;
                 a.download = `${detail.title || detail.id}.${ext}`;
+                document.body.appendChild(a);
                 a.click();
-                URL.revokeObjectURL(url);
+                document.body.removeChild(a);
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               }}
               className="rounded-lg p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
             >
@@ -1676,18 +1685,37 @@ function RemotePreviewInspectorTab({
                 <Smartphone className="h-3.5 w-3.5" />
               </button>
             </div>
-            {proxiedUrl && (
-              <a
-                href={proxiedUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="在新浏览器标签页中全屏打开"
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-              >
-                <ExternalLink className="h-3 w-3" />
-                新标签
-              </a>
-            )}
+            {proxiedUrl &&
+              (() => {
+                let isSameOriginAsApp = true;
+                try {
+                  isSameOriginAsApp = new URL(proxiedUrl, window.location.origin).origin === window.location.origin;
+                } catch {
+                  isSameOriginAsApp = true;
+                }
+                if (isSameOriginAsApp) {
+                  return (
+                    <span
+                      title="同源预览已在沙箱 iframe 中隔离，禁止同源新标签打开以保护宿主机令牌"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[10.5px] text-[var(--fg-muted)]"
+                    >
+                      沙箱隔离
+                    </span>
+                  );
+                }
+                return (
+                  <a
+                    href={proxiedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="在新浏览器标签页中全屏打开"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    新标签
+                  </a>
+                );
+              })()}
           </div>
         </div>
 
@@ -1712,6 +1740,8 @@ function RemotePreviewInspectorTab({
               key={`${proxiedUrl}:${reloadNonce}`}
               title={`远端预览 ${parsedActive?.hostLabel || ""}`}
               src={proxiedUrl}
+              sandbox="allow-scripts allow-forms allow-popups allow-downloads allow-modals"
+              referrerPolicy="no-referrer"
               className="h-full w-full border-0 bg-white"
             />
           </div>

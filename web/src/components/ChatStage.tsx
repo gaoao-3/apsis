@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowDown,
@@ -51,6 +52,7 @@ import {
   type SavedEnvironmentHost,
 } from "../lib/environments";
 import { formatBytes, formatTokens, formatUsd } from "../lib/format";
+import { computeFixedPopoverLayout, type ComputedPopoverStyle } from "../lib/popover";
 import {
   BUILTIN_SWARM_SLASH_COMMAND,
   deriveSwarmSummaryBadge,
@@ -95,6 +97,7 @@ interface ChatStageProps {
   runtimeByEnv?: Record<string, EnvironmentRuntimeState>;
   detail: ThreadDetail | null;
   loading: boolean;
+  loadError?: string | null;
   projects: ProjectRecord[];
   threads: ThreadSummary[];
   channels: ChannelRecord[];
@@ -141,6 +144,7 @@ export function ChatStage({
   runtimeByEnv,
   detail,
   loading,
+  loadError,
   projects,
   threads,
   channels,
@@ -196,11 +200,14 @@ export function ChatStage({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const modelMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sendingRef = useRef(false);
 
   const thread = detail?.thread ?? null;
   useEffect(() => {
     setShowThreadInfoModal(false);
     setShowModelMenu(false);
+    setOpenSubagentId(null);
   }, [thread?.id]);
   const { visibleMessages, effectiveLiveStream } = useMemo(() => {
     if (!detail) {
@@ -324,7 +331,6 @@ export function ChatStage({
 
   // Poll `/api/threads/:id/subagents` for Agy & Pi threads (fast when running, single fetch when idle)
   useEffect(() => {
-    setOpenSubagentId(null);
     if (!thread || !supportsSubagents) {
       setLiveSubagents([]);
       return;
@@ -510,8 +516,10 @@ export function ChatStage({
   }
 
   async function handleSend(overrideText?: string) {
+    if (sendingRef.current) return;
     const text = (overrideText ?? input).trim();
     if (!text && attachments.length === 0) return;
+    sendingRef.current = true;
     setStatusError(null);
     setSending(true);
     try {
@@ -520,13 +528,18 @@ export function ChatStage({
         setInput("");
         return;
       }
+      const attachmentIds = attachments.map((a) => a.id);
       if (isRunning && sendMode === "follow_up") {
-        await api.addToQueue(thread.id, { text, mode: "follow_up" });
+        await api.addToQueue(thread.id, {
+          text,
+          mode: "follow_up",
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+        });
       } else {
         await api.sendMessage(thread.id, {
           text,
           mode: isRunning ? sendMode : "auto",
-          attachmentIds: attachments.map((a) => a.id),
+          attachmentIds,
         });
       }
       setInput("");
@@ -535,6 +548,7 @@ export function ChatStage({
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : "发送失败");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -572,9 +586,12 @@ export function ChatStage({
 
     const isTouchPrimary =
       typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
-    if (!isTouchPrimary && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    const isImeComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+    if (!isTouchPrimary && e.key === "Enter" && !e.shiftKey && !isImeComposing) {
       e.preventDefault();
-      void handleSend();
+      if (!sendingRef.current) {
+        void handleSend();
+      }
     }
   }
 
@@ -586,6 +603,23 @@ export function ChatStage({
 
   // --- Welcome Canvas when no thread selected ---
   if (!thread) {
+    if (loadError) {
+      return (
+        <div className="atelier-canvas flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <AlertTriangle className="h-7 w-7 text-[var(--danger)]" />
+          <div className="text-sm font-semibold text-[var(--fg-primary)]">无法加载所选会话</div>
+          <p className="max-w-md text-xs text-[var(--fg-muted)]">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void onReloadThread()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            重新加载
+          </button>
+        </div>
+      );
+    }
     const isMultiHost = (environments?.length ?? 0) > 1;
     const totalThreadsCount = fleetSummary ? fleetSummary.totalThreads : threads.length;
     const fallbackRecent = [...threads]
@@ -594,7 +628,7 @@ export function ChatStage({
     return (
       <div className="atelier-canvas flex min-h-0 flex-1 flex-col overflow-hidden">
         {onOpenMobileMenu && (
-          <header className="luminous-glass safe-top flex shrink-0 items-center justify-between border-x-0 border-t-0 px-3 py-2 md:hidden">
+          <header className="luminous-glass safe-top flex shrink-0 items-center justify-between border-x-0 border-t-0 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 md:hidden">
             <button
               type="button"
               onClick={onOpenMobileMenu}
@@ -914,7 +948,7 @@ export function ChatStage({
       )}
 
       {/* Top Glass Header */}
-      <header className="luminous-glass safe-top z-20 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+      <header className="luminous-glass safe-top z-20 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-2.5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:gap-3 sm:px-4 sm:pt-[max(0.625rem,env(safe-area-inset-top))] sm:pb-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {onOpenMobileMenu && (
             <button
@@ -1350,7 +1384,14 @@ export function ChatStage({
                     key={item.id}
                     className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-card)]/70 px-2.5 py-1.5"
                   >
-                    <span className="truncate text-[var(--fg-primary)]">{item.text}</span>
+                    <span className="min-w-0 truncate text-[var(--fg-primary)]">
+                      {item.attachmentIds && item.attachmentIds.length > 0 && (
+                        <span className="mr-1.5 inline-flex items-center rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--accent)]">
+                          {item.attachmentIds.length} 附件
+                        </span>
+                      )}
+                      {item.text || "(仅附件)"}
+                    </span>
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
@@ -1481,8 +1522,8 @@ export function ChatStage({
               className="w-full resize-none bg-transparent px-2 py-1 text-sm leading-snug text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none"
             />
 
-            <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-1.5">
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1498,54 +1539,68 @@ export function ChatStage({
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传附件（也支持拖拽文件到窗口）"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--fg-secondary)] transition hover:text-[var(--fg-primary)]"
                 >
                   {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
                 </button>
 
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setShowModelMenu((v) => !v)}
-                    title="切换模型、思考深度与渠道"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]"
-                  >
-                    <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <span className="max-w-[120px] truncate sm:max-w-[180px]">
-                      {availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
-                    </span>
-                    <ChevronDown className="h-3 w-3 shrink-0" />
-                  </button>
+                <button
+                  ref={modelMenuBtnRef}
+                  type="button"
+                  aria-expanded={showModelMenu}
+                  aria-haspopup="dialog"
+                  onClick={() => setShowModelMenu((v) => !v)}
+                  title="切换模型、思考深度与渠道"
+                  className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 text-xs text-[var(--fg-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] sm:px-2.5"
+                >
+                  <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                  <span className="max-w-[112px] truncate sm:max-w-[180px]">
+                    {availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                </button>
 
-                  {showModelMenu && (
-                    <ModelChannelPopover
-                      placement="top"
-                      thread={thread}
-                      channels={channels}
-                      models={availableModels}
-                      thinkingLevels={detail?.availableThinkingLevels ?? ["off", "low", "medium", "high"]}
-                      onSelectModel={async (provider, modelId) => {
-                        setShowModelMenu(false);
+                {showModelMenu && (
+                  <ModelChannelPopover
+                    anchorRef={modelMenuBtnRef}
+                    placement="top"
+                    thread={thread}
+                    channels={channels}
+                    models={availableModels}
+                    thinkingLevels={detail?.availableThinkingLevels ?? ["off", "low", "medium", "high"]}
+                    onSelectModel={async (provider, modelId) => {
+                      setShowModelMenu(false);
+                      try {
                         await api.switchModel(thread.id, { provider, modelId });
                         await onReloadThread();
-                      }}
-                      onSelectThinking={async (thinkingLevel) => {
-                        setShowModelMenu(false);
+                      } catch (err) {
+                        setStatusError(err instanceof Error ? err.message : "切换模型失败");
+                      }
+                    }}
+                    onSelectThinking={async (thinkingLevel) => {
+                      setShowModelMenu(false);
+                      try {
                         await api.switchModel(thread.id, { thinkingLevel });
                         await onReloadThread();
-                      }}
-                      onSelectChannel={async (channelId) => {
-                        setShowModelMenu(false);
+                      } catch (err) {
+                        setStatusError(err instanceof Error ? err.message : "切换思考深度失败");
+                      }
+                    }}
+                    onSelectChannel={async (channelId) => {
+                      setShowModelMenu(false);
+                      try {
                         await api.switchChannel(thread.id, channelId);
                         await onReloadThread();
-                      }}
-                      onClose={() => setShowModelMenu(false)}
-                    />
-                  )}
-                </div>
+                      } catch (err) {
+                        setStatusError(err instanceof Error ? err.message : "切换渠道失败");
+                      }
+                    }}
+                    onClose={() => setShowModelMenu(false)}
+                  />
+                )}
 
                 {isRunning && (
-                  <div className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
+                  <div className="flex shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[11px]">
                     <button
                       type="button"
                       onClick={() => setSendMode("follow_up")}
@@ -1571,12 +1626,12 @@ export function ChatStage({
                   </div>
                 )}
 
-                <span className="hidden text-[11px] text-[var(--fg-muted)] sm:inline">
+                <span className="hidden text-[11px] text-[var(--fg-muted)] lg:inline">
                   Enter 发送 · Shift+Enter 换行
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {isRunning && (
                   <button
                     type="button"
@@ -2000,6 +2055,23 @@ function MessageBubble({
   onOpenSubagent: (childId: string) => void;
   onSelectNextStep: (prompt: string) => void;
 }) {
+  const isAssistant = message.role === "assistant";
+  const changedFiles = useMemo(
+    () => (isAssistant ? extractWebChangedFiles(message.toolCalls) : []),
+    [isAssistant, message.toolCalls],
+  );
+  const subagentRefs = useMemo(
+    () => (isAssistant ? extractWebSubagentRefs(message.toolCalls, liveSubagents) : []),
+    [isAssistant, message.toolCalls, liveSubagents],
+  );
+  const { agentReplies, systemNotices } = useMemo(
+    () =>
+      isAssistant
+        ? extractWebAgentRepliesAndNotices(message.toolCalls, liveSubagents)
+        : { agentReplies: [], systemNotices: [] },
+    [isAssistant, message.toolCalls, liveSubagents],
+  );
+
   if (message.role === "system") {
     return (
       <div className="flex items-center justify-center py-1">
@@ -2063,21 +2135,12 @@ function MessageBubble({
               )}
             </div>
           )}
-          <div className="whitespace-pre-wrap leading-relaxed">{message.text}</div>
+          {message.text && <div className="break-words whitespace-pre-wrap leading-relaxed">{message.text}</div>}
         </div>
       </div>
     );
   }
 
-  const changedFiles = useMemo(() => extractWebChangedFiles(message.toolCalls), [message.toolCalls]);
-  const subagentRefs = useMemo(
-    () => extractWebSubagentRefs(message.toolCalls, liveSubagents),
-    [message.toolCalls, liveSubagents],
-  );
-  const { agentReplies, systemNotices } = useMemo(
-    () => extractWebAgentRepliesAndNotices(message.toolCalls, liveSubagents),
-    [message.toolCalls, liveSubagents],
-  );
   const hasTodos = todos.length > 0;
 
   return (
@@ -3945,7 +4008,8 @@ function PendingApprovalCard({
 }
 
 function ModelChannelPopover({
-  placement = "bottom",
+  anchorRef,
+  placement = "top",
   thread,
   channels,
   models,
@@ -3955,6 +4019,7 @@ function ModelChannelPopover({
   onSelectChannel,
   onClose,
 }: {
+  anchorRef?: RefObject<HTMLElement | null>;
   placement?: "top" | "bottom";
   thread: ThreadSummary;
   channels: ChannelRecord[];
@@ -3965,15 +4030,65 @@ function ModelChannelPopover({
   onSelectChannel: (channelId: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const positionClass =
-    placement === "top"
-      ? "bottom-full left-0 mb-2"
-      : "top-full right-0 mt-2";
-  return (
+  const [pos, setPos] = useState<ComputedPopoverStyle | null>(null);
+
+  useEffect(() => {
+    const updatePosition = () => {
+      const el = anchorRef?.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setPos(
+        computeFixedPopoverLayout(
+          {
+            top: rect.top,
+            left: rect.left,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          },
+          { width: window.innerWidth, height: window.innerHeight },
+          { placement, preferredWidth: 320, margin: 12, gap: 8 },
+        ),
+      );
+    };
+    updatePosition();
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [anchorRef, placement, onClose]);
+
+  const content = (
     <>
-      <div className="fixed inset-0 z-30" onClick={onClose} />
+      <div className="fixed inset-0 z-40" onClick={onClose} />
       <div
-        className={`luminous-glass animate-bloom absolute ${positionClass} z-40 w-[min(320px,calc(100vw-24px))] rounded-2xl p-3 text-xs shadow-2xl`}
+        role="dialog"
+        aria-label="切换模型、思考深度与渠道"
+        style={
+          pos
+            ? {
+                left: `${pos.left}px`,
+                width: `${pos.width}px`,
+                maxHeight: `${pos.maxHeight}px`,
+                ...(pos.bottom !== undefined ? { bottom: `${pos.bottom}px` } : {}),
+                ...(pos.top !== undefined ? { top: `${pos.top}px` } : {}),
+              }
+            : {
+                left: "12px",
+                bottom: "76px",
+                width: "min(320px, calc(100vw - 24px))",
+                maxHeight: "70vh",
+              }
+        }
+        className="luminous-glass animate-bloom fixed z-50 flex flex-col overflow-y-auto rounded-2xl p-3 text-xs shadow-2xl"
       >
         <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-[var(--fg-muted)]">
           <span>渠道与引擎</span>
@@ -4042,4 +4157,7 @@ function ModelChannelPopover({
       </div>
     </>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

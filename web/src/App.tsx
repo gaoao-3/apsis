@@ -39,6 +39,7 @@ import {
   type WebVoiceCallSnapshot,
 } from "./lib/voiceCall";
 import type {
+  ChannelRecord,
   ContextStats,
   DeviceJoinRequest,
   HubVoiceHealthResponse,
@@ -107,6 +108,7 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [threadDetail, setThreadDetail] = useState<ThreadDetail | null>(null);
   const [loadingThread, setLoadingThread] = useState(false);
+  const [threadLoadError, setThreadLoadError] = useState<string | null>(null);
   const [queue, setQueue] = useState<QueuedMessageRecord[]>([]);
 
   const [inspectorOpen, setInspectorOpen] = useState(
@@ -333,6 +335,7 @@ export function App() {
     if (!entry) return;
     const reqId = ++detailReqSeqRef.current;
     setLoadingThread(true);
+    setThreadLoadError(null);
     try {
       const [detail, q] = await Promise.all([
         entry.api.getThread(tid, 80),
@@ -350,6 +353,17 @@ export function App() {
           liveStream: sanitizeLiveStreamForMessages(dedupedMessages, detail.liveStream),
         });
         setQueue(q.items);
+        setThreadLoadError(null);
+      }
+    } catch (err) {
+      if (
+        detailReqSeqRef.current === reqId &&
+        activeEnvIdRef.current === envId &&
+        activeThreadIdRef.current === tid
+      ) {
+        setThreadDetail(null);
+        setQueue([]);
+        setThreadLoadError(err instanceof Error ? err.message : "加载会话失败，请检查宿主机连接");
       }
     } finally {
       if (detailReqSeqRef.current === reqId) {
@@ -670,6 +684,7 @@ export function App() {
     if (!activeEnvId || !activeThreadId) {
       setThreadDetail(null);
       setQueue([]);
+      setThreadLoadError(null);
       return;
     }
     void loadThreadDetail(activeEnvId, activeThreadId);
@@ -700,6 +715,12 @@ export function App() {
 
   const handleSelectEnvThread = useCallback((envId: string, threadId: string) => {
     setMainView("chat");
+    const switching = activeEnvIdRef.current !== envId || activeThreadIdRef.current !== threadId;
+    if (switching) {
+      setThreadDetail(null);
+      setQueue([]);
+      setThreadLoadError(null);
+    }
     setEnvStore((prev) => (prev.activeEnvId === envId ? prev : { ...prev, activeEnvId: envId }));
     setActiveThreadId(threadId);
   }, []);
@@ -708,6 +729,8 @@ export function App() {
     setEnvStore((prev) => (prev.activeEnvId === envId ? prev : { ...prev, activeEnvId: envId }));
     setActiveThreadId(null);
     setThreadDetail(null);
+    setQueue([]);
+    setThreadLoadError(null);
   }, []);
 
   const handleRemoveHost = useCallback((envId: string) => {
@@ -722,6 +745,8 @@ export function App() {
     if (removingActive) {
       setActiveThreadId(null);
       setThreadDetail(null);
+      setQueue([]);
+      setThreadLoadError(null);
     }
   }, []);
 
@@ -738,6 +763,35 @@ export function App() {
       setShowAddHostModal(false);
     }
   }, []);
+
+  const handleConnectedPrimary = useCallback(
+    (next: SavedSessionCreds) => handleConnectedHost(next, false),
+    [handleConnectedHost],
+  );
+
+  const handleConnectedAdditional = useCallback(
+    (next: SavedSessionCreds) => handleConnectedHost(next, true),
+    [handleConnectedHost],
+  );
+
+  const handleChannelsUpdatedForActiveEnv = useCallback(
+    (nextChannels: ChannelRecord[]) => {
+      const envId = activeEnvIdRef.current;
+      if (!envId) return;
+      setRuntimeByEnv((prev) => {
+        const cur = prev[envId];
+        if (!cur?.bootstrap) return prev;
+        return {
+          ...prev,
+          [envId]: {
+            ...cur,
+            bootstrap: { ...cur.bootstrap, channels: nextChannels },
+          },
+        };
+      });
+    },
+    [],
+  );
 
   const handleRefreshBootstrap = useCallback(
     (envId?: string, includeArchived = false) => {
@@ -794,7 +848,7 @@ export function App() {
   }, [envStore.hosts, pendingJoinByEnv, runtimeByEnv]);
 
   if (!activeHost || !activeApi || !activeEnvId) {
-    return <PairingGate onConnected={(next) => handleConnectedHost(next, false)} />;
+    return <PairingGate onConnected={handleConnectedPrimary} />;
   }
 
   const isMultiHost = envStore.hosts.length > 1;
@@ -1143,6 +1197,7 @@ export function App() {
                 runtimeByEnv={runtimeByEnv}
                 detail={threadDetail}
                 loading={loadingThread}
+                loadError={threadLoadError}
                 projects={activeBootstrap?.projects ?? []}
                 threads={activeBootstrap?.threads ?? []}
                 channels={activeBootstrap?.channels ?? []}
@@ -1296,19 +1351,7 @@ export function App() {
               key={activeEnvId}
               api={activeApi}
               channels={activeBootstrap?.channels ?? []}
-              onChannelsUpdated={(nextChannels) =>
-                setRuntimeByEnv((prev) => {
-                  const cur = prev[activeEnvId];
-                  if (!cur?.bootstrap) return prev;
-                  return {
-                    ...prev,
-                    [activeEnvId]: {
-                      ...cur,
-                      bootstrap: { ...cur.bootstrap, channels: nextChannels },
-                    },
-                  };
-                })
-              }
+              onChannelsUpdated={handleChannelsUpdatedForActiveEnv}
               onRefreshBootstrap={() => void fetchBootstrapForEnv(activeEnvId, false)}
             />
           )}
@@ -1349,7 +1392,7 @@ export function App() {
         <PairingGate
           mode="add"
           onCancel={() => setShowAddHostModal(false)}
-          onConnected={(next) => handleConnectedHost(next, true)}
+          onConnected={handleConnectedAdditional}
         />
       )}
 

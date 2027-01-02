@@ -356,7 +356,7 @@ export class ApsisApiClient {
 
   addToQueue(
     threadId: string,
-    input: { text: string; mode?: "auto" | "steer" | "follow_up" },
+    input: { text: string; mode?: "auto" | "steer" | "follow_up"; attachmentIds?: string[] },
   ): Promise<{ item: QueuedMessageRecord }> {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/queue`, {
       method: "POST",
@@ -468,10 +468,17 @@ export class ApsisApiClient {
     return { ok: true };
   }
 
-  commitGit(threadId: string, message: string): Promise<{ ok: boolean; hash?: string }> {
+  commitGit(
+    threadId: string,
+    message: string,
+    options?: { stagedOnly?: boolean },
+  ): Promise<{ ok: boolean; hash?: string }> {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/commit`, {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({
+        message,
+        ...(options?.stagedOnly ? { stagedOnly: true } : {}),
+      }),
     });
   }
 

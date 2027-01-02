@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -61,6 +61,9 @@ export function PairingGate({
     return () => window.clearInterval(tick);
   }, [pendingJoin]);
 
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
+
   useEffect(() => {
     if (!pendingJoin) return;
     let cancelled = false;
@@ -75,7 +78,7 @@ export function PairingGate({
         if (cancelled) return;
         if (res.status === "approved" && res.accessToken) {
           setPendingJoin(null);
-          onConnected({
+          onConnectedRef.current({
             baseUrl: pendingJoin.targetUrl,
             token: res.accessToken,
             hostname: res.hostname || pendingJoin.hostname,
@@ -109,7 +112,7 @@ export function PairingGate({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [pendingJoin, onConnected]);
+  }, [pendingJoin]);
 
   useEffect(() => {
     const trimmed = baseUrl.trim();
@@ -151,7 +154,8 @@ export function PairingGate({
       return;
     }
 
-    const targetUrl = (parsed.baseUrl || baseUrl.trim() || window.location.origin).replace(/\/+$/, "");
+    const rawUrl = parsed.baseUrl || baseUrl.trim() || (mode === "add" ? "" : window.location.origin);
+    const targetUrl = rawUrl.replace(/\/+$/, "");
     if (!targetUrl) {
       setError("请填写目标宿主机 Daemon 地址（或粘贴包含地址的 apsis://pair 深链）");
       return;
@@ -538,7 +542,7 @@ export function PairingGate({
   }
 
   return (
-    <div className="atelier-canvas safe-top safe-bottom flex h-dvh w-full items-center justify-center overflow-y-auto px-4 py-6 sm:p-6">
+    <div className="atelier-canvas safe-top safe-bottom flex h-dvh w-full items-center justify-center overflow-y-auto px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
       {card}
     </div>
   );

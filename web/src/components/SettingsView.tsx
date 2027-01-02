@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -224,19 +224,29 @@ function ChannelsPanel({
   const [titleCandidates, setTitleCandidates] = useState<ThreadTitleCandidateModel[]>([]);
   const [savingTitle, setSavingTitle] = useState(false);
 
+  const onChannelsUpdatedRef = useRef(onChannelsUpdated);
+  onChannelsUpdatedRef.current = onChannelsUpdated;
+
   useEffect(() => {
+    let cancelled = false;
     void api
       .listChannels()
-      .then((res) => onChannelsUpdated(res.channels))
+      .then((res) => {
+        if (!cancelled) onChannelsUpdatedRef.current(res.channels);
+      })
       .catch(() => null);
     void api
       .getTitleNaming(false)
       .then((res) => {
+        if (cancelled) return;
         setTitleSettings(res.settings);
         setTitleCandidates(res.candidates);
       })
       .catch(() => null);
-  }, [api, onChannelsUpdated]);
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
 
   async function handleProbeAll() {
     setProbingAll(true);

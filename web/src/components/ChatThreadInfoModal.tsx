@@ -16,6 +16,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { copyTextToClipboard } from "../lib/format";
 import {
   buildThreadMarkdownExport,
   formatThreadStatsLine,
@@ -111,12 +112,12 @@ export function ChatThreadInfoModal({
   };
 
   const handleCopy = async (field: "path" | "id", value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
       setCopiedField(field);
       showToast(`已复制${label}`);
       window.setTimeout(() => setCopiedField((cur) => (cur === field ? null : cur)), 1600);
-    } catch {
+    } else {
       showToast("复制失败，请检查剪贴板权限");
     }
   };
@@ -165,7 +166,7 @@ export function ChatThreadInfoModal({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast("已导出 Markdown");
   };
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, Coins, Flame, Layers, Loader2, RefreshCw, Zap } from "lucide-react";
+import { AlertTriangle, BarChart3, Coins, Flame, Layers, Loader2, RefreshCw, Server, Zap } from "lucide-react";
 import type { ApsisApiClient } from "../lib/api";
 import { formatTokens, formatUsd } from "../lib/format";
 import type { UsageAggregationResponse } from "../types/api";
@@ -13,13 +13,25 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
   const [days, setDays] = useState(30);
   const [scope, setScope] = useState<"all" | "apsis">("all");
   const [data, setData] = useState<UsageAggregationResponse | null>(null);
+  const [selectedBucketDate, setSelectedBucketDate] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   async function load(sync = false) {
     setLoading(true);
+    setError(null);
     try {
       const res = await api.getUsage(days, scope, sync);
       setData(res);
+      setSelectedBucketDate((prev) =>
+        prev && res.daily.some((b) => b.date === prev)
+          ? prev
+          : res.daily.length > 0
+            ? res.daily[res.daily.length - 1].date
+            : null,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载用量统计失败");
     } finally {
       setLoading(false);
     }
@@ -30,6 +42,9 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
   }, [days, scope]);
 
   const maxBucketTotal = Math.max(1, ...(data?.daily.map((d) => d.total) ?? [1]));
+  const selectedBucket =
+    data?.daily.find((b) => b.date === selectedBucketDate) ??
+    (data?.daily.length ? data.daily[data.daily.length - 1] : null);
 
   return (
     <div className="atelier-canvas safe-top flex-1 overflow-y-auto px-3.5 py-4 sm:px-6 sm:py-6">
@@ -40,7 +55,15 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
               <BarChart3 className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-[var(--fg-primary)]">用量与成本复盘看板</h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-semibold text-[var(--fg-primary)]">用量与成本复盘看板</h1>
+                {data?.logSyncing && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    日志同步中
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[var(--fg-muted)]">实时聚合宿主机多引擎账本与缓存节省收益</p>
             </div>
           </div>
@@ -90,14 +113,31 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
 
             <button
               type="button"
+              disabled={loading}
               onClick={() => void load(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               同步日志
             </button>
           </div>
         </header>
+
+        {error && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load(false)}
+              className="shrink-0 rounded-lg border border-[var(--danger)]/40 px-2.5 py-1 font-medium hover:bg-[var(--danger)]/10"
+            >
+              重试
+            </button>
+          </div>
+        )}
 
         {loading && !data ? (
           <div className="flex items-center justify-center py-20 text-xs text-[var(--fg-muted)]">
@@ -135,11 +175,11 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
               />
             </div>
 
-            {/* Trend Bar Chart */}
+            {/* Interactive Trend Bar Chart (touch + desktop hover/tap) */}
             <div className="luminous-glass rounded-2xl p-4">
-              <div className="mb-3 flex items-center justify-between text-xs">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--fg-primary)]">
-                  Token 趋势（{data.bucketUnit === "hour" ? "按小时" : "按天"}）
+                  Token 趋势（{data.bucketUnit === "hour" ? "按小时" : "按天"}，点击柱条看明细）
                 </span>
                 <div className="flex items-center gap-3 text-[11px] text-[var(--fg-muted)]">
                   <span className="inline-flex items-center gap-1">
@@ -152,26 +192,53 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
                   </span>
                 </div>
               </div>
-              <div className="flex h-44 items-end gap-1 overflow-x-auto pt-4">
+
+              {selectedBucket && (
+                <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/85 px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--fg-secondary)]">
+                  <span className="font-semibold text-[var(--fg-primary)]">{selectedBucket.date}</span>
+                  <span>总计 {formatTokens(selectedBucket.total)}</span>
+                  <span className="text-[var(--accent)]">
+                    缓存 {formatTokens(selectedBucket.cached)} (
+                    {selectedBucket.total > 0
+                      ? Math.round((selectedBucket.cached / selectedBucket.total) * 100)
+                      : 0}
+                    %)
+                  </span>
+                  <span>估算 {formatUsd(selectedBucket.cost)}</span>
+                  {selectedBucket.cacheSavedCost > 0 && (
+                    <span className="text-[var(--success)]">省 {formatUsd(selectedBucket.cacheSavedCost)}</span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex h-44 items-end gap-1 overflow-x-auto pt-3">
                 {data.daily.map((b) => {
-                  const totalH = Math.max(2, Math.round((b.total / maxBucketTotal) * 100));
+                  const totalH = Math.max(3, Math.round((b.total / maxBucketTotal) * 100));
                   const cachedShare = b.total > 0 ? Math.round((b.cached / b.total) * 100) : 0;
+                  const isSelected = selectedBucket?.date === b.date;
                   return (
-                    <div
+                    <button
                       key={b.date}
-                      title={`${b.date}\n总计: ${formatTokens(b.total)}\n缓存: ${formatTokens(b.cached)}\n成本: ${formatUsd(b.cost)}`}
-                      className="group flex h-full min-w-[10px] flex-1 flex-col items-center justify-end"
+                      type="button"
+                      onClick={() => setSelectedBucketDate(b.date)}
+                      onMouseEnter={() => setSelectedBucketDate(b.date)}
+                      aria-label={`${b.date} 总计 ${formatTokens(b.total)} 成本 ${formatUsd(b.cost)}`}
+                      className={`group flex h-full min-w-[12px] flex-1 flex-col items-center justify-end rounded-t-md px-px transition ${
+                        isSelected ? "bg-[var(--accent-soft)]/50" : ""
+                      }`}
                     >
                       <div
                         style={{ height: `${totalH}%` }}
-                        className="flex w-full max-w-[24px] flex-col justify-end overflow-hidden rounded-t-md bg-[#60a5fa]/75 transition group-hover:brightness-125"
+                        className={`flex w-full max-w-[24px] flex-col justify-end overflow-hidden rounded-t-md bg-[#60a5fa]/75 transition group-hover:brightness-125 ${
+                          isSelected ? "ring-1 ring-[var(--accent)]" : ""
+                        }`}
                       >
                         <div
                           style={{ height: `${cachedShare}%` }}
                           className="w-full bg-[var(--accent)]"
                         />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -180,6 +247,49 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
                 <span>{data.daily[data.daily.length - 1]?.date || ""}</span>
               </div>
             </div>
+
+            {/* Provider Breakdown */}
+            {data.providers.length > 0 && (
+              <div className="luminous-glass space-y-3 rounded-2xl p-4">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
+                  <Server className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>提供商 / 引擎分布 ({data.providers.length})</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {data.providers.map((p) => (
+                    <div
+                      key={p.name}
+                      className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/80 p-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-[var(--fg-primary)]">{p.name}</span>
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium ${
+                            p.isSubscription
+                              ? "bg-[var(--success-soft)] text-[var(--success)]"
+                              : "bg-[var(--bg-card-alt)] text-[var(--fg-secondary)]"
+                          }`}
+                        >
+                          {p.isSubscription ? "订阅额度" : "API 计费"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between font-mono-tabular text-[11px] text-[var(--fg-secondary)]">
+                        <span>{formatTokens(p.totalTokens)} tok</span>
+                        <span>
+                          {formatUsd(p.costUsd)} · 缓存 {p.cacheHitRate.toFixed(0)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-card-alt)]">
+                        <div
+                          style={{ width: `${Math.min(100, Math.max(2, p.percentage))}%` }}
+                          className="h-full rounded-full bg-[var(--accent)]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Model Breakdown & Top Threads */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -233,6 +343,9 @@ export function UsageView({ api, onOpenThread }: UsageViewProps) {
                       </div>
                     </button>
                   ))}
+                  {data.threads.length === 0 && (
+                    <div className="py-6 text-center text-[var(--fg-muted)]">当前时间范围内暂无会话消耗记录</div>
+                  )}
                 </div>
               </div>
             </div>

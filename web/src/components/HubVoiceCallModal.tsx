@@ -142,6 +142,8 @@ export function HubVoiceCallModal({
 }: HubVoiceCallModalProps) {
   const [showTextInput, setShowTextInput] = useState(false);
   const [textDraft, setTextDraft] = useState("");
+  const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
+  const stickTeleprompterRef = useRef(true);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   const voicePool = voices.length > 0 ? voices : DEFAULT_HUB_VOICE_PRESETS;
@@ -158,6 +160,7 @@ export function HubVoiceCallModal({
   }, [snapshot.isLive, snapshot.hasMicAccess]);
 
   useEffect(() => {
+    if (!stickTeleprompterRef.current) return;
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [snapshot.lines]);
 
@@ -397,7 +400,15 @@ export function HubVoiceCallModal({
                 {snapshot.lines.length > 0 ? `${snapshot.lines.length} 条记录` : "待机"}
               </span>
             </div>
-            <div className="max-h-36 min-h-[72px] space-y-2 overflow-y-auto pr-1 text-xs leading-relaxed">
+            <div
+              ref={transcriptBoxRef}
+              onScroll={() => {
+                const el = transcriptBoxRef.current;
+                if (!el) return;
+                stickTeleprompterRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
+              }}
+              className="max-h-36 min-h-[72px] space-y-2 overflow-y-auto pr-1 text-xs leading-relaxed"
+            >
               {snapshot.lines.length === 0 ? (
                 <p className="py-3 text-center text-[11.5px] text-[var(--fg-muted)]">
                   开启通话后，你与 {activePreset.name} 的实时字幕会在此滚动显示；也可随时在通话中发送文字指令。

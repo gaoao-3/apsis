@@ -21,9 +21,12 @@ import type {
   ExternalSessionSummary,
   FileEntry,
   FilePreview,
+  GitCommitDiffResponse,
   GitCommitSummary,
   GitDiffFile,
+  GitStashEntry,
   GitStatusReport,
+  GitWorktreesResponse,
   HandoffProjectMatchCandidate,
   HandoffWorkspaceMode,
   HostStatusResponse,
@@ -481,6 +484,36 @@ export class ApsisApiClient {
     );
   }
 
+  createFileEntry(
+    threadId: string,
+    path: string,
+    kind: "file" | "directory",
+    content = "",
+  ): Promise<{ ok: boolean; relativePath?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/files/entry`, {
+      method: "POST",
+      body: JSON.stringify({ path, kind, content }),
+    });
+  }
+
+  deleteFileEntry(threadId: string, relPath: string): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/files/entry?path=${encodeURIComponent(relPath)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  renameFileEntry(
+    threadId: string,
+    fromPath: string,
+    toPath: string,
+  ): Promise<{ ok: boolean; relativePath?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/files/entry`, {
+      method: "PATCH",
+      body: JSON.stringify({ fromPath, toPath }),
+    });
+  }
+
   // --- Git ---
   getGitStatus(threadId: string): Promise<{ status: GitStatusReport; branches: string[] }> {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/status`);
@@ -539,8 +572,106 @@ export class ApsisApiClient {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/pull`, { method: "POST" });
   }
 
-  gitPush(threadId: string): Promise<{ ok: boolean; output?: string }> {
-    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/push`, { method: "POST" });
+  gitPush(threadId: string, setUpstream = false): Promise<{ ok: boolean; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/push`, {
+      method: "POST",
+      body: JSON.stringify({ setUpstream }),
+    });
+  }
+
+  checkoutGitBranch(
+    threadId: string,
+    branch: string,
+    create = false,
+  ): Promise<{ ok: boolean; branch?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/checkout`, {
+      method: "POST",
+      body: JSON.stringify({ branch, create }),
+    });
+  }
+
+  deleteGitBranch(
+    threadId: string,
+    branch: string,
+    force = false,
+  ): Promise<{ ok: boolean; branches?: string[]; status?: GitStatusReport }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/branches`, {
+      method: "DELETE",
+      body: JSON.stringify({ branch, force }),
+    });
+  }
+
+  getGitCommitDiff(threadId: string, sha: string): Promise<GitCommitDiffResponse> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/git/commits/${encodeURIComponent(sha)}/diff`,
+    );
+  }
+
+  revertGitCommit(threadId: string, sha: string): Promise<{ ok: boolean; output?: string }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/git/commits/${encodeURIComponent(sha)}/revert`,
+      { method: "POST" },
+    );
+  }
+
+  undoLastGitCommit(threadId: string): Promise<{ ok: boolean; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/undo-last-commit`, {
+      method: "POST",
+    });
+  }
+
+  listGitStashes(threadId: string): Promise<{ stashes: GitStashEntry[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/stashes`);
+  }
+
+  runGitStash(
+    threadId: string,
+    input: {
+      action: "push" | "pop" | "apply" | "drop";
+      message?: string;
+      stashRef?: string;
+      includeUntracked?: boolean;
+    },
+  ): Promise<{ ok: boolean; stashes?: GitStashEntry[]; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/stash`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  listGitWorktrees(threadId: string): Promise<GitWorktreesResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/worktrees`);
+  }
+
+  createGitWorktree(
+    threadId: string,
+    input: { branchName?: string; baseRef?: string } = {},
+  ): Promise<{ ok?: boolean; worktreePath?: string; branch?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/worktree`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  mergeGitWorktree(
+    threadId: string,
+    sourceBranch: string,
+    targetBranch?: string,
+  ): Promise<{ ok: boolean; output?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/worktrees/merge`, {
+      method: "POST",
+      body: JSON.stringify({ sourceBranch, ...(targetBranch ? { targetBranch } : {}) }),
+    });
+  }
+
+  removeGitWorktree(
+    threadId: string,
+    input: { worktreePath: string; force?: boolean; deleteBranch?: boolean; branchName?: string | null },
+  ): Promise<{ ok: boolean; removedPath?: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/git/worktrees/remove`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
 
   // --- PTY Terminal ---
@@ -577,6 +708,10 @@ export class ApsisApiClient {
 
   clearTerminal(threadId: string): Promise<{ ok: boolean }> {
     return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal/clear`, { method: "POST" });
+  }
+
+  closeTerminal(threadId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/terminal`, { method: "DELETE" });
   }
 
   getProjectActions(threadId: string): Promise<{ actions: ProjectActionItem[] }> {

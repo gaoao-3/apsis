@@ -1,17 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import hljs from "highlight.js/lib/common";
 import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  Check,
   Code2,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
+  FilePlus,
   FileText,
   Film,
   Folder,
+  FolderPlus,
   GitBranch,
-  GitCommitHorizontal,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -19,6 +19,7 @@ import {
   Maximize2,
   Monitor,
   Music,
+  Pencil,
   Quote,
   RefreshCw,
   RotateCcw,
@@ -26,10 +27,8 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Terminal as TerminalIcon,
   Trash2,
-  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -41,7 +40,8 @@ import {
   saveArtifactPersistedStateKey,
   type ArtifactBridgeMessage,
 } from "../lib/artifactBridge";
-import { copyTextToClipboard, formatBytes, formatRelativeTime } from "../lib/format";
+import { copyTextToClipboard, formatBytes } from "../lib/format";
+import { escapeHtmlBasic } from "../lib/markdownHelpers";
 import { buildRemotePreviewProxyUrl, parseLocalhostUrl } from "../lib/previewUrl";
 import type {
   ArtifactDetail,
@@ -50,10 +50,8 @@ import type {
   DiscoveredLocalServer,
   FileEntry,
   FilePreview,
-  GitCommitSummary,
-  GitDiffFile,
-  GitStatusReport,
 } from "../types/api";
+import { GitInspectorTab } from "./GitInspectorTab";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { TerminalChunkEvent, TerminalStateEvent } from "./TerminalPane";
 
@@ -141,6 +139,33 @@ export function WorkspaceInspector({
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
+  const [mountedTabs, setMountedTabs] = useState<Set<InspectorTab>>(() => new Set([activeTab]));
+
+  useEffect(() => {
+    setMountedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
+
+  // Global Cmd/Ctrl+P quick-file-open shortcut when inspector is open
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        onChangeTab("files");
+        window.setTimeout(() => {
+          const el = document.querySelector<HTMLInputElement>("[data-apsis-files-search]");
+          el?.focus();
+          el?.select();
+        }, 30);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onChangeTab]);
 
   useEffect(() => {
     const mq = window.matchMedia("(min-width: 1024px)");
@@ -233,59 +258,70 @@ export function WorkspaceInspector({
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {activeTab === "files" && (
-          <FilesInspectorTab
-            api={api}
-            threadId={threadId}
-            onInsertReference={onInsertReference}
-            subscribeWorkspaceChanged={subscribeWorkspaceChanged}
-          />
-        )}
-        {activeTab === "git" && (
-          <GitInspectorTab
-            api={api}
-            threadId={threadId}
-            subscribeWorkspaceChanged={subscribeWorkspaceChanged}
-          />
-        )}
-        {activeTab === "terminal" && (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
-                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                <span>正在加载终端组件…</span>
-              </div>
-            }
-          >
-            <TerminalPane
+        {mountedTabs.has("files") && (
+          <div className={activeTab === "files" ? "h-full" : "hidden"}>
+            <FilesInspectorTab
               api={api}
               threadId={threadId}
-              theme={theme}
-              subscribeTerminalOutput={subscribeTerminalOutput}
-              subscribeTerminalState={subscribeTerminalState}
+              onInsertReference={onInsertReference}
+              subscribeWorkspaceChanged={subscribeWorkspaceChanged}
             />
-          </Suspense>
+          </div>
         )}
-        {activeTab === "artifacts" && (
-          <ArtifactsInspectorTab
-            api={api}
-            threadId={threadId}
-            workspaceCwd={workspaceCwd}
-            theme={theme}
-            selectedArtifactId={selectedArtifactId}
-            onSelectArtifact={onSelectArtifact}
-            onSendArtifactAction={onSendArtifactAction}
-            onShowToast={onShowToast}
-            subscribeArtifactUpdated={subscribeArtifactUpdated}
-          />
+        {mountedTabs.has("git") && (
+          <div className={activeTab === "git" ? "h-full" : "hidden"}>
+            <GitInspectorTab
+              api={api}
+              threadId={threadId}
+              subscribeWorkspaceChanged={subscribeWorkspaceChanged}
+            />
+          </div>
         )}
-        {activeTab === "preview" && (
-          <RemotePreviewInspectorTab
-            api={api}
-            hostLabel={hostLabel}
-            targetUrl={previewTargetUrl ?? null}
-            onChangeTargetUrl={onChangePreviewUrl}
-          />
+        {mountedTabs.has("terminal") && (
+          <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                  <span>正在加载终端组件…</span>
+                </div>
+              }
+            >
+              <TerminalPane
+                api={api}
+                threadId={threadId}
+                theme={theme}
+                visible={activeTab === "terminal"}
+                subscribeTerminalOutput={subscribeTerminalOutput}
+                subscribeTerminalState={subscribeTerminalState}
+              />
+            </Suspense>
+          </div>
+        )}
+        {mountedTabs.has("artifacts") && (
+          <div className={activeTab === "artifacts" ? "h-full" : "hidden"}>
+            <ArtifactsInspectorTab
+              api={api}
+              threadId={threadId}
+              workspaceCwd={workspaceCwd}
+              theme={theme}
+              selectedArtifactId={selectedArtifactId}
+              onSelectArtifact={onSelectArtifact}
+              onSendArtifactAction={onSendArtifactAction}
+              onShowToast={onShowToast}
+              subscribeArtifactUpdated={subscribeArtifactUpdated}
+            />
+          </div>
+        )}
+        {mountedTabs.has("preview") && (
+          <div className={activeTab === "preview" ? "h-full" : "hidden"}>
+            <RemotePreviewInspectorTab
+              api={api}
+              hostLabel={hostLabel}
+              targetUrl={previewTargetUrl ?? null}
+              onChangeTargetUrl={onChangePreviewUrl}
+            />
+          </div>
         )}
       </div>
     </aside>
@@ -744,6 +780,54 @@ function WorkspaceBinaryMediaPreview({
   );
 }
 
+const EXT_TO_HLJS_LANG: Readonly<Record<string, string>> = {
+  ".ts": "typescript",
+  ".tsx": "typescript",
+  ".js": "javascript",
+  ".jsx": "javascript",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".json": "json",
+  ".css": "css",
+  ".scss": "scss",
+  ".html": "xml",
+  ".xml": "xml",
+  ".svg": "xml",
+  ".md": "markdown",
+  ".mdx": "markdown",
+  ".py": "python",
+  ".rs": "rust",
+  ".go": "go",
+  ".kt": "kotlin",
+  ".java": "java",
+  ".sh": "bash",
+  ".bash": "bash",
+  ".zsh": "bash",
+  ".yml": "yaml",
+  ".yaml": "yaml",
+  ".toml": "ini",
+  ".sql": "sql",
+  ".c": "c",
+  ".h": "c",
+  ".cpp": "cpp",
+  ".hpp": "cpp",
+};
+
+function highlightFileLines(name: string, content: string): string[] | null {
+  if (content.length > 80_000) return null;
+  const ext = fileExtensionLower(name);
+  const lang = EXT_TO_HLJS_LANG[ext];
+  if (!lang || !hljs.getLanguage(lang)) return null;
+  try {
+    return content.split("\n").map((line) => {
+      if (!line) return " ";
+      return hljs.highlight(line, { language: lang, ignoreIllegals: true }).value;
+    });
+  } catch {
+    return content.split("\n").map((line) => (line ? escapeHtmlBasic(line) : " "));
+  }
+}
+
 function FilesInspectorTab({
   api,
   threadId,
@@ -761,21 +845,36 @@ function FilesInspectorTab({
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loadingTree, setLoadingTree] = useState(false);
   const [preview, setPreview] = useState<FilePreview | null>(null);
+  const [highlightLine, setHighlightLine] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [showSvgSource, setShowSvgSource] = useState(false);
+  const [showMdPreview, setShowMdPreview] = useState(true);
   const editingRef = useRef(false);
   editingRef.current = editing;
   const [editDraft, setEditDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [grepQuery, setGrepQuery] = useState("");
+
+  const [searchMode, setSearchMode] = useState<"files" | "grep">("files");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [fileSearchResults, setFileSearchResults] = useState<string[] | null>(null);
   const [grepMatches, setGrepMatches] = useState<CodeSearchMatch[] | null>(null);
   const [searching, setSearching] = useState(false);
+
+  const [creatingKind, setCreatingKind] = useState<"file" | "directory" | null>(null);
+  const [createName, setCreateName] = useState("");
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const codeContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setRelPath("");
     setPreview(null);
+    setHighlightLine(null);
     setGrepMatches(null);
+    setFileSearchResults(null);
+    setCreatingKind(null);
+    setRenamingPath(null);
     void loadTree("");
   }, [threadId]);
 
@@ -801,24 +900,78 @@ function FilesInspectorTab({
     };
   }, [api, threadId, subscribeWorkspaceChanged]);
 
+  // Debounced live file-name quick search
+  useEffect(() => {
+    if (searchMode !== "files") return;
+    const q = searchQuery.trim();
+    if (!q) {
+      setFileSearchResults(null);
+      return;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchFiles(threadId, q)
+        .then((res) => {
+          if (active) setFileSearchResults(res.files.slice(0, 60));
+        })
+        .catch(() => {
+          if (active) setFileSearchResults([]);
+        })
+        .finally(() => {
+          if (active) setSearching(false);
+        });
+    }, 140);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [api, threadId, searchMode, searchQuery]);
+
+  // Scroll to highlighted line when opening a file from Grep match
+  useEffect(() => {
+    if (!preview || !highlightLine || editing) return;
+    const timer = window.setTimeout(() => {
+      const target = codeContainerRef.current?.querySelector<HTMLElement>(
+        `[data-code-line="${highlightLine}"]`,
+      );
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [preview?.relativePath, highlightLine, editing]);
+
+  const highlightedLines = useMemo(() => {
+    if (!preview || preview.isBinary || editing) return null;
+    return highlightFileLines(preview.name, preview.content ?? "");
+  }, [preview, editing]);
+
   async function loadTree(target: string) {
     setLoadingTree(true);
     try {
       const res = await api.getFileTree(threadId, target);
       setRelPath(res.path);
       setEntries(res.entries);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "读取目录失败");
     } finally {
       setLoadingTree(false);
     }
   }
 
-  async function openFile(path: string) {
+  async function openFile(path: string, line?: number) {
     setEditing(false);
     setShowSvgSource(false);
+    setShowMdPreview(true);
+    setHighlightLine(line ?? null);
     setNotice(null);
-    const res = await api.getFileContent(threadId, path);
-    setPreview(res);
-    setEditDraft(res.content ?? "");
+    try {
+      const res = await api.getFileContent(threadId, path);
+      setPreview(res);
+      setEditDraft(res.content ?? "");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "读取文件失败");
+    }
   }
 
   async function handleSave() {
@@ -841,16 +994,77 @@ function FilesInspectorTab({
     }
   }
 
+  async function handleCreateEntry() {
+    if (!creatingKind || !createName.trim()) return;
+    const clean = createName.trim().replace(/^\/+/, "");
+    const targetPath = relPath ? `${relPath}/${clean}` : clean;
+    setNotice(null);
+    try {
+      await api.createFileEntry(threadId, targetPath, creatingKind, "");
+      const createdKind = creatingKind;
+      setCreatingKind(null);
+      setCreateName("");
+      await loadTree(relPath);
+      if (createdKind === "file") {
+        await openFile(targetPath);
+        setEditing(true);
+      } else {
+        setNotice(`已创建目录 ${targetPath}`);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "创建失败");
+    }
+  }
+
+  async function handleRenameSubmit(fromPath: string) {
+    const nextPath = renameDraft.trim().replace(/^\/+/, "");
+    if (!nextPath || nextPath === fromPath) {
+      setRenamingPath(null);
+      return;
+    }
+    setNotice(null);
+    try {
+      await api.renameFileEntry(threadId, fromPath, nextPath);
+      setRenamingPath(null);
+      setRenameDraft("");
+      await loadTree(relPath);
+      if (preview?.relativePath === fromPath) {
+        await openFile(nextPath);
+      }
+      setNotice(`已重命名为 ${nextPath}`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "重命名失败");
+    }
+  }
+
+  async function handleDeleteEntry(targetPath: string) {
+    if (!window.confirm(`确认删除「${targetPath}」？此操作不可撤销。`)) return;
+    setNotice(null);
+    try {
+      await api.deleteFileEntry(threadId, targetPath);
+      if (preview?.relativePath === targetPath) {
+        setPreview(null);
+      }
+      await loadTree(relPath);
+      setNotice(`已删除 ${targetPath}`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "删除失败");
+    }
+  }
+
   async function runGrep() {
-    const q = grepQuery.trim();
+    const q = searchQuery.trim();
     if (!q) {
       setGrepMatches(null);
       return;
     }
     setSearching(true);
+    setNotice(null);
     try {
       const res = await api.grepFiles(threadId, q);
       setGrepMatches(res.matches);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "代码搜索失败");
     } finally {
       setSearching(false);
     }
@@ -860,25 +1074,59 @@ function FilesInspectorTab({
 
   return (
     <div className="flex h-full flex-col text-xs">
-      <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
-        <div className="relative flex-1">
+      <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
+        <div className="flex shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5 text-[10.5px]">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchMode("files");
+              setGrepMatches(null);
+            }}
+            className={`rounded-md px-1.5 py-0.5 font-medium ${
+              searchMode === "files" ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-muted)]"
+            }`}
+          >
+            文件
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchMode("grep");
+              setFileSearchResults(null);
+            }}
+            className={`rounded-md px-1.5 py-0.5 font-medium ${
+              searchMode === "grep" ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--fg-muted)]"
+            }`}
+          >
+            Grep
+          </button>
+        </div>
+
+        <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
           <input
             type="text"
-            value={grepQuery}
-            onChange={(e) => setGrepQuery(e.target.value)}
+            data-apsis-files-search="1"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void runGrep();
+              if (e.key === "Enter" && searchMode === "grep") void runGrep();
+              if (e.key === "Escape") {
+                setSearchQuery("");
+                setGrepMatches(null);
+                setFileSearchResults(null);
+              }
             }}
-            placeholder="全文 Grep 搜索代码（Enter）…"
+            placeholder={searchMode === "files" ? "按文件名快搜 (⌘P)…" : "全文 Grep 搜索（Enter）…"}
             className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] py-1.5 pr-7 pl-8 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
           />
-          {grepQuery && (
+          {searchQuery && (
             <button
               type="button"
               onClick={() => {
-                setGrepQuery("");
+                setSearchQuery("");
                 setGrepMatches(null);
+                setFileSearchResults(null);
               }}
               className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--fg-muted)]"
             >
@@ -889,29 +1137,44 @@ function FilesInspectorTab({
         <button
           type="button"
           onClick={() => void loadTree(relPath)}
-          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+          className="shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
           title="刷新目录"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loadingTree || searching ? "animate-spin" : ""}`} />
         </button>
       </div>
 
+      {notice && !preview && (
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-1 text-[11px] text-[var(--accent)]">
+          <span className="truncate">{notice}</span>
+          <button type="button" onClick={() => setNotice(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+
       {preview ? (() => {
         const media = classifyWorkspaceMedia(preview.name);
-        const isSvgPreview = !preview.isBinary && fileExtensionLower(preview.name) === ".svg";
+        const extLower = fileExtensionLower(preview.name);
+        const isSvgPreview = !preview.isBinary && extLower === ".svg";
+        const isMdPreview = !preview.isBinary && (extLower === ".md" || extLower === ".mdx");
         const renderMedia = preview.isBinary || (isSvgPreview && !showSvgSource && !editing);
+        const renderMarkdown = isMdPreview && showMdPreview && !editing;
         return (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setPreview(null)}
-                className="rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                onClick={() => {
+                  setPreview(null);
+                  setHighlightLine(null);
+                }}
+                className="shrink-0 rounded-lg bg-[var(--bg-card-alt)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
               >
-                返回列表
+                返回
               </button>
-              <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]">
+              <span className="truncate font-mono-tabular font-medium text-[var(--fg-primary)]" title={preview.relativePath}>
                 {preview.relativePath}
               </span>
             </div>
@@ -925,6 +1188,20 @@ function FilesInspectorTab({
                 <Quote className="h-3 w-3" />
                 引用
               </button>
+              {isMdPreview && !editing && (
+                <button
+                  type="button"
+                  onClick={() => setShowMdPreview((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                    showMdPreview
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card-alt)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  {showMdPreview ? "源码" : "预览"}
+                </button>
+              )}
               {isSvgPreview && !editing && (
                 <button
                   type="button"
@@ -954,6 +1231,7 @@ function FilesInspectorTab({
                     type="button"
                     onClick={() => {
                       setShowSvgSource(true);
+                      setShowMdPreview(false);
                       setEditing(true);
                     }}
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
@@ -962,8 +1240,57 @@ function FilesInspectorTab({
                   </button>
                 )
               )}
+              <button
+                type="button"
+                title="重命名文件"
+                onClick={() => {
+                  setRenamingPath(preview.relativePath);
+                  setRenameDraft(preview.relativePath);
+                }}
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--fg-primary)]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="删除文件"
+                onClick={() => void handleDeleteEntry(preview.relativePath)}
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
+
+          {renamingPath === preview.relativePath && (
+            <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-shell)] px-3 py-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleRenameSubmit(preview.relativePath);
+                  if (e.key === "Escape") setRenamingPath(null);
+                }}
+                className="min-w-0 flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-card)] px-2 py-1 font-mono-tabular text-[11.5px] text-[var(--fg-primary)] outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleRenameSubmit(preview.relativePath)}
+                className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
+              >
+                确定
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenamingPath(null)}
+                className="rounded-lg px-2 py-1 text-[11px] text-[var(--fg-muted)]"
+              >
+                取消
+              </button>
+            </div>
+          )}
 
           {notice && (
             <div className="bg-[var(--accent-soft)] px-3 py-1 text-[11px] text-[var(--accent)]">{notice}</div>
@@ -983,35 +1310,77 @@ function FilesInspectorTab({
               spellCheck={false}
               className="flex-1 resize-none bg-[var(--bg-code)] p-3 font-mono-tabular text-[12px] leading-relaxed text-[var(--fg-primary)] outline-none"
             />
+          ) : renderMarkdown ? (
+            <div className="flex-1 overflow-auto bg-[var(--bg-card)] p-4">
+              <MarkdownRenderer markdown={preview.content ?? ""} />
+            </div>
           ) : (
-            <div className="flex-1 overflow-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[12px] leading-relaxed">
-              {(preview.content ?? "").split("\n").map((line, i) => (
-                <div
-                  key={i}
-                  onClick={() => onInsertReference(`${preview.relativePath}:L${i + 1} `)}
-                  title="点击引用该行到输入框"
-                  className="group flex cursor-pointer rounded px-1.5 hover:bg-[var(--bg-card-alt)]/70"
-                >
-                  <span className="mr-3 w-9 shrink-0 select-none text-right text-[11px] text-[var(--fg-muted)]">
-                    {i + 1}
-                  </span>
-                  <span className="whitespace-pre text-[var(--fg-primary)]">{line || " "}</span>
-                </div>
-              ))}
+            <div
+              ref={codeContainerRef}
+              className="flex-1 overflow-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[12px] leading-relaxed"
+            >
+              {(preview.content ?? "").split("\n").map((line, i) => {
+                const lineNum = i + 1;
+                const isHit = highlightLine === lineNum;
+                const htmlLine = highlightedLines?.[i];
+                return (
+                  <div
+                    key={i}
+                    data-code-line={lineNum}
+                    onClick={() => onInsertReference(`${preview.relativePath}:L${lineNum} `)}
+                    title="点击引用该行到输入框"
+                    className={`group flex cursor-pointer rounded px-1.5 ${
+                      isHit ? "bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)]" : "hover:bg-[var(--bg-card-alt)]/70"
+                    }`}
+                  >
+                    <span className="mr-3 w-9 shrink-0 select-none text-right text-[11px] text-[var(--fg-muted)]">
+                      {lineNum}
+                    </span>
+                    {htmlLine ? (
+                      <span
+                        className="whitespace-pre text-[var(--fg-primary)]"
+                        dangerouslySetInnerHTML={{ __html: htmlLine }}
+                      />
+                    ) : (
+                      <span className="whitespace-pre text-[var(--fg-primary)]">{line || " "}</span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
         );
-      })() : grepMatches !== null ? (
+      })() : fileSearchResults !== null ? (
         <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
           <div className="px-1 text-[11px] text-[var(--fg-muted)]">
-            找到 {grepMatches.length} 处匹配
+            匹配 {fileSearchResults.length} 个文件
+          </div>
+          {fileSearchResults.map((rel) => (
+            <button
+              key={rel}
+              type="button"
+              onClick={() => void openFile(rel)}
+              className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2 text-left font-mono-tabular text-[11.5px] text-[var(--fg-primary)] transition hover:border-[var(--accent-border)]"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <span className="truncate">{rel}</span>
+            </button>
+          ))}
+          {fileSearchResults.length === 0 && (
+            <div className="py-8 text-center text-[var(--fg-muted)]">未找到匹配文件</div>
+          )}
+        </div>
+      ) : grepMatches !== null ? (
+        <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+          <div className="px-1 text-[11px] text-[var(--fg-muted)]">
+            找到 {grepMatches.length} 处匹配（点击定位到行）
           </div>
           {grepMatches.map((m, idx) => (
             <button
               key={`${m.relativePath}:${m.line}:${idx}`}
               type="button"
-              onClick={() => void openFile(m.relativePath)}
+              onClick={() => void openFile(m.relativePath, m.line)}
               className="block w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2 text-left transition hover:border-[var(--accent-border)]"
             >
               <div className="font-mono-tabular text-[11px] font-medium text-[var(--accent)]">
@@ -1025,346 +1394,161 @@ function FilesInspectorTab({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
-            <button type="button" onClick={() => void loadTree("")} className="hover:text-[var(--accent)]">
-              root
-            </button>
-            {breadcrumbs.map((seg, i) => {
-              const partial = breadcrumbs.slice(0, i + 1).join("/");
-              return (
-                <span key={partial} className="inline-flex items-center gap-1">
-                  <span>/</span>
-                  <button type="button" onClick={() => void loadTree(partial)} className="hover:text-[var(--accent)]">
-                    {seg}
-                  </button>
-                </span>
-              );
-            })}
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 font-mono-tabular text-[11px] text-[var(--fg-muted)]">
+              <button type="button" onClick={() => void loadTree("")} className="hover:text-[var(--accent)]">
+                root
+              </button>
+              {breadcrumbs.map((seg, i) => {
+                const partial = breadcrumbs.slice(0, i + 1).join("/");
+                return (
+                  <span key={partial} className="inline-flex items-center gap-1">
+                    <span>/</span>
+                    <button type="button" onClick={() => void loadTree(partial)} className="hover:text-[var(--accent)]">
+                      {seg}
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                title="在当前目录新建文件"
+                onClick={() => {
+                  setCreatingKind("file");
+                  setCreateName("");
+                }}
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--accent)]"
+              >
+                <FilePlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="在当前目录新建文件夹"
+                onClick={() => {
+                  setCreatingKind("directory");
+                  setCreateName("");
+                }}
+                className="rounded-lg p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--accent)]"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+
+          {creatingKind && (
+            <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/80 px-3 py-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateEntry();
+                  if (e.key === "Escape") setCreatingKind(null);
+                }}
+                placeholder={creatingKind === "file" ? "新文件名（如 notes.md）…" : "新文件夹名…"}
+                className="min-w-0 flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-shell)] px-2 py-1 font-mono-tabular text-[11.5px] text-[var(--fg-primary)] outline-none"
+              />
+              <button
+                type="button"
+                disabled={!createName.trim()}
+                onClick={() => void handleCreateEntry()}
+                className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+              >
+                创建
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreatingKind(null)}
+                className="rounded-lg px-1.5 py-1 text-[11px] text-[var(--fg-muted)]"
+              >
+                取消
+              </button>
+            </div>
+          )}
+
           <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
             {entries.map((entry) => (
-              <button
-                key={entry.relativePath}
-                type="button"
-                onClick={() =>
-                  entry.kind === "directory"
-                    ? void loadTree(entry.relativePath)
-                    : void openFile(entry.relativePath)
-                }
-                className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-card-alt)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {entry.kind === "directory" ? (
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                  ) : (() => {
-                    const mKind = classifyWorkspaceMedia(entry.name).kind;
-                    if (mKind === "image") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
-                    if (mKind === "video") return <Film className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
-                    if (mKind === "audio") return <Music className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
-                    return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />;
-                  })()}
-                  <span className="truncate text-[var(--fg-primary)]">{entry.name}</span>
-                </span>
-                {entry.kind === "file" && (
-                  <span className="ml-2 shrink-0 font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
-                    {formatBytes(entry.sizeBytes)}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function GitInspectorTab({
-  api,
-  threadId,
-  subscribeWorkspaceChanged,
-}: {
-  api: ApsisApiClient;
-  threadId: string;
-  subscribeWorkspaceChanged?: (cb: (ev: WorkspaceChangedEvent) => void) => () => void;
-}) {
-  const [subTab, setSubTab] = useState<"changes" | "log">("changes");
-  const [status, setStatus] = useState<GitStatusReport | null>(null);
-  const [diffs, setDiffs] = useState<GitDiffFile[]>([]);
-  const [commits, setCommits] = useState<GitCommitSummary[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [commitMsg, setCommitMsg] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const refresh = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
-      try {
-        const [st, df, lg] = await Promise.all([
-          api.getGitStatus(threadId),
-          api.getGitDiff(threadId),
-          api.getGitLog(threadId, 25),
-        ]);
-        setStatus(st.status);
-        setDiffs(df.files);
-        setCommits(lg.commits);
-        setSelectedPath((prev) => (prev || df.files.length === 0 ? prev : df.files[0].path));
-      } finally {
-        if (!silent) setLoading(false);
-      }
-    },
-    [api, threadId],
-  );
-
-  useEffect(() => {
-    setSelectedPath(null);
-    void refresh(false);
-  }, [threadId, refresh]);
-
-  useEffect(() => {
-    if (!subscribeWorkspaceChanged) return;
-    let timer: number | null = null;
-    const unsub = subscribeWorkspaceChanged((ev) => {
-      if (ev.threadId !== threadId) return;
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        void refresh(true);
-      }, 300);
-    });
-    return () => {
-      unsub();
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [threadId, subscribeWorkspaceChanged, refresh]);
-
-  const activeDiff = diffs.find((d) => d.path === selectedPath) ?? diffs[0] ?? null;
-  const stagedCount = status?.files.filter((f) => f.staged).length ?? 0;
-
-  async function handleGenerateMsg() {
-    setBusyMsg("AI 生成中…");
-    try {
-      const res = await api.generateCommitMessage(threadId);
-      if (res.message) setCommitMsg(res.message);
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "生成提交信息失败");
-    } finally {
-      setBusyMsg(null);
-    }
-  }
-
-  async function handleCommit() {
-    if (!commitMsg.trim()) return;
-    const useStagedOnly = stagedCount > 0;
-    setBusyMsg("提交中…");
-    try {
-      await api.commitGit(threadId, commitMsg.trim(), { stagedOnly: useStagedOnly });
-      setCommitMsg("");
-      setToast(useStagedOnly ? `已提交 ${stagedCount} 个暂存文件` : "提交成功");
-      await refresh();
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "提交失败");
-    } finally {
-      setBusyMsg(null);
-    }
-  }
-
-  return (
-    <div className="flex h-full flex-col text-xs">
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2">
-        <div className="flex items-center gap-2">
-          <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />
-          <span className="font-mono-tabular font-semibold text-[var(--fg-primary)]">
-            {status?.branch || "非 Git 仓库"}
-          </span>
-          {status && (status.ahead > 0 || status.behind > 0) && (
-            <span className="font-mono-tabular text-[10.5px] text-[var(--fg-muted)]">
-              ↑{status.ahead} ↓{status.behind}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => void api.gitPull(threadId).then(() => { setToast("已 Pull"); void refresh(); })}
-            title="Git Pull"
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-          >
-            <ArrowDownToLine className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void api.gitPush(threadId).then(() => { setToast("已 Push"); void refresh(); })}
-            title="Git Push"
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-          >
-            <ArrowUpFromLine className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1 text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
-        <button
-          type="button"
-          onClick={() => setSubTab("changes")}
-          className={`rounded-lg px-2.5 py-1 font-medium ${
-            subTab === "changes" ? "bg-[var(--bg-card-alt)] text-[var(--fg-primary)]" : "text-[var(--fg-muted)]"
-          }`}
-        >
-          变更 ({status?.files.length ?? 0})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab("log")}
-          className={`rounded-lg px-2.5 py-1 font-medium ${
-            subTab === "log" ? "bg-[var(--bg-card-alt)] text-[var(--fg-primary)]" : "text-[var(--fg-muted)]"
-          }`}
-        >
-          提交历史 ({commits.length})
-        </button>
-        {toast && <span className="ml-auto truncate text-[11px] text-[var(--accent)]">{toast}</span>}
-      </div>
-
-      {subTab === "changes" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {/* Commit Box */}
-          {(status?.files.length ?? 0) > 0 && (
-            <div className="space-y-1.5 border-b border-[var(--border-subtle)] p-2.5">
-              <textarea
-                value={commitMsg}
-                onChange={(e) => setCommitMsg(e.target.value)}
-                rows={2}
-                placeholder="输入提交信息…"
-                className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] outline-none focus:border-[var(--accent-border)]"
-              />
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={Boolean(busyMsg)}
-                  onClick={() => void handleGenerateMsg()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-2.5 py-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--accent)]"
-                >
-                  <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                  AI 生成提交信息
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(busyMsg) || !commitMsg.trim()}
-                  onClick={() => void handleCommit()}
-                  title={
-                    stagedCount > 0
-                      ? `仅提交已暂存的 ${stagedCount} 个文件`
-                      : "未单独暂存文件，将暂存并提交当前全部变更"
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-white disabled:opacity-45"
-                >
-                  <Check className="h-3 w-3" />
-                  {busyMsg || (stagedCount > 0 ? `提交已暂存 (${stagedCount})` : "全量提交")}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Changed files */}
-          <div className="max-h-44 space-y-0.5 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
-            {status?.files.map((f) => (
               <div
-                key={f.path}
-                onClick={() => setSelectedPath(f.path)}
-                className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 ${
-                  activeDiff?.path === f.path ? "bg-[var(--accent-soft)] text-[var(--fg-primary)]" : "hover:bg-[var(--bg-card-alt)]"
-                }`}
+                key={entry.relativePath}
+                className="group flex items-center justify-between gap-1 rounded-xl px-2 py-1 transition hover:bg-[var(--bg-card-alt)]"
               >
-                <span className="min-w-0 flex-1 truncate font-mono-tabular text-[11.5px]">{f.path}</span>
-                <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10.5px]">
-                  {f.insertions > 0 && <span className="text-[var(--success)]">+{f.insertions}</span>}
-                  {f.deletions > 0 && <span className="text-[var(--danger)]">-{f.deletions}</span>}
-                  <button
-                    type="button"
-                    title={f.staged ? "取消暂存" : "暂存"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void api.stageGitFiles(threadId, [f.path], f.staged).then(() => refresh());
-                    }}
-                    className={`rounded px-1.5 py-0.5 text-[10px] ${
-                      f.staged
-                        ? "bg-[var(--success-soft)] text-[var(--success)]"
-                        : "bg-[var(--bg-card)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
-                    }`}
-                  >
-                    {f.staged ? "已暂存" : "暂存"}
-                  </button>
-                  <button
-                    type="button"
-                    title="还原工作区修改"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (window.confirm(`确定放弃 ${f.path} 的未提交更改？`)) {
-                        void api.discardGitFiles(threadId, [f.path]).then(() => refresh());
+                {renamingPath === entry.relativePath ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleRenameSubmit(entry.relativePath);
+                        if (e.key === "Escape") setRenamingPath(null);
+                      }}
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-card)] px-2 py-0.5 font-mono-tabular text-[11.5px] text-[var(--fg-primary)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRenameSubmit(entry.relativePath)}
+                      className="rounded-md bg-[var(--accent)] px-2 py-0.5 text-[10.5px] text-white"
+                    >
+                      保存
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        entry.kind === "directory"
+                          ? void loadTree(entry.relativePath)
+                          : void openFile(entry.relativePath)
                       }
-                    }}
-                    className="rounded p-0.5 text-[var(--fg-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                  </button>
-                </div>
+                      className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
+                    >
+                      {entry.kind === "directory" ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      ) : (() => {
+                        const mKind = classifyWorkspaceMedia(entry.name).kind;
+                        if (mKind === "image") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                        if (mKind === "video") return <Film className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                        if (mKind === "audio") return <Music className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+                        return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />;
+                      })()}
+                      <span className="truncate text-[var(--fg-primary)]">{entry.name}</span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {entry.kind === "file" && (
+                        <span className="font-mono-tabular text-[10.5px] text-[var(--fg-muted)] group-hover:hidden">
+                          {formatBytes(entry.sizeBytes)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        title="重命名"
+                        onClick={() => {
+                          setRenamingPath(entry.relativePath);
+                          setRenameDraft(entry.relativePath);
+                        }}
+                        className="rounded p-1 text-[var(--fg-muted)] opacity-75 hover:text-[var(--fg-primary)] md:opacity-0 md:group-hover:opacity-100"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="删除"
+                        onClick={() => void handleDeleteEntry(entry.relativePath)}
+                        className="rounded p-1 text-[var(--fg-muted)] opacity-75 hover:text-[var(--danger)] md:opacity-0 md:group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ))}
-            {(status?.files.length ?? 0) === 0 && (
-              <div className="py-6 text-center text-[var(--fg-muted)]">工作区干净，暂无未提交改动</div>
-            )}
           </div>
-
-          {/* Unified Diff Viewer */}
-          <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-code)] p-2 font-mono-tabular text-[11.5px] leading-relaxed">
-            {activeDiff ? (
-              activeDiff.patch.split("\n").map((line, i) => {
-                const cls = line.startsWith("+") && !line.startsWith("+++")
-                  ? "bg-[var(--diff-add-bg)] text-[var(--success)]"
-                  : line.startsWith("-") && !line.startsWith("---")
-                    ? "bg-[var(--diff-del-bg)] text-[var(--danger)]"
-                    : line.startsWith("@@")
-                      ? "text-[var(--accent)] font-semibold"
-                      : "text-[var(--fg-secondary)]";
-                return (
-                  <div key={i} className={`whitespace-pre px-2 ${cls}`}>
-                    {line || " "}
-                  </div>
-                );
-              })
-            ) : (
-              <div className="py-10 text-center text-[var(--fg-muted)]">选择上方变更文件查看 Diff</div>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
-          {commits.map((c) => (
-            <div key={c.hash} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] font-semibold text-[var(--accent)]">
-                  <GitCommitHorizontal className="h-3.5 w-3.5" />
-                  {c.shortHash}
-                </span>
-                <span className="text-[10.5px] text-[var(--fg-muted)]">{formatRelativeTime(c.authoredAt)}</span>
-              </div>
-              <div className="mt-1 text-xs font-medium text-[var(--fg-primary)]">{c.subject}</div>
-              <div className="mt-1 flex items-center gap-2 text-[10.5px] text-[var(--fg-muted)]">
-                <span>{c.authorName}</span>
-                <span className="font-mono-tabular text-[var(--success)]">+{c.additions}</span>
-                <span className="font-mono-tabular text-[var(--danger)]">-{c.deletions}</span>
-              </div>
-            </div>
-          ))}
         </div>
       )}
     </div>

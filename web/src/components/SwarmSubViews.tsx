@@ -138,7 +138,7 @@ export function SwarmScreenshotThumb({
 
   if (loading) {
     return (
-      <div className="flex h-36 w-full items-center justify-center bg-[var(--bg-card-alt)] text-[var(--fg-muted)]">
+      <div className="flex aspect-video w-full items-center justify-center bg-[var(--bg-card-alt)] text-[var(--fg-muted)]">
         <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
       </div>
     );
@@ -152,7 +152,7 @@ export function SwarmScreenshotThumb({
           e.stopPropagation();
           setRetryNonce((n) => n + 1);
         }}
-        className="flex h-36 w-full flex-col items-center justify-center gap-1.5 bg-[var(--bg-card-alt)] px-3 text-center text-[11px] text-[var(--fg-muted)] transition hover:text-[var(--fg-primary)]"
+        className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 bg-[var(--bg-card-alt)] px-3 text-center text-[11px] text-[var(--fg-muted)] transition hover:text-[var(--fg-primary)]"
       >
         <RefreshCw className="h-4 w-4" />
         <span className="truncate max-w-full">截图加载失败 · 点击重试</span>
@@ -610,7 +610,7 @@ export function SwarmWorkerDetailPane({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadFull, setLoadFull] = useState(false);
-  const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -719,15 +719,20 @@ export function SwarmWorkerDetailPane({
     }
   };
 
+  const stepKeyOccur = new Map<string, number>();
   const renderStep = (step: SubagentStep, idx: number) => {
-    const isExp = Boolean(expandedSteps[idx]);
-    const toggle = () => setExpandedSteps((prev) => ({ ...prev, [idx]: !prev[idx] }));
+    const baseKey = `${step.kind}:${step.toolName || ""}:${(step.toolArgs || "").slice(0, 32)}:${step.sender || ""}:${step.text.length}:${step.text.slice(0, 48)}`;
+    const dup = stepKeyOccur.get(baseKey) ?? 0;
+    stepKeyOccur.set(baseKey, dup + 1);
+    const stepKey = dup === 0 ? baseKey : `${baseKey}#${dup}`;
+    const isExp = Boolean(expandedSteps[stepKey]);
+    const toggle = () => setExpandedSteps((prev) => ({ ...prev, [stepKey]: !prev[stepKey] }));
 
     if (step.kind === "user") {
       const long = step.text.length > 260;
       return (
         <div
-          key={idx}
+          key={stepKey}
           className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card-alt)] px-3 py-2 text-[12px] text-[var(--fg-primary)]"
         >
           <div className="mb-1 flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-[var(--fg-muted)]">
@@ -747,7 +752,7 @@ export function SwarmWorkerDetailPane({
 
     if (step.kind === "thinking") {
       return (
-        <div key={idx} className="rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-card)]/60">
+        <div key={stepKey} className="rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-card)]/60">
           <button
             type="button"
             onClick={toggle}
@@ -783,7 +788,7 @@ export function SwarmWorkerDetailPane({
 
       return (
         <div
-          key={idx}
+          key={stepKey}
           className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)]/80 text-[11.5px]"
         >
           <button
@@ -850,7 +855,7 @@ export function SwarmWorkerDetailPane({
     // agent output step
     return (
       <div
-        key={idx}
+        key={stepKey}
         className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2.5"
       >
         <MarkdownRenderer markdown={step.text} compact />

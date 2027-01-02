@@ -405,6 +405,43 @@ export interface GitCommitSummary {
   deletions: number;
 }
 
+export interface GitCommitDiffResponse {
+  commit: GitCommitSummary;
+  files: GitDiffFile[];
+}
+
+export interface GitStashEntry {
+  ref: string;
+  summary: string;
+  relativeTime: string;
+}
+
+export interface GitWorktreeItem {
+  path: string;
+  head: string;
+  branch: string | null;
+  isMain: boolean;
+  isBare: boolean;
+  isDetached: boolean;
+  isCurrent: boolean;
+  isManaged: boolean;
+  dirtyCount: number;
+  locked: boolean;
+  prunable: boolean;
+  threadId: string | null;
+  threadTitle: string | null;
+  linkedThreadCount: number;
+}
+
+export interface GitWorktreesResponse {
+  isRepo: boolean;
+  mainRoot: string | null;
+  worktrees: GitWorktreeItem[];
+  branches: string[];
+  hasSetupScript?: boolean;
+  setupScriptPreview?: string | null;
+}
+
 export interface TerminalSnapshot {
   sessionId: string;
   threadId: string;

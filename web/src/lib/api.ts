@@ -8,6 +8,7 @@ import type {
   AttachmentRef,
   BootstrapResponse,
   ChannelRecord,
+  CheckpointDiffSummary,
   CodeSearchMatch,
   DeviceJoinCreateResponse,
   DeviceJoinPollResponse,
@@ -31,8 +32,11 @@ import type {
   HandoffWorkspaceMode,
   HostStatusResponse,
   HubAccountsStateResponse,
+  HubChaptersResponse,
   HubControlPlaneState,
   HubPermissionsState,
+  HubSideQuestionDetailResponse,
+  HubSideQuestionsListResponse,
   HubVoiceHealthResponse,
   IssueDetailResponse,
   IssueInboxItem,
@@ -58,9 +62,12 @@ import type {
   ThreadHandoffBundle,
   ThreadHandoffImportResult,
   ThreadMessage,
+  ThreadRevertPreviewResponse,
+  ThreadRevertResultResponse,
   ThreadSummary,
   ThreadTitleCandidateModel,
   ThreadTitleNamingSettings,
+  TurnCheckpointRecord,
   UsageAggregationResponse,
   VcsProviderStatus,
 } from "../types/api";
@@ -1411,6 +1418,110 @@ export class ApsisApiClient {
     if (typeof opts?.limit === "number" && Number.isFinite(opts.limit)) qs.set("limit", String(Math.trunc(opts.limit)));
     const q = qs.toString();
     return this.request(`/api/antigravity/hub/swarms/${encodeURIComponent(swarmId)}${q ? `?${q}` : ""}`);
+  }
+
+  // --- Hub Side Questions (侧聊) ---
+  listHubSideQuestions(threadId: string): Promise<HubSideQuestionsListResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/side-questions`);
+  }
+
+  createHubSideQuestion(
+    threadId: string,
+    input: { question: string; title?: string },
+  ): Promise<HubSideQuestionDetailResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/side-questions`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  getHubSideQuestionDetail(threadId: string, sideId: string): Promise<HubSideQuestionDetailResponse> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/side-questions/${encodeURIComponent(sideId)}`,
+    );
+  }
+
+  sendHubSideQuestionMessage(
+    threadId: string,
+    sideId: string,
+    text: string,
+  ): Promise<HubSideQuestionDetailResponse> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/side-questions/${encodeURIComponent(sideId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      },
+    );
+  }
+
+  deleteHubSideQuestion(threadId: string, sideId: string): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/hub/side-questions/${encodeURIComponent(sideId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // --- Hub Chapters (章节目录) ---
+  getHubChapters(threadId: string): Promise<HubChaptersResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/hub/chapters`);
+  }
+
+  // --- Workspace Checkpoints (代码检查点快照与回滚) ---
+  listCheckpoints(threadId: string, limit = 50): Promise<{ checkpoints: TurnCheckpointRecord[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/checkpoints?limit=${limit}`);
+  }
+
+  createCheckpoint(
+    threadId: string,
+    label?: string,
+  ): Promise<{ checkpoint: TurnCheckpointRecord; checkpoints: TurnCheckpointRecord[] }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/checkpoints`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    });
+  }
+
+  getCheckpointDiff(threadId: string, checkpointId: string): Promise<CheckpointDiffSummary> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/checkpoints/${encodeURIComponent(checkpointId)}/diff`,
+    );
+  }
+
+  restoreCheckpoint(
+    threadId: string,
+    checkpointId: string,
+  ): Promise<{
+    ok?: boolean;
+    restoredCheckpointId?: string;
+    safetyCheckpointId?: string | null;
+    checkpoints: TurnCheckpointRecord[];
+  }> {
+    return this.request(
+      `/api/threads/${encodeURIComponent(threadId)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+      { method: "POST" },
+    );
+  }
+
+  // --- Hub Native Step Revert (步级回退预览与执行) ---
+  previewThreadRevert(
+    threadId: string,
+    input: { messageId: string; conversationOnly: boolean },
+  ): Promise<ThreadRevertPreviewResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/revert-preview`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  revertThreadToStep(
+    threadId: string,
+    input: { messageId: string; conversationOnly: boolean },
+  ): Promise<ThreadRevertResultResponse> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/revert`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
 
   // --- Authenticated Binary / Media Blob Fetch ---

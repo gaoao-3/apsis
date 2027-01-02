@@ -1,0 +1,115 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApsisApiClient } from "./api";
+
+describe("ApsisApiClient Hub advanced endpoints", () => {
+  const origFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  function stubJsonFetch(responseBody: unknown) {
+    const calls: Array<{ url: string; method: string; body: unknown; auth: string | null }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        method: init?.method || "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body ?? null,
+        auth: headers.get("Authorization"),
+      });
+      return new Response(JSON.stringify(responseBody), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  it("calls side-questions CRUD endpoints with exact Daemon paths and payloads", async () => {
+    const api = new ApsisApiClient({ baseUrl: "http://127.0.0.1:3888", token: "kc_test" });
+
+    const listCalls = stubJsonFetch({ hubConnected: true, items: [] });
+    await api.listHubSideQuestions("th/1");
+    expect(listCalls[0]).toEqual({
+      url: "http://127.0.0.1:3888/api/threads/th%2F1/hub/side-questions",
+      method: "GET",
+      body: null,
+      auth: "Bearer kc_test",
+    });
+
+    const createCalls = stubJsonFetch({ sideId: "sq_1", status: "running", messages: [] });
+    await api.createHubSideQuestion("th-1", { question: "这段架构为什么这样设计？", title: "架构追问" });
+    expect(createCalls[0]).toEqual({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/side-questions",
+      method: "POST",
+      body: { question: "这段架构为什么这样设计？", title: "架构追问" },
+      auth: "Bearer kc_test",
+    });
+
+    const replyCalls = stubJsonFetch({ sideId: "sq_1", status: "running", messages: [] });
+    await api.sendHubSideQuestionMessage("th-1", "sq_1", "再展开说明");
+    expect(replyCalls[0]).toEqual({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/side-questions/sq_1/messages",
+      method: "POST",
+      body: { text: "再展开说明" },
+      auth: "Bearer kc_test",
+    });
+
+    const delCalls = stubJsonFetch({ ok: true });
+    await api.deleteHubSideQuestion("th-1", "sq_1");
+    expect(delCalls[0]).toEqual({
+      url: "http://127.0.0.1:3888/api/threads/th-1/hub/side-questions/sq_1",
+      method: "DELETE",
+      body: null,
+      auth: "Bearer kc_test",
+    });
+  });
+
+  it("calls chapters, checkpoints, and step-revert endpoints with exact contracts", async () => {
+    const api = new ApsisApiClient({ baseUrl: "http://127.0.0.1:3888", token: "kc_test" });
+
+    const chapCalls = stubJsonFetch({ hubConnected: true, chapters: [] });
+    await api.getHubChapters("th-1");
+    expect(chapCalls[0].url).toBe("http://127.0.0.1:3888/api/threads/th-1/hub/chapters");
+
+    const cpCalls = stubJsonFetch({ checkpoints: [] });
+    await api.listCheckpoints("th-1", 30);
+    expect(cpCalls[0].url).toBe("http://127.0.0.1:3888/api/threads/th-1/checkpoints?limit=30");
+
+    const createCpCalls = stubJsonFetch({ checkpoint: { id: "cp_1" }, checkpoints: [] });
+    await api.createCheckpoint("th-1", "重构前备份");
+    expect(createCpCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/checkpoints",
+      method: "POST",
+      body: { label: "重构前备份" },
+    });
+
+    const diffCalls = stubJsonFetch({ checkpointId: "cp_1", filesChanged: 0 });
+    await api.getCheckpointDiff("th-1", "cp_1");
+    expect(diffCalls[0].url).toBe("http://127.0.0.1:3888/api/threads/th-1/checkpoints/cp_1/diff");
+
+    const restoreCalls = stubJsonFetch({ ok: true, checkpoints: [] });
+    await api.restoreCheckpoint("th-1", "cp_1");
+    expect(restoreCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/checkpoints/cp_1/restore",
+      method: "POST",
+    });
+
+    const previewCalls = stubJsonFetch({ messageId: "m1", stepIndex: 2, messagesToRemove: 4, affectedFiles: [] });
+    await api.previewThreadRevert("th-1", { messageId: "m1", conversationOnly: false });
+    expect(previewCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/revert-preview",
+      method: "POST",
+      body: { messageId: "m1", conversationOnly: false },
+    });
+
+    const revertCalls = stubJsonFetch({ ok: true, removedMessages: 4, prefillText: "old", conversationOnly: true, stepIndex: 2 });
+    await api.revertThreadToStep("th-1", { messageId: "m1", conversationOnly: true });
+    expect(revertCalls[0]).toMatchObject({
+      url: "http://127.0.0.1:3888/api/threads/th-1/revert",
+      method: "POST",
+      body: { messageId: "m1", conversationOnly: true },
+    });
+  });
+});

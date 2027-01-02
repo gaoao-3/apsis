@@ -18,6 +18,7 @@ import {
   ArrowDown,
   ArrowRightLeft,
   Bell,
+  BookOpen,
   Bot,
   Brain,
   Check,
@@ -33,10 +34,12 @@ import {
   FileCode2,
   GitBranch,
   GitFork,
+  History,
   ListTodo,
   Loader2,
   Menu,
   MessageSquare,
+  MessageSquarePlus,
   Minimize2,
   Moon,
   PanelRight,
@@ -105,10 +108,17 @@ import type {
   ToolCallRecord,
 } from "../types/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import type { HubToolsTab } from "./HubToolsDrawerModal";
 import type { InspectorTab } from "./WorkspaceInspector";
 
 const ChatThreadInfoModal = lazy(() =>
   import("./ChatThreadInfoModal").then((m) => ({ default: m.ChatThreadInfoModal })),
+);
+const HubToolsDrawerModal = lazy(() =>
+  import("./HubToolsDrawerModal").then((m) => ({ default: m.HubToolsDrawerModal })),
+);
+const HubRevertModal = lazy(() =>
+  import("./HubRevertModal").then((m) => ({ default: m.HubRevertModal })),
 );
 
 const DRAFTS_STORAGE_KEY = "apsis.web.drafts.v1";
@@ -253,6 +263,9 @@ export function ChatStage({
   const [draggingFile, setDraggingFile] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [showThreadInfoModal, setShowThreadInfoModal] = useState(false);
+  const [hubToolsTab, setHubToolsTab] = useState<HubToolsTab | null>(null);
+  const [revertMessageId, setRevertMessageId] = useState<string | null>(null);
+  const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const [showTodos, setShowTodos] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -307,6 +320,9 @@ export function ChatStage({
     }
     setShowThreadInfoModal(false);
     setShowModelMenu(false);
+    setHubToolsTab(null);
+    setRevertMessageId(null);
+    setFlashMessageId(null);
     setOpenSubagentId(null);
   }, [thread?.id]);
   const { visibleMessages, effectiveLiveStream } = useMemo(() => {
@@ -317,6 +333,13 @@ export function ChatStage({
   }, [detail]);
   const isRunning = thread?.status === "running" || Boolean(effectiveLiveStream);
   const supportsSubagents = thread?.engine === "agy" || thread?.engine === "pi";
+  const isHubThread = useMemo(() => {
+    if (!thread) return false;
+    if (thread.channelId === "agy-hub") return true;
+    return channels.some(
+      (c) => c.id === thread.channelId && c.driver === "agy" && c.config.transport === "hub",
+    );
+  }, [thread, channels]);
   const isHubSwarmCapable = useMemo(() => {
     if (!thread) return false;
     if (thread.swarmSummary) return true;
@@ -813,6 +836,26 @@ export function ChatStage({
     void copyTextToClipboard(text).then((ok) => {
       if (ok) toastRef.current?.("已复制消息全文");
     });
+  }, []);
+  const stableOpenRevert = useCallback((messageId: string) => {
+    setRevertMessageId(messageId);
+  }, []);
+  const jumpToMessageById = useCallback((messageId: string): boolean => {
+    const container = scrollRef.current;
+    if (!container) return false;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(messageId)
+        : messageId.replace(/"/g, '\\"');
+    const target = container.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    if (!target) return false;
+    setStickToBottom(false);
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashMessageId(messageId);
+    window.setTimeout(() => {
+      setFlashMessageId((cur) => (cur === messageId ? null : cur));
+    }, 2200);
+    return true;
   }, []);
 
   function selectAtMatch(rel: string) {
@@ -1467,6 +1510,36 @@ export function ChatStage({
             </button>
           )}
 
+          {isHubThread && (
+            <button
+              type="button"
+              title="侧聊追问（继承当前上下文的独立旁白问答）"
+              onClick={() => setHubToolsTab("side")}
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">侧聊</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            title="对话章节目录"
+            onClick={() => setHubToolsTab("chapters")}
+            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] sm:inline-flex"
+          >
+            <BookOpen className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            title="代码检查点与回滚"
+            onClick={() => setHubToolsTab("checkpoints")}
+            className="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 text-[var(--fg-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] sm:inline-flex"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
           <button
             type="button"
             title="会话内搜索 (⌘F / Ctrl+F)"
@@ -1634,7 +1707,7 @@ export function ChatStage({
               isPlanStreaming={isRunning}
               liveSubagents={liveSubagents}
               isLast={idx === visibleMessages.length - 1 && !effectiveLiveStream}
-              isSearchHit={activeSearchMatchId === msg.id}
+              isSearchHit={activeSearchMatchId === msg.id || flashMessageId === msg.id}
               onOpenArtifact={onOpenArtifact}
               onOpenRemotePreview={onOpenRemotePreview}
               onOpenSwarmBoard={onOpenSwarmBoard ? stableOpenSwarm : undefined}
@@ -1645,6 +1718,7 @@ export function ChatStage({
               onQuoteMessage={stableQuoteMessage}
               onResendMessage={stableResendMessage}
               onForkMessage={onForkThread ? stableForkFromMessage : undefined}
+              onRevertMessage={isHubThread ? stableOpenRevert : undefined}
             />
           ))}
 
@@ -2076,6 +2150,7 @@ export function ChatStage({
             modelLabel={availableModels.find((m) => m.id === thread.modelId)?.name || thread.modelId || "默认模型"}
             messages={visibleMessages}
             contextStats={detail?.contextStats}
+            isHubThread={isHubThread}
             onRenameTitle={async (nextTitle) => {
               if (onPatchThread) {
                 await onPatchThread({ title: nextTitle });
@@ -2102,8 +2177,52 @@ export function ChatStage({
               scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
             }}
             onOpenInspectorTab={onOpenInspectorTab}
+            onOpenHubTools={(tab) => setHubToolsTab(tab)}
             onOpenHandoff={onOpenHandoff ? () => onOpenHandoff(thread) : undefined}
             onClose={() => setShowThreadInfoModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {hubToolsTab && (
+        <Suspense fallback={null}>
+          <HubToolsDrawerModal
+            api={api}
+            threadId={thread.id}
+            threadTitle={thread.title}
+            isHubThread={isHubThread}
+            initialTab={hubToolsTab}
+            onJumpToMessage={jumpToMessageById}
+            onInsertDraft={(txt) => {
+              setInput((prev) => (prev.trim() ? `${prev}\n${txt}` : txt));
+              window.setTimeout(() => textareaRef.current?.focus(), 20);
+            }}
+            onShowToast={onShowToast}
+            onClose={() => setHubToolsTab(null)}
+          />
+        </Suspense>
+      )}
+
+      {revertMessageId && (
+        <Suspense fallback={null}>
+          <HubRevertModal
+            api={api}
+            threadId={thread.id}
+            messageId={revertMessageId}
+            onReverted={async (res, refill) => {
+              await onReloadThread();
+              if (refill && res.prefillText) {
+                setInput(res.prefillText);
+                setCursorPos(res.prefillText.length);
+                window.setTimeout(() => textareaRef.current?.focus(), 30);
+              }
+              onShowToast?.(
+                res.conversationOnly
+                  ? `已回退对话（移除 ${res.removedMessages} 条消息，文件保持原状）`
+                  : `已回退对话与工作区文件（移除 ${res.removedMessages} 条消息）`,
+              );
+            }}
+            onClose={() => setRevertMessageId(null)}
           />
         </Suspense>
       )}
@@ -2459,6 +2578,7 @@ const MessageBubble = memo(function MessageBubble({
   onQuoteMessage,
   onResendMessage,
   onForkMessage,
+  onRevertMessage,
 }: {
   api: ApsisApiClient;
   message: ThreadMessage;
@@ -2478,6 +2598,7 @@ const MessageBubble = memo(function MessageBubble({
   onQuoteMessage?: (msg: ThreadMessage) => void;
   onResendMessage?: (msg: ThreadMessage) => void;
   onForkMessage?: (messageId: string) => Promise<void>;
+  onRevertMessage?: (messageId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
@@ -2629,6 +2750,17 @@ const MessageBubble = memo(function MessageBubble({
               <span>分叉</span>
             </button>
           )}
+          {onRevertMessage && (
+            <button
+              type="button"
+              onClick={() => onRevertMessage(message.id)}
+              title="回退到此位置（支持预览影响与文件回滚）"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--warning)]"
+            >
+              <History className="h-3 w-3" />
+              <span>回退</span>
+            </button>
+          )}
         </div>
       </div>
     );
@@ -2720,6 +2852,17 @@ const MessageBubble = memo(function MessageBubble({
             >
               <GitFork className="h-3 w-3" />
               <span>分叉</span>
+            </button>
+          )}
+          {onRevertMessage && (
+            <button
+              type="button"
+              onClick={() => onRevertMessage(message.id)}
+              title="回退到此位置（支持预览影响与文件回滚）"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-card-alt)] hover:text-[var(--warning)]"
+            >
+              <History className="h-3 w-3" />
+              <span>回退</span>
             </button>
           )}
         </div>

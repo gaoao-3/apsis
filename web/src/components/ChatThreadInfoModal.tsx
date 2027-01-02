@@ -2,13 +2,16 @@ import { useEffect, useState } from "react";
 import {
   ArrowRightLeft,
   ArrowUpToLine,
+  BookOpen,
   Check,
   Copy,
   Download,
   FolderOpen,
   GitBranch,
+  History,
   Layers,
   Loader2,
+  MessageSquarePlus,
   Minimize2,
   Pencil,
   Pin,
@@ -27,6 +30,7 @@ import {
   resolveThreadThinkingLabel,
 } from "../lib/threadInfo";
 import type { ContextStats, ThreadMessage, ThreadSummary } from "../types/api";
+import type { HubToolsTab } from "./HubToolsDrawerModal";
 import type { InspectorTab } from "./WorkspaceInspector";
 
 interface ChatThreadInfoModalProps {
@@ -34,12 +38,14 @@ interface ChatThreadInfoModalProps {
   modelLabel: string;
   messages: ThreadMessage[];
   contextStats?: ContextStats | null;
+  isHubThread?: boolean;
   onRenameTitle: (title: string) => Promise<void>;
   onAiSummarizeTitle: () => Promise<{ title: string; fallbackReason?: string | null }>;
   onTogglePin: () => Promise<void>;
   onCompactContext: () => Promise<void>;
   onScrollToTop: () => void;
   onOpenInspectorTab?: (tab: InspectorTab) => void;
+  onOpenHubTools?: (tab: HubToolsTab) => void;
   onOpenHandoff?: () => void;
   onClose: () => void;
 }
@@ -49,12 +55,14 @@ export function ChatThreadInfoModal({
   modelLabel,
   messages,
   contextStats,
+  isHubThread = false,
   onRenameTitle,
   onAiSummarizeTitle,
   onTogglePin,
   onCompactContext,
   onScrollToTop,
   onOpenInspectorTab,
+  onOpenHubTools,
   onOpenHandoff,
   onClose,
 }: ChatThreadInfoModalProps) {
@@ -427,6 +435,36 @@ export function ChatThreadInfoModal({
                   }}
                 />
               ) : null}
+              {onOpenHubTools && isHubThread && (
+                <ActionTile
+                  icon={<MessageSquarePlus className="h-4 w-4" />}
+                  label="侧聊追问"
+                  onClick={() => {
+                    onClose();
+                    onOpenHubTools("side");
+                  }}
+                />
+              )}
+              {onOpenHubTools && (
+                <ActionTile
+                  icon={<BookOpen className="h-4 w-4" />}
+                  label="章节目录"
+                  onClick={() => {
+                    onClose();
+                    onOpenHubTools("chapters");
+                  }}
+                />
+              )}
+              {onOpenHubTools && (
+                <ActionTile
+                  icon={<History className="h-4 w-4" />}
+                  label="代码检查点"
+                  onClick={() => {
+                    onClose();
+                    onOpenHubTools("checkpoints");
+                  }}
+                />
+              )}
               <ActionTile
                 icon={<Download className="h-4 w-4" />}
                 label="导出 Markdown"

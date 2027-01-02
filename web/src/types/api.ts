@@ -1461,3 +1461,98 @@ export interface SwarmSummaryBrief {
   workingCount: number;
   updatedAtMs: number;
 }
+
+// --- Hub Advanced Features: Side Questions, Chapters, Checkpoints & Step Revert ---
+
+export interface HubSideQuestionMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  thinking: string | null;
+  createdAt: string | null;
+}
+
+export interface HubSideQuestionItem {
+  sideId: string;
+  title: string;
+  status: "running" | "idle" | "error";
+  messageCount: number;
+  lastAssistantPreview: string;
+  messages: HubSideQuestionMessage[];
+}
+
+export interface HubSideQuestionsListResponse {
+  hubConnected: boolean;
+  items: HubSideQuestionItem[];
+}
+
+export interface HubSideQuestionDetailResponse {
+  sideId: string;
+  title?: string;
+  status: "running" | "idle" | "error";
+  messages: HubSideQuestionMessage[];
+}
+
+export interface HubChapterItem {
+  index: number;
+  title: string;
+  startStepIndex: number;
+  endStepIndex: number;
+  messageId: string | null;
+  preview: string;
+}
+
+export interface HubChaptersResponse {
+  hubConnected: boolean;
+  chapters: HubChapterItem[];
+}
+
+export type TurnCheckpointKind = "turn" | "manual" | "safety";
+
+export interface TurnCheckpointRecord {
+  id: string;
+  threadId: string;
+  messageId: string | null;
+  seq: number;
+  label: string;
+  kind: TurnCheckpointKind;
+  treeSha: string;
+  baseHead: string | null;
+  branch: string | null;
+  fileCount: number;
+  createdAt: string;
+}
+
+export interface CheckpointDiffSummary {
+  checkpointId: string;
+  treeSha: string;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  statText: string;
+  diffPreview: string;
+}
+
+export interface ThreadRevertPreviewResponse {
+  messageId: string;
+  stepIndex: number;
+  conversationOnly: boolean;
+  messagesToRemove: number;
+  targetRole: "user" | "assistant";
+  targetPreview: string;
+  prefillText: string | null;
+  affectedFiles: Array<{
+    uri: string;
+    path: string;
+    lastTouchedStepIndex: number | null;
+    actionType?: string | null;
+  }>;
+}
+
+export interface ThreadRevertResultResponse {
+  ok: true;
+  removedMessages: number;
+  prefillText: string | null;
+  conversationOnly: boolean;
+  stepIndex: number;
+}

@@ -423,7 +423,7 @@ export function HubBattleModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="luminous-glass animate-bloom safe-bottom relative flex h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-t-3xl border border-[var(--border-strong)] bg-[var(--bg-shell)] shadow-2xl sm:h-[89dvh] sm:rounded-3xl"
+        className="animate-bloom safe-bottom relative flex h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-t-3xl border border-[var(--border-strong)] bg-[var(--bg-shell)] shadow-2xl sm:h-[89dvh] sm:rounded-3xl"
       >
         {/* Top Header: strictly flex-nowrap so close button stays pinned top-right on 390px mobile */}
         <header className="flex shrink-0 flex-nowrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">

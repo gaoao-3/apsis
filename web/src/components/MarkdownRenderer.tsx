@@ -4,7 +4,12 @@ import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
 import { Globe, Layers, Sparkles, Users } from "lucide-react";
 import { copyTextToClipboard, extractArtifactRefs, stripApsisDirectives } from "../lib/format";
-import { escapeHtmlBasic, scopeSvgIds } from "../lib/markdownHelpers";
+import {
+  deferRelativeImgSrcs,
+  escapeHtmlBasic,
+  isRelativeAssetUrl,
+  scopeSvgIds,
+} from "../lib/markdownHelpers";
 import { renderMermaidSvg } from "../lib/mermaidLoader";
 import { extractLocalhostUrlsFromMarkdown, parseLocalhostUrl } from "../lib/previewUrl";
 import {
@@ -97,6 +102,8 @@ interface MarkdownRendererProps {
   onClickSwarmMention?: (member: string) => void;
   onClickSwarmChannel?: (channel: string) => void;
   onClickSwarmSeq?: (seq: number) => void;
+  resolveRelativeImage?: (rawSrc: string, signal: AbortSignal) => Promise<Blob | null>;
+  onOpenRelativeFile?: (rawHref: string) => void;
 }
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
@@ -110,10 +117,13 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   onClickSwarmMention,
   onClickSwarmChannel,
   onClickSwarmSeq,
+  resolveRelativeImage,
+  onOpenRelativeFile,
 }: MarkdownRendererProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rawUid = useId();
   const svgPrefix = useMemo(() => `md${rawUid.replace(/[^a-zA-Z0-9]/g, "")}`, [rawUid]);
+  const hasRelativeImageResolver = Boolean(resolveRelativeImage);
 
   const handlersRef = useRef({
     onOpenArtifact,
@@ -122,6 +132,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     onClickSwarmMention,
     onClickSwarmChannel,
     onClickSwarmSeq,
+    onOpenRelativeFile,
   });
   handlersRef.current = {
     onOpenArtifact,
@@ -130,6 +141,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     onClickSwarmMention,
     onClickSwarmChannel,
     onClickSwarmSeq,
+    onOpenRelativeFile,
   };
 
   const { html, artifacts, nextSteps, localPreviews, swarmLinks, hasMermaid } = useMemo(() => {
@@ -156,15 +168,16 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       ALLOWED_URI_REGEXP:
         /^(?:(?:https?|mailto|apsis|apsis-swarm|file|sidecar):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
+    const finalHtml = hasRelativeImageResolver ? deferRelativeImgSrcs(sanitized) : sanitized;
     return {
-      html: sanitized,
+      html: finalHtml,
       artifacts: foundArtifacts,
       nextSteps: steps,
       localPreviews: foundLocalPreviews,
       swarmLinks: foundSwarmLinks,
-      hasMermaid: sanitized.includes("data-mermaid-stage"),
+      hasMermaid: finalHtml.includes("data-mermaid-stage"),
     };
-  }, [markdown, svgPrefix, streaming]);
+  }, [markdown, svgPrefix, streaming, hasRelativeImageResolver]);
 
   // Bind delegated click listener ONCE per mounted Markdown container
   useEffect(() => {
@@ -250,6 +263,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           h.onOpenRemotePreview(localTarget.displayUrl);
           return;
         }
+        if (h.onOpenRelativeFile && isRelativeAssetUrl(href)) {
+          evt.preventDefault();
+          h.onOpenRelativeFile(href);
+          return;
+        }
         if (/^https?:\/\//i.test(href)) {
           anchor.target = "_blank";
           anchor.rel = "noopener noreferrer";
@@ -259,6 +277,51 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);
   }, []);
+
+  // Hydrate workspace-relative images via authenticated blob resolver and revoke ObjectURLs on cleanup
+  useEffect(() => {
+    if (!resolveRelativeImage) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const imgs = Array.from(el.querySelectorAll<HTMLImageElement>("img[data-workspace-src]"));
+    if (imgs.length === 0) return;
+
+    const controller = new AbortController();
+    const createdUrls: string[] = [];
+    const blobUrlPromises = new Map<string, Promise<string | null>>();
+
+    const resolveUrl = (rawSrc: string): Promise<string | null> => {
+      const existing = blobUrlPromises.get(rawSrc);
+      if (existing) return existing;
+      const promise = resolveRelativeImage(rawSrc, controller.signal)
+        .then((blob) => {
+          if (controller.signal.aborted || !blob) return null;
+          const url = URL.createObjectURL(blob);
+          createdUrls.push(url);
+          return url;
+        })
+        .catch(() => null);
+      blobUrlPromises.set(rawSrc, promise);
+      return promise;
+    };
+
+    for (const img of imgs) {
+      const rawSrc = img.dataset.workspaceSrc;
+      if (!rawSrc) continue;
+      void resolveUrl(rawSrc).then((url) => {
+        if (!controller.signal.aborted && url) {
+          img.src = url;
+        }
+      });
+    }
+
+    return () => {
+      controller.abort();
+      for (const url of createdUrls) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [html, resolveRelativeImage]);
 
   // Lazily render offline Mermaid diagrams after HTML commit and on theme toggle
   useEffect(() => {

@@ -80,3 +80,73 @@ export function applyAtMentionReplacement(
     nextCursor: span.start + inserted.length,
   };
 }
+
+const TRANSPARENT_PIXEL_DATA_URI =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/**
+ * Returns true if a URL/href points to a relative workspace resource
+ * (not an absolute scheme like http/https/data/blob/mailto/apsis, protocol-relative //, or #hash).
+ */
+export function isRelativeAssetUrl(raw: string | null | undefined): boolean {
+  const s = (raw || "").trim();
+  if (!s || s.startsWith("#") || s.startsWith("//")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return false;
+  return true;
+}
+
+/**
+ * Resolves a relative path from a workspace Markdown file (e.g. `docs/guide.md` + `../assets/logo.svg`)
+ * into a clean workspace-root relative path. Rejects path traversal escaping above the workspace root.
+ */
+export function resolveWorkspaceRelativePath(
+  baseFilePath: string,
+  rawRef: string,
+): string | null {
+  if (!isRelativeAssetUrl(rawRef)) return null;
+  let clean = rawRef.trim().split("#")[0]?.split("?")[0] ?? "";
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    // Keep raw path when percent-encoding is malformed
+  }
+  clean = clean.replace(/\\/g, "/").trim();
+  if (!clean) return null;
+
+  const isRootAnchored = clean.startsWith("/");
+  const baseParts = isRootAnchored
+    ? []
+    : baseFilePath
+        .replace(/\\/g, "/")
+        .split("/")
+        .slice(0, -1)
+        .filter(Boolean);
+  const segments = [...baseParts];
+
+  for (const part of clean.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length === 0) return null;
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+
+  return segments.length > 0 ? segments.join("/") : null;
+}
+
+/**
+ * Moves relative `<img src="...">` attributes in sanitized HTML to `data-workspace-src`
+ * with a 1×1 transparent placeholder so the browser does not emit broken 404 requests
+ * before authenticated workspace blobs are hydrated.
+ */
+export function deferRelativeImgSrcs(sanitizedHtml: string): string {
+  if (!sanitizedHtml || !sanitizedHtml.includes("<img")) return sanitizedHtml;
+  return sanitizedHtml.replace(/<img\b[^>]*>/gi, (imgTag) =>
+    imgTag.replace(/\bsrc\s*=\s*(["'])([^"']+)\1/i, (full, _quote: string, rawSrc: string) => {
+      if (!isRelativeAssetUrl(rawSrc)) return full;
+      return `data-workspace-src="${escapeHtmlBasic(rawSrc)}" src="${TRANSPARENT_PIXEL_DATA_URI}"`;
+    }),
+  );
+}

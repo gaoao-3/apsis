@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   applyAtMentionReplacement,
+  deferRelativeImgSrcs,
   escapeHtmlBasic,
   extractAtMentionAtCursor,
+  isRelativeAssetUrl,
+  resolveWorkspaceRelativePath,
   scopeSvgIds,
 } from "./markdownHelpers";
 
@@ -48,5 +51,29 @@ describe("markdownHelpers", () => {
     expect(escapeHtmlBasic('<script>alert("x")</script>')).toBe(
       "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;",
     );
+  });
+
+  it("resolves workspace relative asset paths and defers relative img srcs without touching remote URLs", () => {
+    expect(isRelativeAssetUrl("./docs/assets/apsis-icon.svg")).toBe(true);
+    expect(isRelativeAssetUrl("https://img.shields.io/badge/a-b")).toBe(false);
+    expect(isRelativeAssetUrl("#section")).toBe(false);
+    expect(isRelativeAssetUrl("data:image/png;base64,abc")).toBe(false);
+
+    expect(resolveWorkspaceRelativePath("README.md", "./docs/assets/apsis-icon.svg")).toBe(
+      "docs/assets/apsis-icon.svg",
+    );
+    expect(resolveWorkspaceRelativePath("docs/sub/guide.md", "../assets/logo.png?raw=1#v2")).toBe(
+      "docs/assets/logo.png",
+    );
+    expect(resolveWorkspaceRelativePath("docs/guide.md", "/README.md")).toBe("README.md");
+    expect(resolveWorkspaceRelativePath("README.md", "../../etc/passwd")).toBeNull();
+    expect(resolveWorkspaceRelativePath("README.md", "https://example.com/a.png")).toBeNull();
+
+    const html =
+      '<img src="./docs/assets/apsis-icon.svg" width="96" alt="Apsis Logo"><img src="https://img.shields.io/badge/x" alt="badge">';
+    const deferred = deferRelativeImgSrcs(html);
+    expect(deferred).toContain('data-workspace-src="./docs/assets/apsis-icon.svg"');
+    expect(deferred).toContain('src="data:image/gif;base64,');
+    expect(deferred).toContain('src="https://img.shields.io/badge/x"');
   });
 });

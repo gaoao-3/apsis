@@ -127,13 +127,16 @@ export function stripApsisDirectives(markdown: string): { clean: string; nextSte
 }
 
 /**
- * 剥离基础 Markdown 标记（粗体、斜体、行内代码、链接、标题符号等），用于单行/双行摘要卡片纯文本展示。
+ * 剥离基础 Markdown 标记（粗体、斜体、行内代码、链接、标题符号、表格分隔符及截断残留标记等），
+ * 用于单行/双行摘要卡片（包括服务端预先拍平换行并截断后的文本）纯文本展示。
  */
 export function stripMarkdownForPreview(text: string | null | undefined): string {
   if (!text) return "";
-  return text
+  let out = text
     .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*$/g, "")
     .replace(/```[\s\S]*?```/g, " ")
+    .replace(/```[a-zA-Z0-9_-]*/g, " ")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
@@ -141,8 +144,20 @@ export function stripMarkdownForPreview(text: string | null | undefined): string
     .replace(/__([^_]+)__/g, "$1")
     .replace(/\*([^*\n]+)\*/g, "$1")
     .replace(/~~([^~]+)~~/g, "$1")
-    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, "$1")
-    .replace(/(^|\n)\s*>\s?/g, "$1")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/(^|\n)\s*>\s?/g, "$1");
+
+  const hasMdTable =
+    /\|(?:\s*:?-{2,}:?\s*\|)+/.test(out) ||
+    /(?:^|\s)\|[^|]+\|[^|]+\|/.test(out);
+  if (hasMdTable) {
+    out = out
+      .replace(/\|(?:\s*:?-{2,}:?\s*\|)+/g, " ")
+      .replace(/\s*\|\s*/g, " ");
+  }
+
+  return out
+    .replace(/\*\*|__|~~|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }

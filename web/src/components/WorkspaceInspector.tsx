@@ -42,7 +42,7 @@ import {
   type ArtifactBridgeMessage,
 } from "../lib/artifactBridge";
 import { copyTextToClipboard, formatBytes } from "../lib/format";
-import { escapeHtmlBasic } from "../lib/markdownHelpers";
+import { escapeHtmlBasic, resolveWorkspaceRelativePath } from "../lib/markdownHelpers";
 import { buildRemotePreviewProxyUrl, parseLocalhostUrl } from "../lib/previewUrl";
 import type {
   ArtifactDetail,
@@ -1071,6 +1071,30 @@ function FilesInspectorTab({
     }
   }
 
+  const previewRelPath = preview?.relativePath ?? "";
+  const resolveMarkdownRelativeImage = useCallback(
+    async (rawSrc: string, signal: AbortSignal): Promise<Blob | null> => {
+      const resolved = resolveWorkspaceRelativePath(previewRelPath, rawSrc);
+      if (!resolved) return null;
+      const { blob, contentType } = await api.fetchWorkspaceRawBlob(threadId, resolved, signal);
+      const fallbackMime = classifyWorkspaceMedia(resolved).mime;
+      const effectiveType =
+        contentType && !contentType.startsWith("application/octet-stream")
+          ? contentType
+          : fallbackMime;
+      return blob.type === effectiveType ? blob : new Blob([blob], { type: effectiveType });
+    },
+    [api, threadId, previewRelPath],
+  );
+
+  const handleOpenMarkdownRelativeFile = useCallback(
+    (rawHref: string) => {
+      const resolved = resolveWorkspaceRelativePath(previewRelPath, rawHref);
+      if (resolved) void openFile(resolved);
+    },
+    [previewRelPath, openFile],
+  );
+
   const breadcrumbs = relPath ? relPath.split("/").filter(Boolean) : [];
 
   return (
@@ -1313,7 +1337,11 @@ function FilesInspectorTab({
             />
           ) : renderMarkdown ? (
             <div className="flex-1 overflow-auto bg-[var(--bg-card)] p-4">
-              <MarkdownRenderer markdown={preview.content ?? ""} />
+              <MarkdownRenderer
+                markdown={preview.content ?? ""}
+                resolveRelativeImage={resolveMarkdownRelativeImage}
+                onOpenRelativeFile={handleOpenMarkdownRelativeFile}
+              />
             </div>
           ) : (
             <div

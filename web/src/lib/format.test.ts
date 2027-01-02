@@ -58,6 +58,21 @@ describe("format and pairing helpers", () => {
     expect(stripMarkdownForPreview(raw)).toBe(
       "阶段总结 全部 57 个改动文件 已核验，git status 干净，查看 详情 并按功能域拆成 5 个提交。",
     );
+
+    // Flattened single-line daemon snippets with mid-string headings, tables, and truncated bold
+    expect(
+      stripMarkdownForPreview("已查清原因： #### 1. 标签问题 ### 根因分析 | 步骤 | 结果 | |---|---| 去重胶囊 | Ch..."),
+    ).toBe("已查清原因： 1. 标签问题 根因分析 步骤 结果 去重胶囊 Ch...");
+
+    expect(
+      stripMarkdownForPreview("已开启 bbr + **fq_code..."),
+    ).toBe("已开启 bbr + fq_code...");
+
+    // Preserve shell pipes and issue numbers like #42 when not a Markdown table/heading
+    expect(
+      stripMarkdownForPreview("修复 #42 并执行 ls | grep foo"),
+    ).toBe("修复 #42 并执行 ls | grep foo");
+
     expect(stripMarkdownForPreview("")).toBe("");
   });
 
